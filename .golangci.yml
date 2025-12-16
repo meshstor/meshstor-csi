@@ -9,13 +9,15 @@ linters:
     - wrapcheck
     - exhaustruct
   settings:
+    lll:
+      line-length: 200
     revive:
       enable-all-rules: true
       rules:
         - name: exported
           disabled: true
         - name: line-length-limit
-          arguments: [120]
+          arguments: [200]
         - name: unused-receiver
           disabled: true
         - name: unused-parameter
@@ -32,3 +34,6 @@ formatters:
     - gofumpt
     - goimports
     - golines
+  settings:
+    golines:
+      max-len: 200
