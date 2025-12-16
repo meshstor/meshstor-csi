@@ -31,53 +31,53 @@ var (
 	}
 )
 
-type nodeService struct {
+type nodeServer struct {
 	csi.UnimplementedNodeServer
 	nodeID string
 }
 
-var _ csi.NodeServer = &nodeService{}
+var _ csi.NodeServer = &nodeServer{}
 
-func newNodeService(nodeID string) nodeService {
-	return nodeService{
+func newNodeServer(nodeID string) nodeServer {
+	return nodeServer{
 		nodeID: nodeID,
 	}
 }
 
 // NodeStageVolume is called by the CO when a workload
 // that wants to use the specified volume is placed (scheduled) on a node.
-func (n *nodeService) NodeStageVolume(
+func (n *nodeServer) NodeStageVolume(
 	ctx context.Context,
-	request *csi.NodeStageVolumeRequest,
+	req *csi.NodeStageVolumeRequest,
 ) (*csi.NodeStageVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
 // NodeUnstageVolume is called by the CO when a workload
 // that was using the specified volume is being moved to a different node.
-func (n *nodeService) NodeUnstageVolume(
+func (n *nodeServer) NodeUnstageVolume(
 	ctx context.Context,
-	request *csi.NodeUnstageVolumeRequest,
+	req *csi.NodeUnstageVolumeRequest,
 ) (*csi.NodeUnstageVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
 // NodePublishVolume mounts the volume on the node.
-func (n *nodeService) NodePublishVolume(
+func (n *nodeServer) NodePublishVolume(
 	ctx context.Context,
-	request *csi.NodePublishVolumeRequest,
+	req *csi.NodePublishVolumeRequest,
 ) (*csi.NodePublishVolumeResponse, error) {
-	volumeID := request.GetVolumeId()
+	volumeID := req.GetVolumeId()
 	if len(volumeID) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
-	target := request.GetTargetPath()
+	target := req.GetTargetPath()
 	if len(target) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Target path not provided")
 	}
 
-	volCap := request.GetVolumeCapability()
+	volCap := req.GetVolumeCapability()
 	if volCap == nil {
 		return nil, status.Error(codes.InvalidArgument, "Volume capability not provided")
 	}
@@ -94,7 +94,7 @@ func (n *nodeService) NodePublishVolume(
 		}
 	}
 
-	// if request.GetReadonly() {
+	// if req.GetReadonly() {
 	// Todo add readonly in your mount options
 	// }
 
@@ -104,11 +104,11 @@ func (n *nodeService) NodePublishVolume(
 }
 
 // NodeUnpublishVolume unmount the volume from the target path
-func (n *nodeService) NodeUnpublishVolume(
+func (n *nodeServer) NodeUnpublishVolume(
 	ctx context.Context,
-	request *csi.NodeUnpublishVolumeRequest,
+	req *csi.NodeUnpublishVolumeRequest,
 ) (*csi.NodeUnpublishVolumeResponse, error) {
-	target := request.GetTargetPath()
+	target := req.GetTargetPath()
 	if len(target) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Target path not provided")
 	}
@@ -119,33 +119,33 @@ func (n *nodeService) NodeUnpublishVolume(
 }
 
 // NodeGetVolumeStats get the volume stats
-func (n *nodeService) NodeGetVolumeStats(
+func (n *nodeServer) NodeGetVolumeStats(
 	ctx context.Context,
-	request *csi.NodeGetVolumeStatsRequest,
+	req *csi.NodeGetVolumeStatsRequest,
 ) (*csi.NodeGetVolumeStatsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
 // NodeExpandVolume expand the volume
-func (n *nodeService) NodeExpandVolume(
+func (n *nodeServer) NodeExpandVolume(
 	ctx context.Context,
-	request *csi.NodeExpandVolumeRequest,
+	req *csi.NodeExpandVolumeRequest,
 ) (*csi.NodeExpandVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
 // NodeGetCapabilities get the node capabilities
-func (n *nodeService) NodeGetCapabilities(
+func (n *nodeServer) NodeGetCapabilities(
 	ctx context.Context,
-	request *csi.NodeGetCapabilitiesRequest,
+	req *csi.NodeGetCapabilitiesRequest,
 ) (*csi.NodeGetCapabilitiesResponse, error) {
 	return &csi.NodeGetCapabilitiesResponse{}, nil
 }
 
 // NodeGetInfo get the node info
-func (n *nodeService) NodeGetInfo(
+func (n *nodeServer) NodeGetInfo(
 	ctx context.Context,
-	request *csi.NodeGetInfoRequest,
+	req *csi.NodeGetInfoRequest,
 ) (*csi.NodeGetInfoResponse, error) {
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
 }

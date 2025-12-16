@@ -39,8 +39,8 @@ const (
 type Driver struct {
 	csi.UnimplementedIdentityServer
 
-	controllerService
-	nodeService
+	controllerServer
+	nodeServer
 
 	srv      *grpc.Server
 	endpoint string
@@ -51,9 +51,9 @@ func NewDriver(endpoint string, nodeID string) *Driver {
 	klog.Infof("Driver: %v version %v commit %v date %v", DriverName, driverVersion, gitCommit, buildDate)
 
 	return &Driver{
-		endpoint:          endpoint,
-		controllerService: newControllerService(),
-		nodeService:       newNodeService(nodeID),
+		endpoint:         endpoint,
+		controllerServer: newControllerServer(),
+		nodeServer:       newNodeServer(nodeID),
 	}
 }
 

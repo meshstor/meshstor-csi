@@ -30,18 +30,18 @@ var (
 	}
 )
 
-type controllerService struct {
+type controllerServer struct {
 	csi.UnimplementedControllerServer
 }
 
-var _ csi.ControllerServer = &controllerService{}
+var _ csi.ControllerServer = &controllerServer{}
 
-func newControllerService() controllerService {
-	return controllerService{}
+func newControllerServer() controllerServer {
+	return controllerServer{}
 }
 
 // CreateVolume creates a volume
-func (d *controllerService) CreateVolume(
+func (d *controllerServer) CreateVolume(
 	ctx context.Context,
 	request *csi.CreateVolumeRequest,
 ) (*csi.CreateVolumeResponse, error) {
@@ -73,21 +73,21 @@ func (d *controllerService) CreateVolume(
 }
 
 // DeleteVolume deletes a volume
-func (d *controllerService) DeleteVolume(
+func (d *controllerServer) DeleteVolume(
 	ctx context.Context,
 	request *csi.DeleteVolumeRequest,
 ) (*csi.DeleteVolumeResponse, error) {
 	// TODO modify your deleteVolume logic here
 
-	return nil, nil
+	return &csi.DeleteVolumeResponse{}, nil
 }
 
 // ControllerGetCapabilities get controller capabilities
-func (d *controllerService) ControllerGetCapabilities(
+func (d *controllerServer) ControllerGetCapabilities(
 	ctx context.Context,
 	request *csi.ControllerGetCapabilitiesRequest,
 ) (*csi.ControllerGetCapabilitiesResponse, error) {
-	caps := make([]*csi.ControllerServiceCapability, len(controllerCaps))
+	caps := make([]*csi.ControllerServiceCapability, 0, len(controllerCaps))
 	for _, cap := range controllerCaps {
 		c := &csi.ControllerServiceCapability{
 			Type: &csi.ControllerServiceCapability_Rpc{
@@ -102,7 +102,7 @@ func (d *controllerService) ControllerGetCapabilities(
 }
 
 // ControllerPublishVolume publish a volume
-func (d *controllerService) ControllerPublishVolume(
+func (d *controllerServer) ControllerPublishVolume(
 	ctx context.Context,
 	request *csi.ControllerPublishVolumeRequest,
 ) (*csi.ControllerPublishVolumeResponse, error) {
@@ -110,7 +110,7 @@ func (d *controllerService) ControllerPublishVolume(
 }
 
 // ControllerUnpublishVolume unpublish a volume
-func (d *controllerService) ControllerUnpublishVolume(
+func (d *controllerServer) ControllerUnpublishVolume(
 	ctx context.Context,
 	request *csi.ControllerUnpublishVolumeRequest,
 ) (*csi.ControllerUnpublishVolumeResponse, error) {
@@ -118,7 +118,7 @@ func (d *controllerService) ControllerUnpublishVolume(
 }
 
 // ValidateVolumeCapabilities validate volume capabilities
-func (d *controllerService) ValidateVolumeCapabilities(
+func (d *controllerServer) ValidateVolumeCapabilities(
 	ctx context.Context,
 	request *csi.ValidateVolumeCapabilitiesRequest,
 ) (*csi.ValidateVolumeCapabilitiesResponse, error) {
@@ -126,7 +126,7 @@ func (d *controllerService) ValidateVolumeCapabilities(
 }
 
 // ListVolumes list volumes
-func (d *controllerService) ListVolumes(
+func (d *controllerServer) ListVolumes(
 	ctx context.Context,
 	request *csi.ListVolumesRequest,
 ) (*csi.ListVolumesResponse, error) {
@@ -134,7 +134,7 @@ func (d *controllerService) ListVolumes(
 }
 
 // GetCapacity get capacity
-func (d *controllerService) GetCapacity(
+func (d *controllerServer) GetCapacity(
 	ctx context.Context,
 	request *csi.GetCapacityRequest,
 ) (*csi.GetCapacityResponse, error) {
@@ -142,7 +142,7 @@ func (d *controllerService) GetCapacity(
 }
 
 // CreateSnapshot create a snapshot
-func (d *controllerService) CreateSnapshot(
+func (d *controllerServer) CreateSnapshot(
 	ctx context.Context,
 	request *csi.CreateSnapshotRequest,
 ) (*csi.CreateSnapshotResponse, error) {
@@ -150,7 +150,7 @@ func (d *controllerService) CreateSnapshot(
 }
 
 // DeleteSnapshot delete a snapshot
-func (d *controllerService) DeleteSnapshot(
+func (d *controllerServer) DeleteSnapshot(
 	ctx context.Context,
 	request *csi.DeleteSnapshotRequest,
 ) (*csi.DeleteSnapshotResponse, error) {
@@ -158,7 +158,7 @@ func (d *controllerService) DeleteSnapshot(
 }
 
 // ListSnapshots list snapshots
-func (d *controllerService) ListSnapshots(
+func (d *controllerServer) ListSnapshots(
 	ctx context.Context,
 	request *csi.ListSnapshotsRequest,
 ) (*csi.ListSnapshotsResponse, error) {
@@ -166,7 +166,7 @@ func (d *controllerService) ListSnapshots(
 }
 
 // ControllerExpandVolume expand a volume
-func (d *controllerService) ControllerExpandVolume(
+func (d *controllerServer) ControllerExpandVolume(
 	ctx context.Context,
 	request *csi.ControllerExpandVolumeRequest,
 ) (*csi.ControllerExpandVolumeResponse, error) {
@@ -174,7 +174,7 @@ func (d *controllerService) ControllerExpandVolume(
 }
 
 // ControllerGetVolume get a volume
-func (d *controllerService) ControllerGetVolume(
+func (d *controllerServer) ControllerGetVolume(
 	ctx context.Context,
 	request *csi.ControllerGetVolumeRequest,
 ) (*csi.ControllerGetVolumeResponse, error) {
@@ -182,7 +182,7 @@ func (d *controllerService) ControllerGetVolume(
 }
 
 // ControllerModifyVolume modify a volume
-func (d *controllerService) ControllerModifyVolume(
+func (d *controllerServer) ControllerModifyVolume(
 	ctx context.Context,
 	request *csi.ControllerModifyVolumeRequest,
 ) (*csi.ControllerModifyVolumeResponse, error) {
