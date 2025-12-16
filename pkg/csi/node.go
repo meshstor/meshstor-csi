@@ -25,20 +25,13 @@ import (
 )
 
 var (
-	volumeCaps = []csi.VolumeCapability_AccessMode{
-		{
-			Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
-		},
-		{
-			Mode: csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER,
-		},
-		{
-			Mode: csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY,
-		},
+	volumeCaps = []csi.VolumeCapability_AccessMode_Mode{
+		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
 	}
 )
 
 type nodeService struct {
+	csi.UnimplementedNodeServer
 	nodeID string
 }
 
@@ -137,8 +130,9 @@ func (n *nodeService) NodeGetInfo(ctx context.Context, request *csi.NodeGetInfoR
 
 func isValidVolumeCapabilities(volCaps []*csi.VolumeCapability) bool {
 	hasSupport := func(cap *csi.VolumeCapability) bool {
+		requested := cap.GetAccessMode().GetMode()
 		for _, c := range volumeCaps {
-			if c.GetMode() == cap.AccessMode.GetMode() {
+			if c == requested {
 				return true
 			}
 		}

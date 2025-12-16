@@ -37,6 +37,8 @@ const (
 )
 
 type Driver struct {
+	csi.UnimplementedIdentityServer
+
 	controllerService
 	nodeService
 

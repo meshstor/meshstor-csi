@@ -30,7 +30,9 @@ var (
 	}
 )
 
-type controllerService struct{}
+type controllerService struct {
+	csi.UnimplementedControllerServer
+}
 
 var _ csi.ControllerServer = &controllerService{}
 
