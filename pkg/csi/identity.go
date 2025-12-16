@@ -23,7 +23,10 @@ import (
 )
 
 // GetPluginInfo returns the name and version of the plugin
-func (d *Driver) GetPluginInfo(ctx context.Context, request *csi.GetPluginInfoRequest) (*csi.GetPluginInfoResponse, error) {
+func (d *Driver) GetPluginInfo(
+	ctx context.Context,
+	request *csi.GetPluginInfoRequest,
+) (*csi.GetPluginInfoResponse, error) {
 	resp := &csi.GetPluginInfoResponse{
 		Name:          DriverName,
 		VendorVersion: "v1",
@@ -32,7 +35,10 @@ func (d *Driver) GetPluginInfo(ctx context.Context, request *csi.GetPluginInfoRe
 }
 
 // GetPluginCapabilities returns the capabilities of the plugin
-func (d *Driver) GetPluginCapabilities(ctx context.Context, request *csi.GetPluginCapabilitiesRequest) (*csi.GetPluginCapabilitiesResponse, error) {
+func (d *Driver) GetPluginCapabilities(
+	ctx context.Context,
+	request *csi.GetPluginCapabilitiesRequest,
+) (*csi.GetPluginCapabilitiesResponse, error) {
 	resp := &csi.GetPluginCapabilitiesResponse{
 		Capabilities: []*csi.PluginCapability{
 			{

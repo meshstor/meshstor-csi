@@ -43,18 +43,29 @@ func newNodeService(nodeID string) nodeService {
 	}
 }
 
-// NodeStageVolume is called by the CO when a workload that wants to use the specified volume is placed (scheduled) on a node.
-func (n *nodeService) NodeStageVolume(ctx context.Context, request *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+// NodeStageVolume is called by the CO when a workload
+// that wants to use the specified volume is placed (scheduled) on a node.
+func (n *nodeService) NodeStageVolume(
+	ctx context.Context,
+	request *csi.NodeStageVolumeRequest,
+) (*csi.NodeStageVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// NodeUnstageVolume is called by the CO when a workload that was using the specified volume is being moved to a different node.
-func (n *nodeService) NodeUnstageVolume(ctx context.Context, request *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
+// NodeUnstageVolume is called by the CO when a workload
+// that was using the specified volume is being moved to a different node.
+func (n *nodeService) NodeUnstageVolume(
+	ctx context.Context,
+	request *csi.NodeUnstageVolumeRequest,
+) (*csi.NodeUnstageVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
 // NodePublishVolume mounts the volume on the node.
-func (n *nodeService) NodePublishVolume(ctx context.Context, request *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+func (n *nodeService) NodePublishVolume(
+	ctx context.Context,
+	request *csi.NodePublishVolumeRequest,
+) (*csi.NodePublishVolumeResponse, error) {
 	volumeID := request.GetVolumeId()
 	if len(volumeID) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
@@ -74,10 +85,8 @@ func (n *nodeService) NodePublishVolume(ctx context.Context, request *csi.NodePu
 		return nil, status.Error(codes.InvalidArgument, "Volume capability not supported")
 	}
 
-	readOnly := false
-	if request.GetReadonly() || request.VolumeCapability.AccessMode.GetMode() == csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY {
-		readOnly = true
-	}
+	// readOnly := request.GetReadonly() ||
+	// 	request.VolumeCapability.AccessMode.GetMode() == csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY
 
 	options := make(map[string]string)
 	if m := volCap.GetMount(); m != nil {
@@ -87,9 +96,9 @@ func (n *nodeService) NodePublishVolume(ctx context.Context, request *csi.NodePu
 		}
 	}
 
-	if readOnly {
-		// Todo add readonly in your mount options
-	}
+	// if readOnly {
+	// Todo add readonly in your mount options
+	// }
 
 	// TODO modify your volume mount logic here
 
@@ -97,7 +106,10 @@ func (n *nodeService) NodePublishVolume(ctx context.Context, request *csi.NodePu
 }
 
 // NodeUnpublishVolume unmount the volume from the target path
-func (n *nodeService) NodeUnpublishVolume(ctx context.Context, request *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
+func (n *nodeService) NodeUnpublishVolume(
+	ctx context.Context,
+	request *csi.NodeUnpublishVolumeRequest,
+) (*csi.NodeUnpublishVolumeResponse, error) {
 	target := request.GetTargetPath()
 	if len(target) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Target path not provided")
@@ -109,22 +121,34 @@ func (n *nodeService) NodeUnpublishVolume(ctx context.Context, request *csi.Node
 }
 
 // NodeGetVolumeStats get the volume stats
-func (n *nodeService) NodeGetVolumeStats(ctx context.Context, request *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
+func (n *nodeService) NodeGetVolumeStats(
+	ctx context.Context,
+	request *csi.NodeGetVolumeStatsRequest,
+) (*csi.NodeGetVolumeStatsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
 // NodeExpandVolume expand the volume
-func (n *nodeService) NodeExpandVolume(ctx context.Context, request *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
+func (n *nodeService) NodeExpandVolume(
+	ctx context.Context,
+	request *csi.NodeExpandVolumeRequest,
+) (*csi.NodeExpandVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
 // NodeGetCapabilities get the node capabilities
-func (n *nodeService) NodeGetCapabilities(ctx context.Context, request *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
+func (n *nodeService) NodeGetCapabilities(
+	ctx context.Context,
+	request *csi.NodeGetCapabilitiesRequest,
+) (*csi.NodeGetCapabilitiesResponse, error) {
 	return &csi.NodeGetCapabilitiesResponse{}, nil
 }
 
 // NodeGetInfo get the node info
-func (n *nodeService) NodeGetInfo(ctx context.Context, request *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
+func (n *nodeService) NodeGetInfo(
+	ctx context.Context,
+	request *csi.NodeGetInfoRequest,
+) (*csi.NodeGetInfoResponse, error) {
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
 }
 
