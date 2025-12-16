@@ -24,13 +24,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-var (
-	volumeCaps = []csi.VolumeCapability_AccessMode_Mode{
-		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
-		// csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY,
-	}
-)
-
 type nodeServer struct {
 	csi.UnimplementedNodeServer
 	nodeID string
@@ -87,8 +80,9 @@ func (n *nodeServer) NodePublishVolume(
 	}
 
 	options := make(map[string]string)
+
 	if m := volCap.GetMount(); m != nil {
-		for _, f := range m.MountFlags {
+		for _, f := range m.GetMountFlags() {
 			// get mountOptions from PV.spec.mountOptions
 			options[f] = ""
 		}
@@ -103,7 +97,7 @@ func (n *nodeServer) NodePublishVolume(
 	return &csi.NodePublishVolumeResponse{}, nil
 }
 
-// NodeUnpublishVolume unmount the volume from the target path
+// NodeUnpublishVolume unmount the volume from the target path.
 func (n *nodeServer) NodeUnpublishVolume(
 	ctx context.Context,
 	req *csi.NodeUnpublishVolumeRequest,
@@ -118,7 +112,7 @@ func (n *nodeServer) NodeUnpublishVolume(
 	return &csi.NodeUnpublishVolumeResponse{}, nil
 }
 
-// NodeGetVolumeStats get the volume stats
+// NodeGetVolumeStats get the volume stats.
 func (n *nodeServer) NodeGetVolumeStats(
 	ctx context.Context,
 	req *csi.NodeGetVolumeStatsRequest,
@@ -126,7 +120,7 @@ func (n *nodeServer) NodeGetVolumeStats(
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// NodeExpandVolume expand the volume
+// NodeExpandVolume expand the volume.
 func (n *nodeServer) NodeExpandVolume(
 	ctx context.Context,
 	req *csi.NodeExpandVolumeRequest,
@@ -134,7 +128,7 @@ func (n *nodeServer) NodeExpandVolume(
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// NodeGetCapabilities get the node capabilities
+// NodeGetCapabilities get the node capabilities.
 func (n *nodeServer) NodeGetCapabilities(
 	ctx context.Context,
 	req *csi.NodeGetCapabilitiesRequest,
@@ -142,7 +136,7 @@ func (n *nodeServer) NodeGetCapabilities(
 	return &csi.NodeGetCapabilitiesResponse{}, nil
 }
 
-// NodeGetInfo get the node info
+// NodeGetInfo get the node info.
 func (n *nodeServer) NodeGetInfo(
 	ctx context.Context,
 	req *csi.NodeGetInfoRequest,
@@ -151,21 +145,18 @@ func (n *nodeServer) NodeGetInfo(
 }
 
 func isValidVolumeCapabilities(volCaps []*csi.VolumeCapability) bool {
-	hasSupport := func(cap *csi.VolumeCapability) bool {
-		requested := cap.GetAccessMode().GetMode()
-		for _, c := range volumeCaps {
-			if c == requested {
-				return true
-			}
-		}
-		return false
+	// capabilities are static for this CSI.
+	supported := map[csi.VolumeCapability_AccessMode_Mode]struct{}{
+		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER: {},
+		// csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY: {},
 	}
 
-	foundAll := true
-	for _, c := range volCaps {
-		if !hasSupport(c) {
-			foundAll = false
+	for _, volCap := range volCaps {
+		requested := volCap.GetAccessMode().GetMode()
+		if _, ok := supported[requested]; !ok {
+			return false
 		}
 	}
-	return foundAll
+
+	return true
 }

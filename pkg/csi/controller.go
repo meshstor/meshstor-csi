@@ -24,12 +24,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-var (
-	controllerCaps = []csi.ControllerServiceCapability_RPC_Type{
-		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
-	}
-)
-
 type controllerServer struct {
 	csi.UnimplementedControllerServer
 }
@@ -40,29 +34,30 @@ func newControllerServer() controllerServer {
 	return controllerServer{}
 }
 
-// CreateVolume creates a volume
+// CreateVolume creates a volume.
 func (d *controllerServer) CreateVolume(
 	ctx context.Context,
-	request *csi.CreateVolumeRequest,
+	req *csi.CreateVolumeRequest,
 ) (*csi.CreateVolumeResponse, error) {
-	if len(request.Name) == 0 {
+	if len(req.GetName()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume Name cannot be empty")
 	}
-	if request.VolumeCapabilities == nil {
+
+	if req.VolumeCapabilities == nil {
 		return nil, status.Error(codes.InvalidArgument, "Volume Capabilities cannot be empty")
 	}
 
-	requiredCap := request.CapacityRange.GetRequiredBytes()
+	requiredCap := req.GetCapacityRange().GetRequiredBytes()
 
 	volCtx := make(map[string]string)
-	for k, v := range request.Parameters {
+	for k, v := range req.GetParameters() {
 		volCtx[k] = v
 	}
 
-	volCtx["subPath"] = request.Name
+	volCtx["subPath"] = req.GetName()
 
 	volume := csi.Volume{
-		VolumeId:      request.Name,
+		VolumeId:      req.GetName(),
 		CapacityBytes: requiredCap,
 		VolumeContext: volCtx,
 	}
@@ -72,119 +67,125 @@ func (d *controllerServer) CreateVolume(
 	return &csi.CreateVolumeResponse{Volume: &volume}, nil
 }
 
-// DeleteVolume deletes a volume
+// DeleteVolume deletes a volume.
 func (d *controllerServer) DeleteVolume(
 	ctx context.Context,
-	request *csi.DeleteVolumeRequest,
+	req *csi.DeleteVolumeRequest,
 ) (*csi.DeleteVolumeResponse, error) {
 	// TODO modify your deleteVolume logic here
-
 	return &csi.DeleteVolumeResponse{}, nil
 }
 
-// ControllerGetCapabilities get controller capabilities
+// ControllerGetCapabilities get controller capabilities.
 func (d *controllerServer) ControllerGetCapabilities(
 	ctx context.Context,
-	request *csi.ControllerGetCapabilitiesRequest,
+	req *csi.ControllerGetCapabilitiesRequest,
 ) (*csi.ControllerGetCapabilitiesResponse, error) {
+	// capabilities are static for this CSI.
+	controllerCaps := []csi.ControllerServiceCapability_RPC_Type{
+		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
+	}
+
 	caps := make([]*csi.ControllerServiceCapability, 0, len(controllerCaps))
+
 	for _, cap := range controllerCaps {
-		c := &csi.ControllerServiceCapability{
+		csc := &csi.ControllerServiceCapability{
 			Type: &csi.ControllerServiceCapability_Rpc{
 				Rpc: &csi.ControllerServiceCapability_RPC{
 					Type: cap,
 				},
 			},
 		}
-		caps = append(caps, c)
+		caps = append(caps, csc)
 	}
+
 	return &csi.ControllerGetCapabilitiesResponse{Capabilities: caps}, nil
 }
 
-// ControllerPublishVolume publish a volume
+// ControllerPublishVolume publish a volume.
 func (d *controllerServer) ControllerPublishVolume(
 	ctx context.Context,
-	request *csi.ControllerPublishVolumeRequest,
+	req *csi.ControllerPublishVolumeRequest,
 ) (*csi.ControllerPublishVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// ControllerUnpublishVolume unpublish a volume
+// ControllerUnpublishVolume unpublish a volume.
 func (d *controllerServer) ControllerUnpublishVolume(
 	ctx context.Context,
-	request *csi.ControllerUnpublishVolumeRequest,
+	req *csi.ControllerUnpublishVolumeRequest,
 ) (*csi.ControllerUnpublishVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// ValidateVolumeCapabilities validate volume capabilities
+// ValidateVolumeCapabilities validate volume capabilities.
 func (d *controllerServer) ValidateVolumeCapabilities(
 	ctx context.Context,
-	request *csi.ValidateVolumeCapabilitiesRequest,
+	req *csi.ValidateVolumeCapabilitiesRequest,
 ) (*csi.ValidateVolumeCapabilitiesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// ListVolumes list volumes
+// ListVolumes list volumes.
 func (d *controllerServer) ListVolumes(
 	ctx context.Context,
-	request *csi.ListVolumesRequest,
+	req *csi.ListVolumesRequest,
 ) (*csi.ListVolumesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// GetCapacity get capacity
+// GetCapacity get capacity.
 func (d *controllerServer) GetCapacity(
 	ctx context.Context,
-	request *csi.GetCapacityRequest,
+	req *csi.GetCapacityRequest,
 ) (*csi.GetCapacityResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// CreateSnapshot create a snapshot
+// CreateSnapshot create a snapshot.
 func (d *controllerServer) CreateSnapshot(
 	ctx context.Context,
-	request *csi.CreateSnapshotRequest,
+	req *csi.CreateSnapshotRequest,
 ) (*csi.CreateSnapshotResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// DeleteSnapshot delete a snapshot
+// DeleteSnapshot delete a snapshot.
 func (d *controllerServer) DeleteSnapshot(
 	ctx context.Context,
-	request *csi.DeleteSnapshotRequest,
+	req *csi.DeleteSnapshotRequest,
 ) (*csi.DeleteSnapshotResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// ListSnapshots list snapshots
+// ListSnapshots list snapshots.
 func (d *controllerServer) ListSnapshots(
 	ctx context.Context,
-	request *csi.ListSnapshotsRequest,
+	req *csi.ListSnapshotsRequest,
 ) (*csi.ListSnapshotsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// ControllerExpandVolume expand a volume
+// ControllerExpandVolume expand a volume.
 func (d *controllerServer) ControllerExpandVolume(
 	ctx context.Context,
-	request *csi.ControllerExpandVolumeRequest,
+	req *csi.ControllerExpandVolumeRequest,
 ) (*csi.ControllerExpandVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// ControllerGetVolume get a volume
+// ControllerGetVolume get a volume.
 func (d *controllerServer) ControllerGetVolume(
 	ctx context.Context,
-	request *csi.ControllerGetVolumeRequest,
+	req *csi.ControllerGetVolumeRequest,
 ) (*csi.ControllerGetVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-// ControllerModifyVolume modify a volume
+// ControllerModifyVolume modify a volume.
 func (d *controllerServer) ControllerModifyVolume(
 	ctx context.Context,
-	request *csi.ControllerModifyVolumeRequest,
+	req *csi.ControllerModifyVolumeRequest,
 ) (*csi.ControllerModifyVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "")
 }

@@ -17,32 +17,33 @@ limitations under the License.
 package main
 
 import (
+	"csi-driver-meshstor/pkg/csi"
 	"flag"
 	"fmt"
 	"os"
 
 	"k8s.io/klog"
-
-	"csi-driver-meshstor/pkg/csi"
-)
-
-var (
-	endpoint = flag.String("endpoint", "unix://tmp/csi.sock", "CSI Endpoint")
-	version  = flag.Bool("version", false, "Print the version and exit.")
-	nodeID   = flag.String("nodeid", "", "Node ID")
 )
 
 func main() {
+	endpoint := flag.String("endpoint", "unix://tmp/csi.sock", "CSI Endpoint")
+	version := flag.Bool("version", false, "Print the version and exit.")
+	nodeID := flag.String("nodeid", "", "Node ID")
+
+	flag.Parse()
+
+	if *nodeID == "" {
+		klog.Fatalln("nodeID must be provided")
+	}
+
 	if *version {
 		info, err := csi.GetVersionJSON()
 		if err != nil {
 			klog.Fatalln(err)
 		}
+		//nolint:forbidigo,revive // it is ok to print version info to stdout
 		fmt.Println(info)
 		os.Exit(0)
-	}
-	if *nodeID == "" {
-		klog.Fatalln("nodeID must be provided")
 	}
 
 	drv := csi.NewDriver(*endpoint, *nodeID)

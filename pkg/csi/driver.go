@@ -18,6 +18,7 @@ package csi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -26,15 +27,17 @@ import (
 	"path/filepath"
 	"strings"
 
-	csi "github.com/container-storage-interface/spec/lib/go/csi"
+	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
 	"k8s.io/klog"
 )
 
 const (
-	// DriverName to be registered
+	// DriverName to be registered.
 	DriverName = "csi-driver-meshstor"
 )
+
+var ErrUnsupportedProtocol = errors.New("unsupported protocol")
 
 type Driver struct {
 	csi.UnimplementedIdentityServer
@@ -46,9 +49,15 @@ type Driver struct {
 	endpoint string
 }
 
-// NewDriver creates a new driver
+// NewDriver creates a new driver.
 func NewDriver(endpoint string, nodeID string) *Driver {
-	klog.Infof("Driver: %v version %v commit %v date %v", DriverName, driverVersion, gitCommit, buildDate)
+	klog.Infof(
+		"Driver: %v version %v commit %v date %v",
+		DriverName,
+		driverVersion,
+		gitCommit,
+		buildDate,
+	)
 
 	return &Driver{
 		endpoint:         endpoint,
@@ -68,46 +77,44 @@ func (d *Driver) Run() error {
 		return err
 	}
 
-	logErr := func(
-		ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
-	) (interface{}, error) {
+	logErr := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		resp, err := handler(ctx, req)
 		if err != nil {
 			klog.Errorf("GRPC error: %v", err)
 		}
+
 		return resp, err
 	}
 	opts := []grpc.ServerOption{
 		grpc.UnaryInterceptor(logErr),
 	}
 	d.srv = grpc.NewServer(opts...)
-
 	csi.RegisterIdentityServer(d.srv, d)
 	csi.RegisterControllerServer(d.srv, d)
 	csi.RegisterNodeServer(d.srv, d)
-
 	klog.Infof("Listening for connection on address: %#v", listener.Addr())
+
 	return d.srv.Serve(listener)
 }
 
 func ParseEndpoint(endpoint string) (string, string, error) {
-	u, err := url.Parse(endpoint)
+	uri, err := url.Parse(endpoint)
 	if err != nil {
-		return "", "", fmt.Errorf("could not parse endpoint: %v", err)
+		return "", "", fmt.Errorf("could not parse endpoint: %w", err)
 	}
 
-	addr := path.Join(u.Host, filepath.FromSlash(u.Path))
+	addr := path.Join(uri.Host, filepath.FromSlash(uri.Path))
 
-	scheme := strings.ToLower(u.Scheme)
+	scheme := strings.ToLower(uri.Scheme)
 	switch scheme {
 	case "tcp":
 	case "unix":
 		addr = path.Join("/", addr)
 		if err := os.Remove(addr); err != nil && !os.IsNotExist(err) {
-			return "", "", fmt.Errorf("could not remove unix domain socket %q: %v", addr, err)
+			return "", "", fmt.Errorf("could not remove unix domain socket %q: %w", addr, err)
 		}
 	default:
-		return "", "", fmt.Errorf("unsupported protocol: %s", scheme)
+		return "", "", fmt.Errorf("%w: %s", ErrUnsupportedProtocol, scheme)
 	}
 
 	return scheme, addr, nil

@@ -22,24 +22,26 @@ import (
 	"runtime"
 )
 
-// These are set during build time via -ldflags
+// These are set during build time via -ldflags.
+//
+//nolint:gochecknoglobals
 var (
 	driverVersion string
 	gitCommit     string
 	buildDate     string
 )
 
-// VersionInfo struct
+// VersionInfo struct.
 type VersionInfo struct {
-	DriverVersion string
-	GitCommit     string
-	BuildDate     string
-	GoVersion     string
-	Compiler      string
-	Platform      string
+	DriverVersion string `json:"driverVersion"`
+	GitCommit     string `json:"gitCommit"`
+	BuildDate     string `json:"buildDate"`
+	GoVersion     string `json:"goVersion"`
+	Compiler      string `json:"compiler"`
+	Platform      string `json:"platform"`
 }
 
-// GetVersion returns VersionInfo
+// GetVersion returns VersionInfo.
 func GetVersion() VersionInfo {
 	return VersionInfo{
 		DriverVersion: driverVersion,
@@ -51,12 +53,14 @@ func GetVersion() VersionInfo {
 	}
 }
 
-// GetVersionJSON returns version in JSON
+// GetVersionJSON returns version in JSON.
 func GetVersionJSON() (string, error) {
 	info := GetVersion()
+
 	marshalled, err := json.MarshalIndent(&info, "", "  ")
 	if err != nil {
 		return "", err
 	}
+
 	return string(marshalled), nil
 }
