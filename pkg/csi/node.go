@@ -27,6 +27,7 @@ import (
 var (
 	volumeCaps = []csi.VolumeCapability_AccessMode_Mode{
 		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+		// csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY,
 	}
 )
 
@@ -85,9 +86,6 @@ func (n *nodeService) NodePublishVolume(
 		return nil, status.Error(codes.InvalidArgument, "Volume capability not supported")
 	}
 
-	// readOnly := request.GetReadonly() ||
-	// 	request.VolumeCapability.AccessMode.GetMode() == csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY
-
 	options := make(map[string]string)
 	if m := volCap.GetMount(); m != nil {
 		for _, f := range m.MountFlags {
@@ -96,7 +94,7 @@ func (n *nodeService) NodePublishVolume(
 		}
 	}
 
-	// if readOnly {
+	// if request.GetReadonly() {
 	// Todo add readonly in your mount options
 	// }
 
