@@ -22,6 +22,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/klog"
 )
 
 type controllerServer struct {
@@ -51,22 +52,19 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		volCtx[k] = v
 	}
 
-	volCtx["subPath"] = req.GetName()
-
 	volume := csi.Volume{
 		VolumeId:      req.GetName(),
 		CapacityBytes: requiredCap,
 		VolumeContext: volCtx,
 	}
 
-	// TODO modify your createVolume logic here
-
+	klog.Infof("CreateVolume: %s", req.GetName())
 	return &csi.CreateVolumeResponse{Volume: &volume}, nil
 }
 
 // DeleteVolume deletes a volume.
 func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
-	// TODO modify your deleteVolume logic here
+	klog.Infof("DeleteVolume: %s", req.VolumeId)
 	return &csi.DeleteVolumeResponse{}, nil
 }
 
@@ -75,6 +73,7 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 	// capabilities are static for this CSI.
 	controllerCaps := []csi.ControllerServiceCapability_RPC_Type{
 		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
+		csi.ControllerServiceCapability_RPC_PUBLISH_UNPUBLISH_VOLUME,
 	}
 
 	caps := make([]*csi.ControllerServiceCapability, 0, len(controllerCaps))

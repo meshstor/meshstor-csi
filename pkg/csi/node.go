@@ -22,6 +22,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/klog"
 )
 
 type nodeServer struct {
@@ -79,12 +80,11 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		}
 	}
 
-	// if req.GetReadonly() {
-	// Todo add readonly in your mount options
-	// }
+	if req.GetReadonly() {
+		options["ro"] = ""
+	}
 
-	// TODO modify your volume mount logic here
-
+	klog.Infof("NodePublishVolume: %s, %s, %+v", volumeID, target, options)
 	return &csi.NodePublishVolumeResponse{}, nil
 }
 
@@ -95,8 +95,7 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 		return nil, status.Error(codes.InvalidArgument, "Target path not provided")
 	}
 
-	// TODO modify your volume umount logic here
-
+	klog.Infof("NodeUnpublishVolume: %s", target)
 	return &csi.NodeUnpublishVolumeResponse{}, nil
 }
 
