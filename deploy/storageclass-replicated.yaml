@@ -6,4 +6,4 @@ parameters:
   type: raid1
   replicas: "2"
   write-behind: "0"
-provisioner: io.meshstor.csi.meshstor
+provisioner: io.meshstor.csi.mesh-tcp

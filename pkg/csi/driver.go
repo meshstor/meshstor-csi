@@ -34,7 +34,7 @@ import (
 
 const (
 	// DriverName to be registered.
-	DriverName = "meshstor-csi"
+	DriverName = "io.meshstor.csi.mesh-tcp"
 )
 
 var ErrUnsupportedProtocol = errors.New("unsupported protocol")
@@ -77,7 +77,9 @@ func (d *Driver) Run() error {
 		return err
 	}
 
-	logErr := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	logGRPC := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		klog.Infof("GRPC call: %s, req: %+v", info.FullMethod, req)
+		// klog.V(2).Infof("GRPC call: %s", info.FullMethod)
 		resp, err := handler(ctx, req)
 		if err != nil {
 			klog.Errorf("GRPC error: %v", err)
@@ -86,7 +88,7 @@ func (d *Driver) Run() error {
 		return resp, err
 	}
 	opts := []grpc.ServerOption{
-		grpc.UnaryInterceptor(logErr),
+		grpc.UnaryInterceptor(logGRPC),
 	}
 	d.srv = grpc.NewServer(opts...)
 	csi.RegisterIdentityServer(d.srv, d)
