@@ -17,10 +17,11 @@ spec:
         - operator: Exists
       priorityClassName: system-node-critical
       dnsPolicy: ClusterFirstWithHostNet
+      imagePullSecrets:
+        - name: ghcr.io
       containers:
         - args:
             - --endpoint=$(CSI_ENDPOINT)
-            - --logtostderr
             - --nodeid=$(NODE_NAME)
           env:
             - name: CSI_ENDPOINT
@@ -69,7 +70,7 @@ spec:
               value: /csi/csi.sock
             - name: DRIVER_REG_SOCK_PATH
               value: /var/lib/kubelet/csi-plugins/demo.csi.com/csi.sock
-          image: quay.io/k8scsi/csi-node-driver-registrar:v2.1.0
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.15.0
           name: node-driver-registrar
           volumeMounts:
             - mountPath: /csi
@@ -84,7 +85,7 @@ spec:
               value: /csi/csi.sock
             - name: HEALTH_PORT
               value: "9909"
-          image: quay.io/k8scsi/livenessprobe:v1.1.0
+          image: registry.k8s.io/sig-storage/livenessprobe:v2.17.0
           name: liveness-probe
           volumeMounts:
             - mountPath: /csi
