@@ -1,0 +1,9 @@
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: meshstor-replicated
+parameters:
+  type: raid1
+  replicas: "2"
+  write-behind: "0"
+provisioner: io.meshstor.csi.meshstor

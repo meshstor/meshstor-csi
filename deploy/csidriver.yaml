@@ -1,7 +1,7 @@
 apiVersion: storage.k8s.io/v1
 kind: CSIDriver
 metadata:
-  name: meshstor-csi
+  name: io.meshstor.csi.meshstor
 spec:
   attachRequired: false
   podInfoOnMount: false

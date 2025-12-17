@@ -1,25 +1,25 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: csi-node
+  name: meshstor-csi-node
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: csi-node
+  name: meshstor-csi-node
 subjects:
   - kind: ServiceAccount
-    name: csi-node
+    name: meshstor-csi-node
     namespace: meshstor
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: csi-provisioner
+  name: meshstor-csi-controller
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: csi-provisioner
+  name: meshstor-csi-controller
 subjects:
   - kind: ServiceAccount
-    name: csi-controller
+    name: meshstor-csi-controller
     namespace: meshstor

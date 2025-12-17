@@ -12,13 +12,13 @@ spec:
       labels:
         app: meshstor-csi-node
     spec:
-      serviceAccountName: csi-node
+      serviceAccountName: meshstor-csi-node
       tolerations:
         - operator: Exists
       priorityClassName: system-node-critical
       dnsPolicy: ClusterFirstWithHostNet
-      imagePullSecrets:
-        - name: ghcr.io
+      #imagePullSecrets:
+      #  - name: ghcr.io
       containers:
         - args:
             - --endpoint=$(CSI_ENDPOINT)

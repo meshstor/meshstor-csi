@@ -11,19 +11,19 @@ spec:
   selector:
     matchLabels:
       app: meshstor-csi-controller
-  serviceName: csi-controller
+  serviceName: meshstor-csi-controller
   template:
     metadata:
       labels:
         app: meshstor-csi-controller
     spec:
       priorityClassName: system-cluster-critical
-      serviceAccountName: csi-controller
+      serviceAccountName: meshstor-csi-controller
       tolerations:
         - key: CriticalAddonsOnly
           operator: Exists
-      imagePullSecrets:
-        - name: ghcr.io
+      #imagePullSecrets:
+      #  - name: ghcr.io
       containers:
         - args:
             - --endpoint=$(CSI_ENDPOINT)
