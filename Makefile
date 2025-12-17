@@ -1,5 +1,5 @@
 # Image URL to use all building/pushing image targets
-IMG ?= csi:latest
+IMG ?= ghcr.io/meshstor/meshstor-csi:edge
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))

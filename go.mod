@@ -1,4 +1,4 @@
-module csi-driver-meshstor
+module meshstor-csi
 
 go 1.25
 

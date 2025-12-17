@@ -17,9 +17,9 @@ limitations under the License.
 package main
 
 import (
-	"csi-driver-meshstor/pkg/csi"
 	"flag"
 	"fmt"
+	"meshstor-csi/pkg/csi"
 	"os"
 
 	"k8s.io/klog"

@@ -3,19 +3,19 @@ kind: StatefulSet
 metadata:
   labels:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: csi-driver-meshstor-controller
-  name: csi-driver-meshstor-controller
+    app.kubernetes.io/name: meshstor-csi-controller
+  name: meshstor-csi-controller
   namespace: default
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: csi-driver-meshstor-csi-controller
+      app: meshstor-csi-controller
   serviceName: csi-controller
   template:
     metadata:
       labels:
-        app: csi-driver-meshstor-csi-controller
+        app: meshstor-csi-controller
     spec:
       priorityClassName: system-cluster-critical
       serviceAccountName: csi-controller
@@ -34,7 +34,7 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-          image: csi-image
+          image: ghcr.io/meshstor/meshstor-csi:edge
           livenessProbe:
             failureThreshold: 5
             httpGet:

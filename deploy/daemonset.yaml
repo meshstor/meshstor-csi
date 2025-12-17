@@ -1,16 +1,16 @@
 kind: DaemonSet
 apiVersion: apps/v1
 metadata:
-  name: csi-driver-meshstor-csi-node
+  name: meshstor-csi-node
   namespace: default
 spec:
   selector:
     matchLabels:
-      app: csi-driver-meshstor-csi-node
+      app: meshstor-csi-node
   template:
     metadata:
       labels:
-        app: csi-driver-meshstor-csi-node
+        app: meshstor-csi-node
     spec:
       serviceAccountName: csi-node
       tolerations:
@@ -29,7 +29,7 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-          image: csi-image
+          image: ghcr.io/meshstor/meshstor-csi:edge
           lifecycle:
             preStop:
               exec:
