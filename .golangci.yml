@@ -3,7 +3,10 @@ run:
   allow-parallel-runners: true
 linters:
   default: all
+  enable:
+    - wsl_v5
   disable:
+    - wsl
     - depguard
     - godox
     - wrapcheck
