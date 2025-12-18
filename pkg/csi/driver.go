@@ -72,13 +72,14 @@ func (d *Driver) Run() error {
 		return err
 	}
 
-	listener, err := net.Listen(scheme, addr)
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), scheme, addr)
 	if err != nil {
 		return err
 	}
 
 	logGRPC := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		klog.Infof("GRPC call: %s", info.FullMethod)
+
 		resp, err := handler(ctx, req)
 		if err != nil {
 			klog.Errorf("GRPC error: %v", err)
@@ -111,7 +112,9 @@ func ParseEndpoint(endpoint string) (string, string, error) {
 	case "tcp":
 	case "unix":
 		addr = path.Join("/", addr)
-		if err := os.Remove(addr); err != nil && !os.IsNotExist(err) {
+
+		err := os.Remove(addr)
+		if err != nil && !os.IsNotExist(err) {
 			return "", "", fmt.Errorf("could not remove unix domain socket %q: %w", addr, err)
 		}
 	default:

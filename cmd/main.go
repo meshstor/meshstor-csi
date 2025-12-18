@@ -41,13 +41,13 @@ func main() {
 		if err != nil {
 			klog.Fatalln(err)
 		}
-		//nolint:forbidigo,revive // it is ok to print version info to stdout
-		fmt.Println(info)
+
+		fmt.Println(info) //nolint:forbidigo,revive // it is ok to print version info to stdout
 		os.Exit(0)
 	}
 
-	drv := csi.NewDriver(*endpoint, *nodeID)
-	if err := drv.Run(); err != nil {
+	err := csi.NewDriver(*endpoint, *nodeID).Run()
+	if err != nil {
 		klog.Fatalln(err)
 	}
 }

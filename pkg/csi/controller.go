@@ -18,6 +18,7 @@ package csi
 
 import (
 	"context"
+	"maps"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -68,23 +69,20 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	}
 
 	volCtx := make(map[string]string)
-	for k, v := range req.GetParameters() {
-		volCtx[k] = v
-	}
-
+	maps.Copy(volCtx, req.GetParameters())
 	volume := csi.Volume{
 		VolumeId:      req.GetName(),
-		CapacityBytes: req.CapacityRange.GetRequiredBytes(),
+		CapacityBytes: req.GetCapacityRange().GetRequiredBytes(),
 		VolumeContext: volCtx,
 	}
 
 	klog.Infof("CreateVolume: %s", req.GetName())
-	return &csi.CreateVolumeResponse{Volume: &volume}, nil
+	return &csi.CreateVolumeResponse{Volume: &volume}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
 // DeleteVolume deletes a volume.
 func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
-	klog.Infof("DeleteVolume: %s", req.VolumeId)
+	klog.Infof("DeleteVolume: %s", req.GetVolumeId())
 	return &csi.DeleteVolumeResponse{}, nil
 }
 

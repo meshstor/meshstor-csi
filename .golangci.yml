@@ -3,15 +3,17 @@ run:
   allow-parallel-runners: true
 linters:
   default: all
-  enable:
-    - wsl_v5
   disable:
-    - wsl
+    - wsl         # wsl_v5 is enabled
     - depguard
     - godox
     - wrapcheck
     - exhaustruct
   settings:
+    nlreturn:
+      block-size: 2
+    wsl_v5:
+      branch-max-lines: 2
     lll:
       line-length: 200
     revive:

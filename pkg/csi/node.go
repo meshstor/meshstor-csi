@@ -27,6 +27,7 @@ import (
 
 type nodeServer struct {
 	csi.UnimplementedNodeServer
+
 	nodeID string
 }
 
@@ -56,6 +57,7 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 		}
 		caps = append(caps, csc)
 	}
+
 	return &csi.NodeGetCapabilitiesResponse{Capabilities: caps}, nil
 }
 
@@ -75,26 +77,13 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 
 // NodePublishVolume mounts the volume on the node.
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
-	volumeID := req.GetVolumeId()
-	if len(volumeID) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
-	}
-
-	target := req.GetTargetPath()
-	if len(target) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "Target path not provided")
-	}
-
-	volCap := req.GetVolumeCapability()
-	if volCap == nil {
-		return nil, status.Error(codes.InvalidArgument, "Volume capability not provided")
-	}
-
-	if !isValidVolumeCapabilities([]*csi.VolumeCapability{volCap}) {
-		return nil, status.Error(codes.InvalidArgument, "Volume capability not supported")
+	err := validateNodePublishVolumeRequest(req)
+	if err != nil {
+		return nil, err
 	}
 
 	options := make(map[string]string)
+	volCap := req.GetVolumeCapability()
 
 	if m := volCap.GetMount(); m != nil {
 		for _, f := range m.GetMountFlags() {
@@ -107,8 +96,8 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		options["ro"] = ""
 	}
 
-	klog.Infof("NodePublishVolume: %s, %s, %+v", volumeID, target, options)
-	return &csi.NodePublishVolumeResponse{}, nil
+	klog.Infof("NodePublishVolume: %s, %s, %+v", req.GetVolumeId(), req.GetTargetPath(), options)
+	return &csi.NodePublishVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
 // NodeUnpublishVolume unmount the volume from the target path.
@@ -119,7 +108,7 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 	}
 
 	klog.Infof("NodeUnpublishVolume: %s", target)
-	return &csi.NodeUnpublishVolumeResponse{}, nil
+	return &csi.NodeUnpublishVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
 // NodeGetVolumeStats get the volume stats.
@@ -152,4 +141,25 @@ func isValidVolumeCapabilities(volCaps []*csi.VolumeCapability) bool {
 	}
 
 	return true
+}
+
+func validateNodePublishVolumeRequest(req *csi.NodePublishVolumeRequest) error {
+	if len(req.GetVolumeId()) == 0 {
+		return status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
+	if len(req.GetTargetPath()) == 0 {
+		return status.Error(codes.InvalidArgument, "Target path not provided")
+	}
+
+	volCap := req.GetVolumeCapability()
+	if volCap == nil {
+		return status.Error(codes.InvalidArgument, "Volume capability not provided")
+	}
+
+	if !isValidVolumeCapabilities([]*csi.VolumeCapability{volCap}) {
+		return status.Error(codes.InvalidArgument, "Volume capability not supported")
+	}
+
+	return nil
 }
