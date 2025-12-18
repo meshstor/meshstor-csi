@@ -25,7 +25,7 @@ spec:
             - --nodeid=$(NODE_NAME)
           env:
             - name: CSI_ENDPOINT
-              value: unix:/csi/csi.sock
+              value: unix:///csi/csi.sock
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
@@ -69,7 +69,7 @@ spec:
             - name: ADDRESS
               value: /csi/csi.sock
             - name: DRIVER_REG_SOCK_PATH
-              value: /var/lib/kubelet/csi-plugins/demo.csi.com/csi.sock
+              value: /var/lib/kubelet/plugins/io.meshstor.csi.mesh-tcp/csi.sock
           image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.15.0
           name: node-driver-registrar
           volumeMounts:
@@ -96,7 +96,7 @@ spec:
             type: Directory
           name: kubelet-dir
         - hostPath:
-            path: /var/lib/kubelet/csi-plugins/demo.csi.com/
+            path: /var/lib/kubelet/plugins/io.meshstor.csi.mesh-tcp/
             type: DirectoryOrCreate
           name: plugin-dir
         - hostPath:
