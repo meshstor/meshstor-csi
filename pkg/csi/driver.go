@@ -78,8 +78,7 @@ func (d *Driver) Run() error {
 	}
 
 	logGRPC := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		klog.Infof("GRPC call: %s, req: %+v", info.FullMethod, req)
-		// klog.V(2).Infof("GRPC call: %s", info.FullMethod)
+		klog.Infof("GRPC call: %s", info.FullMethod)
 		resp, err := handler(ctx, req)
 		if err != nil {
 			klog.Errorf("GRPC error: %v", err)

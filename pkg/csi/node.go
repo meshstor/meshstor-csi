@@ -38,16 +38,39 @@ func newNodeServer(nodeID string) nodeServer {
 	}
 }
 
+// NodeGetCapabilities get the node capabilities.
+func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
+	// capabilities are static for this CSI.
+	nodeCaps := []csi.NodeServiceCapability_RPC_Type{
+		csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME,
+	}
+
+	caps := make([]*csi.NodeServiceCapability, 0, len(nodeCaps))
+	for _, cap := range nodeCaps {
+		csc := &csi.NodeServiceCapability{
+			Type: &csi.NodeServiceCapability_Rpc{
+				Rpc: &csi.NodeServiceCapability_RPC{
+					Type: cap,
+				},
+			},
+		}
+		caps = append(caps, csc)
+	}
+	return &csi.NodeGetCapabilitiesResponse{Capabilities: caps}, nil
+}
+
 // NodeStageVolume is called by the CO when a workload
 // that wants to use the specified volume is placed (scheduled) on a node.
 func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "NodeStageVolume not supported")
+	klog.Infof("NodeStageVolume: %+v", req)
+	return &csi.NodeStageVolumeResponse{}, nil
 }
 
 // NodeUnstageVolume is called by the CO when a workload
 // that was using the specified volume is being moved to a different node.
 func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "NodeUnstageVolume not supported")
+	klog.Infof("NodeUnstageVolume: %+v", req)
+	return &csi.NodeUnstageVolumeResponse{}, nil
 }
 
 // NodePublishVolume mounts the volume on the node.
@@ -109,11 +132,6 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	return nil, status.Error(codes.Unimplemented, "NodeExpandVolume not supported")
 }
 
-// NodeGetCapabilities get the node capabilities.
-func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
-	return &csi.NodeGetCapabilitiesResponse{}, nil
-}
-
 // NodeGetInfo get the node info.
 func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
@@ -122,8 +140,8 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 func isValidVolumeCapabilities(volCaps []*csi.VolumeCapability) bool {
 	// capabilities are static for this CSI.
 	supported := map[csi.VolumeCapability_AccessMode_Mode]struct{}{
-		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER: {},
-		// csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY: {},
+		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER:      {},
+		csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY: {},
 	}
 
 	for _, volCap := range volCaps {

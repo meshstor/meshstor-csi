@@ -26,7 +26,7 @@ import (
 func (d *Driver) GetPluginInfo(ctx context.Context, req *csi.GetPluginInfoRequest) (*csi.GetPluginInfoResponse, error) {
 	resp := &csi.GetPluginInfoResponse{
 		Name:          DriverName,
-		VendorVersion: "v0.0.1",
+		VendorVersion: driverVersion,
 	}
 
 	return resp, nil

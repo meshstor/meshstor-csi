@@ -35,49 +35,14 @@ func newControllerServer() controllerServer {
 	return controllerServer{}
 }
 
-// CreateVolume creates a volume.
-func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
-	if len(req.GetName()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "Volume Name cannot be empty")
-	}
-
-	if req.VolumeCapabilities == nil {
-		return nil, status.Error(codes.InvalidArgument, "Volume Capabilities cannot be empty")
-	}
-
-	requiredCap := req.GetCapacityRange().GetRequiredBytes()
-
-	volCtx := make(map[string]string)
-	for k, v := range req.GetParameters() {
-		volCtx[k] = v
-	}
-
-	volume := csi.Volume{
-		VolumeId:      req.GetName(),
-		CapacityBytes: requiredCap,
-		VolumeContext: volCtx,
-	}
-
-	klog.Infof("CreateVolume: %s", req.GetName())
-	return &csi.CreateVolumeResponse{Volume: &volume}, nil
-}
-
-// DeleteVolume deletes a volume.
-func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
-	klog.Infof("DeleteVolume: %s", req.VolumeId)
-	return &csi.DeleteVolumeResponse{}, nil
-}
-
 // ControllerGetCapabilities get controller capabilities.
 func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *csi.ControllerGetCapabilitiesRequest) (*csi.ControllerGetCapabilitiesResponse, error) {
 	// capabilities are static for this CSI.
 	controllerCaps := []csi.ControllerServiceCapability_RPC_Type{
 		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
-		csi.ControllerServiceCapability_RPC_PUBLISH_UNPUBLISH_VOLUME,
 	}
 
 	caps := make([]*csi.ControllerServiceCapability, 0, len(controllerCaps))
-
 	for _, cap := range controllerCaps {
 		csc := &csi.ControllerServiceCapability{
 			Type: &csi.ControllerServiceCapability_Rpc{
@@ -90,6 +55,37 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 	}
 
 	return &csi.ControllerGetCapabilitiesResponse{Capabilities: caps}, nil
+}
+
+// CreateVolume creates a volume.
+func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
+	if len(req.GetName()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "Volume Name cannot be empty")
+	}
+
+	if req.VolumeCapabilities == nil {
+		return nil, status.Error(codes.InvalidArgument, "Volume Capabilities cannot be empty")
+	}
+
+	volCtx := make(map[string]string)
+	for k, v := range req.GetParameters() {
+		volCtx[k] = v
+	}
+
+	volume := csi.Volume{
+		VolumeId:      req.GetName(),
+		CapacityBytes: req.CapacityRange.GetRequiredBytes(),
+		VolumeContext: volCtx,
+	}
+
+	klog.Infof("CreateVolume: %s", req.GetName())
+	return &csi.CreateVolumeResponse{Volume: &volume}, nil
+}
+
+// DeleteVolume deletes a volume.
+func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
+	klog.Infof("DeleteVolume: %s", req.VolumeId)
+	return &csi.DeleteVolumeResponse{}, nil
 }
 
 // ControllerPublishVolume publish a volume.
