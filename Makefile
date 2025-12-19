@@ -1,5 +1,6 @@
 # Image URL to use all building/pushing image targets
 IMG ?= ghcr.io/meshstor/meshstor-csi:edge
+IMG_TEST ?= ghcr.io/meshstor/meshstor-test:edge
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
@@ -125,6 +126,15 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
 	- $(CONTAINER_TOOL) buildx rm meshstor-builder
 	rm Dockerfile.cross
+
+.PHONY: docker-test-build
+docker-test-build: ## Build docker image with the manager.
+	$(CONTAINER_TOOL) build -t ${IMG_TEST} hack/test-image
+
+.PHONY: docker-test-push
+docker-test-push: ## Push docker image with the manager.
+	$(CONTAINER_TOOL) push ${IMG_TEST}
+
 ##@ Dependencies
 
 ## Location to install dependencies to
