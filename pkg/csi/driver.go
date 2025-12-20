@@ -29,6 +29,8 @@ import (
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/klog"
 )
 
@@ -59,11 +61,11 @@ func NewDriver(endpoint string, nodeID string) *Driver {
 		buildDate,
 	)
 
-	return &Driver{
-		endpoint:         endpoint,
-		controllerServer: newControllerServer(),
-		nodeServer:       newNodeServer(nodeID),
-	}
+	driver := &Driver{endpoint: endpoint}
+	driver.controllerServer = newControllerServer(driver)
+	driver.nodeServer = newNodeServer(nodeID, driver)
+
+	return driver
 }
 
 func (d *Driver) Run() error {
@@ -103,6 +105,48 @@ func (d *Driver) Stop() {
 	if d.srv != nil {
 		d.srv.GracefulStop()
 	}
+}
+
+//nolint:revive,cyclop // it is just long, not complex
+func (d *Driver) ValidateVolumeCapability(volCap *csi.VolumeCapability) error {
+	if volCap == nil {
+		return status.Error(codes.InvalidArgument, "Volume capability is not provided")
+	}
+
+	if volCap.GetAccessMode() == nil {
+		return status.Error(codes.InvalidArgument, "Volume access mode is not provided")
+	}
+
+	supported := map[csi.VolumeCapability_AccessMode_Mode]struct{}{
+		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER:      {},
+		csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY: {},
+	}
+	requested := volCap.GetAccessMode().GetMode() //nolint:wsl_v5 // block is readable
+	if _, ok := supported[requested]; !ok {
+		return status.Error(codes.InvalidArgument, "Volume access mode not supported")
+	}
+
+	blk := volCap.GetBlock()
+	mnt := volCap.GetMount()
+
+	if mnt == nil && blk == nil {
+		return status.Error(codes.InvalidArgument, "Must specify either mount or block volume capability")
+	}
+
+	if mnt != nil && blk != nil {
+		return status.Error(codes.InvalidArgument, "Both mount and block volume capabilities are not supported")
+	}
+
+	if blk != nil {
+		return status.Error(codes.InvalidArgument, "Block volume capability is not supported")
+	}
+
+	fsType := mnt.GetFsType()
+	if len(fsType) > 0 && fsType != "xfs" && fsType != "ext4" {
+		return status.Error(codes.InvalidArgument, "Only xfs and ext4 filesystems are supported")
+	}
+
+	return nil
 }
 
 func ParseEndpoint(endpoint string) (string, string, error) {

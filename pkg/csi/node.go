@@ -18,6 +18,7 @@ package csi
 
 import (
 	"context"
+	"os"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -28,13 +29,15 @@ import (
 type nodeServer struct {
 	csi.UnimplementedNodeServer
 
+	driver *Driver
 	nodeID string
 }
 
 var _ csi.NodeServer = &nodeServer{}
 
-func newNodeServer(nodeID string) nodeServer {
+func newNodeServer(nodeID string, driver *Driver) nodeServer {
 	return nodeServer{
+		driver: driver,
 		nodeID: nodeID,
 	}
 }
@@ -64,37 +67,85 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 // NodeStageVolume is called by the CO when a workload
 // that wants to use the specified volume is placed (scheduled) on a node.
 func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
-	klog.Infof("NodeStageVolume: %+v", req)
-	return &csi.NodeStageVolumeResponse{}, nil
+	if len(req.GetVolumeId()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
+	if len(req.GetStagingTargetPath()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "Staging target path not provided")
+	}
+
+	if req.GetVolumeCapability() == nil {
+		return nil, status.Error(codes.InvalidArgument, "Volume capability not provided")
+	}
+
+	err := n.driver.ValidateVolumeCapability(req.GetVolumeCapability())
+	if err != nil {
+		return nil, err
+	}
+
+	// TODO: GET LOCK!
+
+	err = os.MkdirAll(req.GetStagingTargetPath(), 0o750) //nolint:mnd // one time operation
+	if err != nil {
+		return nil, status.Error(codes.Internal, "Failed to create staging target path")
+	}
+
+	// nvme connect ... --queue-size=128 --nr-poll-queues=4
+	// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
+	// mkfs.xfs -d su=128k,sw=8 -l version=2,su=128k -isize=512 agcount=128 /dev/sdX
+	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html
+
+	klog.Infof("NodeStageVolume: %s, %s", req.GetVolumeId(), req.GetStagingTargetPath())
+	return &csi.NodeStageVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
 // NodeUnstageVolume is called by the CO when a workload
 // that was using the specified volume is being moved to a different node.
 func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
+	if len(req.GetVolumeId()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
+	if len(req.GetStagingTargetPath()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "Staging target path not provided")
+	}
+
+	// TODO: GET LOCK!
+
+	// err := mounter.Unmount(req.GetStagingTargetPath()) //nolint:wsl_v5 // block is readable
+
+	err := os.Remove(req.GetStagingTargetPath())
+	if err != nil && !os.IsNotExist(err) {
+		return nil, status.Errorf(codes.Internal, "Failed to remove staging target path: %v", err)
+	}
+
 	klog.Infof("NodeUnstageVolume: %+v", req)
-	return &csi.NodeUnstageVolumeResponse{}, nil
+	return &csi.NodeUnstageVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
 // NodePublishVolume mounts the volume on the node.
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
-	err := validateNodePublishVolumeRequest(req)
+	err := n.validateNodePublishVolumeRequest(req)
 	if err != nil {
 		return nil, err
 	}
 
-	options := make(map[string]string)
+	options := []string{"noatime,nodiratime,logbufs=8,logbsize=256k,largeio,inode64,swalloc,allocsize=131072k"}
+	if req.GetReadonly() {
+		options = append(options, "ro")
+	}
+
 	volCap := req.GetVolumeCapability()
 
-	if m := volCap.GetMount(); m != nil {
-		for _, f := range m.GetMountFlags() {
-			// get mountOptions from PV.spec.mountOptions
-			options[f] = ""
-		}
+	m := volCap.GetMount()
+	if m != nil {
+		options = append(options, m.GetMountFlags()...)
 	}
 
-	if req.GetReadonly() {
-		options["ro"] = ""
-	}
+	// TODO: GET LOCK!
+
+	// err = mounter.Mount("none", req.GetStagingTargetPath(), "tmpfs", []string{"size=100M"}) //nolint:wsl_v5 // block is readable
 
 	klog.Infof("NodePublishVolume: %s, %s, %+v", req.GetVolumeId(), req.GetTargetPath(), options)
 	return &csi.NodePublishVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
@@ -105,6 +156,15 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 	target := req.GetTargetPath()
 	if len(target) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Target path not provided")
+	}
+
+	// TODO: GET LOCK!
+
+	// err := mounter.Unmount(target) //nolint:wsl_v5 // block is readable
+
+	err := os.Remove(target)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, status.Errorf(codes.Internal, "Failed to remove empty directory: %v", err)
 	}
 
 	klog.Infof("NodeUnpublishVolume: %s", target)
@@ -126,24 +186,7 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
 }
 
-func isValidVolumeCapabilities(volCaps []*csi.VolumeCapability) bool {
-	// capabilities are static for this CSI.
-	supported := map[csi.VolumeCapability_AccessMode_Mode]struct{}{
-		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER:      {},
-		csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY: {},
-	}
-
-	for _, volCap := range volCaps {
-		requested := volCap.GetAccessMode().GetMode()
-		if _, ok := supported[requested]; !ok {
-			return false
-		}
-	}
-
-	return true
-}
-
-func validateNodePublishVolumeRequest(req *csi.NodePublishVolumeRequest) error {
+func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolumeRequest) error {
 	if len(req.GetVolumeId()) == 0 {
 		return status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
@@ -152,13 +195,18 @@ func validateNodePublishVolumeRequest(req *csi.NodePublishVolumeRequest) error {
 		return status.Error(codes.InvalidArgument, "Target path not provided")
 	}
 
+	if len(req.GetStagingTargetPath()) == 0 {
+		return status.Error(codes.InvalidArgument, "Staging target path not provided")
+	}
+
 	volCap := req.GetVolumeCapability()
 	if volCap == nil {
 		return status.Error(codes.InvalidArgument, "Volume capability not provided")
 	}
 
-	if !isValidVolumeCapabilities([]*csi.VolumeCapability{volCap}) {
-		return status.Error(codes.InvalidArgument, "Volume capability not supported")
+	err := n.driver.ValidateVolumeCapability(volCap)
+	if err != nil {
+		return err
 	}
 
 	return nil

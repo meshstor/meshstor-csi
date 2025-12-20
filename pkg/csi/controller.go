@@ -28,12 +28,16 @@ import (
 
 type controllerServer struct {
 	csi.UnimplementedControllerServer
+
+	driver *Driver
 }
 
 var _ csi.ControllerServer = &controllerServer{}
 
-func newControllerServer() controllerServer {
-	return controllerServer{}
+func newControllerServer(driver *Driver) controllerServer {
+	return controllerServer{
+		driver: driver,
+	}
 }
 
 // ControllerGetCapabilities get controller capabilities.
@@ -82,8 +86,12 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 
 // DeleteVolume deletes a volume.
 func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
+	if len(req.GetVolumeId()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
 	klog.Infof("DeleteVolume: %s", req.GetVolumeId())
-	return &csi.DeleteVolumeResponse{}, nil
+	return &csi.DeleteVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
 // ControllerPublishVolume publish a volume.
@@ -98,7 +106,30 @@ func (d *controllerServer) ControllerUnpublishVolume(ctx context.Context, req *c
 
 // ValidateVolumeCapabilities validate volume capabilities.
 func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *csi.ValidateVolumeCapabilitiesRequest) (*csi.ValidateVolumeCapabilitiesResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "ValidateVolumeCapabilities not supported")
+	if len(req.GetVolumeId()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
+	caps := req.GetVolumeCapabilities()
+	if len(caps) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "volume capabilities is empty")
+	}
+	for _, cap := range caps { //nolint:wsl_v5 // block is readable
+		err := d.driver.ValidateVolumeCapability(cap)
+		if err != nil {
+			return &csi.ValidateVolumeCapabilitiesResponse{
+				Message: err.Error(),
+			}, status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
+
+	return &csi.ValidateVolumeCapabilitiesResponse{
+		Confirmed: &csi.ValidateVolumeCapabilitiesResponse_Confirmed{
+			VolumeContext:      req.GetVolumeContext(),
+			VolumeCapabilities: req.GetVolumeCapabilities(),
+			Parameters:         req.GetParameters(),
+		},
+	}, nil
 }
 
 // ListVolumes list volumes.
