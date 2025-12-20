@@ -99,6 +99,12 @@ func (d *Driver) Run() error {
 	return d.srv.Serve(listener)
 }
 
+func (d *Driver) Stop() {
+	if d.srv != nil {
+		d.srv.GracefulStop()
+	}
+}
+
 func ParseEndpoint(endpoint string) (string, string, error) {
 	uri, err := url.Parse(endpoint)
 	if err != nil {

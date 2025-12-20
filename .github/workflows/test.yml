@@ -20,3 +20,4 @@ jobs:
       - name: Running Unit Tests
         run: |
           go mod tidy
+          make test

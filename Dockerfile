@@ -31,6 +31,6 @@ WORKDIR /
 
 RUN apk add --no-cache nvme-cli kubectl
 COPY --from=builder /workspace/manager .
-
 USER 65532:65532
+
 ENTRYPOINT ["/manager"]
