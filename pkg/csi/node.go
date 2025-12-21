@@ -19,6 +19,7 @@ package csi
 import (
 	"context"
 	"os"
+	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -29,8 +30,9 @@ import (
 type nodeServer struct {
 	csi.UnimplementedNodeServer
 
-	driver *Driver
-	nodeID string
+	driver        *Driver
+	nodeID        string
+	volumeLockMap sync.Map
 }
 
 var _ csi.NodeServer = &nodeServer{}
@@ -84,12 +86,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, err
 	}
 
-	// TODO: GET LOCK!
-
-	err = os.MkdirAll(req.GetStagingTargetPath(), 0o750) //nolint:mnd // one time operation
+	err = n.lockVolume(req.GetVolumeId())
 	if err != nil {
-		return nil, status.Error(codes.Internal, "Failed to create staging target path")
+		return nil, err
 	}
+	defer n.unlockVolume(req.GetVolumeId())
 
 	// nvme connect ... --queue-size=128 --nr-poll-queues=4
 	// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
@@ -111,14 +112,14 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return nil, status.Error(codes.InvalidArgument, "Staging target path not provided")
 	}
 
-	// TODO: GET LOCK!
-
-	// err := mounter.Unmount(req.GetStagingTargetPath()) //nolint:wsl_v5 // block is readable
-
-	err := os.Remove(req.GetStagingTargetPath())
-	if err != nil && !os.IsNotExist(err) {
-		return nil, status.Errorf(codes.Internal, "Failed to remove staging target path: %v", err)
+	err := n.lockVolume(req.GetVolumeId())
+	if err != nil {
+		return nil, err
 	}
+	defer n.unlockVolume(req.GetVolumeId())
+
+	// mdadm --stop /dev/md0
+	// nvme disconnect
 
 	klog.Infof("NodeUnstageVolume: %+v", req)
 	return &csi.NodeUnstageVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
@@ -138,14 +139,23 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 	volCap := req.GetVolumeCapability()
 
-	m := volCap.GetMount()
-	if m != nil {
-		options = append(options, m.GetMountFlags()...)
+	mount := volCap.GetMount()
+	if mount != nil {
+		options = append(options, mount.GetMountFlags()...)
 	}
 
-	// TODO: GET LOCK!
+	err = n.lockVolume(req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	defer n.unlockVolume(req.GetVolumeId())
 
-	// err = mounter.Mount("none", req.GetStagingTargetPath(), "tmpfs", []string{"size=100M"}) //nolint:wsl_v5 // block is readable
+	err = os.MkdirAll(req.GetTargetPath(), 0o750) //nolint:mnd // one time operation
+	if err != nil {
+		return nil, status.Error(codes.Internal, "Failed to create target path")
+	}
+
+	// err = mounter.Mount("none", req.GetTargetPath(), "tmpfs", []string{"size=100M"}) //nolint:wsl_v5 // block is readable
 
 	klog.Infof("NodePublishVolume: %s, %s, %+v", req.GetVolumeId(), req.GetTargetPath(), options)
 	return &csi.NodePublishVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
@@ -153,21 +163,28 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 // NodeUnpublishVolume unmount the volume from the target path.
 func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
-	target := req.GetTargetPath()
-	if len(target) == 0 {
+	if len(req.GetVolumeId()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
+	if len(req.GetTargetPath()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Target path not provided")
 	}
 
-	// TODO: GET LOCK!
+	err := n.lockVolume(req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	defer n.unlockVolume(req.GetVolumeId())
 
 	// err := mounter.Unmount(target) //nolint:wsl_v5 // block is readable
 
-	err := os.Remove(target)
+	err = os.Remove(req.GetTargetPath())
 	if err != nil && !os.IsNotExist(err) {
 		return nil, status.Errorf(codes.Internal, "Failed to remove empty directory: %v", err)
 	}
 
-	klog.Infof("NodeUnpublishVolume: %s", target)
+	klog.Infof("NodeUnpublishVolume: %s, %s", req.GetVolumeId(), req.GetTargetPath())
 	return &csi.NodeUnpublishVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
@@ -186,6 +203,19 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
 }
 
+func (n *nodeServer) lockVolume(volumeID string) error {
+	_, exists := n.volumeLockMap.LoadOrStore(volumeID, true)
+	if exists {
+		return status.Error(codes.AlreadyExists, "Volume is already locked")
+	}
+
+	return nil
+}
+
+func (n *nodeServer) unlockVolume(volumeID string) {
+	n.volumeLockMap.Delete(volumeID)
+}
+
 func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolumeRequest) error {
 	if len(req.GetVolumeId()) == 0 {
 		return status.Error(codes.InvalidArgument, "Volume id not provided")
@@ -193,10 +223,6 @@ func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolume
 
 	if len(req.GetTargetPath()) == 0 {
 		return status.Error(codes.InvalidArgument, "Target path not provided")
-	}
-
-	if len(req.GetStagingTargetPath()) == 0 {
-		return status.Error(codes.InvalidArgument, "Staging target path not provided")
 	}
 
 	volCap := req.GetVolumeCapability()

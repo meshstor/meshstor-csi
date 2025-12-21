@@ -35,6 +35,9 @@ linters:
           disabled: true
         - name: confusing-results
           disabled: true
+  exclusions:
+    paths:
+      - spec/
 formatters:
   enable:
     - gofmt
@@ -44,3 +47,6 @@ formatters:
   settings:
     golines:
       max-len: 200
+  exclusions:
+    paths:
+      - spec/
