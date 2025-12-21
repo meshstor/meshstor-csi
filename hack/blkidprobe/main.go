@@ -2,10 +2,11 @@ package main
 
 import (
 	"fmt"
-	"meshstor-csi/pkg/blkidprobe"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 )
 
 func main() {

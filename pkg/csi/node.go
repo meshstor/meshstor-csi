@@ -19,9 +19,10 @@ package csi
 import (
 	"context"
 	"errors"
-	"meshstor-csi/pkg/blkidprobe"
 	"os"
 	"sync"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"

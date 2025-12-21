@@ -1,4 +1,4 @@
-module meshstor-csi
+module github.com/meshstor/meshstor-csi
 
 go 1.25
 

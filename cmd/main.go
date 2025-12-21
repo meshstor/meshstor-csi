@@ -19,9 +19,9 @@ package main
 import (
 	"flag"
 	"fmt"
-	"meshstor-csi/pkg/csi"
 	"os"
 
+	"github.com/meshstor/meshstor-csi/pkg/csi"
 	"k8s.io/klog"
 )
 
