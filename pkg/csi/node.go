@@ -18,6 +18,8 @@ package csi
 
 import (
 	"context"
+	"errors"
+	"meshstor-csi/pkg/blkidprobe"
 	"os"
 	"sync"
 
@@ -94,10 +96,23 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// nvme connect ... --queue-size=128 --nr-poll-queues=4
 	// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
-	// mkfs.xfs -d su=128k,sw=8 -l version=2,su=128k -isize=512 agcount=128 /dev/sdX
-	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html
+	devPath := "/dev/md0"
 
-	klog.Infof("NodeStageVolume: %s, %s", req.GetVolumeId(), req.GetStagingTargetPath())
+	// check if formatted with blkid (device path must be passed via publish_context or volume_context)
+	fsType, probeErr := blkidprobe.LookupValue(devPath, blkidprobe.FSTYPE) //nolint:wsl_v5 // block is readable
+	switch {
+	case probeErr == nil:
+		klog.Infof("NodeStageVolume: device %s already has filesystem type=%q", devPath, fsType)
+	case errors.Is(probeErr, blkidprobe.ErrProbeFailed):
+		klog.Infof("NodeStageVolume: device %s does not have filesystem type, will format", devPath)
+
+		// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html
+		// mkfs.xfs -d su=128k,sw=8 -l version=2,su=128k -isize=512 agcount=128 /dev/sdX
+	default:
+		return nil, status.Errorf(codes.Internal, "Failed to lookup filesystem type for device %s: %v", devPath, probeErr)
+	}
+
+	klog.Infof("NodeStageVolume: %s", req.GetVolumeId())
 	return &csi.NodeStageVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
