@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
@@ -110,6 +111,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html
 		// mkfs.xfs -d su=128k,sw=8 -l version=2,su=128k -isize=512 agcount=128 /dev/sdX
 	default:
+		klog.Errorf("NodeStageVolume: failed to lookup filesystem type for device %s: %v", devPath, probeErr)
 		return nil, status.Errorf(codes.Internal, "Failed to lookup filesystem type for device %s: %v", devPath, probeErr)
 	}
 
@@ -137,7 +139,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	// mdadm --stop /dev/md0
 	// nvme disconnect
 
-	klog.Infof("NodeUnstageVolume: %+v", req)
+	klog.Infof("NodeUnstageVolume: %s", req.GetVolumeId())
 	return &csi.NodeUnstageVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
@@ -148,7 +150,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, err
 	}
 
-	options := []string{"noatime,nodiratime,logbufs=8,logbsize=256k,largeio,inode64,swalloc,allocsize=131072k"}
+	options := []string{"noatime", "nodiratime", "logbufs=8", "logbsize=256k", "largeio", "inode64", "swalloc", "allocsize=131072k"}
 	if req.GetReadonly() {
 		options = append(options, "ro")
 	}
@@ -173,7 +175,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 	// err = mounter.Mount("none", req.GetTargetPath(), "tmpfs", []string{"size=100M"}) //nolint:wsl_v5 // block is readable
 
-	klog.Infof("NodePublishVolume: %s, %s, %+v", req.GetVolumeId(), req.GetTargetPath(), options)
+	klog.Infof("NodePublishVolume: %s, %s, %s", req.GetVolumeId(), req.GetTargetPath(), strings.Join(options, ","))
 	return &csi.NodePublishVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
