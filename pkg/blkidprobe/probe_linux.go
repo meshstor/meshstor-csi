@@ -80,6 +80,7 @@ const (
 	FSTYPE   = "TYPE"
 	UUID     = "UUID"
 	PARTUUID = "PART_ENTRY_UUID"
+	TypeDisk = "disk"
 )
 
 //nolint:revive // it is just long, not complex
@@ -174,31 +175,14 @@ func LookupValue(devPath string, tag string) (string, error) {
 // https://github.com/util-linux/util-linux/blob/master/misc-utils/lsblk.c#L448-L506
 func getDeviceType(name string) string {
 	// Partition check based on sysfs: existence of "partition" attribute.
-	if _, err := os.Stat(filepath.Join("/sys/class/block", name, "partition")); err == nil {
+	_, err := os.Stat(filepath.Join("/sys/class/block", name, "partition"))
+	if err == nil {
 		return "part"
 	}
 
 	// DM devices (device-mapper): infer type from dm/uuid prefix.
 	if strings.HasPrefix(name, "dm-") {
-		dmUUIDBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "dm", "uuid"))
-		if err == nil {
-			dmUUID := strings.TrimSpace(string(dmUUIDBytes))
-			if dmUUID != "" {
-				prefix, _, found := strings.Cut(dmUUID, "-")
-				if !found {
-					prefix = dmUUID
-				}
-				// kpartx hack: remove partition number from "part*" prefix (e.g. "part1" -> "part")
-				if len(prefix) >= 4 && strings.EqualFold(prefix[:4], "part") {
-					prefix = "part"
-				}
-				if prefix != "" {
-					return strings.ToLower(prefix)
-				}
-			}
-		}
-		// No UUID or no prefix - just mark it as DM device.
-		return "dm"
+		return getDMDeviceType(name)
 	}
 
 	// Loop devices.
@@ -208,28 +192,69 @@ func getDeviceType(name string) string {
 
 	// Linux MD RAID devices: use md/level if possible (e.g. "raid1").
 	if strings.HasPrefix(name, "md") {
-		mdLevelBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "md", "level"))
-		if err == nil {
-			mdLevel := strings.TrimSpace(string(mdLevelBytes))
-			if mdLevel != "" {
-				return strings.ToLower(mdLevel)
-			}
-		}
-		return "md"
+		return getMDDeviceType(name)
 	}
 
 	// Fallback: if SCSI type is available, map it to a human-readable string.
 	// If not available or unmapped, default to "disk".
-	scsiTypeBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "device", "type"))
+	return getSCSIDeviceType(name)
+}
+
+func getDMDeviceType(name string) string {
+	dmUUIDBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "dm", "uuid"))
+	if err != nil {
+		// No UUID or error - just mark it as DM device.
+		return "dm"
+	}
+
+	dmUUID := strings.TrimSpace(string(dmUUIDBytes))
+	if dmUUID == "" {
+		return "dm"
+	}
+
+	prefix, _, found := strings.Cut(dmUUID, "-")
+	if !found {
+		prefix = dmUUID
+	}
+	// kpartx hack: remove partition number from "part*" prefix (e.g. "part1" -> "part")
+	if len(prefix) >= 4 && strings.EqualFold(prefix[:4], "part") {
+		prefix = "part"
+	}
+	if prefix != "" {
+		return strings.ToLower(prefix)
+	}
+
+	return "dm"
+}
+
+func getMDDeviceType(name string) string {
+	mdLevelBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "md", "level"))
 	if err == nil {
-		if x, err := strconv.Atoi(strings.TrimSpace(string(scsiTypeBytes))); err == nil {
-			if t := scsiTypeNames[x]; t != "" {
-				return strings.ToLower(t)
-			}
+		mdLevel := strings.TrimSpace(string(mdLevelBytes))
+		if mdLevel != "" {
+			return strings.ToLower(mdLevel)
 		}
 	}
 
-	return "disk"
+	return "md"
+}
+
+func getSCSIDeviceType(name string) string {
+	scsiTypeBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "device", "type"))
+	if err != nil {
+		return TypeDisk
+	}
+
+	x, err := strconv.Atoi(strings.TrimSpace(string(scsiTypeBytes)))
+	if err != nil {
+		return TypeDisk
+	}
+
+	if t := scsiTypeNames[x]; t != "" {
+		return strings.ToLower(t)
+	}
+
+	return TypeDisk
 }
 
 // ProbeAllDevices probes all block devices in /sys/class/block and returns their information.
@@ -239,7 +264,7 @@ func ProbeAllDevices() ([]DeviceInfo, error) {
 		return nil, fmt.Errorf("failed to read /sys/class/block: %w", err)
 	}
 
-	var devices []DeviceInfo
+	devices := make([]DeviceInfo, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
 		devPath := filepath.Join("/dev", name)
@@ -258,5 +283,6 @@ func ProbeAllDevices() ([]DeviceInfo, error) {
 			PartUUID: partUUID,
 		})
 	}
+
 	return devices, nil
 }
