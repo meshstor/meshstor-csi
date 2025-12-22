@@ -13,11 +13,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"unsafe"
 )
 
 var (
+	ErrUnsupported          = errors.New("blkidprobe unsupported on this platform/build")
 	ErrEmptyDevicePath      = errors.New("device path is empty")
 	ErrDevicePathNotExist   = errors.New("device path does not exist")
 	ErrNotBlockDevice       = errors.New("not a block device")
@@ -42,6 +46,34 @@ var validTags = []string{ //nolint:gochecknoglobals // constant for validation
 	"PART_ENTRY_OFFSET",
 	"PART_ENTRY_SIZE",
 	"PART_ENTRY_DISK",
+}
+
+// DeviceInfo contains information about a block device.
+type DeviceInfo struct {
+	Name     string
+	DevType  string
+	UUID     string
+	PartUUID string
+}
+
+// scsiTypeNames mirrors util-linux blkdev_scsi_type_to_name().
+// https://github.com/util-linux/util-linux/blob/master/lib/blkdev.c#L336-L376
+var scsiTypeNames = map[int]string{ //nolint:gochecknoglobals // static lookup table
+	0:   "disk",      // SCSI_TYPE_DISK
+	1:   "tape",      // SCSI_TYPE_TAPE
+	2:   "printer",   // SCSI_TYPE_PRINTER
+	3:   "processor", // SCSI_TYPE_PROCESSOR
+	4:   "worm",      // SCSI_TYPE_WORM
+	5:   "rom",       // SCSI_TYPE_ROM
+	6:   "scanner",   // SCSI_TYPE_SCANNER
+	7:   "mo-disk",   // SCSI_TYPE_MOD
+	8:   "changer",   // SCSI_TYPE_MEDIUM_CHANGER
+	9:   "comm",      // SCSI_TYPE_COMM
+	12:  "raid",      // SCSI_TYPE_RAID
+	13:  "enclosure", // SCSI_TYPE_ENCLOSURE
+	14:  "rbc",       // SCSI_TYPE_RBC
+	17:  "osd",       // SCSI_TYPE_OSD
+	127: "no-lun",    // SCSI_TYPE_NO_LUN
 }
 
 const (
@@ -136,4 +168,95 @@ func LookupValue(devPath string, tag string) (string, error) {
 	}
 
 	return C.GoString(bufPtr), nil
+}
+
+// It mimics util-linux lsblk(8) get_type() logic:
+// https://github.com/util-linux/util-linux/blob/master/misc-utils/lsblk.c#L448-L506
+func getDeviceType(name string) string {
+	// Partition check based on sysfs: existence of "partition" attribute.
+	if _, err := os.Stat(filepath.Join("/sys/class/block", name, "partition")); err == nil {
+		return "part"
+	}
+
+	// DM devices (device-mapper): infer type from dm/uuid prefix.
+	if strings.HasPrefix(name, "dm-") {
+		dmUUIDBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "dm", "uuid"))
+		if err == nil {
+			dmUUID := strings.TrimSpace(string(dmUUIDBytes))
+			if dmUUID != "" {
+				prefix, _, found := strings.Cut(dmUUID, "-")
+				if !found {
+					prefix = dmUUID
+				}
+				// kpartx hack: remove partition number from "part*" prefix (e.g. "part1" -> "part")
+				if len(prefix) >= 4 && strings.EqualFold(prefix[:4], "part") {
+					prefix = "part"
+				}
+				if prefix != "" {
+					return strings.ToLower(prefix)
+				}
+			}
+		}
+		// No UUID or no prefix - just mark it as DM device.
+		return "dm"
+	}
+
+	// Loop devices.
+	if strings.HasPrefix(name, "loop") {
+		return "loop"
+	}
+
+	// Linux MD RAID devices: use md/level if possible (e.g. "raid1").
+	if strings.HasPrefix(name, "md") {
+		mdLevelBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "md", "level"))
+		if err == nil {
+			mdLevel := strings.TrimSpace(string(mdLevelBytes))
+			if mdLevel != "" {
+				return strings.ToLower(mdLevel)
+			}
+		}
+		return "md"
+	}
+
+	// Fallback: if SCSI type is available, map it to a human-readable string.
+	// If not available or unmapped, default to "disk".
+	scsiTypeBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "device", "type"))
+	if err == nil {
+		if x, err := strconv.Atoi(strings.TrimSpace(string(scsiTypeBytes))); err == nil {
+			if t := scsiTypeNames[x]; t != "" {
+				return strings.ToLower(t)
+			}
+		}
+	}
+
+	return "disk"
+}
+
+// ProbeAllDevices probes all block devices in /sys/class/block and returns their information.
+func ProbeAllDevices() ([]DeviceInfo, error) {
+	entries, err := os.ReadDir("/sys/class/block")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read /sys/class/block: %w", err)
+	}
+
+	var devices []DeviceInfo
+	for _, entry := range entries {
+		name := entry.Name()
+		devPath := filepath.Join("/dev", name)
+
+		devType := getDeviceType(name)
+
+		// We ignore errors here to ensure we return all devices found.
+		// Devices that fail to probe will have empty UUID/PartUUID.
+		uuid, _ := LookupValue(devPath, UUID)
+		partUUID, _ := LookupValue(devPath, PARTUUID)
+
+		devices = append(devices, DeviceInfo{
+			Name:     name,
+			DevType:  devType,
+			UUID:     uuid,
+			PartUUID: partUUID,
+		})
+	}
+	return devices, nil
 }
