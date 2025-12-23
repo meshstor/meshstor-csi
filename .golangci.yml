@@ -4,7 +4,8 @@ run:
 linters:
   default: all
   disable:
-    - wsl         # wsl_v5 is enabled
+    - wsl
+    - wsl_v5
     - depguard
     - godox
     - wrapcheck
@@ -14,8 +15,6 @@ linters:
       allow-unused: true  # many false-positive results
     nlreturn:
       block-size: 2
-    wsl_v5:
-      branch-max-lines: 2
     lll:
       line-length: 200
     revive:

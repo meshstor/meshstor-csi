@@ -121,7 +121,7 @@ func (d *Driver) ValidateVolumeCapability(volCap *csi.VolumeCapability) error {
 		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER:      {},
 		csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY: {},
 	}
-	requested := volCap.GetAccessMode().GetMode() //nolint:wsl_v5 // block is readable
+	requested := volCap.GetAccessMode().GetMode()
 	if _, ok := supported[requested]; !ok {
 		return status.Error(codes.InvalidArgument, "Volume access mode not supported")
 	}

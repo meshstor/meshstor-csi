@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package csi //nolint:testpackage // it is proper package name
+package csi //nolint:testpackage // it patch internal functions
 
 import (
 	"os"
@@ -38,13 +38,13 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 
 	// Start the driver
 	drv := NewDriver(endpoint, "test-node-id")
-	go func() { //nolint:wsl_v5
+	go func() {
 		err := drv.Run()
 		if err != nil {
 			t.Logf("Driver stopped: %v", err)
 		}
 	}()
-	defer drv.Stop() //nolint:wsl_v5
+	defer drv.Stop()
 
 	// Configure sanity tests
 	config := sanity.NewTestConfig()

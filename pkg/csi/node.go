@@ -51,6 +51,8 @@ func newNodeServer(nodeID string, driver *Driver) nodeServer {
 
 // NodeGetCapabilities get the node capabilities.
 func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
+	klog.Infof("NodeGetCapabilities: %s", n.nodeID)
+
 	// capabilities are static for this CSI.
 	nodeCaps := []csi.NodeServiceCapability_RPC_Type{
 		csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME,
@@ -74,6 +76,8 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 // NodeStageVolume is called by the CO when a workload
 // that wants to use the specified volume is placed (scheduled) on a node.
 func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+	klog.Infof("NodeStageVolume: %s", req.GetVolumeId())
+
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
@@ -102,7 +106,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	devPath := "/dev/md0"
 
 	// check if formatted with blkid (device path must be passed via publish_context or volume_context)
-	fsType, probeErr := blkidprobe.LookupValue(devPath, blkidprobe.FSTYPE) //nolint:wsl_v5 // block is readable
+	fsType, probeErr := blkidprobe.LookupValue(devPath, blkidprobe.FSTYPE)
 	switch {
 	case probeErr == nil:
 		klog.Infof("NodeStageVolume: device %s already has filesystem type=%q", devPath, fsType)
@@ -116,13 +120,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.Internal, "Failed to lookup filesystem type for device %s: %v", devPath, probeErr)
 	}
 
-	klog.Infof("NodeStageVolume: %s", req.GetVolumeId())
-	return &csi.NodeStageVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
+	return &csi.NodeStageVolumeResponse{}, nil
 }
 
 // NodeUnstageVolume is called by the CO when a workload
 // that was using the specified volume is being moved to a different node.
 func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
+	klog.Infof("NodeUnstageVolume: %s", req.GetVolumeId())
+
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
@@ -140,12 +145,13 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	// mdadm --stop /dev/md0
 	// nvme disconnect
 
-	klog.Infof("NodeUnstageVolume: %s", req.GetVolumeId())
-	return &csi.NodeUnstageVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
+	return &csi.NodeUnstageVolumeResponse{}, nil
 }
 
 // NodePublishVolume mounts the volume on the node.
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+	klog.Infof("NodePublishVolume: %s", req.GetVolumeId())
+
 	err := n.validateNodePublishVolumeRequest(req)
 	if err != nil {
 		return nil, err
@@ -189,12 +195,13 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		}
 	}
 
-	klog.Infof("NodePublishVolume: %s, %s, %s, %s", req.GetVolumeId(), devPath, req.GetTargetPath(), strings.Join(options, ","))
-	return &csi.NodePublishVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
+	return &csi.NodePublishVolumeResponse{}, nil
 }
 
 // NodeUnpublishVolume unmount the volume from the target path.
 func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
+	klog.Infof("NodeUnpublishVolume: %s", req.GetVolumeId())
+
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
@@ -209,6 +216,7 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
+	// Unmount the volume if needed.
 	mounter := mountutils.New("")
 	mounted, err := mounter.IsMountPoint(req.GetTargetPath())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -226,8 +234,7 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 		return nil, status.Errorf(codes.Internal, "Failed to remove empty directory: %v", err)
 	}
 
-	klog.Infof("NodeUnpublishVolume: %s, %s", req.GetVolumeId(), req.GetTargetPath())
-	return &csi.NodeUnpublishVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
+	return &csi.NodeUnpublishVolumeResponse{}, nil
 }
 
 // NodeGetVolumeStats get the volume stats.
@@ -242,13 +249,15 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 
 // NodeGetInfo get the node info.
 func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
+	klog.Infof("NodeGetInfo: %s", n.nodeID)
+
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
 }
 
 func (n *nodeServer) lockVolume(volumeID string) error {
 	_, exists := n.volumeLockMap.LoadOrStore(volumeID, true)
 	if exists {
-		return status.Error(codes.AlreadyExists, "Volume is already locked")
+		return status.Error(codes.Internal, "Volume is already locked")
 	}
 
 	return nil

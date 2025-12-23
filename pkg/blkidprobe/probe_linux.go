@@ -162,7 +162,7 @@ func LookupValue(devPath string, tag string) (string, error) {
 	cErr := C.blkid_probe_lookup_value(
 		blkidProbe, cTag,
 		(**C.char)(unsafe.Pointer(&bufPtr)),
-		nil, //nolint:gocritic,wsl_v5,nlreturn // nil is ok
+		nil, //nolint:gocritic,nlreturn // nil is ok
 	)
 	if cErr != 0 {
 		return "", fmt.Errorf("%w: %q on %s", ErrTagNotFound, tag, devPath)

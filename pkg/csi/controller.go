@@ -64,6 +64,8 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 
 // CreateVolume creates a volume.
 func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
+	klog.Infof("CreateVolume: %s", req.GetName())
+
 	if len(req.GetName()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume Name cannot be empty")
 	}
@@ -80,18 +82,18 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		VolumeContext: volCtx,
 	}
 
-	klog.Infof("CreateVolume: %s", req.GetName())
-	return &csi.CreateVolumeResponse{Volume: &volume}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
+	return &csi.CreateVolumeResponse{Volume: &volume}, nil
 }
 
 // DeleteVolume deletes a volume.
 func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
+	klog.Infof("DeleteVolume: %s", req.GetVolumeId())
+
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
-	klog.Infof("DeleteVolume: %s", req.GetVolumeId())
-	return &csi.DeleteVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
+	return &csi.DeleteVolumeResponse{}, nil
 }
 
 // ControllerPublishVolume publish a volume.
@@ -106,6 +108,8 @@ func (d *controllerServer) ControllerUnpublishVolume(ctx context.Context, req *c
 
 // ValidateVolumeCapabilities validate volume capabilities.
 func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *csi.ValidateVolumeCapabilitiesRequest) (*csi.ValidateVolumeCapabilitiesResponse, error) {
+	klog.Infof("ValidateVolumeCapabilities: %s", req.GetVolumeId())
+
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
@@ -114,7 +118,7 @@ func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *
 	if len(caps) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "volume capabilities is empty")
 	}
-	for _, cap := range caps { //nolint:wsl_v5 // block is readable
+	for _, cap := range caps {
 		err := d.driver.ValidateVolumeCapability(cap)
 		if err != nil {
 			return &csi.ValidateVolumeCapabilitiesResponse{
