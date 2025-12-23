@@ -1,11 +1,17 @@
 package csi
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
+)
+
+var (
+	ErrDeviceNotFound  = errors.New("failed to find device by filesystem UUID")
+	ErrInvalidVolumeID = errors.New("invalid volume ID")
 )
 
 var volumeIDRegex = regexp.MustCompile(`^pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -17,7 +23,7 @@ func isValidVolumeID(volumeID string) bool {
 }
 
 // getFilesystemUUID returns the filesystem UUID for the volume.
-// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777777-6223-44a4-9b2a-07d927c803a7
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777777-6223-44a4-9b2a-07d927c803a7.
 func getFilesystemUUID(volumeID string) string {
 	if !isValidVolumeID(volumeID) {
 		return ""
@@ -31,7 +37,7 @@ func getFilesystemUUID(volumeID string) string {
 func getDeviceByVolumeID(volumeID string) (string, error) {
 	fsUUID := getFilesystemUUID(volumeID)
 	if fsUUID == "" {
-		return "", fmt.Errorf("failed to get filesystem UUID for volume %s", volumeID)
+		return "", ErrInvalidVolumeID
 	}
 
 	devices, err := blkidprobe.ProbeAllDevices()
@@ -45,5 +51,5 @@ func getDeviceByVolumeID(volumeID string) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("device with UUID %q not found", fsUUID)
+	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, fsUUID)
 }

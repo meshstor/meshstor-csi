@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"sync"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
@@ -149,23 +148,14 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 }
 
 // NodePublishVolume mounts the volume on the node.
+//
+//nolint:revive,cyclop // it is just long, not complex
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
 	klog.Infof("NodePublishVolume: %s", req.GetVolumeId())
 
 	err := n.validateNodePublishVolumeRequest(req)
 	if err != nil {
 		return nil, err
-	}
-
-	options := []string{"noatime", "nodiratime", "logbufs=8", "logbsize=256k", "largeio", "inode64", "swalloc", "allocsize=131072k"}
-	if req.GetReadonly() {
-		options = append(options, "ro")
-	}
-
-	volCap := req.GetVolumeCapability()
-	mountVolume := volCap.GetMount()
-	if mountVolume != nil {
-		options = append(options, mountVolume.GetMountFlags()...)
 	}
 
 	err = n.lockVolume(req.GetVolumeId())
@@ -189,6 +179,9 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, err
 	}
 	if !mounted {
+		mountVolume := req.GetVolumeCapability().GetMount()
+		options := buildMountOptions(req, mountVolume)
+
 		err = mountutils.New("").Mount(devPath, req.GetTargetPath(), mountVolume.GetFsType(), options)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "Failed to mount device %s: %v", devPath, err)
@@ -199,6 +192,8 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 }
 
 // NodeUnpublishVolume unmount the volume from the target path.
+//
+//nolint:revive,cyclop // it is just long, not complex
 func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
 	klog.Infof("NodeUnpublishVolume: %s", req.GetVolumeId())
 
@@ -295,17 +290,30 @@ func isMounted(device, target string) (bool, error) {
 		return false, status.Errorf(codes.Internal, "Failed to list mount points: %v", err)
 	}
 
-	for _, mp := range mountPoints { // short-circuit if already mounted
-		if mp.Path != target {
+	for _, mountPoint := range mountPoints { // short-circuit if already mounted
+		if mountPoint.Path != target {
 			continue
 		}
 
-		if mp.Device == device {
+		if mountPoint.Device == device {
 			return true, nil
 		}
 
-		return false, status.Errorf(codes.FailedPrecondition, "Target path %s already mounted by %s", target, mp.Device)
+		return false, status.Errorf(codes.FailedPrecondition, "Target path %s already mounted by %s", target, mountPoint.Device)
 	}
 
 	return false, nil
+}
+
+func buildMountOptions(req *csi.NodePublishVolumeRequest, mountVolume *csi.VolumeCapability_MountVolume) []string {
+	options := []string{"noatime", "nodiratime", "logbufs=8", "logbsize=256k", "largeio", "inode64", "swalloc", "allocsize=131072k"}
+	if req.GetReadonly() {
+		options = append(options, "ro")
+	}
+
+	if mountVolume != nil {
+		options = append(options, mountVolume.GetMountFlags()...)
+	}
+
+	return options
 }

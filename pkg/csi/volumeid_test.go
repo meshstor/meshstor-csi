@@ -1,4 +1,4 @@
-package csi
+package csi //nolint:testpackage // it tests internal functions
 
 import "testing"
 
@@ -10,21 +10,9 @@ func TestIsValidVolumeID(t *testing.T) {
 		in   string
 		want bool
 	}{
-		{
-			name: "valid_1",
-			in:   "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
-			want: true,
-		},
-		{
-			name: "valid_2",
-			in:   "pvc-1c01bb77-7fc3-48be-9190-5d90c6b73298",
-			want: true,
-		},
-		{
-			name: "valid_3",
-			in:   "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			want: true,
-		},
+		{name: "valid_1", in: "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb", want: true},
+		{name: "valid_2", in: "pvc-1c01bb77-7fc3-48be-9190-5d90c6b73298", want: true},
+		{name: "valid_3", in: "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7", want: true},
 
 		{name: "empty", in: "", want: false},
 		{name: "no_prefix", in: "f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb", want: false},
@@ -38,7 +26,6 @@ func TestIsValidVolumeID(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			if got := isValidVolumeID(tt.in); got != tt.want {
@@ -79,7 +66,6 @@ func TestGetFilesystemUUID(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			if got := getFilesystemUUID(tt.in); got != tt.want {
