@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/klog"
+	mountutils "k8s.io/mount-utils"
 )
 
 type nodeServer struct {
@@ -156,10 +157,9 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	}
 
 	volCap := req.GetVolumeCapability()
-
-	mount := volCap.GetMount()
-	if mount != nil {
-		options = append(options, mount.GetMountFlags()...)
+	mountVolume := volCap.GetMount()
+	if mountVolume != nil {
+		options = append(options, mountVolume.GetMountFlags()...)
 	}
 
 	err = n.lockVolume(req.GetVolumeId())
@@ -173,9 +173,23 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, status.Error(codes.Internal, "Failed to create target path")
 	}
 
-	// err = mounter.Mount("none", req.GetTargetPath(), "tmpfs", []string{"size=100M"}) //nolint:wsl_v5 // block is readable
+	devPath, err := getDeviceByVolumeID(req.GetVolumeId())
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "Failed to get device by volume ID: %v", err)
+	}
 
-	klog.Infof("NodePublishVolume: %s, %s, %s", req.GetVolumeId(), req.GetTargetPath(), strings.Join(options, ","))
+	mounted, err := isMounted(devPath, req.GetTargetPath())
+	if err != nil {
+		return nil, err
+	}
+	if !mounted {
+		err = mountutils.New("").Mount(devPath, req.GetTargetPath(), mountVolume.GetFsType(), options)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "Failed to mount device %s: %v", devPath, err)
+		}
+	}
+
+	klog.Infof("NodePublishVolume: %s, %s, %s, %s", req.GetVolumeId(), devPath, req.GetTargetPath(), strings.Join(options, ","))
 	return &csi.NodePublishVolumeResponse{}, nil //nolint:nlreturn,wsl_v5 // log above return is ok
 }
 
@@ -195,7 +209,17 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	// err := mounter.Unmount(target) //nolint:wsl_v5 // block is readable
+	mounter := mountutils.New("")
+	mounted, err := mounter.IsMountPoint(req.GetTargetPath())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, status.Errorf(codes.Internal, "Failed to check if target path is mounted: %v", err)
+	}
+	if mounted {
+		err = mounter.Unmount(req.GetTargetPath())
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "Failed to unmount device %s: %v", req.GetTargetPath(), err)
+		}
+	}
 
 	err = os.Remove(req.GetTargetPath())
 	if err != nil && !os.IsNotExist(err) {
@@ -254,4 +278,25 @@ func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolume
 	}
 
 	return nil
+}
+
+func isMounted(device, target string) (bool, error) {
+	mountPoints, err := mountutils.New("").List()
+	if err != nil {
+		return false, status.Errorf(codes.Internal, "Failed to list mount points: %v", err)
+	}
+
+	for _, mp := range mountPoints { // short-circuit if already mounted
+		if mp.Path != target {
+			continue
+		}
+
+		if mp.Device == device {
+			return true, nil
+		}
+
+		return false, status.Errorf(codes.FailedPrecondition, "Target path %s already mounted by %s", target, mp.Device)
+	}
+
+	return false, nil
 }

@@ -21,10 +21,16 @@ import (
 	"path/filepath"
 	"testing"
 
+	"bou.ke/monkey"
 	"github.com/kubernetes-csi/csi-test/v5/pkg/sanity"
 )
 
 func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
+	// Force volume ID helpers to accept and map our precreated losetup volume.
+	monkey.Patch(isValidVolumeID, func(string) bool { return true })
+	monkey.Patch(getFilesystemUUID, func(string) string { return "77777777-0000-0000-0000-000000000001" })
+	t.Cleanup(monkey.UnpatchAll)
+
 	// Create a temporary directory for the socket
 	tmpDir := os.TempDir()
 	socketPath := filepath.Join(tmpDir, "csi.sock")
@@ -43,8 +49,6 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	// Configure sanity tests
 	config := sanity.NewTestConfig()
 	config.Address = endpoint
-	config.TargetPath = filepath.Join(tmpDir, "target")
-	config.StagingPath = filepath.Join(tmpDir, "staging")
 
 	// Run sanity tests
 	sanity.Test(t, config)
