@@ -19,12 +19,15 @@ package csi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"github.com/prometheus/procfs"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/klog"
@@ -55,6 +58,7 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 	// capabilities are static for this CSI.
 	nodeCaps := []csi.NodeServiceCapability_RPC_Type{
 		csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME,
+		csi.NodeServiceCapability_RPC_VOLUME_CONDITION,
 	}
 
 	caps := make([]*csi.NodeServiceCapability, 0, len(nodeCaps))
@@ -102,7 +106,10 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// nvme connect ... --queue-size=128 --nr-poll-queues=4
 	// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
-	devPath := "/dev/md0"
+	devPath, err := getDeviceByVolumeID(req.GetVolumeId())
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "Failed to get device by volume ID: %v", err)
+	}
 
 	// check if formatted with blkid (device path must be passed via publish_context or volume_context)
 	fsType, probeErr := blkidprobe.LookupValue(devPath, blkidprobe.FSTYPE)
@@ -233,8 +240,55 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 }
 
 // NodeGetVolumeStats get the volume stats.
+//
+//nolint:revive,cyclop // it is just long, not complex
 func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "NodeGetVolumeStats not supported")
+	klog.Infof("NodeGetVolumeStats: %s", req.GetVolumeId())
+
+	if len(req.GetVolumeId()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
+	devPath, err := getDeviceByVolumeID(req.GetVolumeId())
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "Failed to get device by volume ID: %v", err)
+	}
+
+	fs, err := procfs.NewFS("/proc")
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to read procfs: %v", err)
+	}
+
+	mdStats, err := fs.MDStat()
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to read mdstat: %v", err)
+	}
+
+	abnormal := true
+	message := "Volume is not found in mdstat"
+	deviceName := filepath.Base(devPath)
+	for _, stat := range mdStats {
+		if stat.Name == deviceName {
+			abnormal = false
+			message = fmt.Sprintf("State: %s, Disks: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
+			if stat.ActivityState != "active" && stat.ActivityState != "clean" {
+				abnormal = true
+			}
+			if stat.DisksFailed > 0 || stat.DisksDown > 0 {
+				abnormal = true
+				message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
+			}
+
+			break
+		}
+	}
+
+	return &csi.NodeGetVolumeStatsResponse{
+		VolumeCondition: &csi.VolumeCondition{
+			Abnormal: abnormal,
+			Message:  message,
+		},
+	}, nil
 }
 
 // NodeExpandVolume expand the volume.

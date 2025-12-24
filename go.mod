@@ -6,6 +6,7 @@ require (
 	bou.ke/monkey v1.0.2
 	github.com/container-storage-interface/spec v1.12.0
 	github.com/kubernetes-csi/csi-test/v5 v5.4.0
+	github.com/prometheus/procfs v0.19.2
 	google.golang.org/grpc v1.77.0
 	google.golang.org/protobuf v1.36.11
 	k8s.io/klog v1.0.0
