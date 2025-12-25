@@ -19,15 +19,12 @@ package csi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
-	"github.com/prometheus/procfs"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/klog"
@@ -58,6 +55,7 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 	// capabilities are static for this CSI.
 	nodeCaps := []csi.NodeServiceCapability_RPC_Type{
 		csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME,
+		csi.NodeServiceCapability_RPC_GET_VOLUME_STATS,
 		csi.NodeServiceCapability_RPC_VOLUME_CONDITION,
 	}
 
@@ -240,8 +238,6 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 }
 
 // NodeGetVolumeStats get the volume stats.
-//
-//nolint:revive,cyclop // it is just long, not complex
 func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
 	klog.Infof("NodeGetVolumeStats: %s", req.GetVolumeId())
 
@@ -249,45 +245,36 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
+	if len(req.GetVolumePath()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
+	}
+
 	devPath, err := getDeviceByVolumeID(req.GetVolumeId())
 	if err != nil {
-		return nil, status.Errorf(codes.Unavailable, "Failed to get device by volume ID: %v", err)
+		return nil, status.Errorf(codes.Internal, "Failed to get device by volume ID: %v", err)
 	}
 
-	fs, err := procfs.NewFS("/proc")
+	mounted, err := isMounted(devPath, req.GetVolumePath())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to read procfs: %v", err)
+		return nil, status.Errorf(codes.Internal, "Failed to check if volume is mounted: %v", err)
+	}
+	if !mounted {
+		return nil, status.Errorf(codes.NotFound, "Volume %s is not mounted", req.GetVolumeId())
 	}
 
-	mdStats, err := fs.MDStat()
+	volumeCondition, err := getVolumeConditionFromMDStat(devPath)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to read mdstat: %v", err)
+		return nil, status.Errorf(codes.Internal, "Failed to get volume condition: %v", err)
 	}
 
-	abnormal := true
-	message := "Volume is not found in mdstat"
-	deviceName := filepath.Base(devPath)
-	for _, stat := range mdStats {
-		if stat.Name == deviceName {
-			abnormal = false
-			message = fmt.Sprintf("State: %s, Disks: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
-			if stat.ActivityState != "active" && stat.ActivityState != "clean" {
-				abnormal = true
-			}
-			if stat.DisksFailed > 0 || stat.DisksDown > 0 {
-				abnormal = true
-				message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
-			}
-
-			break
-		}
+	usage, err := getVolumeUsage(req.GetVolumePath())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to get volume usage: %v", err)
 	}
 
 	return &csi.NodeGetVolumeStatsResponse{
-		VolumeCondition: &csi.VolumeCondition{
-			Abnormal: abnormal,
-			Message:  message,
-		},
+		Usage:           usage,
+		VolumeCondition: volumeCondition,
 	}, nil
 }
 
