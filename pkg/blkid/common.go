@@ -10,9 +10,6 @@ var (
 	ErrStatDevicePathFailed = errors.New("failed to stat device path")
 	ErrNoReadWriteAccess    = errors.New("no read/write access to device path")
 	ErrInvalidTag           = errors.New("invalid tag")
-	ErrCreateProbeFailed    = errors.New("failed to create new blkid probe")
-	ErrProbeFailed          = errors.New("blkid probe error")
-	ErrTagNotFound          = errors.New("blkid tag not found")
 )
 
 // DeviceInfo contains information about a block device.

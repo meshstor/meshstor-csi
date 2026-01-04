@@ -57,6 +57,12 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/csi/sockets/pluginproxy/
               name: socket-dir
+            # We need to be able to trigger udevadm from container
+            - name: udev
+              mountPath: /run/udev
+            # mknod is problematic, better to mount /dev
+            - name: dev
+              mountPath: /dev
         - args:
             - --csi-address=$(ADDRESS)
             - --timeout=60s
@@ -85,3 +91,13 @@ spec:
       volumes:
         - emptyDir: {}
           name: socket-dir
+        # We need to be able to trigger udevadm from container
+        - hostPath:
+            path: /run/udev
+            type: Directory
+          name: udev
+        # mknod is problematic, better to mount /dev
+        - hostPath:
+            path: /dev
+            type: Directory
+          name: dev

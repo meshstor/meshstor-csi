@@ -5,26 +5,11 @@ package blkid
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 )
-
-var validTags = []string{ //nolint:gochecknoglobals // constant for validation
-	"UUID",
-	"UUID_SUB",
-	"LABEL",
-	"TYPE",
-	"PART_ENTRY_SCHEME",
-	"PART_ENTRY_NAME",
-	"PART_ENTRY_UUID",
-	"PART_ENTRY_TYPE",
-	"PART_ENTRY_NUMBER",
-	"PART_ENTRY_OFFSET",
-	"PART_ENTRY_SIZE",
-	"PART_ENTRY_DISK",
-}
 
 // Values are taken from util-linux blkdev_scsi_type_to_name constant.
 // https://github.com/util-linux/util-linux/blob/v2.41/lib/blkdev.c#L335-L375
@@ -50,47 +35,6 @@ const (
 	SysfsBlockPath = "/sys/block"
 	SysfsClassPath = "/sys/class/block"
 )
-
-//nolint:revive // it is just long, not complex
-func validateLookupValueArgs(devicePath string, tag string) error {
-	if devicePath == "" {
-		return ErrEmptyDevicePath
-	}
-
-	// Check if device path exists
-	fileInfo, err := os.Stat(devicePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: %s", ErrDevicePathNotExist, devicePath)
-		}
-
-		return fmt.Errorf("%w: %s: %w", ErrStatDevicePathFailed, devicePath, err)
-	}
-
-	// Check if device is a block device
-	mode := fileInfo.Mode()
-	if mode&os.ModeDevice == 0 || mode&os.ModeCharDevice != 0 {
-		return fmt.Errorf("%w: %s", ErrNotBlockDevice, devicePath)
-	}
-
-	// Check if device is writable
-	// this is the most reliable privilege check (permission bits and capabilities differ across setups)
-	f, err := os.OpenFile(devicePath, os.O_RDWR, 0) //nolint:gosec // yes, it is user input
-	if err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrNoReadWriteAccess, devicePath, err)
-	}
-	err = f.Close()
-	if err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrNoReadWriteAccess, devicePath, err)
-	}
-
-	// Check if tag is valid
-	if !slices.Contains(validTags, tag) {
-		return fmt.Errorf("%w: %q", ErrInvalidTag, tag)
-	}
-
-	return nil
-}
 
 // getDeviceTransport returns the transport type of a block device.
 // Thanks to util-linux lsblk(8) get_transport() code for inspiration.
@@ -284,11 +228,43 @@ func ProcessDependencies(name string) []DeviceInfo {
 	return deps
 }
 
+// Run blkid -o export -p <device> to get the device information.
+// parses result into DeviceInfo.
+//
+//nolint:revive,cyclop // it is just long, not complex
 func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
-	// We ignore errors here to ensure we return all devices found.
-	// Devices that fail to probe will have empty UUID/PartUUID.
-	uuid, _ := LookupValue(deviceName, UUID)
-	partitionUUID, _ := LookupValue(deviceName, PARTUUID)
+	uuid := ""
+	partitionUUID := ""
+
+	devicePath := filepath.Join("/dev", filepath.Base(deviceName))
+	cmd := exec.Command("blkid", "-o", "export", "-p", devicePath) //nolint:gosec // it should be safe with filepath.Base
+	output, err := cmd.Output()
+	if err == nil { // we intentionally ignore errors here
+		for line := range strings.SplitSeq(string(output), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+
+			key, value, found := strings.Cut(line, "=")
+			if !found {
+				continue
+			}
+
+			key = strings.TrimSpace(key)
+			value = strings.TrimSpace(value)
+			switch key {
+			case UUID:
+				uuid = value
+			case PARTUUID:
+				partitionUUID = value
+			}
+
+			if uuid != "" && partitionUUID != "" {
+				break
+			}
+		}
+	}
 
 	return DeviceInfo{
 		Name:            deviceName,

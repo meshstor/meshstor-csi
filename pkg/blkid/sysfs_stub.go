@@ -2,9 +2,8 @@
 
 package blkid
 
-func LookupValue(deviceName string, tag string) (string, error) {
-	return "", ErrUnsupported
-}
+// to check this stub, run:
+// grep "^func " pkg/blkid/sysfs.go pkg/blkid/sysfs_stub.go | cut -d : -f 2 | sort | uniq -c
 
 func getDeviceTransport(name string) string {
 	return ""
@@ -25,9 +24,11 @@ func getMDDeviceType(name string) string {
 func getSCSIDeviceType(name string) string {
 	return ""
 }
+
 func getDeviceSerial(name string) string {
 	return ""
 }
+
 func getDeviceMajMin(name string) string {
 	return ""
 }
