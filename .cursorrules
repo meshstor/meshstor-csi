@@ -1,15 +1,33 @@
-This is a Go project.
+This is a Go project. These rules are strict.
 
-General rules:
-- Use idiomatic Go naming (camelCase for variables, PascalCase for exported symbols)
-- Avoid abbreviations unless standard (ctx, err, req, resp)
-- Prefer early returns over else blocks
-- No global variables except constants
-- Never call functions inside an if statement initializer
-- use following variable and function naming:
-  - for root device name: deviceName="nvme0n1"
-  - for partition: partitionName="nvme0n1p3"
-  - for MD device: mdDeviceName="md0"
-  - for /dev path: devicePath="/dev/nvme0n1", partitionPath="/dev/nvme0n1p3", mdDevicePath="/dev/md0"
-  - for UUID: partitionUUID="...", mdDeviceUUID="...", fsUUID="..."
-- all log entries should start with volumeID: klog.Warningf("Volume %s: no selected block devices found", volumeID)
+Style:
+- MUST use Go idiomatic Go naming.
+- MUST NOT use abbreviations or acronyms or shortened words (external imports are ok):
+  - allowed abbreviations ONLY: ctx, err, req, resp, md/MD, fs/FS, id/ID, uuid/UUID, csi/CSI, k8s/K8s, api/API
+- MUST use early returns; avoid `else` after a `return`.
+  - GOOD: `if ok { return nil }` then `return err`
+- MUST avoid variable assignment/declaration inside an `if` initializer.
+  - BAD: `if err := doThing(); err != nil { return err }`
+  - GOOD: `err := doThing()` then `if err != nil { return err }`
+
+Standard variable names MUST use spellings:
+- prefix "device" for root disk name (not partition): deviceName (sample value: "nvme0n1"), devicePath (sample value: "/dev/nvme0n1"), deviceNames
+- prefix "partition" for partition: partitionName (sample value: "nvme0n1p3"), partitionPath (sample value: "/dev/nvme0n1p3"), partitionUUID, partitionUUIDs
+- prefix "mdDevice" for software raid devices: mdDeviceName (sample value: "md0"), mdDevicePath (sample value: "/dev/md0"), mdDeviceUUID, mdDeviceNames
+- prefix "fs" for filesystem: fsUUID
+
+Logging:
+- volume-aware logs MUST include volumeID first, it MUST start with: `Volume %s:`
+- GOOD: `klog.Warningf("Volume %s: no selected block devices found", volumeID)`
+- BAD: `klog.Warningf("no selected block devices found")`
+
+Comments:
+- MUST explain WHAT and WHY, not HOW (except non-obvious cases).
+- BAD: `// increment i`
+- GOOD: `// cap retries to avoid long tail latency`
+
+Git commits:
+- MUST follow Conventional Commits Spec: https://www.conventionalcommits.org/en/v1.0.0/#specification
+- top-line MUST be `type(scope): summary`
+- Allowed types: feat, fix, refactor, docs, test, chore, build, ci, perf
+- Body MUST be present and MUST explain WHAT and WHY, not HOW.
