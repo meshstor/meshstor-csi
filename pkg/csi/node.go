@@ -239,7 +239,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 	devName, err := getDeviceByVolumeID(req.GetVolumeId())
 	if err != nil {
-		return nil, status.Errorf(codes.Unavailable, "Failed to get device by volume ID: %v", err)
+		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}
 
 	mounted, err := isMounted(devName, req.GetTargetPath())

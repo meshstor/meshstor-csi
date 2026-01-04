@@ -8,14 +8,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/partition/gpt"
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
-	"golang.org/x/sys/unix"
 	"k8s.io/klog"
 )
 
@@ -182,7 +180,7 @@ func CreatePartition(diskPath string, partitionUUID string, partitionName string
 		return "", closeErr
 	}
 
-	return ensurePartitionDevNode(diskPath, start, partitionUUID)
+	return ensurePartitionDevNode(diskPath, partitionUUID)
 }
 
 func ProbeDevice(diskPath string) error {
@@ -195,12 +193,22 @@ func ProbeDevice(diskPath string) error {
 	return nil
 }
 
+func UdevSettle() error {
+	cmd := exec.Command("udevadm", "settle", "--timeout=10") //nolint:gosec,noctx // ignore security risk and freezing risk here
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("udevadm settle failed: %s: %w", string(output), err)
+	}
+
+	return nil
+}
+
 // ensurePartitionDevNode ensures /dev/<partition> exists for a freshly created partition.
 // We locate the partition in sysfs by matching start+size (in sectors) and, if the /dev node is missing,
 // create it (equivalent to: mknod /dev/<name> b <major> <minor>).
 //
 //nolint:revive // it is not complex, just long
-func ensurePartitionDevNode(diskPath string, startSector uint64, partitionUUID string) (string, error) {
+func ensurePartitionDevNode(diskPath string, partitionUUID string) (string, error) {
 	parent := filepath.Base(diskPath)
 
 	const (
@@ -215,12 +223,12 @@ func ensurePartitionDevNode(diskPath string, startSector uint64, partitionUUID s
 			return "", err
 		}
 
-		err = createMknodBlockDevices(diskPath)
+		err = UdevSettle()
 		if err != nil {
 			return "", err
 		}
 
-		partName, err := findPartitionByStart(parent, startSector, partitionUUID)
+		partName, err := findPartitionByPartUUID(parent, partitionUUID)
 		if err != nil {
 			lastErr = err
 			time.Sleep(retryInterval)
@@ -243,65 +251,17 @@ func ensurePartitionDevNode(diskPath string, startSector uint64, partitionUUID s
 	return "", lastErr
 }
 
-func findPartitionByStart(parent string, startSector uint64, partitionUUID string) (string, error) {
+func findPartitionByPartUUID(parent string, partitionUUID string) (string, error) {
 	devices := blkidprobe.ProcessDependencies(parent)
 	for _, device := range devices {
-		if device.StartSector != startSector {
-			continue
-		}
-
 		if device.PartUUID != partitionUUID {
 			continue // UUID is not ready yet
 		}
-		klog.Infof("Found device: %s, PARTUUID: %s", device.Name, device.PartUUID)
 
 		return device.Name, nil
 	}
 
 	return "", ErrPartitionNotFound
-}
-
-//nolint:revive // it is not complex, just long
-func createMknodBlockDevices(diskPath string) error {
-	parent := filepath.Base(diskPath)
-	lines, err := os.ReadFile("/proc/partitions")
-	if err != nil {
-		return err
-	}
-
-	for line := range strings.SplitSeq(string(lines), "\n") {
-		columns := strings.Fields(line)
-		if len(columns) < 4 { //nolint:mnd // file has 4 columns
-			continue
-		}
-
-		devName := columns[3]
-		if !strings.HasPrefix(devName, parent) {
-			continue // skip devices that are not part of the parent
-		}
-
-		majNum, err := strconv.ParseUint(columns[0], 10, 32)
-		if err != nil {
-			continue
-		}
-		minNum, err := strconv.ParseUint(columns[1], 10, 32)
-		if err != nil {
-			continue
-		}
-
-		devPath := filepath.Join("/dev", devName)
-		_, err = os.Stat(devPath)
-		if err == nil {
-			continue // already exists
-		}
-
-		err = createMknodBlockDevice(devPath, uint32(majNum), uint32(minNum))
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 func RemovePartition(diskPath string, partitionUUID string) error {
@@ -342,19 +302,6 @@ func WaitForDevice(devicePath string) error {
 	}
 
 	return fmt.Errorf("%w: %s", ErrPartitionNotFound, devicePath)
-}
-
-func createMknodBlockDevice(path string, majNum uint32, minNum uint32) error {
-	// S_IFBLK | 0660
-	mode := uint32(unix.S_IFBLK | 0o660)   //nolint:mnd // mode is 0660
-	dev := int(unix.Mkdev(majNum, minNum)) //nolint:gosec // overflow is not possible here, right?
-
-	err := unix.Mknod(path, mode, dev)
-	if err != nil && !errors.Is(err, unix.EEXIST) {
-		return fmt.Errorf("mknod %s b %d %d failed: %w", path, majNum, minNum, err)
-	}
-
-	return nil
 }
 
 func FormatXFS(devicePath string, fsUUID string) error {

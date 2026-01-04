@@ -61,6 +61,9 @@ spec:
               name: plugin-dir
             - mountPath: /registration
               name: registration-dir
+            # The following mounts are required to trigger host udevadm from container
+            - name: udev-socket
+              mountPath: /run/udev
         - args:
             - --csi-address=$(ADDRESS)
             - --kubelet-registration-path=$(DRIVER_REG_SOCK_PATH)
@@ -103,3 +106,8 @@ spec:
             path: /var/lib/kubelet/plugins_registry/
             type: Directory
           name: registration-dir
+        # The following mount are required to trigger host udevadm from container
+        - name: udev-socket
+          hostPath:
+            path: /run/udev
+            type: Directory
