@@ -12,3 +12,4 @@ General rules:
   - for MD device: mdDeviceName="md0"
   - for /dev path: devicePath="/dev/nvme0n1", partitionPath="/dev/nvme0n1p3", mdDevicePath="/dev/md0"
   - for UUID: partitionUUID="...", mdDeviceUUID="...", fsUUID="..."
+- all log entries should start with volumeID: klog.Warningf("Volume %s: no selected block devices found", volumeID)

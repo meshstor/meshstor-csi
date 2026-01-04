@@ -82,8 +82,6 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 //
 //nolint:revive,cyclop,funlen,gocognit // yes, it is complex. TODO: refactor it.
 func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
-	klog.Infof("NodeStageVolume: %s", req.GetVolumeId())
-
 	err := n.validateNodeStageVolumeRequest(req)
 	if err != nil {
 		return nil, err
@@ -99,7 +97,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if err != nil {
 		return nil, err
 	}
-	klog.Infof("Volume CR: %+v", volumeCR)
+	klog.Infof("Volume %s: CR %+v", req.GetVolumeId(), volumeCR)
 
 	localNodeDevices, nodes, err := getMeshStorNodes(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
@@ -111,13 +109,13 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, err
 	}
 	if partition != nil {
-		klog.Infof("Volume %q: existing local partition %q with UUID %q", req.GetVolumeId(), partition.Name, partition.PartUUID)
+		klog.Infof("Volume %s: existing local partition %q with UUID %q", req.GetVolumeId(), partition.Name, partition.PartUUID)
 	}
 
 	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, n.nodeID)
-	klog.Infof("Volume %q: CR partitions local=%q, remote=%+v", req.GetVolumeId(), localPartitionUUID, remotePartitions)
+	klog.Infof("Volume %s: CR partitions local=%q, remote=%+v", req.GetVolumeId(), localPartitionUUID, remotePartitions)
 	if partition != nil && localPartitionUUID != "" && localPartitionUUID != partition.PartUUID {
-		klog.Warningf("Volume %q: local partition %q does not match CR partition %q", req.GetVolumeId(), partition.PartUUID, localPartitionUUID)
+		klog.Warningf("Volume %s: local partition %q does not match CR partition %q", req.GetVolumeId(), partition.PartUUID, localPartitionUUID)
 	}
 	var connectedPartitionNames []string
 	if len(remotePartitions) > 0 {
@@ -125,7 +123,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		if err != nil {
 			return nil, err
 		}
-		klog.Infof("Volume %q: connected remote partitions %q", req.GetVolumeId(), connectedPartitionNames)
+		klog.Infof("Volume %s: connected remote partitions %q", req.GetVolumeId(), connectedPartitionNames)
 	}
 
 	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitionNames) == 0 && localPartitionUUID == "" {
@@ -142,24 +140,24 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// - If there are remote partitions with data.
 	// We should not create a local partition if PV was formatted and we have not connected any remote partitions with data
 	if partition == nil && (len(connectedPartitionNames) > 0 || volumeCR.Spec.FormattedAt.IsZero()) { //nolint:nestif // well, it is readable
-		klog.Infof("Volume %q: local partition not found", req.GetVolumeId())
+		klog.Infof("Volume %s: local partition not found", req.GetVolumeId())
 		capacityBytes, err := getVolumeCapacityBytes(volumeCR)
 		if err != nil {
 			return nil, err
 		}
 
-		selectedBlockDevices, err := getSelectedBlockDevices(localNodeDevices, capacityBytes)
+		selectedBlockDevices, err := getSelectedBlockDevices(req.GetVolumeId(), localNodeDevices, capacityBytes)
 		if err != nil {
 			return nil, err
 		}
-		klog.Infof("Volume %q: selected block devices %q", req.GetVolumeId(), selectedBlockDevices)
+		klog.Infof("Volume %s: selected block devices %q", req.GetVolumeId(), selectedBlockDevices)
 
 		if len(selectedBlockDevices) > 0 {
 			partition, err = createPartition(selectedBlockDevices, req.GetVolumeId(), capacityBytes)
 			if err != nil {
 				return nil, err
 			}
-			klog.Infof("Volume %q: created new partition %s with UUID %s", req.GetVolumeId(), partition.Name, partition.PartUUID)
+			klog.Infof("Volume %s: created new partition %s with UUID %s", req.GetVolumeId(), partition.Name, partition.PartUUID)
 		}
 	}
 
@@ -178,19 +176,19 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		if err != nil {
 			return nil, err
 		}
-		klog.Infof("Volume %q: created %s MD device", req.GetVolumeId(), mdDeviceName)
+		klog.Infof("Volume %s: created %s MD device", req.GetVolumeId(), mdDeviceName)
 
 		err = formatMDDevice(mdDeviceName, req.GetVolumeId())
 		if err != nil {
 			return nil, err
 		}
-		klog.Infof("Volume %q: formatted %s MD device", req.GetVolumeId(), mdDeviceName)
+		klog.Infof("Volume %s: formatted %s MD device", req.GetVolumeId(), mdDeviceName)
 
 		err = updateVolumeCRWithFormattedAt(ctx, n.driver.k8sClient, volumeCR)
 		if err != nil {
 			return nil, err
 		}
-		klog.Infof("Volume %q: updated CR with formatted at %s", req.GetVolumeId(), volumeCR.Spec.FormattedAt.Time)
+		klog.Infof("Volume %s: updated CR with formatted at %s", req.GetVolumeId(), volumeCR.Spec.FormattedAt.Time)
 	}
 
 	return &csi.NodeStageVolumeResponse{}, nil
@@ -199,8 +197,6 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 // NodeUnstageVolume is called by the CO when a workload
 // that was using the specified volume is being moved to a different node.
 func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
-	klog.Infof("NodeUnstageVolume: %s", req.GetVolumeId())
-
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
@@ -225,8 +221,6 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 //
 //nolint:revive,cyclop // it is just long, not complex
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
-	klog.Infof("NodePublishVolume: %s", req.GetVolumeId())
-
 	err := n.validateNodePublishVolumeRequest(req)
 	if err != nil {
 		return nil, err
@@ -270,8 +264,6 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 //
 //nolint:revive,cyclop // it is just long, not complex
 func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
-	klog.Infof("NodeUnpublishVolume: %s", req.GetVolumeId())
-
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
@@ -309,8 +301,6 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 
 // NodeGetVolumeStats get the volume stats.
 func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
-	klog.Infof("NodeGetVolumeStats: %s", req.GetVolumeId())
-
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
@@ -332,7 +322,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.NotFound, "Volume %s is not mounted", req.GetVolumeId())
 	}
 
-	volumeCondition, err := getVolumeConditionFromMDStat(mdDeviceName)
+	volumeCondition, err := getVolumeConditionFromMDStat(req.GetVolumeId(), mdDeviceName)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to get volume condition: %v", err)
 	}
@@ -477,43 +467,44 @@ func buildMountOptions(req *csi.NodePublishVolumeRequest, mountVolume *csi.Volum
 // If no selected block devices are found, we should fallback to remote block devices.
 //
 //nolint:revive,cyclop,funlen // it is just long, not complex
-func getSelectedBlockDevices(preSelectedBlockDevices []string, capacityBytes uint64) ([]string, error) {
+func getSelectedBlockDevices(volumeID string, preSelectedBlockDevices []string, capacityBytes uint64) ([]string, error) {
 	if len(preSelectedBlockDevices) == 0 {
-		klog.Warning("No selected block devices found, using remote block devices")
+		klog.Warningf("Volume %s: no selected block devices found, using remote block devices", volumeID)
 		return []string{}, nil
 	}
 
 	selectedBlockDevices := make([]string, 0)
 	if len(preSelectedBlockDevices) == 1 && preSelectedBlockDevices[0] == "any" {
-		preSelectedBlockDevices, err := getNvmeDevices()
+		nvmeDevices, err := getNvmeDevices()
 		if err != nil {
 			return []string{}, err
 		}
-		klog.Infof("Found NVME devices: %v", strings.Join(preSelectedBlockDevices, ","))
+		preSelectedBlockDevices = nvmeDevices
+		klog.Infof("Volume %s: found NVME devices: %v", volumeID, strings.Join(preSelectedBlockDevices, ","))
 	}
 
 	if len(preSelectedBlockDevices) == 0 {
-		klog.Warning("No selected block devices found, using remote block devices")
+		klog.Warningf("Volume %s: no selected block devices found, using remote block devices", volumeID)
 		return []string{}, nil
 	}
 
 	for _, devAlias := range preSelectedBlockDevices {
 		if strings.HasPrefix(devAlias, "/dev/disk/") { // TODO: fix it!
-			klog.Infof("/dev/disk/... paths are generated by udev and not available inside csi-plugin container. Skipping %s", devAlias)
+			klog.Infof("Volume %s: /dev/disk/... paths are generated by udev and not available inside csi-plugin container. Skipping %s", volumeID, devAlias)
 			continue
 		}
 
 		// try to find the device in /dev directory
 		deviceName, found := resolveDeviceAlias(devAlias)
 		if !found {
-			klog.Warningf("Failed to access device: %s", devAlias)
+			klog.Warningf("Volume %s: failed to access device: %s", volumeID, devAlias)
 			continue
 		}
 
 		// when found, check if the device type is allowed
 		deviceType := blkidprobe.GetDeviceType(deviceName)
 		if !slices.Contains(allowedDeviceTypes, deviceType) {
-			klog.Warningf("Device type %s is not allowed for %s", deviceType, devAlias)
+			klog.Warningf("Volume %s: device type %s is not allowed for %s", volumeID, deviceType, devAlias)
 			continue
 		}
 
@@ -521,18 +512,18 @@ func getSelectedBlockDevices(preSelectedBlockDevices []string, capacityBytes uin
 		devicePath := filepath.Join("/dev", deviceName)
 		freeSpaceBytes, err := goparted.GetBiggestGap(devicePath)
 		if err != nil {
-			klog.Warningf("Failed to get free space on %s: %v", devicePath, err)
+			klog.Warningf("Volume %s: failed to get free space on %s: %v", volumeID, devicePath, err)
 			continue
 		}
 		if freeSpaceBytes < capacityBytes {
-			klog.Warningf("Device %s has not enough space: %d < %d", deviceName, freeSpaceBytes, capacityBytes)
+			klog.Warningf("Volume %s: device %s has not enough space: %d < %d", volumeID, deviceName, freeSpaceBytes, capacityBytes)
 			continue
 		}
 		selectedBlockDevices = append(selectedBlockDevices, deviceName)
 	}
 
 	if len(selectedBlockDevices) == 0 {
-		klog.Warning("No selected block devices found, using remote block devices")
+		klog.Warningf("Volume %s: no selected block devices found, using remote block devices", volumeID)
 	}
 
 	return selectedBlockDevices, nil

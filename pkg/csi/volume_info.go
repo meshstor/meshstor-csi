@@ -97,7 +97,7 @@ func getMDDeviceUUID(volumeID string) string {
 }
 
 func createMDDevice(volumeID string, partition *blkidprobe.DeviceInfo, connectedPartitionNames []string) (string, error) {
-	klog.Infof("Volume %q: creating MD device", volumeID)
+	klog.Infof("Volume %s: creating MD device", volumeID)
 	mdDeviceUUID := getMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
@@ -107,7 +107,7 @@ func createMDDevice(volumeID string, partition *blkidprobe.DeviceInfo, connected
 	if partition != nil {
 		allPartitionNames = append(allPartitionNames, partition.Name)
 	}
-	klog.Infof("Volume %q: partition names for MD device: %v", volumeID, allPartitionNames)
+	klog.Infof("Volume %s: partition names for MD device: %v", volumeID, allPartitionNames)
 
 	mdDevicePath := filepath.Join("/dev", allPartitionNames[0])
 	// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
@@ -214,7 +214,7 @@ func getNvmeDevices() ([]string, error) {
 }
 
 //nolint:revive,cyclop // it is just long, not complex
-func getVolumeConditionFromMDStat(mdDeviceName string) (*csi.VolumeCondition, error) {
+func getVolumeConditionFromMDStat(volumeID string, mdDeviceName string) (*csi.VolumeCondition, error) {
 	fs, err := procfs.NewFS("/proc")
 	if err != nil {
 		return nil, err
@@ -239,7 +239,7 @@ func getVolumeConditionFromMDStat(mdDeviceName string) (*csi.VolumeCondition, er
 				abnormal = true
 				message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
 			}
-			klog.Infof("Volume condition: %s", message)
+			klog.Infof("Volume %s: volume condition: %s", volumeID, message)
 
 			break
 		}

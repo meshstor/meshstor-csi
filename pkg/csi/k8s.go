@@ -215,7 +215,7 @@ func updateVolumeCRWithRequest(
 		partitionsStatus = append([]meshstorv1.MeshStorVolumePartitionStatus{{
 			NodeID:        nodeID,
 			PartitionUUID: partition.PartUUID,
-			State:         partitionStateRequested,
+			State:         partitionStateCreated,
 			LastUpdatedAt: &metav1.Time{Time: time.Now()},
 		}}, partitionsStatus...)
 	}
@@ -234,11 +234,11 @@ func updateVolumeCRWithRequest(
 			State:         partitionStateRequested,
 			LastUpdatedAt: &metav1.Time{Time: time.Now()},
 		})
-		klog.Infof("Volume %q: added %s node: %d/%d", volumeCR.Name, node, len(partitionsStatus), requestedReplicas)
+		klog.Infof("Volume %s: added %s node: %d/%d", volumeCR.Name, node, len(partitionsStatus), requestedReplicas)
 	}
 
 	if len(partitionsStatus) < requestedReplicas {
-		klog.Errorf("Not enough nodes to request partitions: %d/%d", len(partitionsStatus), requestedReplicas)
+		klog.Errorf("Volume %s: Not enough nodes to request partitions: %d/%d", volumeCR.Name, len(partitionsStatus), requestedReplicas)
 	}
 
 	volumeCR.Status.NodeName = nodeID
