@@ -44,7 +44,11 @@ help: ## Display this help.
 
 .PHONY: manifests
 manifests: controller-gen ## Generate ClusterRole and CustomResourceDefinition objects.
-	CGO_ENABLED=0 $(CONTROLLER_GEN) rbac:roleName=meshstor-csi-node crd paths="./..." output:dir=deploy
+	CGO_ENABLED=0 $(CONTROLLER_GEN) \
+	rbac:roleName=meshstor-csi-node,fileName=clusterrole-node.yaml \
+	crd \
+	paths="./..." \
+	output:dir=deploy
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
