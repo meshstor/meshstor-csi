@@ -31,6 +31,7 @@ type MeshStorVolumeSpec struct {
 // MeshStorVolumeStatus defines the observed state of MeshStorVolume.
 type MeshStorVolumeStatus struct {
 	Phase          string                          `json:"phase,omitempty"`
+	NodeName       string                          `json:"nodeName,omitempty"`
 	MDState        string                          `json:"mdState,omitempty"`
 	TotalDevices   int16                           `json:"totalDevices,omitempty"`
 	ActiveDevices  int16                           `json:"activeDevices,omitempty"`

@@ -46,8 +46,8 @@ import (
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 
 const (
-	selectedBlockDevicesLabelKey = "storage.csi.meshstor.io/selected-block-devices"
-	nodeLabelPrefix              = "storage.csi.meshstor.io/node-"
+	selectedBlockDevicesLabelKey = "meshstor.io/selected-block-devices"
+	nodeLabelPrefix              = "meshstor.io/node-"
 )
 
 const (
@@ -240,8 +240,9 @@ func updateVolumeCRWithRequest(
 		klog.Errorf("Not enough nodes to request partitions: %d/%d", len(partitionsStatus), requestedReplicas)
 	}
 
-	volumeCR.Status.Phase = partitionStateRequested
+	volumeCR.Status.NodeName = nodeID
 	volumeCR.Status.Partitions = partitionsStatus
+	volumeCR.Status.Phase = partitionStateRequested
 	err = k8sClient.Status().Update(ctx, volumeCR)
 	if err != nil {
 		return err
