@@ -84,7 +84,7 @@ func getVolumeCR(ctx context.Context, client dynamic.Interface, name string) (*u
 	return volume, nil
 }
 
-func getVolumeCapacity(volumeCR *unstructured.Unstructured) (uint64, error) {
+func getVolumeCapacityBytes(volumeCR *unstructured.Unstructured) (uint64, error) {
 	capacityBytes, found, err := unstructured.NestedInt64(volumeCR.Object, "spec", "capacityBytes")
 	if err != nil || !found {
 		return 0, err

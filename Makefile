@@ -54,7 +54,7 @@ vet: ## Run go vet against code.
 test: fmt vet ## Run tests.
 	losetup -d /dev/loop777 || :
 	rm -rf /tmp/disk.img /tmp/csi-mount /tmp/csi-staging
-	dd if=/dev/zero of=/tmp/disk.img bs=1M count=5120
+	dd if=/dev/zero of=/tmp/disk.img bs=1M count=6144
 	losetup -P /dev/loop777 /tmp/disk.img
 	parted /dev/loop777 mklabel gpt
 	go test -count=1 -gcflags="all=-l" $$(go list ./... | grep -v /spec) -coverprofile cover.out

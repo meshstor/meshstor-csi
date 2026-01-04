@@ -57,7 +57,7 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 
 		return newVolumeID[offset:end]
 	})
-	monkey.Patch(getVolumeCapacity, func(*unstructured.Unstructured) (uint64, error) { return uint64(1024 * 1024 * 1024), nil })
+	monkey.Patch(getVolumeCapacityBytes, func(*unstructured.Unstructured) (uint64, error) { return uint64(1024 * 1024 * 1024), nil })
 	t.Cleanup(monkey.UnpatchAll)
 
 	// Create a temporary directory for the socket
