@@ -4,7 +4,6 @@ metadata:
   name: mesh-tcp-replicated
 parameters:
   replicas: "2"
-  type: raid1
   write-behind: "0"
 provisioner: io.meshstor.csi.mesh-tcp
 reclaimPolicy: Delete

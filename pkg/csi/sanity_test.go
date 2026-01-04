@@ -58,7 +58,8 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 
 		return newVolumeID[offset:end]
 	})
-	monkey.Patch(getVolumeCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(1024 * 1024 * 1024), nil })
+	// make loop777 device smaller
+	monkey.Patch(getVolumeCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(512 * 1024 * 1024), nil })
 	t.Cleanup(monkey.UnpatchAll)
 
 	// Create a temporary directory for the socket
@@ -72,7 +73,10 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	_ = k8sscheme.AddToScheme(scheme)
 	_ = meshstorv1.AddToScheme(scheme)
 
-	drv.k8sClient = fake.NewClientBuilder().WithScheme(scheme).Build()
+	drv.k8sClient = fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&meshstorv1.MeshStorVolume{}).
+		Build()
 	go func() {
 		err := drv.Run()
 		if err != nil {

@@ -66,7 +66,7 @@ vet: ## Run go vet against code.
 test: manifests generate fmt vet ## Run tests.
 	losetup -d /dev/loop777 || :
 	rm -rf /tmp/disk.img /tmp/csi-mount /tmp/csi-staging
-	dd if=/dev/zero of=/tmp/disk.img bs=1M count=6144
+	dd if=/dev/zero of=/tmp/disk.img bs=1M count=2050
 	losetup -P /dev/loop777 /tmp/disk.img
 	parted /dev/loop777 mklabel gpt
 	go test -count=1 -gcflags="all=-l" $$(go list ./... | grep -v /spec) -coverprofile cover.out
@@ -105,7 +105,7 @@ docker-build: ## Build docker image with the manager.
 	$(CONTAINER_TOOL) build --platform linux/amd64 -t ${IMG} .
 
 .PHONY: docker-push
-docker-push: ## Push docker image with the manager.
+docker-push: docker-build ## Push docker image with the manager.
 	$(CONTAINER_TOOL) push ${IMG}
 
 # PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
