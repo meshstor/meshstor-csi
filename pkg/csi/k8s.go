@@ -18,6 +18,8 @@ package csi
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +43,13 @@ import (
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 
 const selectedBlockDevicesLabelKey = "storage.csi.meshstor.io/selected-block-devices"
+
+const (
+	partitionStateRequested = "Requested"
+	partitionStateCreated   = "Created"
+	partitionStateFailed    = "Failed"
+	partitionStateDeleting  = "Deleting"
+)
 
 type Partition struct {
 	NodeID        string `json:"nodeID"` //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
@@ -127,51 +136,182 @@ func getMeshStorNodes(ctx context.Context, k8sClient client.Client) (map[string]
 	return nodeDevices, nil
 }
 
+func getNodesToRequest(ctx context.Context, k8sClient client.Client, nodeID string) ([]string, error) {
+	nodes, err := getMeshStorNodes(ctx, k8sClient)
+	if err != nil {
+		return []string{}, err
+	}
+
+	nodesToRequest := make([]string, 0)
+	for node := range nodes {
+		if node == nodeID {
+			continue
+		}
+		nodesToRequest = append(nodesToRequest, node)
+	}
+
+	return nodesToRequest, nil
+}
+
+func getNodesFromPartitionsSpec(partitionsSpec []meshstorv1.MeshStorVolumePartitionSpec, nodeID string) []string {
+	nodes := make([]string, 0)
+	for _, partition := range partitionsSpec {
+		if partition.NodeID == nodeID {
+			continue
+		}
+		nodes = append(nodes, partition.NodeID)
+	}
+
+	return nodes
+}
+
+func parseRequestedReplicas(volumeContext map[string]string) (int, error) {
+	const defaultReplicas = 2
+
+	replicasString, ok := volumeContext["replicas"]
+	if !ok {
+		return defaultReplicas, nil
+	}
+
+	replicas, err := strconv.Atoi(replicasString)
+	if err != nil {
+		return 0, status.Errorf(codes.InvalidArgument, "Failed to convert replicas to int: %v", err)
+	}
+	if replicas < 1 {
+		return 0, status.Errorf(codes.InvalidArgument, "Invalid replicas: %d", replicas)
+	}
+
+	return replicas, nil
+}
+
+func updatePartititon( //nolint:revive // helper for keeping partitions slices in sync
+	partitionsSpec []meshstorv1.MeshStorVolumePartitionSpec,
+	partitionsStatus []meshstorv1.MeshStorVolumePartitionStatus,
+	nodeID string,
+	partitionUUID string,
+	state string,
+) ([]meshstorv1.MeshStorVolumePartitionSpec, []meshstorv1.MeshStorVolumePartitionStatus) {
+	partitionsSpec = slices.DeleteFunc(partitionsSpec, func(partition meshstorv1.MeshStorVolumePartitionSpec) bool {
+		return partition.NodeID == nodeID
+	})
+	partitionsStatus = slices.DeleteFunc(partitionsStatus, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
+		return partition.NodeID == nodeID
+	})
+
+	partitionsSpec = append([]meshstorv1.MeshStorVolumePartitionSpec{{
+		NodeID:        nodeID,
+		PartitionUUID: partitionUUID,
+	}}, partitionsSpec...)
+
+	partitionsStatus = append([]meshstorv1.MeshStorVolumePartitionStatus{{
+		NodeID:        nodeID,
+		PartitionUUID: partitionUUID,
+		State:         state,
+		LastUpdatedAt: &metav1.Time{Time: time.Now()},
+	}}, partitionsStatus...)
+
+	return partitionsSpec, partitionsStatus
+}
+
+func getPartitionState(partition []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) string {
+	for _, partition := range partition {
+		if partition.NodeID == nodeID {
+			return partition.State
+		}
+	}
+
+	return ""
+}
+
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 //
-//nolint:revive // it is just long, not complex
+//nolint:revive,cyclop,funlen // it is just long, not complex
 func updateVolumeCRWithRequest(
 	ctx context.Context,
 	k8sClient client.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
 	nodeID string,
 	partitionUUID string,
+	volumeContext map[string]string,
 ) error {
-	nodeDevices, err := getMeshStorNodes(ctx, k8sClient)
+	requestedReplicas, err := parseRequestedReplicas(volumeContext)
 	if err != nil {
 		return err
 	}
-
-	partitionsSpec := make([]meshstorv1.MeshStorVolumePartitionSpec, 0, len(nodeDevices))
-	partitionsStatus := make([]meshstorv1.MeshStorVolumePartitionStatus, 0, len(nodeDevices))
-	if partitionUUID != "" {
-		partitionsSpec = append(partitionsSpec, meshstorv1.MeshStorVolumePartitionSpec{
-			NodeID:        nodeID,
-			PartitionUUID: partitionUUID,
-		})
-		partitionsStatus = append(partitionsStatus, meshstorv1.MeshStorVolumePartitionStatus{
-			NodeID:        nodeID,
-			State:         "active",
-			PartitionUUID: partitionUUID,
-			LastUpdatedAt: &metav1.Time{Time: time.Now()},
-		})
+	nodesFromPartitionsSpec := getNodesFromPartitionsSpec(volumeCR.Spec.Partitions, nodeID)
+	nodesToRequest, err := getNodesToRequest(ctx, k8sClient, nodeID)
+	if err != nil {
+		return err
 	}
-	for node := range nodeDevices {
-		if partitionUUID != "" && node == nodeID {
-			continue
+	nodesToRequest = slices.DeleteFunc(nodesToRequest, func(node string) bool {
+		return slices.Contains(nodesFromPartitionsSpec, node)
+	})
+	partitionsSpec := slices.Clone(volumeCR.Spec.Partitions)
+	partitionsStatus := slices.Clone(volumeCR.Status.Partitions)
+
+	if partitionUUID != "" {
+		partitionsSpec, partitionsStatus = updatePartititon(
+			partitionsSpec,
+			partitionsStatus,
+			nodeID,
+			partitionUUID,
+			partitionStateCreated,
+		)
+	}
+
+	// remove partitions with state "failed" from partitionsSpec and partitionsStatus
+	partitionsSpec = slices.DeleteFunc(partitionsSpec, func(partition meshstorv1.MeshStorVolumePartitionSpec) bool {
+		state := getPartitionState(partitionsStatus, partition.NodeID)
+		return state == partitionStateFailed || state == partitionStateDeleting || state == ""
+	})
+	partitionsStatus = slices.DeleteFunc(partitionsStatus, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
+		state := getPartitionState(partitionsStatus, partition.NodeID)
+		return state == partitionStateFailed || state == partitionStateDeleting || state == ""
+	})
+
+	for _, node := range nodesToRequest {
+		if len(partitionsSpec) >= requestedReplicas {
+			break
 		}
 		partitionsSpec = append(partitionsSpec, meshstorv1.MeshStorVolumePartitionSpec{
 			NodeID: node,
 		})
 		partitionsStatus = append(partitionsStatus, meshstorv1.MeshStorVolumePartitionStatus{
 			NodeID:        node,
-			State:         "requested",
+			State:         partitionStateRequested,
 			LastUpdatedAt: &metav1.Time{Time: time.Now()},
 		})
+		klog.Infof("Added %s node: %d/%d", node, len(partitionsSpec), requestedReplicas)
 	}
-	klog.Infof("Partitions Spec: %v", partitionsSpec)
-	klog.Infof("Partitions Status: %v", partitionsStatus)
+
+	volumeCR.Spec.Partitions = partitionsSpec
+	err = k8sClient.Update(ctx, volumeCR)
+	if err != nil {
+		return err
+	}
+
+	volumeCR.Status.Partitions = partitionsStatus
+	err = k8sClient.Status().Update(ctx, volumeCR)
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
+func updateVolumeCRWithFormattedAt(
+	ctx context.Context,
+	k8sClient client.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+) error {
+	volumeCR.Spec.FormattedAt = &metav1.Time{Time: time.Now()}
+
+	err := k8sClient.Update(ctx, volumeCR)
+	if err != nil {
+		return err
+	}
 
 	return nil
 }
