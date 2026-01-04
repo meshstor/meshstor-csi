@@ -111,9 +111,10 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	partitions := make([]meshstorv1.MeshStorVolumePartitionSpec, 0)
 	volumeCR, err := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
-	if err == nil && volumeCR != nil {
-		partitions = volumeCR.Spec.Partitions
+	if err != nil {
+		return nil, err
 	}
+	klog.Infof("Volume CR: %+v", volumeCR)
 
 	if len(partitions) == 0 {
 		capacityBytes, err := getVolumeCapacityBytes(volumeCR)

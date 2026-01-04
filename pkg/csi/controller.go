@@ -97,10 +97,9 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 
 	// Create volume CR if needed.
 	volumeCR, err := getVolumeCR(ctx, d.driver.k8sClient, req.GetName())
-	if err != nil {
+	if err != nil && status.Code(err) != codes.NotFound { //nolint:gocritic // prefer else-if here
 		return nil, err
-	}
-	if volumeCR == nil {
+	} else if status.Code(err) == codes.NotFound {
 		err = createVolumeCR(ctx, d.driver.k8sClient, req.GetName(), alignedCapacityBytes)
 		if err != nil {
 			return nil, err
@@ -154,12 +153,9 @@ func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *
 		}
 	}
 
-	volumeCR, err := getVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId())
+	_, err := getVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId())
 	if err != nil {
 		return nil, err
-	}
-	if volumeCR == nil {
-		return nil, status.Error(codes.NotFound, "Volume not found")
 	}
 
 	return &csi.ValidateVolumeCapabilitiesResponse{

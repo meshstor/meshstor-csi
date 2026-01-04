@@ -71,35 +71,30 @@ func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID strin
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
 func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*meshstorv1.MeshStorVolume, error) {
-	volume := &meshstorv1.MeshStorVolume{}
-	err := k8sClient.Get(ctx, types.NamespacedName{Name: name}, volume)
-	if err != nil && !apierrors.IsNotFound(err) {
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	err := k8sClient.Get(ctx, types.NamespacedName{Name: name}, volumeCR)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, status.Error(codes.NotFound, err.Error())
+		}
+
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR: %v", err)
 	}
-	if apierrors.IsNotFound(err) {
-		return nil, nil //nolint:nilnil // it is expected that the volume CR is not found
+
+	if len(volumeCR.Spec.Partitions) == 0 && !volumeCR.Spec.FormattedAt.IsZero() {
+		return nil, status.Errorf(codes.InvalidArgument, "Volume cannot be formatted and don't have any partitions")
 	}
 
-	return volume, nil
+	return volumeCR, nil
 }
 
+// this function is needed for properly mocking volume size in tests.
 func getVolumeCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
-	capacityBytes := volumeCR.Spec.CapacityBytes
-	if capacityBytes < 0 {
-		return 0, status.Errorf(codes.Internal, "Volume capacity is negative: %d", capacityBytes)
+	if volumeCR.Spec.CapacityBytes < 0 {
+		return 0, status.Errorf(codes.InvalidArgument, "Invalid volume capacityBytes: %d", volumeCR.Spec.CapacityBytes)
 	}
 
-	return uint64(capacityBytes), nil
-}
-
-func isPartitionUUIDExists(partitions []Partition, partitionUUID string) bool {
-	for _, partition := range partitions {
-		if partition.PartitionUUID == partitionUUID {
-			return true
-		}
-	}
-
-	return false
+	return uint64(volumeCR.Spec.CapacityBytes), nil //nolint:gosec // we checked value above
 }
 
 // getMeshStorNodes gets the meshstor nodes from the Kubernetes API.
