@@ -16,7 +16,9 @@ rules:
   - meshstorvolumes
   verbs:
   - create
+  - delete
   - get
+  - list
   - update
 - apiGroups:
   - csi.meshstor.io

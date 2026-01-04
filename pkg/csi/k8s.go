@@ -45,6 +45,7 @@ import (
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 
 const (
@@ -170,6 +171,16 @@ func getNodesFromPartitionsStatus(partitionsStatus []meshstorv1.MeshStorVolumePa
 	}
 
 	return nodes
+}
+
+func getPartitionState(partitions []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) string {
+	for _, partition := range partitions {
+		if partition.NodeID == nodeID {
+			return partition.State
+		}
+	}
+
+	return ""
 }
 
 func parseRequestedReplicas(volumeContext map[string]string) (int, error) {
@@ -349,4 +360,20 @@ func deleteVolumeCR(ctx context.Context, k8sClient client.Client, name string) e
 	}
 
 	return nil
+}
+
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
+func getVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID string) ([]meshstorv1.MeshStorVolume, error) {
+	label, err := getNodeLabelFromName(nodeID)
+	if err != nil {
+		return nil, err
+	}
+
+	volumeCRs := &meshstorv1.MeshStorVolumeList{}
+	err = k8sClient.List(ctx, volumeCRs, client.HasLabels{label})
+	if err != nil {
+		return nil, err
+	}
+
+	return volumeCRs.Items, nil
 }

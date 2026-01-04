@@ -20,6 +20,7 @@ import (
 	"context"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"k8s.io/klog"
 )
 
 // GetPluginInfo returns the name and version of the plugin.
@@ -50,6 +51,41 @@ func (d *Driver) GetPluginCapabilities(ctx context.Context, req *csi.GetPluginCa
 }
 
 // Probe returns the health and readiness of the plugin.
+//
+//nolint:revive // yes, it is complex
 func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeResponse, error) {
+	klog.Infof("Node %s: probe request received", d.nodeID)
+	volumeCRs, err := getVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
+	if err != nil {
+		return nil, err
+	}
+	klog.Infof("Node %s: volume CRs: %+v", d.nodeID, volumeCRs)
+
+	for i := range volumeCRs {
+		volumeCR := &volumeCRs[i]
+		klog.Infof("Volume %s: checking", volumeCR.Name)
+		state := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
+		switch state {
+		case partitionStateRequested:
+			klog.Infof("Volume %s: partition is requested", volumeCR.Name)
+		case partitionStateDeleting:
+			klog.Infof("Volume %s: partition is deleting", volumeCR.Name)
+			deleted, err := cleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR)
+			if err != nil {
+				return nil, err
+			}
+			if !deleted {
+				klog.Infof("Volume %s: waiting for remote partitions deletion", volumeCR.Name)
+			}
+		case partitionStateCreated, partitionStateSyncing, partitionStateSynced:
+			if volumeCR.Status.NodeName == d.nodeID {
+				klog.Infof("Volume %s: updating md device status", volumeCR.Name)
+			} else {
+				klog.Infof("Volume %s: checking nvme export status", volumeCR.Name)
+			}
+		default:
+		}
+	}
+
 	return &csi.ProbeResponse{}, nil
 }
