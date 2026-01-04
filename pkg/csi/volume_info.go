@@ -358,16 +358,13 @@ func getDeviceByPartitionUUID(partitionUUID string) (string, error) {
 	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, partitionUUID)
 }
 
-func getDeviceByUUID(uuid string) (string, error) {
-	devices, err := blkidprobe.ProcessAllDevices()
+func formatFilesystem(deviceName string, volumeID string) (string, error) {
+	devicePath := filepath.Join("/dev", deviceName)
+	fsUUID := getFilesystemUUID(volumeID)
+	err := goparted.FormatXFS(devicePath, fsUUID)
 	if err != nil {
 		return "", err
 	}
-	for _, device := range devices {
-		if device.UUID == uuid {
-			return device.Name, nil
-		}
-	}
 
-	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, uuid)
+	return devicePath, nil
 }

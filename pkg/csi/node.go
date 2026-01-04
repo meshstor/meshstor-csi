@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/status"
 	"k8s.io/klog"
 	mountutils "k8s.io/mount-utils"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
@@ -97,71 +98,90 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	partitions := make([]meshstorv1.MeshStorVolumePartitionSpec, 0)
 	volumeCR, err := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}
 	klog.Infof("Volume CR: %+v", volumeCR)
 
-	if len(partitions) == 0 {
+	partitionUUID, err := findPartitionByVolumeID(req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	klog.Infof("Volume %q: existing local partition %q", req.GetVolumeId(), partitionUUID)
+
+	var connectedBlockDevices []string
+	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, n.nodeID)
+	if len(remotePartitions) > 0 {
+		connectedBlockDevices, err = connectRemoteBlockDevices(remotePartitions)
+		if err != nil {
+			return nil, err
+		}
+		klog.Infof("Volume %q: connected remote block devices %q", req.GetVolumeId(), connectedBlockDevices)
+	}
+	klog.Infof("Volume %q: CR partitions local=%q, remote=%+v", req.GetVolumeId(), localPartitionUUID, remotePartitions)
+
+	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedBlockDevices) == 0 && localPartitionUUID == "" {
+		return nil, status.Errorf(codes.Unavailable, "No connected block devices and local partition found")
+	}
+
+	err = assembleMDDevices(append(connectedBlockDevices, localPartitionUUID))
+	if err != nil {
+		return nil, err
+	}
+
+	// if local partition is not found, we need to create it locally in cases:
+	// - if it is a brand new PV
+	// - if there are remote block devices
+	if partitionUUID == "" && (len(connectedBlockDevices) > 0 || volumeCR.Spec.FormattedAt.IsZero()) { //nolint:nestif // well, it is readable
 		capacityBytes, err := getVolumeCapacityBytes(volumeCR)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to get volume capacity bytes: %v", err)
+			return nil, err
 		}
 
-		selectedBlockDevices, err := n.getSelectedBlockDevices(ctx, capacityBytes)
+		selectedBlockDevices, err := getSelectedBlockDevices(ctx, n.driver.k8sClient, n.nodeID, capacityBytes)
 		if err != nil {
 			return nil, err
 		}
-		klog.Infof("Selected block devices: %v", strings.Join(selectedBlockDevices, ","))
+		klog.Infof("Volume %q: selected block devices %q", req.GetVolumeId(), selectedBlockDevices)
 
-		if len(selectedBlockDevices) == 0 {
-			// update volume CR with remote block devices
-			err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, n.nodeID, "")
+		if len(selectedBlockDevices) > 0 {
+			partitionUUID, err = createPartition(selectedBlockDevices, req.GetVolumeId(), capacityBytes)
 			if err != nil {
-				return nil, status.Errorf(codes.Internal, "Failed to update volume CR with remote block devices: %v", err)
+				return nil, err
 			}
-
-			return nil, status.Errorf(codes.Unavailable, "Requested remote block devices, retry")
+			klog.Infof("Volume %q: created new partition %q", req.GetVolumeId(), partitionUUID)
 		}
-
-		partitionUUID, err := createMDDevice(selectedBlockDevices, req.GetVolumeId(), capacityBytes)
-		if err != nil {
-			return nil, err
-		}
-		klog.Infof("Partition UUID: %s", partitionUUID)
-		err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, n.nodeID, partitionUUID)
-		if err != nil {
-			return nil, err
-		}
-
-		// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
-		klog.Infof("MD device %s is created successfully", req.GetVolumeId())
-	} else {
-		klog.Infof("MD device %s already exists", req.GetVolumeId())
-		// nvme connect ... --queue-size=128 --nr-poll-queues=4
-		// mdadm --assemble ...
 	}
 
-	devName, err := getDeviceByVolumeID(req.GetVolumeId())
+	// request remote block devices
+	err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, n.nodeID, partitionUUID, req.GetVolumeContext())
 	if err != nil {
-		return nil, status.Errorf(codes.Unavailable, "Failed to get device by volume ID: %v", err)
+		return nil, err
 	}
 
-	// check if formatted with blkid (device path must be passed via publish_context or volume_context)
-	fsType, probeErr := blkidprobe.LookupValue(devName, blkidprobe.FSTYPE)
-	switch {
-	case probeErr == nil:
-		klog.Infof("NodeStageVolume: device %s already has filesystem type=%q", devName, fsType)
-	case errors.Is(probeErr, blkidprobe.ErrProbeFailed):
-		klog.Infof("NodeStageVolume: device %s does not have filesystem type, will format", devName)
+	if partitionUUID == "" && len(connectedBlockDevices) == 0 {
+		return nil, status.Errorf(codes.Unavailable, "No connected block devices and local partition found, retry")
+	}
 
-		// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html
-		// mkfs.xfs -d su=128k,sw=8 -l version=2,su=128k -isize=512 agcount=128 /dev/sdX
-	default:
-		klog.Errorf("NodeStageVolume: failed to lookup filesystem type for device %s: %v", devName, probeErr)
-		return nil, status.Errorf(codes.Internal, "Failed to lookup filesystem type for device %s: %v", devName, probeErr)
+	if volumeCR.Spec.FormattedAt.IsZero() {
+		mdDeviceName, err := createMDDevice(req.GetVolumeId(), partitionUUID, connectedBlockDevices)
+		if err != nil {
+			return nil, err
+		}
+		klog.Infof("Volume %q: created %s MD device", req.GetVolumeId(), mdDeviceName)
+
+		fsDeviceName, err := formatFilesystem(mdDeviceName, req.GetVolumeId())
+		if err != nil {
+			return nil, err
+		}
+		klog.Infof("Volume %q: formatted filesystem %s", req.GetVolumeId(), fsDeviceName)
+
+		err = updateVolumeCRWithFormattedAt(ctx, n.driver.k8sClient, volumeCR)
+		if err != nil {
+			return nil, err
+		}
+		klog.Infof("Volume %q: updated CR with formatted at %s", req.GetVolumeId(), volumeCR.Spec.FormattedAt.Time)
 	}
 
 	return &csi.NodeStageVolumeResponse{}, nil
@@ -449,14 +469,14 @@ func buildMountOptions(req *csi.NodePublishVolumeRequest, mountVolume *csi.Volum
 // getSelectedBlockDevices gets the selected block devices for the node.
 // If no selected block devices are found, we should fallback to remote block devices.
 //
-//nolint:revive,cyclop // it is just long, not complex
-func (n *nodeServer) getSelectedBlockDevices(ctx context.Context, capacityBytes uint64) ([]string, error) {
-	nodes, err := getMeshStorNodes(ctx, n.driver.k8sClient)
+//nolint:revive,cyclop,funlen // it is just long, not complex
+func getSelectedBlockDevices(ctx context.Context, k8sClient client.Client, nodeID string, capacityBytes uint64) ([]string, error) {
+	nodes, err := getMeshStorNodes(ctx, k8sClient)
 	if err != nil {
 		return []string{}, err
 	}
 
-	preSelectedBlockDevices, ok := nodes[n.nodeID]
+	preSelectedBlockDevices, ok := nodes[nodeID]
 	if !ok {
 		klog.Warning("No selected block devices found, using remote block devices")
 		return []string{}, nil
@@ -471,41 +491,44 @@ func (n *nodeServer) getSelectedBlockDevices(ctx context.Context, capacityBytes 
 		klog.Infof("Found NVME devices: %v", strings.Join(preSelectedBlockDevices, ","))
 	}
 
-	if len(preSelectedBlockDevices) > 0 {
-		for _, devAlias := range preSelectedBlockDevices {
-			klog.Infof("Checking block device: %s", devAlias)
-			if strings.HasPrefix(devAlias, "/dev/disk/") {
-				klog.Infof("/dev/disk/... paths are generated by udev and not available inside csi-plugin container. Skipping %s", devAlias)
-				continue
-			}
+	if len(preSelectedBlockDevices) == 0 {
+		klog.Warning("No selected block devices found, using remote block devices")
+		return []string{}, nil
+	}
 
-			// try to find the device in /dev directory
-			devName, found := resolveDeviceAlias(devAlias)
-			if !found {
-				klog.Warningf("Failed to access device: %s", devAlias)
-				continue
-			}
-
-			// when found, check if the device type is allowed
-			deviceType := blkidprobe.GetDeviceType(devName)
-			if !slices.Contains(allowedDeviceTypes, deviceType) {
-				klog.Warningf("Device type %s is not allowed for %s", deviceType, devAlias)
-				continue
-			}
-
-			// check if it has enough space
-			devPath := filepath.Join("/dev", devName)
-			freeSpaceBytes, err := goparted.GetBiggestGap(devPath)
-			if err != nil {
-				klog.Warningf("Failed to get free space on %s: %v", devPath, err)
-				continue
-			}
-			if freeSpaceBytes < capacityBytes {
-				klog.Warningf("Device %s has not enough space: %d < %d", devName, freeSpaceBytes, capacityBytes)
-				continue
-			}
-			selectedBlockDevices = append(selectedBlockDevices, devName)
+	for _, devAlias := range preSelectedBlockDevices {
+		klog.Infof("Checking block device: %s", devAlias)
+		if strings.HasPrefix(devAlias, "/dev/disk/") {
+			klog.Infof("/dev/disk/... paths are generated by udev and not available inside csi-plugin container. Skipping %s", devAlias)
+			continue
 		}
+
+		// try to find the device in /dev directory
+		devName, found := resolveDeviceAlias(devAlias)
+		if !found {
+			klog.Warningf("Failed to access device: %s", devAlias)
+			continue
+		}
+
+		// when found, check if the device type is allowed
+		deviceType := blkidprobe.GetDeviceType(devName)
+		if !slices.Contains(allowedDeviceTypes, deviceType) {
+			klog.Warningf("Device type %s is not allowed for %s", deviceType, devAlias)
+			continue
+		}
+
+		// check if it has enough space
+		devPath := filepath.Join("/dev", devName)
+		freeSpaceBytes, err := goparted.GetBiggestGap(devPath)
+		if err != nil {
+			klog.Warningf("Failed to get free space on %s: %v", devPath, err)
+			continue
+		}
+		if freeSpaceBytes < capacityBytes {
+			klog.Warningf("Device %s has not enough space: %d < %d", devName, freeSpaceBytes, capacityBytes)
+			continue
+		}
+		selectedBlockDevices = append(selectedBlockDevices, devName)
 	}
 
 	if len(selectedBlockDevices) == 0 {
@@ -513,4 +536,28 @@ func (n *nodeServer) getSelectedBlockDevices(ctx context.Context, capacityBytes 
 	}
 
 	return selectedBlockDevices, nil
+}
+
+func connectRemoteBlockDevices(remotePartitions []meshstorv1.MeshStorVolumePartitionStatus) ([]string, error) {
+	// TODO
+	return []string{}, nil
+}
+
+func assembleMDDevices(blockDevices []string) error {
+	// TODO
+	return nil
+}
+
+func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) (string, []meshstorv1.MeshStorVolumePartitionStatus) {
+	var localPartitionUUID string
+	var remotePartitions []meshstorv1.MeshStorVolumePartitionStatus
+	for _, partition := range partitions {
+		if partition.NodeID == nodeID {
+			localPartitionUUID = partition.PartitionUUID
+		} else if partition.State == "synced" {
+			remotePartitions = append(remotePartitions, partition)
+		}
+	}
+
+	return localPartitionUUID, remotePartitions
 }
