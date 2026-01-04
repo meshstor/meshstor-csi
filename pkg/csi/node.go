@@ -102,11 +102,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	klog.Infof("Volume CR: %+v", volumeCR)
 
-	partitionUUID, err := findPartitionByVolumeID(req.GetVolumeId())
+	devName, err := findDeviceByVolumeID(req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}
-	klog.Infof("Volume %q: existing local partition %q", req.GetVolumeId(), partitionUUID)
+	klog.Infof("Volume %q: existing local device %q", req.GetVolumeId(), devName)
 
 	var connectedBlockDevices []string
 	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, n.nodeID)
@@ -131,7 +131,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// if local partition is not found, we need to create it locally in cases:
 	// - if it is a brand new PV
 	// - if there are remote block devices
-	if partitionUUID == "" && (len(connectedBlockDevices) > 0 || volumeCR.Spec.FormattedAt.IsZero()) { //nolint:nestif // well, it is readable
+	if devName == "" && (len(connectedBlockDevices) > 0 || volumeCR.Spec.FormattedAt.IsZero()) { //nolint:nestif // well, it is readable
 		klog.Infof("Volume %q: local partition not found", req.GetVolumeId())
 		capacityBytes, err := getVolumeCapacityBytes(volumeCR)
 		if err != nil {
@@ -145,26 +145,26 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		klog.Infof("Volume %q: selected block devices %q", req.GetVolumeId(), selectedBlockDevices)
 
 		if len(selectedBlockDevices) > 0 {
-			partitionUUID, err = createPartition(selectedBlockDevices, req.GetVolumeId(), capacityBytes)
+			devName, err = createPartition(selectedBlockDevices, req.GetVolumeId(), capacityBytes)
 			if err != nil {
 				return nil, err
 			}
-			klog.Infof("Volume %q: created new partition %s", req.GetVolumeId(), partitionUUID)
+			klog.Infof("Volume %q: created new device %s", req.GetVolumeId(), devName)
 		}
 	}
 
 	// request remote block devices
-	err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, n.nodeID, partitionUUID, req.GetVolumeContext())
+	err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, n.nodeID, devName, req.GetVolumeContext())
 	if err != nil {
 		return nil, err
 	}
 
-	if partitionUUID == "" && len(connectedBlockDevices) == 0 {
+	if devName == "" && len(connectedBlockDevices) == 0 {
 		return nil, status.Errorf(codes.Unavailable, "No connected block devices and local partition found, retry")
 	}
 
 	if volumeCR.Spec.FormattedAt.IsZero() {
-		mdDeviceName, err := createMDDevice(req.GetVolumeId(), partitionUUID, connectedBlockDevices)
+		mdDeviceName, err := createMDDevice(req.GetVolumeId(), devName, connectedBlockDevices)
 		if err != nil {
 			return nil, err
 		}
