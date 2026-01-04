@@ -2,8 +2,12 @@ package goparted
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/partition/gpt"
@@ -15,6 +19,7 @@ var (
 	ErrInvalidSectorSize         = errors.New("invalid sector size")
 	ErrNoSuitableFreeRegionFound = errors.New("no suitable free region found")
 	ErrDiskNotGPT                = errors.New("disk is not GPT")
+	ErrPartitionNotFound         = errors.New("partition not found after 60 seconds")
 )
 
 func alignUpSector(sector, alignmentSectors uint64) uint64 {
@@ -111,7 +116,7 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 	return 0, 0, ErrNoSuitableFreeRegionFound
 }
 
-func CreatePartition(diskPath string, partitionName string, partitionUUID string, partitionSizeBytes uint64) error {
+func CreatePartition(diskPath string, partitionUUID string, partitionName string, partitionSizeBytes uint64) error {
 	disk, err := diskfs.Open(diskPath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
 		return err
@@ -148,4 +153,55 @@ func CreatePartition(diskPath string, partitionName string, partitionUUID string
 	}
 
 	return disk.Close()
+}
+
+func RemovePartition(diskPath string, partitionUUID string) error {
+	disk, err := diskfs.Open(diskPath, diskfs.WithOpenMode(diskfs.ReadWrite))
+	if err != nil {
+		return err
+	}
+
+	table, err := disk.GetPartitionTable()
+	if err != nil {
+		return err
+	}
+
+	gptTable, ok := table.(*gpt.Table)
+	if !ok {
+		return ErrDiskNotGPT
+	}
+
+	gptTable.Partitions = slices.DeleteFunc(gptTable.Partitions, func(p *gpt.Partition) bool {
+		return p.GUID == partitionUUID
+	})
+
+	err = disk.Partition(gptTable)
+	if err != nil {
+		return err
+	}
+
+	return disk.Close()
+}
+
+func WaitForPartition(devicePath string) error {
+	for range 600 { // 600 * 0.1s = 60s
+		_, err := os.Stat(devicePath)
+		if err == nil {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond) //nolint:mnd // 100ms is 0.1 second
+	}
+
+	return fmt.Errorf("%w: %s", ErrPartitionNotFound, devicePath)
+}
+
+func FormatXFS(devicePath string, partitionUUID string) error {
+	commandArgs := []string{"mkfs.xfs", "-f", "-m", "uuid=" + partitionUUID, devicePath}
+	cmd := exec.Command(commandArgs[0], commandArgs[1:]...) //nolint:gosec,noctx // ignore security risk and freezing risk here
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("xfs format failed: %s: %w", string(output), err)
+	}
+
+	return nil
 }
