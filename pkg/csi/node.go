@@ -82,23 +82,11 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 // NodeStageVolume is called by the CO when a workload
 // that wants to use the specified volume is placed (scheduled) on a node.
 //
-//nolint:revive,cyclop,funlen // yes, it is complex. TODO: refactor it.
+//nolint:revive,cyclop,funlen,gocognit // yes, it is complex. TODO: refactor it.
 func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
 	klog.Infof("NodeStageVolume: %s", req.GetVolumeId())
 
-	if len(req.GetVolumeId()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
-	}
-
-	if len(req.GetStagingTargetPath()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "Staging target path not provided")
-	}
-
-	if req.GetVolumeCapability() == nil {
-		return nil, status.Error(codes.InvalidArgument, "Volume capability not provided")
-	}
-
-	err := n.driver.ValidateVolumeCapability(req.GetVolumeCapability())
+	err := n.validateNodeStageVolumeRequest(req)
 	if err != nil {
 		return nil, err
 	}
@@ -384,6 +372,22 @@ func (n *nodeServer) lockVolume(volumeID string) error {
 
 func (n *nodeServer) unlockVolume(volumeID string) {
 	n.volumeLockMap.Delete(volumeID)
+}
+
+func (n *nodeServer) validateNodeStageVolumeRequest(req *csi.NodeStageVolumeRequest) error {
+	if len(req.GetVolumeId()) == 0 {
+		return status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
+	if len(req.GetStagingTargetPath()) == 0 {
+		return status.Error(codes.InvalidArgument, "Staging target path not provided")
+	}
+
+	if req.GetVolumeCapability() == nil {
+		return status.Error(codes.InvalidArgument, "Volume capability not provided")
+	}
+
+	return n.driver.ValidateVolumeCapability(req.GetVolumeCapability())
 }
 
 func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolumeRequest) error {
