@@ -116,7 +116,7 @@ func GetDeviceTransport(name string) string {
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L447-L501
 func GetDeviceType(name string) string {
 	// Partition check based on sysfs: existence of "partition" attribute.
-	_, err := os.Stat(filepath.Join(SysfsClassPath, name, "partition")) //nolint:gosec // yes, it is user input
+	_, err := os.Stat(filepath.Join(SysfsClassPath, filepath.Base(name), "partition"))
 	if err == nil {
 		return TypePartition
 	}
@@ -142,7 +142,7 @@ func GetDeviceType(name string) string {
 }
 
 func getDMDeviceType(name string) string {
-	dmUUIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "dm", "uuid")) //nolint:gosec // yes, it is user input
+	dmUUIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "dm", "uuid"))
 	if err != nil {
 		// No UUID or error - just mark it as DM device.
 		return "dm"
@@ -169,7 +169,7 @@ func getDMDeviceType(name string) string {
 }
 
 func getMDDeviceType(name string) string {
-	mdLevelBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "md", "level")) //nolint:gosec // yes, it is user input
+	mdLevelBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "md", "level"))
 	if err == nil {
 		mdLevel := strings.TrimSpace(string(mdLevelBytes))
 		if mdLevel != "" {
@@ -181,7 +181,7 @@ func getMDDeviceType(name string) string {
 }
 
 func getSCSIDeviceType(name string) string {
-	scsiTypeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "device", "type")) //nolint:gosec // yes, it is user input
+	scsiTypeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "device", "type"))
 	if err != nil {
 		return TypeDisk
 	}
@@ -199,7 +199,7 @@ func getSCSIDeviceType(name string) string {
 }
 
 func getDeviceSerial(name string) string {
-	serialBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "device", "serial")) //nolint:gosec // yes, it is user input
+	serialBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "device", "serial"))
 	if err != nil {
 		return ""
 	}
@@ -208,7 +208,7 @@ func getDeviceSerial(name string) string {
 }
 
 func getDeviceStartSector(name string) uint64 {
-	startBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "start")) //nolint:gosec // yes, it is user input
+	startBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "start"))
 	if err != nil {
 		return 0
 	}
@@ -218,11 +218,11 @@ func getDeviceStartSector(name string) uint64 {
 		return 0
 	}
 
-	return start / 8 //nolint:mnd // start in sectors
+	return start // start in sectors
 }
 
 func getDeviceMajMin(name string) string {
-	majMinBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "dev")) //nolint:gosec // yes, it is user input
+	majMinBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "dev"))
 	if err != nil {
 		return ""
 	}
