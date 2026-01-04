@@ -258,7 +258,7 @@ func getVolumeConditionFromMDStat(devName string) (*csi.VolumeCondition, error) 
 	for _, stat := range mdStats {
 		if stat.Name == devName {
 			abnormal = false
-			message = fmt.Sprintf("State: %s, Disks: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
+			message = fmt.Sprintf("State: %s, Partitions: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
 			if stat.ActivityState != "active" && stat.ActivityState != "clean" {
 				abnormal = true
 			}
@@ -266,7 +266,7 @@ func getVolumeConditionFromMDStat(devName string) (*csi.VolumeCondition, error) 
 				abnormal = true
 				message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
 			}
-			klog.Infof("Volume condition: State: %s, Disks: %d/%d, Failed: %d, Down: %d", stat.ActivityState, stat.DisksActive, stat.DisksTotal, stat.DisksFailed, stat.DisksDown)
+			klog.Infof("Volume condition: %s", message)
 
 			break
 		}

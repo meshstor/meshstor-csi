@@ -76,9 +76,23 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Error(codes.InvalidArgument, "Volume Capabilities cannot be empty")
 	}
 
+	capacityRange := req.GetCapacityRange()
+	if capacityRange == nil {
+		return nil, status.Error(codes.InvalidArgument, "CapacityRange cannot be empty")
+	}
+
+	// align up to 1 MiB
+	requiredBytes := capacityRange.GetRequiredBytes()
+	limitBytes := capacityRange.GetLimitBytes()
+	const MiB int64 = 1024 * 1024
+	alignedCapacityBytes := ((requiredBytes + MiB - 1) / MiB) * MiB
+	if requiredBytes <= 0 || limitBytes < 0 || (limitBytes > 0 && alignedCapacityBytes > limitBytes) {
+		return nil, status.Errorf(codes.OutOfRange, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)
+	}
+
 	volume := csi.Volume{
 		VolumeId:      req.GetName(),
-		CapacityBytes: req.GetCapacityRange().GetRequiredBytes(),
+		CapacityBytes: alignedCapacityBytes,
 		VolumeContext: req.GetParameters(),
 	}
 
@@ -88,7 +102,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, err
 	}
 	if volumeCR == nil {
-		err = createVolumeCR(ctx, d.driver.kubeClient, req.GetName(), req.GetCapacityRange().GetRequiredBytes())
+		err = createVolumeCR(ctx, d.driver.kubeClient, req.GetName(), alignedCapacityBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -97,7 +111,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		if err != nil || !found {
 			return nil, status.Error(codes.Internal, "Failed to get volume capacity bytes")
 		}
-		if volumeCapacityBytes != req.GetCapacityRange().GetRequiredBytes() {
+		if volumeCapacityBytes != alignedCapacityBytes {
 			return nil, status.Errorf(codes.AlreadyExists, "Volume with the same name exists but with different capacity")
 		}
 	}
