@@ -31,6 +31,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog"
 )
 
@@ -47,8 +50,9 @@ type Driver struct {
 	controllerServer
 	nodeServer
 
-	srv      *grpc.Server
-	endpoint string
+	srv        *grpc.Server
+	endpoint   string
+	kubeClient dynamic.Interface
 }
 
 // NewDriver creates a new driver.
@@ -69,6 +73,11 @@ func NewDriver(endpoint string, nodeID string) *Driver {
 }
 
 func (d *Driver) Run() error {
+	err := d.initKubeClient()
+	if err != nil {
+		return err
+	}
+
 	scheme, addr, err := ParseEndpoint(d.endpoint)
 	if err != nil {
 		return err
@@ -172,4 +181,26 @@ func ParseEndpoint(endpoint string) (string, string, error) {
 	}
 
 	return scheme, addr, nil
+}
+
+func (d *Driver) initKubeClient() error {
+	if d.kubeClient != nil {
+		return nil
+	}
+
+	cfg, err := rest.InClusterConfig()
+	if err != nil {
+		kubeconfig := os.Getenv("KUBECONFIG")
+		cfg, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
+		if err != nil {
+			return fmt.Errorf("failed to build kubeconfig: %w", err)
+		}
+	}
+
+	d.kubeClient, err = dynamic.NewForConfig(cfg)
+	if err != nil {
+		return fmt.Errorf("failed to create dynamic client: %w", err)
+	}
+
+	return nil
 }

@@ -102,8 +102,33 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	// nvme connect ... --queue-size=128 --nr-poll-queues=4
-	// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
+	exists, err := isVolumeCRExists(ctx, n.driver.kubeClient, req.GetVolumeId())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to check MeshStorVolume existence: %v", err)
+	}
+	if !exists {
+		// is partition UUID exists?
+		partitionUUID := getPartitionUUID(req.GetVolumeId())
+		exists, err := isPartitionUUIDExistsInCR(ctx, n.driver.kubeClient, partitionUUID)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "Failed to check partition UUID existence: %v", err)
+		}
+		if exists {
+			return nil, status.Errorf(codes.Internal, "Partition UUID %s already exists, retry", partitionUUID)
+		}
+
+		// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
+		err = createVolumeCR(ctx, n.driver.kubeClient, req.GetVolumeId(), n.nodeID, partitionUUID)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "Failed to create MeshStorVolume: %v", err)
+		}
+		klog.Infof("MeshStorVolume %s is created successfully", req.GetVolumeId())
+	} else {
+		klog.Infof("MeshStorVolume %s already exists", req.GetVolumeId())
+		// nvme connect ... --queue-size=128 --nr-poll-queues=4
+		// mdadm --assemble ...
+	}
+
 	devPath, err := getDeviceByVolumeID(req.GetVolumeId())
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "Failed to get device by volume ID: %v", err)

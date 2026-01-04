@@ -1,0 +1,106 @@
+/*
+Copyright 2025 Mykola Marzhan.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package csi
+
+import (
+	"context"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+)
+
+var meshStorVolumeGVR = schema.GroupVersionResource{ //nolint:gochecknoglobals // it is just a constant
+	Group:    "csi.meshstor.io",
+	Version:  "v1alpha1",
+	Resource: "meshstorvolumes",
+}
+
+func createVolumeCR(ctx context.Context, client dynamic.Interface, volumeID string, nodeID string, partitionUUID string) error {
+	meshStorVolume := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": meshStorVolumeGVR.Group + "/" + meshStorVolumeGVR.Version,
+			"kind":       "MeshStorVolume",
+			"metadata": map[string]any{
+				"name": volumeID,
+			},
+			"spec": map[string]any{
+				"partitions": []any{
+					map[string]any{
+						"nodeID":      nodeID,
+						"partitionID": partitionUUID,
+					},
+				},
+			},
+		},
+	}
+
+	volumeClient := client.Resource(meshStorVolumeGVR)
+	_, err := volumeClient.Create(ctx, meshStorVolume, metav1.CreateOptions{})
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func isVolumeCRExists(ctx context.Context, client dynamic.Interface, name string) (bool, error) {
+	volumeClient := client.Resource(meshStorVolumeGVR)
+	_, err := volumeClient.Get(ctx, name, metav1.GetOptions{})
+	if err == nil {
+		return true, nil
+	}
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+
+	return false, err
+}
+
+func isPartitionUUIDExistsInCR(ctx context.Context, client dynamic.Interface, partitionUUID string) (bool, error) {
+	volumeClient := client.Resource(meshStorVolumeGVR)
+	list, err := volumeClient.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, err
+	}
+	for _, item := range list.Items {
+		partitions, found, err := unstructured.NestedSlice(item.Object, "spec", "partitions")
+		if err != nil || !found {
+			continue
+		}
+
+		for _, partition := range partitions {
+			partitionMap, ok := partition.(map[string]any)
+			if !ok {
+				continue
+			}
+
+			id, found, err := unstructured.NestedString(partitionMap, "partitionID")
+			if err != nil || !found {
+				continue
+			}
+
+			if id == partitionUUID {
+				return true, nil
+			}
+		}
+	}
+
+	return false, nil
+}

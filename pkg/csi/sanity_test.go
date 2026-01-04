@@ -17,18 +17,24 @@ limitations under the License.
 package csi //nolint:testpackage // it patch internal functions
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"bou.ke/monkey"
 	"github.com/kubernetes-csi/csi-test/v5/pkg/sanity"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 )
 
 func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	// Force volume ID helpers to accept and map our precreated losetup volume.
 	monkey.Patch(isValidVolumeID, func(string) bool { return true })
 	monkey.Patch(getFilesystemUUID, func(string) string { return "77777777-0000-0000-0000-000000000001" })
+	monkey.Patch(isPartitionUUIDExistsInCR, func(context.Context, dynamic.Interface, string) (bool, error) { return false, nil })
 	t.Cleanup(monkey.UnpatchAll)
 
 	// Create a temporary directory for the socket
@@ -38,6 +44,17 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 
 	// Start the driver
 	drv := NewDriver(endpoint, "test-node-id")
+	drv.kubeClient = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{
+			meshStorVolumeGVR: "MeshStorVolumeList", // custom CR list kind
+			{
+				Group:    "",
+				Version:  "v1",
+				Resource: "nodes",
+			}: "NodeList",
+		},
+	)
 	go func() {
 		err := drv.Run()
 		if err != nil {

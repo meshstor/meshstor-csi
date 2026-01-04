@@ -1,0 +1,32 @@
+apiVersion: csi.meshstor.io/v1alpha1
+kind: MeshStorVolume
+metadata:
+  name: pvc-97a91b98-9a83-4d5f-90a6-faa08301a3a5
+spec:
+  partitions:
+    - nodeID: server1
+      partitionID: 77777777-b5cc-48cf-8004-8b9cb3e25a74
+    - nodeID: server7
+      partitionID: 77777777-abcc-48cf-8004-8b9cb3e25a74
+    - nodeID: server3
+    - nodeID: server5
+status:
+  state: active
+  activeDevices: 1
+  workingDevices: 1
+  failedDevices: 1
+  spareDevices: 0
+  partitions:
+    - nodeID: server1
+      partitionID: 77777777-b5cc-48cf-8004-8b9cb3e25a74
+      State: active sync
+      lastUpdatedAt: "2025-12-25T19:52:04Z"
+    - nodeID: server7
+      partitionID: 77777777-abcc-48cf-8004-8b9cb3e25a74
+      State: active sync
+      lastUpdatedAt: "2025-12-25T19:52:04Z"
+    - nodeID: server3
+      State: requested
+      lastUpdatedAt: "2025-12-25T19:52:04Z"
+
+
