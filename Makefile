@@ -57,7 +57,7 @@ test: fmt vet ## Run tests.
 	dd if=/dev/zero of=/tmp/disk.img bs=1M count=300
 	losetup /dev/loop777 /tmp/disk.img
 	mkfs.xfs -m uuid=77777777-0000-0000-0000-000000000001 -f /dev/loop777
-	go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+	go test $$(go list ./... | grep -v /spec) -coverprofile cover.out
 	losetup -d /dev/loop777 || :
 	rm -rf /tmp/disk.img /tmp/csi-mount
 

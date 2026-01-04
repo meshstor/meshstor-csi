@@ -20,6 +20,8 @@ import (
 	"context"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -35,7 +37,7 @@ var meshStorVolumeGVR = schema.GroupVersionResource{ //nolint:gochecknoglobals /
 	Resource: "meshstorvolumes",
 }
 
-func createVolumeCR(ctx context.Context, client dynamic.Interface, volumeID string, nodeID string, partitionUUID string) error {
+func createVolumeCR(ctx context.Context, client dynamic.Interface, volumeID string, capacityBytes int64) error {
 	meshStorVolume := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": meshStorVolumeGVR.Group + "/" + meshStorVolumeGVR.Version,
@@ -44,12 +46,8 @@ func createVolumeCR(ctx context.Context, client dynamic.Interface, volumeID stri
 				"name": volumeID,
 			},
 			"spec": map[string]any{
-				"partitions": []any{
-					map[string]any{
-						"nodeID":      nodeID,
-						"partitionID": partitionUUID,
-					},
-				},
+				"capacityBytes": capacityBytes,
+				"partitions":    []any{},
 			},
 		},
 	}
@@ -57,23 +55,23 @@ func createVolumeCR(ctx context.Context, client dynamic.Interface, volumeID stri
 	volumeClient := client.Resource(meshStorVolumeGVR)
 	_, err := volumeClient.Create(ctx, meshStorVolume, metav1.CreateOptions{})
 	if err != nil {
-		return err
+		return status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)
 	}
 
 	return nil
 }
 
-func isVolumeCRExists(ctx context.Context, client dynamic.Interface, name string) (bool, error) {
+func getVolumeCR(ctx context.Context, client dynamic.Interface, name string) (*unstructured.Unstructured, error) {
 	volumeClient := client.Resource(meshStorVolumeGVR)
-	_, err := volumeClient.Get(ctx, name, metav1.GetOptions{})
-	if err == nil {
-		return true, nil
+	volume, err := volumeClient.Get(ctx, name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR: %v", err)
 	}
 	if apierrors.IsNotFound(err) {
-		return false, nil
+		return nil, nil
 	}
 
-	return false, err
+	return volume, nil
 }
 
 func isPartitionUUIDExistsInCR(ctx context.Context, client dynamic.Interface, partitionUUID string) (bool, error) {

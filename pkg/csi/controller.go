@@ -23,6 +23,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog"
 )
 
@@ -82,6 +83,25 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		VolumeContext: volCtx,
 	}
 
+	volumeCR, err := getVolumeCR(ctx, d.driver.kubeClient, req.GetName())
+	if err != nil {
+		return nil, err
+	}
+	if volumeCR == nil {
+		err = createVolumeCR(ctx, d.driver.kubeClient, req.GetName(), req.GetCapacityRange().GetRequiredBytes())
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		volumeCapacityBytes, found, err := unstructured.NestedInt64(volumeCR.Object, "spec", "capacityBytes")
+		if err != nil || !found {
+			return nil, status.Error(codes.Internal, "Failed to get volume capacity bytes")
+		}
+		if volumeCapacityBytes != req.GetCapacityRange().GetRequiredBytes() {
+			return nil, status.Errorf(codes.AlreadyExists, "Volume with the same name exists but with different capacity")
+		}
+	}
+
 	return &csi.CreateVolumeResponse{Volume: &volume}, nil
 }
 
@@ -125,6 +145,14 @@ func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *
 				Message: err.Error(),
 			}, status.Error(codes.InvalidArgument, err.Error())
 		}
+	}
+
+	volumeCR, err := getVolumeCR(ctx, d.driver.kubeClient, req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	if volumeCR == nil {
+		return nil, status.Error(codes.NotFound, "Volume not found")
 	}
 
 	return &csi.ValidateVolumeCapabilitiesResponse{
