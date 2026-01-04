@@ -30,6 +30,7 @@ type MeshStorVolumePartitionSpec struct {
 // MeshStorVolumeSpec defines the desired state of MeshStorVolume.
 type MeshStorVolumeSpec struct {
 	CapacityBytes int64                         `json:"capacityBytes"`
+	FormattedAt   *metav1.Time                  `json:"formattedAt,omitempty"`
 	Partitions    []MeshStorVolumePartitionSpec `json:"partitions,omitempty"`
 }
 
@@ -37,10 +38,10 @@ type MeshStorVolumeSpec struct {
 type MeshStorVolumeStatus struct {
 	Phase          string                          `json:"phase,omitempty"`
 	MDState        string                          `json:"mdState,omitempty"`
-	TotalDevices   int64                           `json:"totalDevices,omitempty"`
-	ActiveDevices  int64                           `json:"activeDevices,omitempty"`
-	FailedDevices  int64                           `json:"failedDevices,omitempty"`
-	DownDevices    int64                           `json:"downDevices,omitempty"`
+	TotalDevices   int16                           `json:"totalDevices,omitempty"`
+	ActiveDevices  int16                           `json:"activeDevices,omitempty"`
+	FailedDevices  int16                           `json:"failedDevices,omitempty"`
+	DownDevices    int16                           `json:"downDevices,omitempty"`
 	SyncPercentage string                          `json:"syncPercentage,omitempty"`
 	Partitions     []MeshStorVolumePartitionStatus `json:"partitions,omitempty"`
 }
