@@ -58,6 +58,23 @@ func checkGap(gapStartSector, gapEndSector, alignSectors, minSectors uint64) (ui
 	return alignedGapStartSector, requiredEnd, true
 }
 
+func getGapSectors(gapStart, gapEnd, alignSectors uint64) uint64 {
+	if gapStart > gapEnd {
+		return 0
+	}
+
+	alignedStart := alignUpSector(gapStart, alignSectors)
+	if alignedStart < gapStart { // overflow from alignment
+		return 0
+	}
+
+	if alignedStart > gapEnd {
+		return 0
+	}
+
+	return gapEnd - alignedStart + 1
+}
+
 func getSortedPartitions(partitions []*gpt.Partition) []*gpt.Partition {
 	sorted := slices.Clone(partitions)
 	slices.SortFunc(sorted, func(a, b *gpt.Partition) int {
@@ -204,4 +221,60 @@ func FormatXFS(devicePath string, partitionUUID string) error {
 	}
 
 	return nil
+}
+
+// GetBiggestGap finds the size of the biggest gap on devicePath.
+//
+//nolint:revive,cyclop // it is still readable
+func GetBiggestGap(devicePath string) (uint64, error) {
+	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadOnly))
+	if err != nil {
+		return 0, err
+	}
+
+	table, err := disk.GetPartitionTable()
+	if err != nil {
+		return 0, err
+	}
+
+	gptTable, ok := table.(*gpt.Table)
+	if !ok {
+		return 0, ErrDiskNotGPT
+	}
+
+	if gptTable.LogicalSectorSize < 0 {
+		return 0, ErrInvalidSectorSize
+	}
+	sectorSize := uint64(gptTable.LogicalSectorSize)
+	if sectorSize == 0 || alignBytes%sectorSize != 0 {
+		return 0, ErrInvalidSectorSize
+	}
+
+	alignSectors := alignBytes / sectorSize
+	partitions := getSortedPartitions(gptTable.Partitions)
+
+	// Start from the first usable sector
+	cursorSector := reflect.ValueOf(gptTable).Elem().FieldByName("firstDataSector").Uint()
+
+	var maxGapSectors uint64
+	for _, partition := range partitions {
+		if cursorSector < partition.Start {
+			sizeSectors := getGapSectors(cursorSector, partition.Start-1, alignSectors)
+			if sizeSectors > maxGapSectors {
+				maxGapSectors = sizeSectors
+			}
+		}
+		if partition.End+1 > cursorSector {
+			cursorSector = partition.End + 1
+		}
+	}
+
+	if cursorSector <= gptTable.LastDataSector() {
+		sizeSectors := getGapSectors(cursorSector, gptTable.LastDataSector(), alignSectors)
+		if sizeSectors > maxGapSectors {
+			maxGapSectors = sizeSectors
+		}
+	}
+
+	return maxGapSectors * sectorSize, disk.Close()
 }
