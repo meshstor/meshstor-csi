@@ -24,11 +24,12 @@ import (
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
-	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
-	"github.com/meshstor/meshstor-csi/pkg/goparted"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/klog"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 type controllerServer struct {
@@ -146,11 +147,9 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 
 	if partition != nil {
 		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartitionStatus) bool {
-			return partitionCR.PartitionUUID == partition.PartUUID
+			return partitionCR.PartitionUUID == partition.PartitionUUID
 		})
 	}
-
-	klog.Infof("Volume %s: partitions %+v", req.GetVolumeId(), volumeCR.Status.Partitions)
 
 	if len(volumeCR.Status.Partitions) == 0 {
 		err = deleteVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId())
@@ -161,6 +160,7 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		return &csi.DeleteVolumeResponse{}, nil
 	}
 
+	klog.Infof("Volume %s: partitions to be deleted: %+v", req.GetVolumeId(), volumeCR.Status.Partitions)
 	err = updateVolumeCRWithPartitionStatusDelete(ctx, d.driver.k8sClient, volumeCR)
 	if err != nil {
 		return nil, err
@@ -253,7 +253,7 @@ func (d *controllerServer) ControllerModifyVolume(ctx context.Context, req *csi.
 }
 
 //nolint:revive // it is just long, not complex
-func removeLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkidprobe.DeviceInfo, error) {
+func removeLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
 	nodeID := os.Getenv("NODE_NAME")
 	if nodeID != "" && volumeCR != nil {
 		localPartitionUUID, _ := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, nodeID)
@@ -273,13 +273,13 @@ func removeLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume) 
 		return nil, err
 	}
 
-	klog.Infof("Volume %s: found partition %s", volumeID, partition.PartUUID)
+	klog.Infof("Volume %s: found local partition %s", volumeID, partition.PartitionUUID)
 	devicePath := filepath.Join("/dev", partition.ParentName)
-	err = goparted.RemovePartition(devicePath, partition.PartUUID)
+	err = goparted.RemovePartition(devicePath, partition.PartitionUUID)
 	if err != nil {
 		return nil, err
 	}
-	klog.Infof("Volume %s: partition %s deleted", volumeID, partition.PartUUID)
+	klog.Infof("Volume %s: local partition %s deleted", volumeID, partition.PartitionUUID)
 
 	return partition, nil
 }

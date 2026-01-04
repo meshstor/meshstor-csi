@@ -13,8 +13,7 @@ import (
 
 	"github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/partition/gpt"
-	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
-	"k8s.io/klog"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 const alignBytes = uint64(1024 * 1024) // 1 MiB
@@ -252,9 +251,9 @@ func ensurePartitionDevNode(devicePath string, partitionUUID string) (string, er
 }
 
 func findPartitionByPartUUID(parent string, partitionUUID string) (string, error) {
-	devices := blkidprobe.ProcessDependencies(parent)
+	devices := blkid.ProcessDependencies(parent)
 	for _, device := range devices {
-		if device.PartUUID != partitionUUID {
+		if device.PartitionUUID != partitionUUID {
 			continue // UUID is not ready yet
 		}
 

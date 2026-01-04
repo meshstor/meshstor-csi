@@ -1,6 +1,6 @@
 //go:build linux && !cgo
 
-package blkidprobe
+package blkid
 
 // LookupValue is unavailable without cgo/libblkid support.
 func LookupValue(devicePath string, tag string) (string, error) {

@@ -1,6 +1,6 @@
 //go:build linux && cgo
 
-package blkidprobe
+package blkid
 
 /*
 #cgo linux LDFLAGS: -lblkid -luuid

@@ -1,8 +1,8 @@
 //go:build !linux
 
-package blkidprobe
+package blkid
 
-func LookupValue(devicePath string, tag string) (string, error) {
+func LookupValue(deviceName string, tag string) (string, error) {
 	return "", ErrUnsupported
 }
 
@@ -25,6 +25,12 @@ func getMDDeviceType(name string) string {
 func getSCSIDeviceType(name string) string {
 	return ""
 }
+func getDeviceSerial(name string) string {
+	return ""
+}
+func getDeviceMajMin(name string) string {
+	return ""
+}
 
 func ProcessAllDevices() ([]DeviceInfo, error) {
 	return nil, ErrUnsupported
@@ -34,6 +40,6 @@ func ProcessDependencies(name string) []DeviceInfo {
 	return nil
 }
 
-func getDeviceInfo(name string, parentName string) DeviceInfo {
+func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 	return DeviceInfo{}
 }

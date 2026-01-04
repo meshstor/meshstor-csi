@@ -1,6 +1,6 @@
 //go:build linux
 
-package blkidprobe
+package blkid
 
 import (
 	"fmt"
@@ -92,7 +92,7 @@ func validateLookupValueArgs(devicePath string, tag string) error {
 	return nil
 }
 
-// GetDeviceTransport returns the transport type of a block device.
+// getDeviceTransport returns the transport type of a block device.
 // Thanks to util-linux lsblk(8) get_transport() code for inspiration.
 // We intentionally skip SCSI host/path detection heuristics to keep it simple,
 // but we will need to detect sata in future.
@@ -207,50 +207,6 @@ func getDeviceSerial(name string) string {
 	return strings.TrimSpace(string(serialBytes))
 }
 
-func getDeviceStartSector(name string) uint64 {
-	startBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "start"))
-	if err != nil {
-		return 0
-	}
-
-	start, err := strconv.ParseUint(strings.TrimSpace(string(startBytes)), 10, 64)
-	if err != nil {
-		return 0
-	}
-
-	// sysfs start is in legacy 512 bytes sectors
-	return start * 512 / getDeviceLogicalSectorSize(name)
-}
-
-func getDeviceSizeSector(name string) uint64 {
-	sizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "size"))
-	if err != nil {
-		return 0
-	}
-
-	size, err := strconv.ParseUint(strings.TrimSpace(string(sizeBytes)), 10, 64)
-	if err != nil {
-		return 0
-	}
-
-	// sysfs size is in legacy 512 bytes sectors
-	return size * 512 / getDeviceLogicalSectorSize(name)
-}
-
-func getDeviceLogicalSectorSize(name string) uint64 {
-	sectorSizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "queue", "logical_sector_size"))
-	if err != nil {
-		return 0
-	}
-
-	sectorSize, err := strconv.ParseUint(strings.TrimSpace(string(sectorSizeBytes)), 10, 64)
-	if err != nil {
-		return 0
-	}
-
-	return sectorSize
-}
-
 func getDeviceMajMin(name string) string {
 	majMinBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "dev"))
 	if err != nil {
@@ -285,7 +241,7 @@ func ProcessAllDevices() ([]DeviceInfo, error) {
 //
 //nolint:revive // it is just long, not complex
 func ProcessDependencies(name string) []DeviceInfo {
-	sysPath := filepath.Join(SysfsBlockPath, name)
+	sysPath := filepath.Join(SysfsBlockPath, filepath.Base(name))
 	deps := make([]DeviceInfo, 0)
 
 	// 1. Process partitions
@@ -328,28 +284,20 @@ func ProcessDependencies(name string) []DeviceInfo {
 	return deps
 }
 
-func getDeviceInfo(name string, parentName string) DeviceInfo {
+func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 	// We ignore errors here to ensure we return all devices found.
 	// Devices that fail to probe will have empty UUID/PartUUID.
-	devType := GetDeviceType(name)
-	devSerial := getDeviceSerial(name)
-	devTransport := getDeviceTransport(name)
-	devStartSector := getDeviceStartSector(name)
-	devSizeSector := getDeviceSizeSector(name)
-	devMajMin := getDeviceMajMin(name)
-	uuid, _ := LookupValue(name, UUID)
-	partitionUUID, _ := LookupValue(name, PARTUUID)
+	uuid, _ := LookupValue(deviceName, UUID)
+	partitionUUID, _ := LookupValue(deviceName, PARTUUID)
 
 	return DeviceInfo{
-		Name:         name,
-		DevType:      devType,
-		DevTransport: devTransport,
-		UUID:         strings.ToLower(uuid),
-		PartUUID:     strings.ToLower(partitionUUID),
-		ParentName:   parentName,
-		Serial:       devSerial,
-		MajMin:       devMajMin,
-		StartSector:  devStartSector,
-		SizeSectors:  devSizeSector,
+		Name:            deviceName,
+		ParentName:      parentName,
+		UUID:            strings.ToLower(uuid),
+		PartitionUUID:   strings.ToLower(partitionUUID),
+		DeviceType:      GetDeviceType(deviceName),
+		DeviceTransport: getDeviceTransport(deviceName),
+		Serial:          getDeviceSerial(deviceName),
+		MajMin:          getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
 	}
 }

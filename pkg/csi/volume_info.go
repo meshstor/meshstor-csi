@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 	"k8s.io/klog"
 
-	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
@@ -28,7 +28,7 @@ var (
 )
 
 var (
-	allowedDeviceTypes = []string{blkidprobe.TypeDisk} //nolint:gochecknoglobals // it is constant, needed for mocking in tests
+	allowedDeviceTypes = []string{blkid.TypeDisk} //nolint:gochecknoglobals // it is constant, needed for mocking in tests
 	volumeIDRegex      = regexp.MustCompile(`^pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
@@ -96,7 +96,7 @@ func getMDDeviceUUID(volumeID string) string {
 		getVolumeIDSuffix(volumeID, 32, 40) //nolint:mnd // yes, magic numbers
 }
 
-func createMDDevice(volumeID string, partition *blkidprobe.DeviceInfo, connectedPartitionNames []string) (string, error) {
+func createMDDevice(volumeID string, partition *blkid.DeviceInfo, connectedPartitionNames []string) (string, error) {
 	klog.Infof("Volume %s: creating MD device", volumeID)
 	mdDeviceUUID := getMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
@@ -127,21 +127,21 @@ func createMDDevice(volumeID string, partition *blkidprobe.DeviceInfo, connected
 }
 
 //nolint:revive // it is just long, not complex
-func findPartitionByVolumeID(volumeID string) (*blkidprobe.DeviceInfo, error) {
-	devices, err := blkidprobe.ProcessAllDevices()
+func findPartitionByVolumeID(volumeID string) (*blkid.DeviceInfo, error) {
+	devices, err := blkid.ProcessAllDevices()
 	if err != nil {
 		return nil, err
 	}
 
-	var partition *blkidprobe.DeviceInfo
+	var partition *blkid.DeviceInfo
 	for _, device := range devices {
-		if device.DevType != blkidprobe.TypePartition {
+		if device.DeviceType != blkid.TypePartition {
 			continue
 		}
-		if !strings.HasPrefix(device.PartUUID, partitionPrefix) {
+		if !strings.HasPrefix(device.PartitionUUID, partitionPrefix) {
 			continue
 		}
-		if !strings.HasSuffix(device.PartUUID, getVolumeIDSuffix(volumeID, 18, 40)) { //nolint:mnd // yes, magic numbers
+		if !strings.HasSuffix(device.PartitionUUID, getVolumeIDSuffix(volumeID, 18, 40)) { //nolint:mnd // yes, magic numbers
 			continue
 		}
 
@@ -154,7 +154,7 @@ func findPartitionByVolumeID(volumeID string) (*blkidprobe.DeviceInfo, error) {
 	return partition, nil
 }
 
-func createPartition(selectedBlockDevices []string, volumeID string, capacityBytes uint64) (*blkidprobe.DeviceInfo, error) {
+func createPartition(selectedBlockDevices []string, volumeID string, capacityBytes uint64) (*blkid.DeviceInfo, error) {
 	devicePath := filepath.Join("/dev", selectedBlockDevices[0])
 	partitionUUID := getPartitionUUID(volumeID)
 	partitionLabel := getPartitionLabel(volumeID)
@@ -167,11 +167,11 @@ func createPartition(selectedBlockDevices []string, volumeID string, capacityByt
 		return nil, err
 	}
 
-	return &blkidprobe.DeviceInfo{
-		Name:       partitionName,
-		PartUUID:   partitionUUID,
-		ParentName: devicePath,
-		DevType:    blkidprobe.TypePartition,
+	return &blkid.DeviceInfo{
+		Name:          partitionName,
+		PartitionUUID: partitionUUID,
+		ParentName:    devicePath,
+		DeviceType:    blkid.TypePartition,
 	}, nil
 }
 
@@ -183,7 +183,7 @@ func getMDDeviceByVolumeID(volumeID string) (string, error) {
 		return "", ErrInvalidVolumeID
 	}
 
-	devices, err := blkidprobe.ProcessAllDevices()
+	devices, err := blkid.ProcessAllDevices()
 	if err != nil {
 		return "", err
 	}
@@ -198,14 +198,14 @@ func getMDDeviceByVolumeID(volumeID string) (string, error) {
 }
 
 func getNvmeDevices() ([]string, error) {
-	devices, err := blkidprobe.ProcessAllDevices()
+	devices, err := blkid.ProcessAllDevices()
 	if err != nil {
 		return nil, err
 	}
 
 	nvmeDevices := make([]string, 0)
 	for _, device := range devices {
-		if device.DevTransport == blkidprobe.TransportNVME && device.DevType == blkidprobe.TypeDisk {
+		if device.DeviceTransport == blkid.TransportNVME && device.DeviceType == blkid.TypeDisk {
 			nvmeDevices = append(nvmeDevices, device.Name)
 		}
 	}
@@ -286,7 +286,7 @@ func getVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
 }
 
 func getDeviceBySerial(serial string) (string, error) {
-	devices, err := blkidprobe.ProcessAllDevices()
+	devices, err := blkid.ProcessAllDevices()
 	if err != nil {
 		return "", err
 	}
@@ -300,7 +300,7 @@ func getDeviceBySerial(serial string) (string, error) {
 }
 
 func getDeviceByMajMin(majMin string) (string, error) {
-	devices, err := blkidprobe.ProcessAllDevices()
+	devices, err := blkid.ProcessAllDevices()
 	if err != nil {
 		return "", err
 	}

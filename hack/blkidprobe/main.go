@@ -6,13 +6,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 //nolint:revive // it is readable
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "all" {
-		devices, err := blkidprobe.ProcessAllDevices()
+		devices, err := blkid.ProcessAllDevices()
 		if err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, err.Error())
 
@@ -22,7 +22,7 @@ func main() {
 		for _, dev := range devices {
 			fmt.Printf( //nolint:forbidigo // it is not debug
 				"Name: %s, ParentName: %s, Type: %s, Transport: %s, UUID: %s, PartUUID: %s\n",
-				dev.Name, dev.ParentName, dev.DevType, dev.DevTransport, dev.UUID, dev.PartUUID,
+				dev.Name, dev.ParentName, dev.DeviceType, dev.DeviceTransport, dev.UUID, dev.PartitionUUID,
 			)
 		}
 
@@ -37,7 +37,7 @@ func main() {
 	device := os.Args[1]
 	tag := strings.ToUpper(os.Args[2])
 
-	value, err := blkidprobe.LookupValue(device, tag)
+	value, err := blkid.LookupValue(device, tag)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err.Error())
 		os.Exit(1)

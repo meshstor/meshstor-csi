@@ -32,8 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
-
-	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 const testNodeID = "test-node-id"
@@ -42,7 +41,7 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	patches := gomonkey.NewPatches()
 
 	// Allow only loop devices for sanity test
-	allowedDeviceTypes = []string{blkidprobe.TypeLoop}
+	allowedDeviceTypes = []string{blkid.TypeLoop}
 	patches.ApplyFunc(getMeshStorNodes, func(context.Context, client.Client, string) ([]string, map[string][]string, error) {
 		return []string{"loop777"}, map[string][]string{}, nil
 	})

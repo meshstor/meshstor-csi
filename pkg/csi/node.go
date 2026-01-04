@@ -32,7 +32,7 @@ import (
 	mountutils "k8s.io/mount-utils"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
-	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
@@ -109,13 +109,13 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, err
 	}
 	if partition != nil {
-		klog.Infof("Volume %s: existing local partition %q with UUID %q", req.GetVolumeId(), partition.Name, partition.PartUUID)
+		klog.Infof("Volume %s: existing local partition %q with UUID %q", req.GetVolumeId(), partition.Name, partition.PartitionUUID)
 	}
 
 	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, n.nodeID)
 	klog.Infof("Volume %s: CR partitions local=%q, remote=%+v", req.GetVolumeId(), localPartitionUUID, remotePartitions)
-	if partition != nil && localPartitionUUID != "" && localPartitionUUID != partition.PartUUID {
-		klog.Warningf("Volume %s: local partition %q does not match CR partition %q", req.GetVolumeId(), partition.PartUUID, localPartitionUUID)
+	if partition != nil && localPartitionUUID != "" && localPartitionUUID != partition.PartitionUUID {
+		klog.Warningf("Volume %s: local partition %q does not match CR partition %q", req.GetVolumeId(), partition.PartitionUUID, localPartitionUUID)
 	}
 	var connectedPartitionNames []string
 	if len(remotePartitions) > 0 {
@@ -157,7 +157,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			if err != nil {
 				return nil, err
 			}
-			klog.Infof("Volume %s: created new partition %s with UUID %s", req.GetVolumeId(), partition.Name, partition.PartUUID)
+			klog.Infof("Volume %s: created new partition %s with UUID %s", req.GetVolumeId(), partition.Name, partition.PartitionUUID)
 		}
 	}
 
@@ -502,7 +502,7 @@ func getSelectedBlockDevices(volumeID string, preSelectedBlockDevices []string, 
 		}
 
 		// when found, check if the device type is allowed
-		deviceType := blkidprobe.GetDeviceType(deviceName)
+		deviceType := blkid.GetDeviceType(deviceName)
 		if !slices.Contains(allowedDeviceTypes, deviceType) {
 			klog.Warningf("Volume %s: device type %s is not allowed for %s", volumeID, deviceType, devAlias)
 			continue
@@ -535,7 +535,7 @@ func connectRemotePartitions(remotePartitions []meshstorv1.MeshStorVolumePartiti
 	return []string{}, nil
 }
 
-func assembleMDDevice(partition *blkidprobe.DeviceInfo, connectedPartitionNames []string) error {
+func assembleMDDevice(partition *blkid.DeviceInfo, connectedPartitionNames []string) error {
 	allPartitionNames := connectedPartitionNames
 	if partition != nil {
 		allPartitionNames = append(allPartitionNames, partition.Name)

@@ -1,9 +1,9 @@
-package blkidprobe
+package blkid
 
 import "errors"
 
 var (
-	ErrUnsupported          = errors.New("blkidprobe unsupported on this platform/build")
+	ErrUnsupported          = errors.New("blkid unsupported on this platform/build")
 	ErrEmptyDevicePath      = errors.New("device path is empty")
 	ErrDevicePathNotExist   = errors.New("device path does not exist")
 	ErrNotBlockDevice       = errors.New("not a block device")
@@ -17,20 +17,17 @@ var (
 
 // DeviceInfo contains information about a block device.
 type DeviceInfo struct {
-	Name         string
-	DevType      string
-	DevTransport string
-	UUID         string
-	PartUUID     string
-	ParentName   string
-	Serial       string
-	MajMin       string
-	StartSector  uint64
-	SizeSectors  uint64
+	Name            string
+	DeviceType      string
+	DeviceTransport string
+	UUID            string
+	PartitionUUID   string
+	ParentName      string
+	Serial          string
+	MajMin          string
 }
 
 const (
-	FSTYPE        = "TYPE"
 	UUID          = "UUID"
 	PARTUUID      = "PART_ENTRY_UUID"
 	TypeDisk      = "disk"
