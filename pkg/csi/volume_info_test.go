@@ -32,7 +32,8 @@ func TestIsValidVolumeID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := isValidVolumeID(tt.in); got != tt.want {
+			got := isValidVolumeID(tt.in)
+			if got != tt.want {
 				t.Fatalf("isValidVolumeID(%q)=%v, want %v", tt.in, got, tt.want)
 			}
 		})
@@ -72,7 +73,8 @@ func TestGetFilesystemUUID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := getFilesystemUUID(tt.in); got != tt.want {
+			got := getFilesystemUUID(tt.in)
+			if got != tt.want {
 				t.Fatalf("getFilesystemUUID(%q)=%q, want %q", tt.in, got, tt.want)
 			}
 		})
@@ -150,7 +152,7 @@ func TestGetPartitionUUID(t *testing.T) {
 	}
 }
 
-func TestGetPartitionName(t *testing.T) {
+func TestGetPartitionLabel(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -161,12 +163,12 @@ func TestGetPartitionName(t *testing.T) {
 		{
 			name: "valid_example",
 			in:   "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			want: "meshstor-pvc-00b37c01-6223-44a4-9b2",
+			want: "meshstor-pvc-00b37c01-6223-44a4",
 		},
 		{
 			name: "valid_another",
 			in:   "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
-			want: "meshstor-pvc-f8ed0ca4-7ec5-4f9d-a2b",
+			want: "meshstor-pvc-f8ed0ca4-7ec5-4f9d",
 		},
 		{
 			name: "invalid_empty",
@@ -183,15 +185,15 @@ func TestGetPartitionName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := getPartitionName(tt.in)
+			got := getPartitionLabel(tt.in)
 			if got != tt.want {
-				t.Errorf("getPartitionName(%q)=%q, want %q", tt.in, got, tt.want)
+				t.Errorf("getPartitionLabel(%q)=%q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestGetMDUUID(t *testing.T) {
+func TestGetMDDeviceUUID(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -214,9 +216,9 @@ func TestGetMDUUID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := getMDUUID(tt.in)
+			got := getMDDeviceUUID(tt.in)
 			if got != tt.want {
-				t.Errorf("getMDUUID(%q)=%q, want %q", tt.in, got, tt.want)
+				t.Errorf("getMDDeviceUUID(%q)=%q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}

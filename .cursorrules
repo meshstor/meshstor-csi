@@ -1,0 +1,14 @@
+This is a Go project.
+
+General rules:
+- Use idiomatic Go naming (camelCase for variables, PascalCase for exported symbols)
+- Avoid abbreviations unless standard (ctx, err, req, resp)
+- Prefer early returns over else blocks
+- No global variables except constants
+- Never call functions inside an if statement initializer
+- use following variable and function naming:
+  - for root device name: deviceName="nvme0n1"
+  - for partition: partitionName="nvme0n1p3"
+  - for MD device: mdDeviceName="md0"
+  - for /dev path: devicePath="/dev/nvme0n1", partitionPath="/dev/nvme0n1p3", mdDevicePath="/dev/md0"
+  - for UUID: partitionUUID="...", mdDeviceUUID="...", fsUUID="..."

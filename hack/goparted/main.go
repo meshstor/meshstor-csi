@@ -26,19 +26,19 @@ func main() {
 	}
 	partitionUUID := uuid.New().String()
 
-	devName, err := goparted.CreatePartition(device, partitionUUID, partitionName, partitionSizeBytes)
+	deviceName, err := goparted.CreatePartition(device, partitionUUID, partitionName, partitionSizeBytes)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Failed to create partition: %s\n", err)
 		os.Exit(1)
 	}
 
-	devPath := filepath.Join("/dev", devName)
-	err = goparted.FormatXFS(devPath, partitionUUID)
+	devicePath := filepath.Join("/dev", deviceName)
+	err = goparted.FormatXFS(devicePath, partitionUUID)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Failed to format partition: %s\n", err)
 		os.Exit(1)
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "Partition created and formatted successfully: %s\n", devPath)
+	_, _ = fmt.Fprintf(os.Stdout, "Partition created and formatted successfully: %s\n", devicePath)
 	os.Exit(0)
 }

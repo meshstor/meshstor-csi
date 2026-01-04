@@ -54,9 +54,9 @@ type Driver struct {
 	controllerServer
 	nodeServer
 
-	srv       *grpc.Server
-	endpoint  string
-	k8sClient client.Client
+	grpcServer *grpc.Server
+	endpoint   string
+	k8sClient  client.Client
 }
 
 // NewDriver creates a new driver.
@@ -82,7 +82,7 @@ func (d *Driver) Run() error {
 		return err
 	}
 
-	scheme, addr, err := ParseEndpoint(d.endpoint)
+	scheme, addr, err := parseEndpoint(d.endpoint)
 	if err != nil {
 		return err
 	}
@@ -105,28 +105,28 @@ func (d *Driver) Run() error {
 	opts := []grpc.ServerOption{
 		grpc.UnaryInterceptor(logGRPC),
 	}
-	d.srv = grpc.NewServer(opts...)
-	csi.RegisterIdentityServer(d.srv, d)
-	csi.RegisterControllerServer(d.srv, d)
-	csi.RegisterNodeServer(d.srv, d)
+	d.grpcServer = grpc.NewServer(opts...)
+	csi.RegisterIdentityServer(d.grpcServer, d)
+	csi.RegisterControllerServer(d.grpcServer, d)
+	csi.RegisterNodeServer(d.grpcServer, d)
 	klog.Infof("Listening for connection on address: %#v", listener.Addr())
 
-	return d.srv.Serve(listener)
+	return d.grpcServer.Serve(listener)
 }
 
 func (d *Driver) Stop() {
-	if d.srv != nil {
-		d.srv.GracefulStop()
+	if d.grpcServer != nil {
+		d.grpcServer.GracefulStop()
 	}
 }
 
 //nolint:revive,cyclop // it is just long, not complex
-func (d *Driver) ValidateVolumeCapability(volCap *csi.VolumeCapability) error {
-	if volCap == nil {
+func (d *Driver) ValidateVolumeCapability(volumeCapability *csi.VolumeCapability) error {
+	if volumeCapability == nil {
 		return status.Error(codes.InvalidArgument, "Volume capability is not provided")
 	}
 
-	if volCap.GetAccessMode() == nil {
+	if volumeCapability.GetAccessMode() == nil {
 		return status.Error(codes.InvalidArgument, "Volume access mode is not provided")
 	}
 
@@ -134,35 +134,35 @@ func (d *Driver) ValidateVolumeCapability(volCap *csi.VolumeCapability) error {
 		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER:      {},
 		csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY: {},
 	}
-	requested := volCap.GetAccessMode().GetMode()
+	requested := volumeCapability.GetAccessMode().GetMode()
 	if _, ok := supported[requested]; !ok {
 		return status.Error(codes.InvalidArgument, "Volume access mode not supported")
 	}
 
-	blk := volCap.GetBlock()
-	mnt := volCap.GetMount()
+	block := volumeCapability.GetBlock()
+	mount := volumeCapability.GetMount()
 
-	if mnt == nil && blk == nil {
+	if mount == nil && block == nil {
 		return status.Error(codes.InvalidArgument, "Must specify either mount or block volume capability")
 	}
 
-	if mnt != nil && blk != nil {
+	if mount != nil && block != nil {
 		return status.Error(codes.InvalidArgument, "Both mount and block volume capabilities are not supported")
 	}
 
-	if blk != nil {
+	if block != nil {
 		return status.Error(codes.InvalidArgument, "Block volume capability is not supported")
 	}
 
-	fsType := mnt.GetFsType()
-	if len(fsType) > 0 && fsType != "xfs" && fsType != "ext4" {
-		return status.Error(codes.InvalidArgument, "Only xfs and ext4 filesystems are supported")
+	fsType := mount.GetFsType()
+	if len(fsType) > 0 && fsType != "xfs" {
+		return status.Error(codes.InvalidArgument, "Only xfs filesystem is supported")
 	}
 
 	return nil
 }
 
-func ParseEndpoint(endpoint string) (string, string, error) {
+func parseEndpoint(endpoint string) (string, string, error) {
 	uri, err := url.Parse(endpoint)
 	if err != nil {
 		return "", "", fmt.Errorf("could not parse endpoint: %w", err)
@@ -192,10 +192,10 @@ func (d *Driver) initKubeClient() error {
 		return nil
 	}
 
-	cfg, err := rest.InClusterConfig()
+	clusterConfig, err := rest.InClusterConfig()
 	if err != nil {
 		kubeconfig := os.Getenv("KUBECONFIG")
-		cfg, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
+		clusterConfig, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
 		if err != nil {
 			return fmt.Errorf("failed to build kubeconfig: %w", err)
 		}
@@ -211,7 +211,7 @@ func (d *Driver) initKubeClient() error {
 		return fmt.Errorf("failed to add meshstor scheme: %w", err)
 	}
 
-	d.k8sClient, err = client.New(cfg, client.Options{Scheme: scheme})
+	d.k8sClient, err = client.New(clusterConfig, client.Options{Scheme: scheme})
 	if err != nil {
 		return fmt.Errorf("failed to create k8s client: %w", err)
 	}

@@ -2,11 +2,11 @@
 
 package blkidprobe
 
-func LookupValue(devPath string, tag string) (string, error) {
+func LookupValue(devicePath string, tag string) (string, error) {
 	return "", ErrUnsupported
 }
 
-func GetDeviceTransport(name string) string {
+func getDeviceTransport(name string) string {
 	return ""
 }
 

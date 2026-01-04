@@ -19,14 +19,14 @@ import (
 // Thanks to libblkid documentation for inspiration:
 // https://www.kernel.org/pub/linux/utils/util-linux/v2.41/libblkid-docs/libblkid-Low-level-probing.html#blkid-probe-step-back
 // If the probe succeeds but the tag is absent, this returns ErrTagNotFound.
-func LookupValue(devName string, tag string) (string, error) {
-	devPath := filepath.Join("/dev", devName)
-	err := validateLookupValueArgs(devPath, tag)
+func LookupValue(deviceName string, tag string) (string, error) {
+	devicePath := filepath.Join("/dev", deviceName)
+	err := validateLookupValueArgs(devicePath, tag)
 	if err != nil {
 		return "", err
 	}
 
-	cDevPath := C.CString(devPath)
+	cDevPath := C.CString(devicePath)
 	defer C.free(unsafe.Pointer(cDevPath))
 
 	blkidProbe := C.blkid_new_probe_from_filename(cDevPath)
@@ -45,7 +45,7 @@ func LookupValue(devName string, tag string) (string, error) {
 
 	rc := C.blkid_do_safeprobe(blkidProbe)
 	if rc != C.BLKID_PROBE_OK {
-		return "", fmt.Errorf("%w for %s (rc=%d)", ErrProbeFailed, devPath, int(rc))
+		return "", fmt.Errorf("%w for %s (rc=%d)", ErrProbeFailed, devicePath, int(rc))
 	}
 
 	var bufPtr *C.char
@@ -58,7 +58,7 @@ func LookupValue(devName string, tag string) (string, error) {
 		nil, //nolint:gocritic,nlreturn // nil is ok
 	)
 	if cErr != 0 {
-		return "", fmt.Errorf("%w: %q on %s", ErrTagNotFound, tag, devPath)
+		return "", fmt.Errorf("%w: %q on %s", ErrTagNotFound, tag, devicePath)
 	}
 
 	return C.GoString(bufPtr), nil

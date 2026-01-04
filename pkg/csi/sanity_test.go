@@ -63,27 +63,27 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	t.Cleanup(monkey.UnpatchAll)
 
 	// Create a temporary directory for the socket
-	tmpDir := os.TempDir()
-	socketPath := filepath.Join(tmpDir, "csi.sock")
+	tempDir := os.TempDir()
+	socketPath := filepath.Join(tempDir, "csi.sock")
 	endpoint := "unix://" + socketPath
 
 	// Start the driver
-	drv := NewDriver(endpoint, testNodeID)
+	driver := NewDriver(endpoint, testNodeID)
 	scheme := runtime.NewScheme()
 	_ = k8sscheme.AddToScheme(scheme)
 	_ = meshstorv1.AddToScheme(scheme)
 
-	drv.k8sClient = fake.NewClientBuilder().
+	driver.k8sClient = fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&meshstorv1.MeshStorVolume{}).
 		Build()
 	go func() {
-		err := drv.Run()
+		err := driver.Run()
 		if err != nil {
 			t.Logf("Driver stopped: %v", err)
 		}
 	}()
-	defer drv.Stop()
+	defer driver.Stop()
 
 	// Configure sanity tests
 	config := sanity.NewTestConfig()

@@ -52,36 +52,36 @@ const (
 )
 
 //nolint:revive // it is just long, not complex
-func validateLookupValueArgs(devPath string, tag string) error {
-	if devPath == "" {
+func validateLookupValueArgs(devicePath string, tag string) error {
+	if devicePath == "" {
 		return ErrEmptyDevicePath
 	}
 
 	// Check if device path exists
-	fileInfo, err := os.Stat(devPath)
+	fileInfo, err := os.Stat(devicePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: %s", ErrDevicePathNotExist, devPath)
+			return fmt.Errorf("%w: %s", ErrDevicePathNotExist, devicePath)
 		}
 
-		return fmt.Errorf("%w: %s: %w", ErrStatDevicePathFailed, devPath, err)
+		return fmt.Errorf("%w: %s: %w", ErrStatDevicePathFailed, devicePath, err)
 	}
 
 	// Check if device is a block device
 	mode := fileInfo.Mode()
 	if mode&os.ModeDevice == 0 || mode&os.ModeCharDevice != 0 {
-		return fmt.Errorf("%w: %s", ErrNotBlockDevice, devPath)
+		return fmt.Errorf("%w: %s", ErrNotBlockDevice, devicePath)
 	}
 
 	// Check if device is writable
 	// this is the most reliable privilege check (permission bits and capabilities differ across setups)
-	f, err := os.OpenFile(devPath, os.O_RDWR, 0) //nolint:gosec // yes, it is user input
+	f, err := os.OpenFile(devicePath, os.O_RDWR, 0) //nolint:gosec // yes, it is user input
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrNoReadWriteAccess, devPath, err)
+		return fmt.Errorf("%w: %s: %w", ErrNoReadWriteAccess, devicePath, err)
 	}
 	err = f.Close()
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrNoReadWriteAccess, devPath, err)
+		return fmt.Errorf("%w: %s: %w", ErrNoReadWriteAccess, devicePath, err)
 	}
 
 	// Check if tag is valid
@@ -97,7 +97,7 @@ func validateLookupValueArgs(devPath string, tag string) error {
 // We intentionally skip SCSI host/path detection heuristics to keep it simple,
 // but we will need to detect sata in future.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L503-L561
-func GetDeviceTransport(name string) string {
+func getDeviceTransport(name string) string {
 	if strings.HasPrefix(name, "nvme") {
 		return TransportNVME
 	}
@@ -303,18 +303,18 @@ func getDeviceInfo(name string, parentName string) DeviceInfo {
 	// Devices that fail to probe will have empty UUID/PartUUID.
 	devType := GetDeviceType(name)
 	devSerial := getDeviceSerial(name)
-	devTransport := GetDeviceTransport(name)
+	devTransport := getDeviceTransport(name)
 	devStartSector := getDeviceStartSector(name)
 	devMajMin := getDeviceMajMin(name)
 	uuid, _ := LookupValue(name, UUID)
-	partUUID, _ := LookupValue(name, PARTUUID)
+	partitionUUID, _ := LookupValue(name, PARTUUID)
 
 	return DeviceInfo{
 		Name:         name,
 		DevType:      devType,
 		DevTransport: devTransport,
 		UUID:         strings.ToLower(uuid),
-		PartUUID:     strings.ToLower(partUUID),
+		PartUUID:     strings.ToLower(partitionUUID),
 		ParentName:   parentName,
 		Serial:       devSerial,
 		MajMin:       devMajMin,

@@ -71,19 +71,19 @@ func getPartitionUUID(volumeID string) string {
 	return partitionPrefix + randomHexSegment + "-" + getVolumeIDSuffix(volumeID, 18, 40) //nolint:mnd // yes, magic numbers
 }
 
-// getPartitionName returns the partition name for the volume.
-// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> meshstor-pvc-00b37c01-6223-44a4-9b2.
-func getPartitionName(volumeID string) string {
+// getPartitionLabel returns the partition label for the volume.
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> meshstor-pvc-00b37c01-6223-44a4.
+func getPartitionLabel(volumeID string) string {
 	if !isValidVolumeID(volumeID) {
 		return ""
 	}
 
-	return "meshstor-" + getVolumeIDSuffix(volumeID, 0, 26) //nolint:mnd // yes, magic numbers
+	return "meshstor-" + getVolumeIDSuffix(volumeID, 0, 22) //nolint:mnd // yes, magic numbers
 }
 
-// getMDUUID returns the MD UUID for the software RAID device.
+// getMDDeviceUUID returns the MD UUID for the software RAID device.
 // Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777777:622344a4:9b2a07d9:27c803a7.
-func getMDUUID(volumeID string) string {
+func getMDDeviceUUID(volumeID string) string {
 	if !isValidVolumeID(volumeID) {
 		return ""
 	}
@@ -96,17 +96,18 @@ func getMDUUID(volumeID string) string {
 		getVolumeIDSuffix(volumeID, 32, 40) //nolint:mnd // yes, magic numbers
 }
 
-func createMDDevice(volumeID string, devName string, blockDevices []string) (string, error) {
+func createMDDevice(volumeID string, partitionName string, connectedPartitionNames []string) (string, error) {
 	klog.Infof("Volume %q: creating MD device", volumeID)
-	mdUUID := getMDUUID(volumeID)
-	if mdUUID == "" {
+	mdDeviceUUID := getMDDeviceUUID(volumeID)
+	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
 	}
 
-	blockDevices = append(blockDevices, devName)
-	klog.Infof("Volume %q: block devices for MD device: %v", volumeID, blockDevices)
+	allPartitionNames := connectedPartitionNames
+	allPartitionNames = append(allPartitionNames, partitionName)
+	klog.Infof("Volume %q: partition names for MD device: %v", volumeID, allPartitionNames)
 
-	devicePath := filepath.Join("/dev", devName)
+	mdDevicePath := filepath.Join("/dev", partitionName)
 	// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
 	// commandArgs := []string{"mdadm", "--create", deviceName, "--level=1", "--layout=n2", "--chunk=64"}
 	// cmd := exec.Command(commandArgs[0], commandArgs[1:]...) //nolint:gosec,noctx // ignore security risk and freezing risk here
@@ -115,22 +116,23 @@ func createMDDevice(volumeID string, devName string, blockDevices []string) (str
 	//	 return "", fmt.Errorf("mdadm create failed: %s: %w", string(output), err)
 	// }
 
-	err := goparted.WaitForDevice(devicePath)
+	err := goparted.WaitForDevice(mdDevicePath)
 	if err != nil {
 		return "", err
 	}
 
-	return devName, nil
+	return partitionName, nil
 }
 
 //nolint:revive // it is just long, not complex
-func findDeviceByVolumeID(volumeID string) (string, error) {
+func findPartitionByVolumeID(volumeID string) (string, string, error) {
 	devices, err := blkidprobe.ProcessAllDevices()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	var devName string
+	var partitionName string
+	var partitionUUID string
 	for _, device := range devices {
 		if device.DevType != blkidprobe.TypePartition {
 			continue
@@ -142,34 +144,35 @@ func findDeviceByVolumeID(volumeID string) (string, error) {
 			continue
 		}
 
-		if devName != "" {
-			return "", fmt.Errorf("%w: %s", ErrMultiplePartitionsFound, volumeID)
+		if partitionName != "" {
+			return "", "", fmt.Errorf("%w: %s", ErrMultiplePartitionsFound, volumeID)
 		}
-		devName = device.Name
+		partitionName = device.Name
+		partitionUUID = device.PartUUID
 	}
 
-	return devName, nil
+	return partitionName, partitionUUID, nil
 }
 
-func createPartition(selectedBlockDevices []string, volumeID string, capacityBytes uint64) (string, error) {
+func createPartition(selectedBlockDevices []string, volumeID string, capacityBytes uint64) (string, string, error) {
 	devicePath := filepath.Join("/dev", selectedBlockDevices[0])
 	partitionUUID := getPartitionUUID(volumeID)
-	partitionName := getPartitionName(volumeID)
-	if partitionUUID == "" || partitionName == "" {
-		return "", fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
+	partitionLabel := getPartitionLabel(volumeID)
+	if partitionUUID == "" || partitionLabel == "" {
+		return "", "", fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
 	}
 
-	devName, err := goparted.CreatePartition(devicePath, partitionUUID, partitionName, capacityBytes)
+	partitionName, err := goparted.CreatePartition(devicePath, partitionUUID, partitionLabel, capacityBytes)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	return devName, nil
+	return partitionName, partitionUUID, nil
 }
 
 // getDeviceByVolumeID finds a block device with the matching filesystem UUID.
 // It returns the full device path (e.g. /dev/sda1) or an error if not found.
-func getDeviceByVolumeID(volumeID string) (string, error) {
+func getMDDeviceByVolumeID(volumeID string) (string, error) {
 	fsUUID := getFilesystemUUID(volumeID)
 	if fsUUID == "" {
 		return "", ErrInvalidVolumeID
@@ -206,7 +209,7 @@ func getNvmeDevices() ([]string, error) {
 }
 
 //nolint:revive,cyclop // it is just long, not complex
-func getVolumeConditionFromMDStat(devName string) (*csi.VolumeCondition, error) {
+func getVolumeConditionFromMDStat(mdDeviceName string) (*csi.VolumeCondition, error) {
 	fs, err := procfs.NewFS("/proc")
 	if err != nil {
 		return nil, err
@@ -221,7 +224,7 @@ func getVolumeConditionFromMDStat(devName string) (*csi.VolumeCondition, error) 
 	message := "Volume is not found in mdstat"
 
 	for _, stat := range mdStats {
-		if stat.Name == devName {
+		if stat.Name == mdDeviceName {
 			abnormal = false
 			message = fmt.Sprintf("State: %s, Partitions: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
 			if stat.ActivityState != "active" && stat.ActivityState != "clean" {
@@ -305,13 +308,9 @@ func getDeviceByMajMin(majMin string) (string, error) {
 	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, majMin)
 }
 
-func formatFilesystem(devName string, volumeID string) (string, error) {
-	devicePath := filepath.Join("/dev", devName)
+func formatMDDevice(mdDeviceName string, volumeID string) error {
+	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	fsUUID := getFilesystemUUID(volumeID)
-	err := goparted.FormatXFS(devicePath, fsUUID)
-	if err != nil {
-		return "", err
-	}
 
-	return devicePath, nil
+	return goparted.FormatXFS(mdDevicePath, fsUUID)
 }

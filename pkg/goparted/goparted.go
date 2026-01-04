@@ -139,8 +139,8 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 }
 
 //nolint:revive,cyclop // it is still readable
-func CreatePartition(diskPath string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (string, error) {
-	disk, err := diskfs.Open(diskPath, diskfs.WithOpenMode(diskfs.ReadWrite))
+func CreatePartition(devicePath string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (string, error) {
+	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
 		return "", err
 	}
@@ -180,14 +180,14 @@ func CreatePartition(diskPath string, partitionUUID string, partitionName string
 		return "", closeErr
 	}
 
-	return ensurePartitionDevNode(diskPath, partitionUUID)
+	return ensurePartitionDevNode(devicePath, partitionUUID)
 }
 
-func ProbeDevice(diskPath string) error {
-	cmd := exec.Command("partprobe", diskPath) //nolint:gosec,noctx // ignore security risk and freezing risk here
+func ProbeDevice(devicePath string) error {
+	cmd := exec.Command("partprobe", devicePath) //nolint:gosec,noctx // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("partprobe %s failed: %s: %w", diskPath, string(output), err)
+		return fmt.Errorf("partprobe %s failed: %s: %w", devicePath, string(output), err)
 	}
 
 	return nil
@@ -208,8 +208,8 @@ func UdevSettle() error {
 // create it (equivalent to: mknod /dev/<name> b <major> <minor>).
 //
 //nolint:revive // it is not complex, just long
-func ensurePartitionDevNode(diskPath string, partitionUUID string) (string, error) {
-	parent := filepath.Base(diskPath)
+func ensurePartitionDevNode(devicePath string, partitionUUID string) (string, error) {
+	parent := filepath.Base(devicePath)
 
 	const (
 		retries       = 100
@@ -218,7 +218,7 @@ func ensurePartitionDevNode(diskPath string, partitionUUID string) (string, erro
 
 	var lastErr error
 	for range retries {
-		err := ProbeDevice(diskPath)
+		err := ProbeDevice(devicePath)
 		if err != nil {
 			return "", err
 		}
@@ -228,7 +228,7 @@ func ensurePartitionDevNode(diskPath string, partitionUUID string) (string, erro
 			return "", err
 		}
 
-		partName, err := findPartitionByPartUUID(parent, partitionUUID)
+		partitionName, err := findPartitionByPartUUID(parent, partitionUUID)
 		if err != nil {
 			lastErr = err
 			time.Sleep(retryInterval)
@@ -236,11 +236,11 @@ func ensurePartitionDevNode(diskPath string, partitionUUID string) (string, erro
 			continue
 		}
 
-		devPath := filepath.Join("/dev", partName)
-		_, err = os.Stat(devPath)
+		devicePath := filepath.Join("/dev", partitionName)
+		_, err = os.Stat(devicePath)
 		if err == nil {
 			// Partition is found
-			return partName, nil
+			return partitionName, nil
 		}
 	}
 
@@ -264,8 +264,8 @@ func findPartitionByPartUUID(parent string, partitionUUID string) (string, error
 	return "", ErrPartitionNotFound
 }
 
-func RemovePartition(diskPath string, partitionUUID string) error {
-	disk, err := diskfs.Open(diskPath, diskfs.WithOpenMode(diskfs.ReadWrite))
+func RemovePartition(devicePath string, partitionUUID string) error {
+	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
 		return err
 	}
@@ -317,11 +317,11 @@ func FormatXFS(devicePath string, fsUUID string) error {
 	return nil
 }
 
-// GetBiggestGap finds the size of the biggest gap on diskPath.
+// GetBiggestGap finds the size of the biggest gap on devicePath.
 //
 //nolint:revive,cyclop // it is still readable
-func GetBiggestGap(diskPath string) (uint64, error) {
-	disk, err := diskfs.Open(diskPath, diskfs.WithOpenMode(diskfs.ReadOnly))
+func GetBiggestGap(devicePath string) (uint64, error) {
+	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadOnly))
 	if err != nil {
 		return 0, err
 	}
