@@ -223,11 +223,11 @@ func FormatXFS(devicePath string, partitionUUID string) error {
 	return nil
 }
 
-// GetBiggestGap finds the size of the biggest gap on devicePath.
+// GetBiggestGap finds the size of the biggest gap on diskPath.
 //
 //nolint:revive,cyclop // it is still readable
-func GetBiggestGap(devicePath string) (uint64, error) {
-	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadOnly))
+func GetBiggestGap(diskPath string) (uint64, error) {
+	disk, err := diskfs.Open(diskPath, diskfs.WithOpenMode(diskfs.ReadOnly))
 	if err != nil {
 		return 0, err
 	}

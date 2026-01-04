@@ -194,7 +194,7 @@ func getDeviceByVolumeID(volumeID string) (string, error) {
 
 	for _, device := range devices {
 		if device.UUID == fsUUID {
-			return filepath.Join("/dev", device.Name), nil
+			return device.Name, nil
 		}
 	}
 
@@ -224,7 +224,7 @@ func getNvmeDevices() ([]string, error) {
 	nvmeDevices := make([]string, 0)
 	for _, device := range devices {
 		if device.DevTransport == blkidprobe.TransportNVME && device.DevType == blkidprobe.TypeDisk {
-			nvmeDevices = append(nvmeDevices, filepath.Join("/dev", device.Name))
+			nvmeDevices = append(nvmeDevices, device.Name)
 		}
 	}
 
@@ -232,7 +232,7 @@ func getNvmeDevices() ([]string, error) {
 }
 
 //nolint:revive,cyclop // it is just long, not complex
-func getVolumeConditionFromMDStat(devPath string) (*csi.VolumeCondition, error) {
+func getVolumeConditionFromMDStat(devName string) (*csi.VolumeCondition, error) {
 	fs, err := procfs.NewFS("/proc")
 	if err != nil {
 		return nil, err
@@ -245,10 +245,9 @@ func getVolumeConditionFromMDStat(devPath string) (*csi.VolumeCondition, error) 
 
 	abnormal := true
 	message := "Volume is not found in mdstat"
-	deviceName := filepath.Base(devPath)
 
 	for _, stat := range mdStats {
-		if stat.Name == deviceName {
+		if stat.Name == devName {
 			abnormal = false
 			message = fmt.Sprintf("State: %s, Disks: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
 			if stat.ActivityState != "active" && stat.ActivityState != "clean" {

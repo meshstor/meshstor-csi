@@ -157,24 +157,24 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		// mdadm --assemble ...
 	}
 
-	devPath, err := getDeviceByVolumeID(req.GetVolumeId())
+	devName, err := getDeviceByVolumeID(req.GetVolumeId())
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "Failed to get device by volume ID: %v", err)
 	}
 
 	// check if formatted with blkid (device path must be passed via publish_context or volume_context)
-	fsType, probeErr := blkidprobe.LookupValue(devPath, blkidprobe.FSTYPE)
+	fsType, probeErr := blkidprobe.LookupValue(devName, blkidprobe.FSTYPE)
 	switch {
 	case probeErr == nil:
-		klog.Infof("NodeStageVolume: device %s already has filesystem type=%q", devPath, fsType)
+		klog.Infof("NodeStageVolume: device %s already has filesystem type=%q", devName, fsType)
 	case errors.Is(probeErr, blkidprobe.ErrProbeFailed):
-		klog.Infof("NodeStageVolume: device %s does not have filesystem type, will format", devPath)
+		klog.Infof("NodeStageVolume: device %s does not have filesystem type, will format", devName)
 
 		// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html
 		// mkfs.xfs -d su=128k,sw=8 -l version=2,su=128k -isize=512 agcount=128 /dev/sdX
 	default:
-		klog.Errorf("NodeStageVolume: failed to lookup filesystem type for device %s: %v", devPath, probeErr)
-		return nil, status.Errorf(codes.Internal, "Failed to lookup filesystem type for device %s: %v", devPath, probeErr)
+		klog.Errorf("NodeStageVolume: failed to lookup filesystem type for device %s: %v", devName, probeErr)
+		return nil, status.Errorf(codes.Internal, "Failed to lookup filesystem type for device %s: %v", devName, probeErr)
 	}
 
 	return &csi.NodeStageVolumeResponse{}, nil
@@ -227,16 +227,17 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, status.Error(codes.Internal, "Failed to create target path")
 	}
 
-	devPath, err := getDeviceByVolumeID(req.GetVolumeId())
+	devName, err := getDeviceByVolumeID(req.GetVolumeId())
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "Failed to get device by volume ID: %v", err)
 	}
 
-	mounted, err := isMounted(devPath, req.GetTargetPath())
+	mounted, err := isMounted(devName, req.GetTargetPath())
 	if err != nil {
 		return nil, err
 	}
 	if !mounted {
+		devPath := filepath.Join("/dev", devName)
 		mountVolume := req.GetVolumeCapability().GetMount()
 		options := buildMountOptions(req, mountVolume)
 
@@ -302,12 +303,12 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
 	}
 
-	devPath, err := getDeviceByVolumeID(req.GetVolumeId())
+	devName, err := getDeviceByVolumeID(req.GetVolumeId())
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}
 
-	mounted, err := isMounted(devPath, req.GetVolumePath())
+	mounted, err := isMounted(devName, req.GetVolumePath())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to check if volume is mounted: %v", err)
 	}
@@ -315,7 +316,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.NotFound, "Volume %s is not mounted", req.GetVolumeId())
 	}
 
-	volumeCondition, err := getVolumeConditionFromMDStat(devPath)
+	volumeCondition, err := getVolumeConditionFromMDStat(devName)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to get volume condition: %v", err)
 	}
@@ -400,7 +401,7 @@ func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolume
 	return nil
 }
 
-func isMounted(device, target string) (bool, error) {
+func isMounted(devName, target string) (bool, error) {
 	mountPoints, err := mountutils.New("").List()
 	if err != nil {
 		return false, status.Errorf(codes.Internal, "Failed to list mount points: %v", err)
@@ -411,7 +412,7 @@ func isMounted(device, target string) (bool, error) {
 			continue
 		}
 
-		if mountPoint.Device == device {
+		if mountPoint.Device == filepath.Join("/dev", devName) {
 			return true, nil
 		}
 
