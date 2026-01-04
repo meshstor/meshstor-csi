@@ -106,10 +106,15 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	partitions, err := getPartitionsFromCR(ctx, n.driver.kubeClient, req.GetVolumeId())
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to get volume CR: %v", err)
+	partitions := []Partition{}
+	volumeCR, err := getVolumeCR(ctx, n.driver.kubeClient, req.GetVolumeId())
+	if err == nil && volumeCR != nil {
+		partitions, err = getPartitionsFromCR(volumeCR)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "Failed to get volume CR: %v", err)
+		}
 	}
+
 	if len(partitions) == 0 {
 		selectedBlockDevices, err := n.getSelectedBlockDevices(ctx)
 		if err != nil {
@@ -117,10 +122,30 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 		klog.Infof("Selected block devices: %v", strings.Join(selectedBlockDevices, ","))
 
-		// is partition UUID exists?
-		partitionUUID := getPartitionUUID(req.GetVolumeId())
-		if isPartitionUUIDExists(partitions, partitionUUID) {
-			return nil, status.Errorf(codes.Internal, "Partition UUID %s already exists, retry", partitionUUID)
+		if len(selectedBlockDevices) == 0 {
+			// update volume CR with remote block devices
+			err = updateVolumeCRWithRequest(ctx, n.driver.kubeClient, n.nodeID, req.GetVolumeId(), "")
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "Failed to update volume CR with remote block devices: %v", err)
+			}
+
+			return nil, status.Errorf(codes.Unavailable, "Requested remote block devices, retry")
+		}
+
+		klog.Infof("Selected block devices: %v", strings.Join(selectedBlockDevices, ","))
+		capacityBytes, err := getVolumeCapacity(volumeCR)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "Failed to get volume capacity: %v", err)
+		}
+		klog.Infof("Volume capacity: %d", capacityBytes)
+		partitionUUID, err := createMDDevice(selectedBlockDevices, req.GetVolumeId(), capacityBytes)
+		if err != nil {
+			return nil, err
+		}
+		klog.Infof("Partition UUID: %s", partitionUUID)
+		err = updateVolumeCRWithRequest(ctx, n.driver.kubeClient, n.nodeID, req.GetVolumeId(), partitionUUID)
+		if err != nil {
+			return nil, err
 		}
 
 		// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64

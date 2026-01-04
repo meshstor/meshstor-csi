@@ -16,14 +16,20 @@ import (
 )
 
 var (
-	ErrDeviceNotFound  = errors.New("failed to find device by filesystem UUID")
-	ErrInvalidVolumeID = errors.New("invalid volume ID")
+	ErrDeviceNotFound         = errors.New("failed to find device by filesystem UUID")
+	ErrInvalidVolumeID        = errors.New("invalid volume ID")
+	ErrGetMDUUIDFailed        = errors.New("failed to get MD UUID")
+	ErrGetPartitionUUIDFailed = errors.New("failed to get partition UUID")
+	ErrPartitionNotInSelected = errors.New("partition is not in the selected block devices")
+	ErrPartitionNotFound      = errors.New("partition not found")
 )
 
 var (
 	allowedDeviceTypes = []string{blkidprobe.TypeDisk} //nolint:gochecknoglobals // it is constant
 	volumeIDRegex      = regexp.MustCompile(`^pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
+
+const partitionPrefix = "77777777-"
 
 // isValidVolumeID checks if volumeID matches Kubernetes PV naming produced by the provisioner:
 // pvc-<uuid>, for example: pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb.
@@ -38,7 +44,16 @@ func getFilesystemUUID(volumeID string) string {
 		return ""
 	}
 	// "pvc-" (4) + 8 hex chars + "-" (1) = 13 bytes to skip
-	return "77777777-" + volumeID[13:]
+	return partitionPrefix + volumeID[13:]
+}
+
+func createMDDevice(selectedBlockDevices []string, volumeID string, capacityBytes uint64) (string, error) {
+	mdUUID := getMDUUID(volumeID)
+	if mdUUID == "" {
+		return "", ErrGetMDUUIDFailed
+	}
+
+	return "", nil
 }
 
 // getPartitionUUID returns the partition UUID for the volume.
@@ -50,7 +65,27 @@ func getPartitionUUID(volumeID string) string {
 	randomHexSegment := fmt.Sprintf("%04x", rand.Uint32()&0xffff) //nolint:gosec,mnd // no safe random needed here
 
 	// "pvc-" (4) + 8 hex chars + "-" (1) + 4 hex chars + "-" (1) = 18 bytes to skip
-	return "77777777-" + randomHexSegment + "-" + volumeID[18:]
+	return partitionPrefix + randomHexSegment + "-" + volumeID[18:]
+}
+
+// getPartitionName returns the partition name for the volume.
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> meshstor-pvc-00b37c01-6223-44a4-9b2.
+func getPartitionName(volumeID string) string {
+	if !isValidVolumeID(volumeID) {
+		return ""
+	}
+
+	return "meshstor-" + volumeID[0:26]
+}
+
+// getMDUUID returns the MD UUID for the software RAID device.
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777777:622344a4:9b2a07d9:27c803a7.
+func getMDUUID(volumeID string) string {
+	if !isValidVolumeID(volumeID) {
+		return ""
+	}
+
+	return partitionPrefix + ":" + volumeID[13:18] + ":" + volumeID[18:23] + ":" + volumeID[23:]
 }
 
 // getDeviceByVolumeID finds a block device with the matching filesystem UUID.
@@ -95,12 +130,12 @@ func getNvmeDevices() ([]string, error) {
 func getVolumeConditionFromMDStat(devPath string) (*csi.VolumeCondition, error) {
 	fs, err := procfs.NewFS("/proc")
 	if err != nil {
-		return nil, fmt.Errorf("failed to read procfs: %w", err)
+		return nil, err
 	}
 
 	mdStats, err := fs.MDStat()
 	if err != nil {
-		return nil, fmt.Errorf("failed to read mdstat: %w", err)
+		return nil, err
 	}
 
 	abnormal := true
