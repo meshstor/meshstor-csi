@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -335,6 +336,24 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	return nil, status.Error(codes.Unimplemented, "NodeExpandVolume not supported")
 }
 
+// resolveDeviceName resolves the device name to the canonical kernel name (e.g. sda, nvme0n1).
+func resolveDeviceName(device string) string {
+	for _, prefix := range []string{"", "/dev/", "/dev/disk/by-uuid/"} {
+		path := filepath.Join(prefix, device)
+		_, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		resolvedPath, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			continue
+		}
+		return filepath.Base(resolvedPath)
+	}
+
+	return device
+}
+
 // NodeGetInfo get the node info.
 func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
 	klog.Infof("NodeGetInfo: %s", n.nodeID)
@@ -433,11 +452,18 @@ func (n *nodeServer) getSelectedBlockDevices(ctx context.Context) ([]string, err
 		if err != nil {
 			return []string{}, err
 		}
-	} else if len(preSelectedBlockDevices) >= 1 {
+		if len(selectedBlockDevices) == 0 {
+			klog.Warning("No selected block devices found, using remote block devices")
+		}
+		return selectedBlockDevices, nil
+	}
+
+	if len(preSelectedBlockDevices) > 0 {
 		for _, device := range preSelectedBlockDevices {
-			deviceType := blkidprobe.GetDeviceType(device)
+			deviceName := resolveDeviceName(device)
+			deviceType := blkidprobe.GetDeviceType(deviceName)
 			if slices.Contains(allowedDeviceTypes, deviceType) {
-				selectedBlockDevices = append(selectedBlockDevices, device)
+				selectedBlockDevices = append(selectedBlockDevices, deviceName)
 			}
 		}
 	}
