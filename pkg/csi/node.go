@@ -303,7 +303,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 
 	devPath, err := getDeviceByVolumeID(req.GetVolumeId())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to get device by volume ID: %v", err)
+		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}
 
 	mounted, err := isMounted(devPath, req.GetVolumePath())

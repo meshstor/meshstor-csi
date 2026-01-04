@@ -6,6 +6,8 @@ import (
 	"math/rand/v2"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/prometheus/procfs"
@@ -13,15 +15,17 @@ import (
 	"k8s.io/klog"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 var (
-	ErrDeviceNotFound         = errors.New("failed to find device by filesystem UUID")
-	ErrInvalidVolumeID        = errors.New("invalid volume ID")
-	ErrGetMDUUIDFailed        = errors.New("failed to get MD UUID")
-	ErrGetPartitionUUIDFailed = errors.New("failed to get partition UUID")
-	ErrPartitionNotInSelected = errors.New("partition is not in the selected block devices")
-	ErrPartitionNotFound      = errors.New("partition not found")
+	ErrDeviceNotFound          = errors.New("failed to find device by filesystem UUID")
+	ErrInvalidVolumeID         = errors.New("invalid volume ID")
+	ErrGetMDUUIDFailed         = errors.New("failed to get MD UUID")
+	ErrGetPartitionUUIDFailed  = errors.New("failed to get partition UUID")
+	ErrPartitionNotInSelected  = errors.New("partition is not in the selected block devices")
+	ErrPartitionNotFound       = errors.New("partition not found")
+	ErrMultiplePartitionsFound = errors.New("multiple partitions found for volume ID")
 )
 
 var (
@@ -50,15 +54,6 @@ func getFilesystemUUID(volumeID string) string {
 	}
 	// "pvc-" (4) + 8 hex chars + "-" (1) = 13 bytes to skip
 	return partitionPrefix + getVolumeIDSuffix(volumeID, 13, 40) //nolint:mnd // yes, magic numbers
-}
-
-func createMDDevice(selectedBlockDevices []string, volumeID string, capacityBytes uint64) (string, error) {
-	mdUUID := getMDUUID(volumeID)
-	if mdUUID == "" {
-		return "", ErrGetMDUUIDFailed
-	}
-
-	return "", nil
 }
 
 // getPartitionUUID returns the partition UUID for the volume.
@@ -98,6 +93,92 @@ func getMDUUID(volumeID string) string {
 		getVolumeIDSuffix(volumeID, 32, 40) //nolint:mnd // yes, magic numbers
 }
 
+func createMDDevice(selectedBlockDevices []string, volumeID string, capacityBytes uint64) (string, error) {
+	klog.Infof("Creating MD device for volume %s", volumeID)
+	mdUUID := getMDUUID(volumeID)
+	if mdUUID == "" {
+		return "", ErrGetMDUUIDFailed
+	}
+
+	partitionUUID, err := createPartition(selectedBlockDevices, volumeID, capacityBytes)
+	if err != nil {
+		return "", err
+	}
+
+	devicePath := filepath.Join("/dev/disk/by-partuuid", partitionUUID)
+	err = goparted.WaitForPartition(devicePath)
+	if err != nil {
+		return "", err
+	}
+
+	err = goparted.FormatXFS(devicePath, getFilesystemUUID(volumeID))
+	if err != nil {
+		return "", err
+	}
+
+	devicePath = filepath.Join("/dev/disk/by-uuid", getFilesystemUUID(volumeID))
+	err = goparted.WaitForPartition(devicePath)
+	if err != nil {
+		return "", err
+	}
+
+	return partitionUUID, nil
+}
+
+//nolint:revive // it is just long, not complex
+func findPartitionByVolumeID(selectedBlockDevices []string, volumeID string) (string, error) {
+	devices, err := blkidprobe.ProcessAllDevices()
+	if err != nil {
+		return "", err
+	}
+
+	var partitionUUID string
+	for _, device := range devices {
+		if device.DevType != blkidprobe.TypePartition {
+			continue
+		}
+		if !strings.HasPrefix(device.PartUUID, partitionPrefix) {
+			continue
+		}
+		if !strings.HasSuffix(device.PartUUID, getVolumeIDSuffix(volumeID, 18, 40)) { //nolint:mnd // yes, magic numbers
+			continue
+		}
+
+		if slices.Contains(selectedBlockDevices, device.ParentName) {
+			if partitionUUID != "" {
+				return "", fmt.Errorf("%w: %s", ErrMultiplePartitionsFound, volumeID)
+			}
+			partitionUUID = device.PartUUID
+		} else {
+			return "", fmt.Errorf("%w: %s", ErrPartitionNotInSelected, device.UUID)
+		}
+	}
+
+	return partitionUUID, nil
+}
+
+func createPartition(selectedBlockDevices []string, volumeID string, capacityBytes uint64) (string, error) {
+	// Check if partition already exists
+	partitionUUID, err := findPartitionByVolumeID(selectedBlockDevices, volumeID)
+	if err != nil {
+		return "", err
+	}
+	if partitionUUID == "" {
+		devicePath := filepath.Join("/dev", selectedBlockDevices[0])
+		partitionUUID = getPartitionUUID(volumeID)
+		partitionName := getPartitionName(volumeID)
+		err = goparted.CreatePartition(devicePath, partitionUUID, partitionName, capacityBytes)
+		if err != nil {
+			return "", err
+		}
+	}
+	if partitionUUID == "" {
+		return "", ErrGetPartitionUUIDFailed
+	}
+
+	return partitionUUID, nil
+}
+
 // getDeviceByVolumeID finds a block device with the matching filesystem UUID.
 // It returns the full device path (e.g. /dev/sda1) or an error if not found.
 func getDeviceByVolumeID(volumeID string) (string, error) {
@@ -118,6 +199,20 @@ func getDeviceByVolumeID(volumeID string) (string, error) {
 	}
 
 	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, fsUUID)
+}
+
+func getParentByPartitionUUID(partitionUUID string) (string, error) {
+	devices, err := blkidprobe.ProcessAllDevices()
+	if err != nil {
+		return "", err
+	}
+	for _, device := range devices {
+		if device.PartUUID == partitionUUID {
+			return device.ParentName, nil
+		}
+	}
+
+	return "", fmt.Errorf("%w: %s", ErrPartitionNotFound, partitionUUID)
 }
 
 func getNvmeDevices() ([]string, error) {
