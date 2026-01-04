@@ -33,7 +33,11 @@ var (
 	volumeIDRegex      = regexp.MustCompile(`^pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
-const partitionPrefix = "77777777-"
+const (
+	partitionPrefix = "77777770-"
+	mdPrefix        = "77777771-"
+	fsPrefix        = "77777772-"
+)
 
 // isValidVolumeID checks if volumeID matches Kubernetes PV naming produced by the provisioner:
 // pvc-<uuid>, for example: pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb.
@@ -53,7 +57,7 @@ func getFilesystemUUID(volumeID string) string {
 		return ""
 	}
 	// "pvc-" (4) + 8 hex chars + "-" (1) = 13 bytes to skip
-	return partitionPrefix + getVolumeIDSuffix(volumeID, 13, 40) //nolint:mnd // yes, magic numbers
+	return fsPrefix + getVolumeIDSuffix(volumeID, 13, 40) //nolint:mnd // yes, magic numbers
 }
 
 // getPartitionUUID returns the partition UUID for the volume.
@@ -85,7 +89,7 @@ func getMDUUID(volumeID string) string {
 		return ""
 	}
 
-	return partitionPrefix[0:8] + ":" + //nolint:mnd // yes, magic numbers
+	return mdPrefix[0:8] + ":" + //nolint:mnd // yes, magic numbers
 		getVolumeIDSuffix(volumeID, 13, 17) + //nolint:mnd // yes, magic numbers
 		getVolumeIDSuffix(volumeID, 18, 22) + ":" + //nolint:mnd // yes, magic numbers
 		getVolumeIDSuffix(volumeID, 23, 27) + //nolint:mnd // yes, magic numbers

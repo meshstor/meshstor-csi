@@ -50,12 +50,12 @@ func TestGetFilesystemUUID(t *testing.T) {
 		{
 			name: "valid_example",
 			in:   "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			want: "77777777-6223-44a4-9b2a-07d927c803a7",
+			want: "77777772-6223-44a4-9b2a-07d927c803a7",
 		},
 		{
 			name: "valid_another",
 			in:   "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
-			want: "77777777-7ec5-4f9d-a2b2-d0ce6d8497fb",
+			want: "77777772-7ec5-4f9d-a2b2-d0ce6d8497fb",
 		},
 		{
 			name: "invalid_empty",
@@ -93,14 +93,14 @@ func TestGetPartitionUUID(t *testing.T) {
 		{
 			name:       "valid_example",
 			in:         "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			wantPrefix: "77777777-",
+			wantPrefix: "77777770-",
 			wantSuffix: "-44a4-9b2a-07d927c803a7",
 			wantValid:  true,
 		},
 		{
 			name:       "valid_another",
 			in:         "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
-			wantPrefix: "77777777-",
+			wantPrefix: "77777770-",
 			wantSuffix: "-4f9d-a2b2-d0ce6d8497fb",
 			wantValid:  true,
 		},
@@ -139,7 +139,7 @@ func TestGetPartitionUUID(t *testing.T) {
 			}
 
 			// Validate format with regex
-			match, err := regexp.MatchString(`^77777777-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, got)
+			match, err := regexp.MatchString(`^77777770-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, got)
 			if err != nil {
 				t.Fatalf("regex error: %v", err)
 			}
@@ -161,21 +161,11 @@ func TestGetPartitionName(t *testing.T) {
 		{
 			name: "valid_example",
 			in:   "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			// "meshstor-" + "pvc-00b37c01-6223-44a4-9b" (first 26 chars)
-			// 0..26: "pvc-"(4) + "00b37c01"(8) + "-"(1) + "6223"(4) + "-"(1) + "44a4"(4) + "-"(1) + "9b"(2 of 4) -> 25 chars?
-			// Let's count again carefully.
-			// 01234567890123456789012345
-			// pvc-00b37c01-6223-44a4-9b2
-			// 4 + 8 + 1 + 4 + 1 + 4 + 1 = 23.
-			// 26 - 23 = 3 chars from next group.
-			// Next group is "9b2a". First 3 chars are "9b2".
-			// So "pvc-00b37c01-6223-44a4-9b2"
 			want: "meshstor-pvc-00b37c01-6223-44a4-9b2",
 		},
 		{
 			name: "valid_another",
 			in:   "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
-			// pvc-f8ed0ca4-7ec5-4f9d-a2b
 			want: "meshstor-pvc-f8ed0ca4-7ec5-4f9d-a2b",
 		},
 		{
@@ -212,7 +202,7 @@ func TestGetMDUUID(t *testing.T) {
 		{
 			name: "valid_example",
 			in:   "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			want: "77777777:622344a4:9b2a07d9:27c803a7",
+			want: "77777771:622344a4:9b2a07d9:27c803a7",
 		},
 		{
 			name: "invalid_empty",
