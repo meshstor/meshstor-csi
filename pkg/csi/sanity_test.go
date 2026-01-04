@@ -18,12 +18,15 @@ package csi //nolint:testpackage // it patch internal functions
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"bou.ke/monkey"
 	"github.com/kubernetes-csi/csi-test/v5/pkg/sanity"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
@@ -40,12 +43,21 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	monkey.Patch(getMeshStorNodes, func(context.Context, dynamic.Interface) (map[string][]string, error) {
 		return map[string][]string{testNodeID: {"loop777"}}, nil
 	})
+	// force valid volume ID
+	monkey.Patch(isValidVolumeID, func(volumeID string) bool { return true })
+	// force valid volume ID suffix
+	monkey.Patch(getVolumeIDSuffix, func(volumeID string, offset int, end int) string {
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(volumeID)))
+		newVolumeID := "pvc-" +
+			hash[0:8] + "-" +
+			hash[8:12] + "-" +
+			hash[12:16] + "-" +
+			hash[16:20] + "-" +
+			hash[20:32]
 
-	// Force volume ID helpers to accept and map our precreated losetup volume.
-	monkey.Patch(isValidVolumeID, func(string) bool { return true })
-	monkey.Patch(getFilesystemUUID, func(string) string { return "77777777-0000-0000-0000-000000000001" })
-	monkey.Patch(getPartitionUUID, func(string) string { return "77777777-1111-0000-0000-000000000001" })
-	monkey.Patch(getMDUUID, func(string) string { return "77777777:00000000:00000000:00000000" })
+		return newVolumeID[offset:end]
+	})
+	monkey.Patch(getVolumeCapacity, func(*unstructured.Unstructured) (uint64, error) { return uint64(1024 * 1024 * 1024), nil })
 	t.Cleanup(monkey.UnpatchAll)
 
 	// Create a temporary directory for the socket

@@ -37,6 +37,11 @@ func isValidVolumeID(volumeID string) bool {
 	return volumeIDRegex.MatchString(volumeID)
 }
 
+// it is needed for properly mocking volume ID suffix in tests.
+func getVolumeIDSuffix(volumeID string, offset int, end int) string {
+	return volumeID[offset:end]
+}
+
 // getFilesystemUUID returns the filesystem UUID for the volume.
 // Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777777-6223-44a4-9b2a-07d927c803a7.
 func getFilesystemUUID(volumeID string) string {
@@ -44,7 +49,7 @@ func getFilesystemUUID(volumeID string) string {
 		return ""
 	}
 	// "pvc-" (4) + 8 hex chars + "-" (1) = 13 bytes to skip
-	return partitionPrefix + volumeID[13:]
+	return partitionPrefix + getVolumeIDSuffix(volumeID, 13, 40) //nolint:mnd // yes, magic numbers
 }
 
 func createMDDevice(selectedBlockDevices []string, volumeID string, capacityBytes uint64) (string, error) {
@@ -65,7 +70,7 @@ func getPartitionUUID(volumeID string) string {
 	randomHexSegment := fmt.Sprintf("%04x", rand.Uint32()&0xffff) //nolint:gosec,mnd // no safe random needed here
 
 	// "pvc-" (4) + 8 hex chars + "-" (1) + 4 hex chars + "-" (1) = 18 bytes to skip
-	return partitionPrefix + randomHexSegment + "-" + volumeID[18:]
+	return partitionPrefix + randomHexSegment + "-" + getVolumeIDSuffix(volumeID, 18, 40) //nolint:mnd // yes, magic numbers
 }
 
 // getPartitionName returns the partition name for the volume.
@@ -75,7 +80,7 @@ func getPartitionName(volumeID string) string {
 		return ""
 	}
 
-	return "meshstor-" + volumeID[0:26]
+	return "meshstor-" + getVolumeIDSuffix(volumeID, 0, 26) //nolint:mnd // yes, magic numbers
 }
 
 // getMDUUID returns the MD UUID for the software RAID device.
@@ -85,7 +90,12 @@ func getMDUUID(volumeID string) string {
 		return ""
 	}
 
-	return partitionPrefix + ":" + volumeID[13:18] + ":" + volumeID[18:23] + ":" + volumeID[23:]
+	return partitionPrefix[0:8] + ":" + //nolint:mnd // yes, magic numbers
+		getVolumeIDSuffix(volumeID, 13, 17) + //nolint:mnd // yes, magic numbers
+		getVolumeIDSuffix(volumeID, 18, 22) + ":" + //nolint:mnd // yes, magic numbers
+		getVolumeIDSuffix(volumeID, 23, 27) + //nolint:mnd // yes, magic numbers
+		getVolumeIDSuffix(volumeID, 28, 32) + ":" + //nolint:mnd // yes, magic numbers
+		getVolumeIDSuffix(volumeID, 32, 40) //nolint:mnd // yes, magic numbers
 }
 
 // getDeviceByVolumeID finds a block device with the matching filesystem UUID.
