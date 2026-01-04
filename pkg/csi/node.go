@@ -78,6 +78,8 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 
 // NodeStageVolume is called by the CO when a workload
 // that wants to use the specified volume is placed (scheduled) on a node.
+//
+//nolint:revive,cyclop,funlen // yes, it is complex. TODO: refactor it.
 func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
 	klog.Infof("NodeStageVolume: %s", req.GetVolumeId())
 
@@ -104,35 +106,27 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	exists, err := isVolumeCRExists(ctx, n.driver.kubeClient, req.GetVolumeId())
+	partitions, err := getPartitionsFromCR(ctx, n.driver.kubeClient, req.GetVolumeId())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to check MeshStorVolume existence: %v", err)
+		return nil, status.Errorf(codes.Internal, "Failed to get volume CR: %v", err)
 	}
-	if !exists {
+	if len(partitions) == 0 {
 		selectedBlockDevices, err := n.getSelectedBlockDevices(ctx)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to get selected block devices: %v", err)
+			return nil, err
 		}
 		klog.Infof("Selected block devices: %v", strings.Join(selectedBlockDevices, ","))
 
 		// is partition UUID exists?
 		partitionUUID := getPartitionUUID(req.GetVolumeId())
-		exists, err := isPartitionUUIDExistsInCR(ctx, n.driver.kubeClient, partitionUUID)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to check partition UUID existence: %v", err)
-		}
-		if exists {
+		if isPartitionUUIDExists(partitions, partitionUUID) {
 			return nil, status.Errorf(codes.Internal, "Partition UUID %s already exists, retry", partitionUUID)
 		}
 
 		// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
-		err = createVolumeCR(ctx, n.driver.kubeClient, req.GetVolumeId(), n.nodeID, partitionUUID)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to create MeshStorVolume: %v", err)
-		}
-		klog.Infof("MeshStorVolume %s is created successfully", req.GetVolumeId())
+		klog.Infof("MD device %s is created successfully", req.GetVolumeId())
 	} else {
-		klog.Infof("MeshStorVolume %s already exists", req.GetVolumeId())
+		klog.Infof("MD device %s already exists", req.GetVolumeId())
 		// nvme connect ... --queue-size=128 --nr-poll-queues=4
 		// mdadm --assemble ...
 	}
@@ -392,13 +386,22 @@ func buildMountOptions(req *csi.NodePublishVolumeRequest, mountVolume *csi.Volum
 	return options
 }
 
+// getSelectedBlockDevices gets the selected block devices for the node.
+// If no selected block devices are found, we should fallback to remote block devices.
+//
+//nolint:revive // it is just long, not complex
 func (n *nodeServer) getSelectedBlockDevices(ctx context.Context) ([]string, error) {
 	nodes, err := getMeshStorNodes(ctx, n.driver.kubeClient)
 	if err != nil {
 		return []string{}, err
 	}
 
-	preSelectedBlockDevices := nodes[n.nodeID]
+	preSelectedBlockDevices, ok := nodes[n.nodeID]
+	if !ok {
+		klog.Warning("No selected block devices found, using remote block devices")
+		return []string{}, nil
+	}
+
 	selectedBlockDevices := make([]string, 0)
 	if len(preSelectedBlockDevices) == 1 && preSelectedBlockDevices[0] == "any" {
 		selectedBlockDevices, err = getNvmeDevices()
@@ -415,7 +418,7 @@ func (n *nodeServer) getSelectedBlockDevices(ctx context.Context) ([]string, err
 	}
 
 	if len(selectedBlockDevices) == 0 {
-		return []string{}, status.Error(codes.NotFound, "No selected block devices found")
+		klog.Warning("No selected block devices found, using remote block devices")
 	}
 
 	return selectedBlockDevices, nil

@@ -18,7 +18,6 @@ package csi
 
 import (
 	"context"
-	"maps"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -64,6 +63,8 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 }
 
 // CreateVolume creates a volume.
+//
+//nolint:revive // it is just long, not complex
 func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
 	klog.Infof("CreateVolume: %s", req.GetName())
 
@@ -71,18 +72,17 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Error(codes.InvalidArgument, "Volume Name cannot be empty")
 	}
 
-	if req.VolumeCapabilities == nil {
+	if req.GetVolumeCapabilities() == nil {
 		return nil, status.Error(codes.InvalidArgument, "Volume Capabilities cannot be empty")
 	}
 
-	volCtx := make(map[string]string)
-	maps.Copy(volCtx, req.GetParameters())
 	volume := csi.Volume{
 		VolumeId:      req.GetName(),
 		CapacityBytes: req.GetCapacityRange().GetRequiredBytes(),
-		VolumeContext: volCtx,
+		VolumeContext: req.GetParameters(),
 	}
 
+	// Create volume CR if needed.
 	volumeCR, err := getVolumeCR(ctx, d.driver.kubeClient, req.GetName())
 	if err != nil {
 		return nil, err
@@ -158,7 +158,7 @@ func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *
 	return &csi.ValidateVolumeCapabilitiesResponse{
 		Confirmed: &csi.ValidateVolumeCapabilitiesResponse_Confirmed{
 			VolumeContext:      req.GetVolumeContext(),
-			VolumeCapabilities: req.GetVolumeCapabilities(),
+			VolumeCapabilities: caps,
 			Parameters:         req.GetParameters(),
 		},
 	}, nil

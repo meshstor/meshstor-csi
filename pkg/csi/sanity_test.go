@@ -44,7 +44,6 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	// Force volume ID helpers to accept and map our precreated losetup volume.
 	monkey.Patch(isValidVolumeID, func(string) bool { return true })
 	monkey.Patch(getFilesystemUUID, func(string) string { return "77777777-0000-0000-0000-000000000001" })
-	monkey.Patch(isPartitionUUIDExistsInCR, func(context.Context, dynamic.Interface, string) (bool, error) { return false, nil })
 	t.Cleanup(monkey.UnpatchAll)
 
 	// Create a temporary directory for the socket

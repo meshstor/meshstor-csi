@@ -3,8 +3,6 @@ kind: CustomResourceDefinition
 metadata:
   name: meshstorvolumes.csi.meshstor.io
 spec:
-
-
   group: csi.meshstor.io
   names:
     kind: MeshStorVolume
@@ -37,7 +35,7 @@ spec:
           jsonPath: .spec.partitions[*].nodeID
         - name: Requested
           type: string
-          jsonPath: .status.partitions[?(@.State=="requested")].nodeID
+          jsonPath: .status.partitions[?(@.state=="requested")].nodeID
         - name: Age
           type: date
           jsonPath: .metadata.creationTimestamp
@@ -95,7 +93,7 @@ spec:
                         type: string
                       partitionID:
                         type: string
-                      State:
+                      state:
                         type: string
                       lastUpdatedAt:
                         type: string

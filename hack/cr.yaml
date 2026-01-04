@@ -20,14 +20,14 @@ status:
   partitions:
     - nodeID: server1
       partitionID: 77777777-b5cc-48cf-8004-8b9cb3e25a74
-      State: active sync
+      state: active sync
       lastUpdatedAt: "2025-12-25T19:52:04Z"
     - nodeID: server7
       partitionID: 77777777-abcc-48cf-8004-8b9cb3e25a74
-      State: active sync
+      state: active sync
       lastUpdatedAt: "2025-12-25T19:52:04Z"
     - nodeID: server3
-      State: requested
+      state: requested
       lastUpdatedAt: "2025-12-25T19:52:04Z"
 
 

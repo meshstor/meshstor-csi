@@ -25,6 +25,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 )
@@ -35,6 +36,13 @@ var meshStorVolumeGVR = schema.GroupVersionResource{ //nolint:gochecknoglobals /
 	Group:    "csi.meshstor.io",
 	Version:  "v1alpha1",
 	Resource: "meshstorvolumes",
+}
+
+type Partition struct {
+	NodeID        string `json:"nodeID"`                //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
+	PartitionID   string `json:"partitionID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
+	State         string `json:"state,omitempty"`
+	LastUpdatedAt string `json:"lastUpdatedAt,omitempty"`
 }
 
 func createVolumeCR(ctx context.Context, client dynamic.Interface, volumeID string, capacityBytes int64) error {
@@ -68,44 +76,55 @@ func getVolumeCR(ctx context.Context, client dynamic.Interface, name string) (*u
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR: %v", err)
 	}
 	if apierrors.IsNotFound(err) {
-		return nil, nil
+		return nil, nil //nolint:nilnil // it is expected that the volume CR is not found
 	}
 
 	return volume, nil
 }
 
-func isPartitionUUIDExistsInCR(ctx context.Context, client dynamic.Interface, partitionUUID string) (bool, error) {
-	volumeClient := client.Resource(meshStorVolumeGVR)
-	list, err := volumeClient.List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return false, err
+// getPartitionsFromCR returns the array of Partition from the volume CR.
+//
+//nolint:revive // it is just long, not complex
+func getPartitionsFromCR(ctx context.Context, client dynamic.Interface, name string) ([]Partition, error) {
+	volumeCR, err := getVolumeCR(ctx, client, name)
+	if err != nil || volumeCR == nil {
+		return []Partition{}, err
 	}
-	for _, item := range list.Items {
-		partitions, found, err := unstructured.NestedSlice(item.Object, "spec", "partitions")
-		if err != nil || !found {
+
+	partitions, found, err := unstructured.NestedSlice(volumeCR.Object, "spec", "partitions")
+	if err != nil || !found {
+		return []Partition{}, err
+	}
+	partitionsList := make([]Partition, 0)
+	for _, partition := range partitions {
+		partitionMap, ok := partition.(map[string]any)
+		if !ok {
 			continue
 		}
+		var p Partition
+		err := runtime.DefaultUnstructuredConverter.FromUnstructured(partitionMap, &p)
+		if err != nil {
+			continue
+		}
+		partitionsList = append(partitionsList, p)
+	}
 
-		for _, partition := range partitions {
-			partitionMap, ok := partition.(map[string]any)
-			if !ok {
-				continue
-			}
+	return partitionsList, nil
+}
 
-			id, found, err := unstructured.NestedString(partitionMap, "partitionID")
-			if err != nil || !found {
-				continue
-			}
-
-			if id == partitionUUID {
-				return true, nil
-			}
+func isPartitionUUIDExists(partitions []Partition, partitionUUID string) bool {
+	for _, partition := range partitions {
+		if partition.PartitionID == partitionUUID {
+			return true
 		}
 	}
 
-	return false, nil
+	return false
 }
 
+// getMeshStorNodes gets the meshstor nodes from the Kubernetes API.
+//
+//nolint:revive // it is just long, not complex
 func getMeshStorNodes(ctx context.Context, client dynamic.Interface) (map[string][]string, error) {
 	nodeGVR := schema.GroupVersionResource{
 		Group:    "",

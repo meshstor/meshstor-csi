@@ -292,93 +292,76 @@ func ProcessAllDevices() ([]DeviceInfo, error) {
 	devices := make([]DeviceInfo, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		devPath := filepath.Join("/dev", name)
-
-		// We ignore errors here to ensure we return all devices found.
-		// Devices that fail to probe will have empty UUID/PartUUID.
-		devType := GetDeviceType(name)
-		devTransport := GetDeviceTransport(name)
-		uuid, _ := LookupValue(devPath, UUID)
-		partUUID, _ := LookupValue(devPath, PARTUUID)
-
-		devices = append(devices, DeviceInfo{
-			Name:         name,
-			DevType:      devType,
-			DevTransport: devTransport,
-			UUID:         uuid,
-			PartUUID:     partUUID,
-			ParentName:   "",
-		})
-		dependencies, err := ProcessDependencies(name)
-		if err != nil {
-			return nil, fmt.Errorf("failed to process dependencies for %s: %w", name, err)
-		}
-		devices = append(devices, dependencies...)
+		devices = append(devices, getDeviceInfo(name, ""))
+		devices = append(devices, processDependencies(name)...)
 	}
 
 	return devices, nil
 }
 
-// ProcessDependencies mimics util-linux lsblk process_dependencies() logic.
+// processDependencies mimics util-linux lsblk process_dependencies() logic.
 // It returns a list of dependent device names (partitions and holders).
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1682-L1778
-func ProcessDependencies(name string) ([]DeviceInfo, error) {
+//
+//nolint:revive // it is just long, not complex
+func processDependencies(name string) []DeviceInfo {
 	sysPath := filepath.Join("/sys/block", name)
 	deps := make([]DeviceInfo, 0)
 
 	// 1. Process partitions
-	// Iterate over entries in /sys/block/<name>
 	entries, err := os.ReadDir(sysPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read %s: %w", sysPath, err)
+		return deps
 	}
 
 	for _, entry := range entries {
+		subName := entry.Name()
+
 		// We look for subdirectories that are partitions.
-		// A common heuristic is checking for the "partition" attribute file.
 		if !entry.IsDir() {
 			continue
 		}
-		subName := entry.Name()
-		// Check if it is a partition
+
+		// Check if it is a partition.
 		_, err := os.Stat(filepath.Join(sysPath, subName, "partition"))
-		if err == nil {
-			devType := GetDeviceType(subName)
-			devTransport := GetDeviceTransport(subName)
-			uuid, _ := LookupValue(filepath.Join("/dev", subName), UUID)
-			partUUID, _ := LookupValue(filepath.Join("/dev", subName), PARTUUID)
-			deps = append(deps, DeviceInfo{
-				Name:         subName,
-				DevType:      devType,
-				DevTransport: devTransport,
-				UUID:         uuid,
-				PartUUID:     partUUID,
-				ParentName:   name,
-			})
+		if err != nil {
+			continue
 		}
+
+		// Collect device information.
+		deps = append(deps, getDeviceInfo(subName, name))
 	}
 
 	// 2. Process holders
-	// util-linux iterates over the "holders" subdirectory.
 	holdersPath := filepath.Join(sysPath, "holders")
 	holderEntries, err := os.ReadDir(holdersPath)
-	if err == nil {
-		for _, holder := range holderEntries {
-			holderName := holder.Name()
-			devType := GetDeviceType(holderName)
-			devTransport := GetDeviceTransport(holderName)
-			uuid, _ := LookupValue(filepath.Join("/dev", holderName), UUID)
-			partUUID, _ := LookupValue(filepath.Join("/dev", holderName), PARTUUID)
-			deps = append(deps, DeviceInfo{
-				Name:         holderName,
-				DevType:      devType,
-				DevTransport: devTransport,
-				UUID:         uuid,
-				PartUUID:     partUUID,
-				ParentName:   name,
-			})
-		}
+	if err != nil {
+		// It is ok if there are no holders - just return the already collected dependencies.
+		return deps
 	}
 
-	return deps, nil
+	for _, holder := range holderEntries {
+		holderName := holder.Name()
+		deps = append(deps, getDeviceInfo(holderName, name))
+	}
+
+	return deps
+}
+
+func getDeviceInfo(name string, parentName string) DeviceInfo {
+	// We ignore errors here to ensure we return all devices found.
+	// Devices that fail to probe will have empty UUID/PartUUID.
+	devType := GetDeviceType(name)
+	devTransport := GetDeviceTransport(name)
+	uuid, _ := LookupValue(filepath.Join("/dev", name), UUID)
+	partUUID, _ := LookupValue(filepath.Join("/dev", name), PARTUUID)
+
+	return DeviceInfo{
+		Name:         name,
+		DevType:      devType,
+		DevTransport: devTransport,
+		UUID:         uuid,
+		PartUUID:     partUUID,
+		ParentName:   parentName,
+	}
 }
