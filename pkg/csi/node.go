@@ -338,16 +338,20 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 
 // resolveDeviceName resolves the device name to the canonical kernel name (e.g. sda, nvme0n1).
 func resolveDeviceName(device string) string {
-	for _, prefix := range []string{"", "/dev/", "/dev/disk/by-uuid/"} {
-		path := filepath.Join(prefix, device)
-		_, err := os.Stat(path)
+	for _, prefix := range []string{"", "/dev", "/dev/disk/by-id"} {
+		filePath := filepath.Join(prefix, device)
+		klog.Infof("Resolving device name: %s", filePath)
+		resolvedPath, err := filepath.EvalSymlinks(filePath)
 		if err != nil {
+			klog.Infof("Error resolving device name: %v", err)
 			continue
 		}
-		resolvedPath, err := filepath.EvalSymlinks(path)
-		if err == nil {
+		_, err = os.Stat(resolvedPath)
+		if err != nil {
+			klog.Infof("Error stat device name: %v", err)
 			continue
 		}
+
 		return filepath.Base(resolvedPath)
 	}
 

@@ -29,7 +29,7 @@ RUN CGO_ENABLED=1 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -ldfl
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
 #FROM gcr.io/distroless/static:nonroot
 FROM alpine:latest
-LABEL org.opencontainers.image.source https://github.com/meshstor/meshstor-csi
+LABEL org.opencontainers.image.source=https://github.com/meshstor/meshstor-csi
 WORKDIR /
 
 RUN apk add --no-cache nvme-cli kubectl
