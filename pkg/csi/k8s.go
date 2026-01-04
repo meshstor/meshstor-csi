@@ -352,6 +352,28 @@ func updateVolumeCRWithPartitionStatusDelete(
 	return k8sClient.Status().Update(ctx, volumeCR)
 }
 
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+func updateVolumeCRWithLocalPartitionStatus(
+	ctx context.Context,
+	k8sClient client.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	nodeID string,
+	partitionUUID string,
+	state string,
+) error {
+	volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
+		return partition.NodeID == nodeID
+	})
+	volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartitionStatus{
+		NodeID:        nodeID,
+		PartitionUUID: partitionUUID,
+		State:         state,
+		LastUpdatedAt: &metav1.Time{Time: time.Now()},
+	})
+
+	return k8sClient.Status().Update(ctx, volumeCR)
+}
+
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
 func deleteVolumeCR(ctx context.Context, k8sClient client.Client, name string) error {
 	err := k8sClient.Delete(ctx, &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}})

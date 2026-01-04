@@ -21,6 +21,8 @@ import (
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"k8s.io/klog"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 )
 
 // GetPluginInfo returns the name and version of the plugin.
@@ -52,7 +54,7 @@ func (d *Driver) GetPluginCapabilities(ctx context.Context, req *csi.GetPluginCa
 
 // Probe returns the health and readiness of the plugin.
 //
-//nolint:revive // yes, it is complex
+//nolint:revive,cyclop // yes, it is complex
 func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeResponse, error) {
 	klog.Infof("Node %s: probe request received", d.nodeID)
 	volumeCRs, err := getVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
@@ -61,13 +63,23 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	}
 	klog.Infof("Node %s: volume CRs: %+v", d.nodeID, volumeCRs)
 
+	localNodeDevices, _, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
+	if err != nil {
+		return nil, err
+	}
+
 	for i := range volumeCRs {
 		volumeCR := &volumeCRs[i]
 		klog.Infof("Volume %s: checking", volumeCR.Name)
 		state := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
+
 		switch state {
 		case partitionStateRequested:
 			klog.Infof("Volume %s: partition is requested", volumeCR.Name)
+			err = d.handleRequestedPartition(ctx, volumeCR, localNodeDevices)
+			if err != nil {
+				return nil, err
+			}
 		case partitionStateDeleting:
 			klog.Infof("Volume %s: partition is deleting", volumeCR.Name)
 			deleted, err := cleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR)
@@ -79,13 +91,45 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 			}
 		case partitionStateCreated, partitionStateSyncing, partitionStateSynced:
 			if volumeCR.Status.NodeName == d.nodeID {
+				klog.Infof("Volume %s: mounting remote block devices", volumeCR.Name)
 				klog.Infof("Volume %s: updating md device status", volumeCR.Name)
 			} else {
 				klog.Infof("Volume %s: checking nvme export status", volumeCR.Name)
 			}
+		case partitionStateFailed:
+			klog.Infof("Volume %s: partition is failed", volumeCR.Name)
+			// TODO: think more about this
 		default:
+			klog.Errorf("Volume %s: unknown partition state %q", volumeCR.Name, state)
 		}
 	}
 
 	return &csi.ProbeResponse{}, nil
+}
+
+func (d *Driver) handleRequestedPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNodeDevices []string) error {
+	partition, err := findPartitionByVolumeID(volumeCR.Name)
+	if err != nil {
+		return err
+	}
+	if partition != nil {
+		klog.Infof("Volume %s: existing local partition %q with UUID %q", volumeCR.Name, partition.Name, partition.PartitionUUID)
+	} else {
+		partition, err = createLocalPartitionIfMissing(volumeCR.Name, volumeCR, localNodeDevices)
+		if err != nil {
+			return err
+		}
+		if partition == nil {
+			klog.Infof("Volume %s: waiting for local block devices to create partition", volumeCR.Name)
+			return nil
+		}
+	}
+
+	err = updateVolumeCRWithLocalPartitionStatus(ctx, d.k8sClient, volumeCR, d.nodeID, partition.PartitionUUID, partitionStateCreated)
+	if err != nil {
+		return err
+	}
+	klog.Infof("Volume %s: updated local partition status to %q", volumeCR.Name, partitionStateCreated)
+
+	return nil
 }

@@ -139,25 +139,16 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// - If it is a brand new PV;
 	// - If there are remote partitions with data.
 	// We should not create a local partition if PV was formatted and we have not connected any remote partitions with data
-	if partition == nil && (len(connectedPartitionNames) > 0 || volumeCR.Spec.FormattedAt.IsZero()) { //nolint:nestif // well, it is readable
-		klog.Infof("Volume %s: local partition not found", req.GetVolumeId())
-		capacityBytes, err := getVolumeCapacityBytes(volumeCR)
-		if err != nil {
-			return nil, err
+	if partition == nil {
+		// we are in trouble here if we have formatted PV, but no local partition and no connected block devices
+		if len(connectedPartitionNames) == 0 && !volumeCR.Spec.FormattedAt.IsZero() {
+			return nil, status.Errorf(codes.Unavailable, "No connected block devices and local partition found, retry")
 		}
 
-		selectedBlockDevices, err := getSelectedBlockDevices(req.GetVolumeId(), localNodeDevices, capacityBytes)
+		// create local partition if PV never was formatted or if there are remote partitions with data
+		partition, err = createLocalPartitionIfMissing(req.GetVolumeId(), volumeCR, localNodeDevices)
 		if err != nil {
 			return nil, err
-		}
-		klog.Infof("Volume %s: selected block devices %q", req.GetVolumeId(), selectedBlockDevices)
-
-		if len(selectedBlockDevices) > 0 {
-			partition, err = createPartition(selectedBlockDevices, req.GetVolumeId(), capacityBytes)
-			if err != nil {
-				return nil, err
-			}
-			klog.Infof("Volume %s: created new partition %s with UUID %s", req.GetVolumeId(), partition.Name, partition.PartitionUUID)
 		}
 	}
 
@@ -527,6 +518,34 @@ func getSelectedBlockDevices(volumeID string, preSelectedBlockDevices []string, 
 	}
 
 	return selectedBlockDevices, nil
+}
+
+func createLocalPartitionIfMissing(volumeID string, volumeCR *meshstorv1.MeshStorVolume, localNodeDevices []string) (*blkid.DeviceInfo, error) {
+	klog.Infof("Volume %s: local partition not found", volumeID)
+
+	capacityBytes, err := getVolumeCapacityBytes(volumeCR)
+	if err != nil {
+		return nil, err
+	}
+
+	selectedBlockDevices, err := getSelectedBlockDevices(volumeID, localNodeDevices, capacityBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(selectedBlockDevices) == 0 {
+		klog.Warningf("Volume %s: no selected block devices found, using remote block devices", volumeID)
+		return nil, nil //nolint:nilnil // it is ok if no free space is found
+	}
+
+	klog.Infof("Volume %s: selected block devices %q", volumeID, selectedBlockDevices)
+	partition, err := createPartition(selectedBlockDevices, volumeID, capacityBytes)
+	if err != nil {
+		return nil, err
+	}
+	klog.Infof("Volume %s: created new partition %s with UUID %s", volumeID, partition.Name, partition.PartitionUUID)
+
+	return partition, nil
 }
 
 func connectRemotePartitions(remotePartitions []meshstorv1.MeshStorVolumePartitionStatus) ([]string, error) {

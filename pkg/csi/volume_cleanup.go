@@ -62,6 +62,11 @@ func cleanupLocalVolumeCR(
 		return false, err
 	}
 
+	err = updateVolumeCRWithCalculatedLabels(ctx, k8sClient, volumeCR)
+	if err != nil {
+		return false, err
+	}
+
 	return false, nil
 }
 
