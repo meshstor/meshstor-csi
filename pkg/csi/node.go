@@ -551,7 +551,7 @@ func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartitionSt
 	for _, partition := range partitions {
 		if partition.NodeID == nodeID {
 			localPartitionUUID = partition.PartitionUUID
-		} else if partition.State == "synced" {
+		} else if partition.State == partitionStateCreated || partition.State == partitionStateSyncing || partition.State == partitionStateSynced {
 			remotePartitions = append(remotePartitions, partition)
 		}
 	}

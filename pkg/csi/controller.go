@@ -18,8 +18,14 @@ package csi
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"slices"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/klog"
@@ -110,12 +116,57 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 }
 
 // DeleteVolume deletes a volume.
+//
+//nolint:revive,cyclop // it is just long, not complex
 func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
-	return &csi.DeleteVolumeResponse{}, nil
+	volumeCR, volumeErr := getVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId())
+	if volumeErr != nil && status.Code(volumeErr) != codes.NotFound {
+		return nil, volumeErr
+	}
+	if volumeCR != nil {
+		klog.Infof("Volume %s: CR %+v", req.GetVolumeId(), volumeCR)
+	}
+
+	partition, err := removeLocalPartition(req.GetVolumeId(), volumeCR)
+	if err != nil {
+		return nil, err
+	}
+
+	if volumeCR == nil {
+		return &csi.DeleteVolumeResponse{}, nil
+	}
+
+	volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartitionStatus) bool {
+		return partitionCR.State == partitionStateFailed
+	})
+
+	if partition != nil {
+		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartitionStatus) bool {
+			return partitionCR.PartitionUUID == partition.PartUUID
+		})
+	}
+
+	klog.Infof("Volume %s: partitions %+v", req.GetVolumeId(), volumeCR.Status.Partitions)
+
+	if len(volumeCR.Status.Partitions) == 0 {
+		err = deleteVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId())
+		if err != nil {
+			return nil, err
+		}
+
+		return &csi.DeleteVolumeResponse{}, nil
+	}
+
+	err = updateVolumeCRWithPartitionStatusDelete(ctx, d.driver.k8sClient, volumeCR)
+	if err != nil {
+		return nil, err
+	}
+
+	return nil, status.Errorf(codes.Unavailable, "Not all partitions were deleted for volume %s", req.GetVolumeId())
 }
 
 // ControllerPublishVolume publish a volume.
@@ -199,4 +250,36 @@ func (d *controllerServer) ControllerGetVolume(ctx context.Context, req *csi.Con
 // ControllerModifyVolume modify a volume.
 func (d *controllerServer) ControllerModifyVolume(ctx context.Context, req *csi.ControllerModifyVolumeRequest) (*csi.ControllerModifyVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "ControllerModifyVolume not supported")
+}
+
+//nolint:revive // it is just long, not complex
+func removeLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkidprobe.DeviceInfo, error) {
+	nodeID := os.Getenv("NODE_NAME")
+	if nodeID != "" && volumeCR != nil {
+		localPartitionUUID, _ := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, nodeID)
+		if localPartitionUUID == "" {
+			klog.Infof("Volume %q: no local partition found for node %q", volumeID, nodeID)
+			return nil, nil //nolint:nilnil // it is ok if nothing to remove
+		}
+	}
+	if nodeID == "" {
+		// if NODE_NAME is not set, we most likely are in sanity test environment
+		// and we should remove local partition
+		klog.Warningf("Volume %q: NODE_NAME environment variable not set", volumeID)
+	}
+
+	partition, err := findPartitionByVolumeID(volumeID)
+	if err != nil || partition == nil {
+		return nil, err
+	}
+
+	klog.Infof("Volume %s: found partition %s", volumeID, partition.PartUUID)
+	devicePath := filepath.Join("/dev", partition.ParentName)
+	err = goparted.RemovePartition(devicePath, partition.PartUUID)
+	if err != nil {
+		return nil, err
+	}
+	klog.Infof("Volume %s: partition %s deleted", volumeID, partition.PartUUID)
+
+	return partition, nil
 }

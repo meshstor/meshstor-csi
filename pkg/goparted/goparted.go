@@ -264,6 +264,7 @@ func findPartitionByPartUUID(parent string, partitionUUID string) (string, error
 	return "", ErrPartitionNotFound
 }
 
+//nolint:revive // it is not complex, just long
 func RemovePartition(devicePath string, partitionUUID string) error {
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
@@ -281,15 +282,32 @@ func RemovePartition(devicePath string, partitionUUID string) error {
 	}
 
 	gptTable.Partitions = slices.DeleteFunc(gptTable.Partitions, func(p *gpt.Partition) bool {
-		return p.GUID == partitionUUID
+		return strings.EqualFold(p.UUID(), partitionUUID)
 	})
 
 	err = disk.Partition(gptTable)
 	if err != nil {
+		if !strings.Contains(err.Error(), "unable to re-read the partition table. Kernel still uses old partition table") {
+			return err
+		}
+	}
+
+	err = disk.Close()
+	if err != nil {
 		return err
 	}
 
-	return disk.Close()
+	err = ProbeDevice(devicePath)
+	if err != nil {
+		return err
+	}
+
+	err = UdevSettle()
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
 
 func WaitForDevice(devicePath string) error {

@@ -52,9 +52,16 @@ const (
 )
 
 const (
-	partitionStateNew       = "New"
+	crPhaseNew       = "New"
+	crPhaseRequested = "Requested"
+	crPhaseSyncing   = "Syncing"
+	crPhaseSynced    = "Synced"
+	crPhaseDeleting  = "Deleting"
+
 	partitionStateRequested = "Requested"
 	partitionStateCreated   = "Created"
+	partitionStateSynced    = "Synced"
+	partitionStateSyncing   = "Syncing"
 	partitionStateFailed    = "Failed"
 	partitionStateDeleting  = "Deleting"
 )
@@ -76,7 +83,7 @@ func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID strin
 			CapacityBytes: capacityBytes,
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
-			Phase:      partitionStateNew,
+			Phase:      crPhaseNew,
 			Partitions: []meshstorv1.MeshStorVolumePartitionStatus{},
 		},
 	}
@@ -174,10 +181,10 @@ func parseRequestedReplicas(volumeContext map[string]string) (int, error) {
 
 	replicas, err := strconv.Atoi(replicasString)
 	if err != nil {
-		return 0, status.Errorf(codes.InvalidArgument, "Failed to convert replicas to int: %v", err)
+		return defaultReplicas, status.Errorf(codes.InvalidArgument, "Failed to convert replicas to int: %v", err)
 	}
 	if replicas < 1 {
-		return 0, status.Errorf(codes.InvalidArgument, "Invalid replicas: %d", replicas)
+		return defaultReplicas, status.Errorf(codes.InvalidArgument, "Invalid replicas: %d", replicas)
 	}
 
 	return replicas, nil
@@ -221,9 +228,9 @@ func updateVolumeCRWithRequest(
 	}
 
 	// remove partitions with state "failed" from partitionsSpec and partitionsStatus
-	partitionsStatus = slices.DeleteFunc(partitionsStatus, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
-		return partition.State == partitionStateFailed || partition.State == partitionStateDeleting || partition.State == ""
-	})
+	// partitionsStatus = slices.DeleteFunc(partitionsStatus, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
+	//     return partition.State == partitionStateFailed || partition.State == partitionStateDeleting || partition.State == ""
+	// })
 
 	for _, node := range nodesToRequest {
 		if len(partitionsStatus) >= requestedReplicas {
@@ -242,8 +249,8 @@ func updateVolumeCRWithRequest(
 	}
 
 	volumeCR.Status.NodeName = nodeID
+	volumeCR.Status.Phase = crPhaseRequested
 	volumeCR.Status.Partitions = partitionsStatus
-	volumeCR.Status.Phase = partitionStateRequested
 	err = k8sClient.Status().Update(ctx, volumeCR)
 	if err != nil {
 		return err
@@ -316,4 +323,29 @@ func getNodeLabelFromName(name string) (string, error) {
 	}
 
 	return fmt.Sprintf("%s%x", nodeLabelPrefix, hash.Sum64()), nil
+}
+
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+func updateVolumeCRWithPartitionStatusDelete(
+	ctx context.Context,
+	k8sClient client.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+) error {
+	volumeCR.Status.Phase = crPhaseDeleting
+	for i := range volumeCR.Status.Partitions {
+		volumeCR.Status.Partitions[i].State = partitionStateDeleting
+		volumeCR.Status.Partitions[i].LastUpdatedAt = &metav1.Time{Time: time.Now()}
+	}
+
+	return k8sClient.Status().Update(ctx, volumeCR)
+}
+
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
+func deleteVolumeCR(ctx context.Context, k8sClient client.Client, name string) error {
+	err := k8sClient.Delete(ctx, &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
