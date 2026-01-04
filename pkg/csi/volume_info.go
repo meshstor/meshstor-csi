@@ -29,7 +29,7 @@ var (
 )
 
 var (
-	allowedDeviceTypes = []string{blkidprobe.TypeDisk} //nolint:gochecknoglobals // it is constant
+	allowedDeviceTypes = []string{blkidprobe.TypeDisk} //nolint:gochecknoglobals // it is constant, needed for mocking in tests
 	volumeIDRegex      = regexp.MustCompile(`^pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
@@ -324,6 +324,20 @@ func getDeviceBySerial(serial string) (string, error) {
 	}
 
 	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, serial)
+}
+
+func getDeviceByMajMin(majMin string) (string, error) {
+	devices, err := blkidprobe.ProcessAllDevices()
+	if err != nil {
+		return "", err
+	}
+	for _, device := range devices {
+		if device.MajMin == majMin {
+			return device.Name, nil
+		}
+	}
+
+	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, majMin)
 }
 
 func getDeviceByPartitionUUID(partitionUUID string) (string, error) {

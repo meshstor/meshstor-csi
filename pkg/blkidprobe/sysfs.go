@@ -207,6 +207,15 @@ func getDeviceSerial(name string) string {
 	return strings.TrimSpace(string(serialBytes))
 }
 
+func getDeviceMajMin(name string) string {
+	majMinBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "dev")) //nolint:gosec // yes, it is user input
+	if err != nil {
+		return ""
+	}
+
+	return strings.TrimSpace(string(majMinBytes))
+}
+
 // ProcessAllDevices probes all block devices in /sys/block and returns their information.
 // Similar to process_all_devices() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1934-L1990
@@ -281,6 +290,7 @@ func getDeviceInfo(name string, parentName string) DeviceInfo {
 	devType := GetDeviceType(name)
 	devSerial := getDeviceSerial(name)
 	devTransport := GetDeviceTransport(name)
+	devMajMin := getDeviceMajMin(name)
 	uuid, _ := LookupValue(name, UUID)
 	partUUID, _ := LookupValue(name, PARTUUID)
 
@@ -292,5 +302,6 @@ func getDeviceInfo(name string, parentName string) DeviceInfo {
 		PartUUID:     partUUID,
 		ParentName:   parentName,
 		Serial:       devSerial,
+		MajMin:       devMajMin,
 	}
 }

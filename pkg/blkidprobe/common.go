@@ -24,6 +24,7 @@ type DeviceInfo struct {
 	PartUUID     string
 	ParentName   string
 	Serial       string
+	MajMin       string
 }
 
 const (
