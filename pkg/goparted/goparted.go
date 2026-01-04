@@ -14,7 +14,9 @@ import (
 
 	"github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/partition/gpt"
+	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 	"golang.org/x/sys/unix"
+	"k8s.io/klog"
 )
 
 const alignBytes = uint64(1024 * 1024) // 1 MiB
@@ -23,7 +25,7 @@ var (
 	ErrInvalidSectorSize         = errors.New("invalid sector size")
 	ErrNoSuitableFreeRegionFound = errors.New("no suitable free region found")
 	ErrDiskNotGPT                = errors.New("disk is not GPT")
-	ErrPartitionNotFound         = errors.New("partition not found after 60 seconds")
+	ErrPartitionNotFound         = errors.New("partition not found after 10 seconds")
 	ErrPartitionDevNodeNotFound  = errors.New("partition exists in sysfs but has no /dev node")
 )
 
@@ -138,71 +140,125 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 	return 0, 0, ErrNoSuitableFreeRegionFound
 }
 
-//nolint:revive // it is still readable
-func CreatePartition(diskPath string, partitionUUID string, partitionName string, partitionSizeBytes uint64) error {
+//nolint:revive,cyclop // it is still readable
+func CreatePartition(diskPath string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (string, error) {
 	disk, err := diskfs.Open(diskPath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	table, err := disk.GetPartitionTable()
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	gptTable, ok := table.(*gpt.Table)
 	if !ok {
-		return ErrDiskNotGPT
+		return "", ErrDiskNotGPT
 	}
 
 	start, end, err := findAlignedFreeRegion(gptTable, partitionSizeBytes)
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	newPartition := &gpt.Partition{
+	gptTable.Partitions = append(gptTable.Partitions, &gpt.Partition{
 		Start: start,
 		End:   end,
 		Type:  gpt.LinuxRAID,
 		Name:  partitionName,
 		GUID:  partitionUUID,
-	}
-
-	gptTable.Partitions = append(gptTable.Partitions, newPartition)
+	})
 
 	err = disk.Partition(gptTable)
 	if err != nil {
 		if !strings.Contains(err.Error(), "unable to re-read the partition table. Kernel still uses old partition table") {
-			return err
+			return "", err
 		}
 	}
 
 	closeErr := disk.Close()
 	if closeErr != nil {
-		return closeErr
+		return "", closeErr
 	}
 
-	err = ProbePartitions(diskPath)
-	if err != nil {
-		return err
-	}
-
-	err = createMknodBlockDevices(diskPath)
-	if err != nil {
-		return err
-	}
-
-	return nil // ensurePartitionDevNode(diskPath, start)
+	return ensurePartitionDevNode(diskPath, start, partitionUUID)
 }
 
-func ProbePartitions(diskPath string) error {
+func ProbeDevice(diskPath string) error {
 	cmd := exec.Command("partprobe", diskPath) //nolint:gosec,noctx // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("partprobe failed: %s: %w", string(output), err)
+		return fmt.Errorf("partprobe %s failed: %s: %w", diskPath, string(output), err)
 	}
 
 	return nil
+}
+
+// ensurePartitionDevNode ensures /dev/<partition> exists for a freshly created partition.
+// We locate the partition in sysfs by matching start+size (in sectors) and, if the /dev node is missing,
+// create it (equivalent to: mknod /dev/<name> b <major> <minor>).
+//
+//nolint:revive // it is not complex, just long
+func ensurePartitionDevNode(diskPath string, startSector uint64, partitionUUID string) (string, error) {
+	parent := filepath.Base(diskPath)
+
+	const (
+		retries       = 100
+		retryInterval = 100 * time.Millisecond
+	)
+
+	var lastErr error
+	for range retries {
+		err := ProbeDevice(diskPath)
+		if err != nil {
+			return "", err
+		}
+
+		err = createMknodBlockDevices(diskPath)
+		if err != nil {
+			return "", err
+		}
+
+		partName, err := findPartitionByStart(parent, startSector, partitionUUID)
+		if err != nil {
+			lastErr = err
+			time.Sleep(retryInterval)
+
+			continue
+		}
+
+		devPath := filepath.Join("/dev", partName)
+		_, err = os.Stat(devPath)
+		if err == nil {
+			// Partition is found
+			return partName, nil
+		}
+	}
+
+	if lastErr == nil {
+		lastErr = ErrPartitionNotFound
+	}
+
+	return "", lastErr
+}
+
+func findPartitionByStart(parent string, startSector uint64, partitionUUID string) (string, error) {
+	devices := blkidprobe.ProcessDependencies(parent)
+	for _, device := range devices {
+		if device.StartSector != startSector {
+			continue
+		}
+
+		if device.PartUUID != partitionUUID {
+			continue // UUID is not ready yet
+		}
+		klog.Infof("Found device: %s, PARTUUID: %s", device.Name, device.PartUUID)
+
+		return device.Name, nil
+	}
+
+	return "", ErrPartitionNotFound
 }
 
 //nolint:revive // it is not complex, just long
@@ -276,8 +332,8 @@ func RemovePartition(diskPath string, partitionUUID string) error {
 	return disk.Close()
 }
 
-func WaitForPartition(devicePath string) error {
-	for range 600 { // 600 * 0.1s = 60s
+func WaitForDevice(devicePath string) error {
+	for range 100 { // 100 * 0.1s = 10s
 		_, err := os.Stat(devicePath)
 		if err == nil {
 			return nil

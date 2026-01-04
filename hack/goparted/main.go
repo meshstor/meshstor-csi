@@ -26,14 +26,14 @@ func main() {
 	}
 	partitionUUID := uuid.New().String()
 
-	err = goparted.CreatePartition(device, partitionUUID, partitionName, partitionSizeBytes)
+	devName, err := goparted.CreatePartition(device, partitionUUID, partitionName, partitionSizeBytes)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Failed to create partition: %s\n", err)
 		os.Exit(1)
 	}
 
-	devicePath := filepath.Join("/dev/disk/by-partuuid", partitionUUID)
-	err = goparted.WaitForPartition(devicePath)
+	devicePath := filepath.Join("/dev", devName)
+	err = goparted.WaitForDevice(devicePath)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Failed to wait for partition: %s\n", err)
 		os.Exit(1)

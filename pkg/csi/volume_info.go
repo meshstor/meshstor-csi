@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -120,7 +119,7 @@ func createMDDevice(volumeID string, partitionUUID string, blockDevices []string
 	//	 return "", fmt.Errorf("mdadm create failed: %s: %w", string(output), err)
 	// }
 
-	err = goparted.WaitForPartition(devicePath)
+	err = goparted.WaitForDevice(devicePath)
 	if err != nil {
 		return "", err
 	}
@@ -130,16 +129,6 @@ func createMDDevice(volumeID string, partitionUUID string, blockDevices []string
 
 //nolint:revive // it is just long, not complex
 func findPartitionByVolumeID(volumeID string) (string, error) {
-	entries, err := os.ReadDir(blkidprobe.SysfsBlockPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to read %s: %w", blkidprobe.SysfsBlockPath, err)
-	}
-
-	for _, entry := range entries {
-		devicePath := filepath.Join("/dev", entry.Name())
-		_ = goparted.ProbePartitions(devicePath)
-	}
-
 	devices, err := blkidprobe.ProcessAllDevices()
 	if err != nil {
 		return "", err
@@ -174,7 +163,10 @@ func createPartition(selectedBlockDevices []string, volumeID string, capacityByt
 		return "", fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
 	}
 
-	err := goparted.CreatePartition(devicePath, partitionUUID, partitionName, capacityBytes)
+	_, err := goparted.CreatePartition(devicePath, partitionUUID, partitionName, capacityBytes)
+	if err != nil {
+		return "", err
+	}
 	if err != nil {
 		return "", err
 	}
