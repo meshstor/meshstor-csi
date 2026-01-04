@@ -24,7 +24,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"bou.ke/monkey"
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/kubernetes-csi/csi-test/v5/pkg/sanity"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
@@ -39,15 +39,17 @@ import (
 const testNodeID = "test-node-id"
 
 func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
+	patches := gomonkey.NewPatches()
+
 	// Allow only loop devices for sanity test
 	allowedDeviceTypes = []string{blkidprobe.TypeLoop}
-	monkey.Patch(getMeshStorNodes, func(context.Context, client.Client, string) ([]string, map[string][]string, error) {
+	patches.ApplyFunc(getMeshStorNodes, func(context.Context, client.Client, string) ([]string, map[string][]string, error) {
 		return []string{"loop777"}, map[string][]string{}, nil
 	})
 	// force valid volume ID
-	monkey.Patch(isValidVolumeID, func(volumeID string) bool { return true })
+	patches.ApplyFunc(isValidVolumeID, func(volumeID string) bool { return true })
 	// force valid volume ID suffix
-	monkey.Patch(getVolumeIDSuffix, func(volumeID string, offset int, end int) string {
+	patches.ApplyFunc(getVolumeIDSuffix, func(volumeID string, offset int, end int) string {
 		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(volumeID)))
 		newVolumeID := "pvc-" +
 			hash[0:8] + "-" +
@@ -59,8 +61,8 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 		return newVolumeID[offset:end]
 	})
 	// make loop777 device smaller
-	monkey.Patch(getVolumeCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(512 * 1024 * 1024), nil })
-	t.Cleanup(monkey.UnpatchAll)
+	patches.ApplyFunc(getVolumeCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(512 * 1024 * 1024), nil })
+	t.Cleanup(patches.Reset)
 
 	// Create a temporary directory for the socket
 	tempDir := os.TempDir()

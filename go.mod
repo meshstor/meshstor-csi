@@ -3,7 +3,7 @@ module github.com/meshstor/meshstor-csi
 go 1.25.0
 
 require (
-	bou.ke/monkey v1.0.2
+	github.com/agiledragon/gomonkey/v2 v2.14.0
 	github.com/container-storage-interface/spec v1.12.0
 	github.com/diskfs/go-diskfs v1.7.0
 	github.com/google/uuid v1.6.0
