@@ -218,7 +218,37 @@ func getDeviceStartSector(name string) uint64 {
 		return 0
 	}
 
-	return start // start in sectors
+	// sysfs start is in legacy 512 bytes sectors
+	return start * 512 / getDeviceLogicalSectorSize(name)
+}
+
+func getDeviceSizeSector(name string) uint64 {
+	sizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "size"))
+	if err != nil {
+		return 0
+	}
+
+	size, err := strconv.ParseUint(strings.TrimSpace(string(sizeBytes)), 10, 64)
+	if err != nil {
+		return 0
+	}
+
+	// sysfs size is in legacy 512 bytes sectors
+	return size * 512 / getDeviceLogicalSectorSize(name)
+}
+
+func getDeviceLogicalSectorSize(name string) uint64 {
+	sectorSizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "queue", "logical_sector_size"))
+	if err != nil {
+		return 0
+	}
+
+	sectorSize, err := strconv.ParseUint(strings.TrimSpace(string(sectorSizeBytes)), 10, 64)
+	if err != nil {
+		return 0
+	}
+
+	return sectorSize
 }
 
 func getDeviceMajMin(name string) string {
@@ -305,6 +335,7 @@ func getDeviceInfo(name string, parentName string) DeviceInfo {
 	devSerial := getDeviceSerial(name)
 	devTransport := getDeviceTransport(name)
 	devStartSector := getDeviceStartSector(name)
+	devSizeSector := getDeviceSizeSector(name)
 	devMajMin := getDeviceMajMin(name)
 	uuid, _ := LookupValue(name, UUID)
 	partitionUUID, _ := LookupValue(name, PARTUUID)
@@ -319,5 +350,6 @@ func getDeviceInfo(name string, parentName string) DeviceInfo {
 		Serial:       devSerial,
 		MajMin:       devMajMin,
 		StartSector:  devStartSector,
+		SizeSectors:  devSizeSector,
 	}
 }
