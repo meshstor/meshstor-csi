@@ -47,7 +47,7 @@ func isValidVolumeID(volumeID string) bool {
 
 // it is needed for properly mocking volume ID suffix in tests.
 func getVolumeIDSuffix(volumeID string, offset int, end int) string {
-	return volumeID[offset:end]
+	return strings.ToLower(volumeID[offset:end])
 }
 
 // getFilesystemUUID returns the filesystem UUID for the volume.
@@ -98,6 +98,7 @@ func getMDUUID(volumeID string) string {
 }
 
 func createMDDevice(volumeID string, partitionUUID string, blockDevices []string) (string, error) {
+	klog.Infof("Volume %q: creating MD device", volumeID)
 	mdUUID := getMDUUID(volumeID)
 	if mdUUID == "" {
 		return "", ErrGetMDUUIDFailed
@@ -108,7 +109,7 @@ func createMDDevice(volumeID string, partitionUUID string, blockDevices []string
 		return "", err
 	}
 	blockDevices = append(blockDevices, deviceName)
-	klog.Infof("Block devices for MD device: %v", blockDevices)
+	klog.Infof("Volume %q: block devices for MD device: %v", volumeID, blockDevices)
 
 	devicePath := filepath.Join("/dev", deviceName)
 	// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
