@@ -172,7 +172,6 @@ func updateVolumeCRWithRequest(
 	ctx context.Context,
 	client dynamic.Interface,
 	nodeID string,
-	volumeID string,
 	partitionUUID string,
 ) error {
 	nodeDevices, err := getMeshStorNodes(ctx, client)

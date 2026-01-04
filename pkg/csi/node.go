@@ -125,7 +125,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 		if len(selectedBlockDevices) == 0 {
 			// update volume CR with remote block devices
-			err = updateVolumeCRWithRequest(ctx, n.driver.kubeClient, n.nodeID, req.GetVolumeId(), "")
+			err = updateVolumeCRWithRequest(ctx, n.driver.kubeClient, n.nodeID, "")
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "Failed to update volume CR with remote block devices: %v", err)
 			}
@@ -144,7 +144,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, err
 		}
 		klog.Infof("Partition UUID: %s", partitionUUID)
-		err = updateVolumeCRWithRequest(ctx, n.driver.kubeClient, n.nodeID, req.GetVolumeId(), partitionUUID)
+		err = updateVolumeCRWithRequest(ctx, n.driver.kubeClient, n.nodeID, partitionUUID)
 		if err != nil {
 			return nil, err
 		}
