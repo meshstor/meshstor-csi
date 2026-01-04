@@ -105,7 +105,11 @@ func createMDDevice(selectedBlockDevices []string, volumeID string, capacityByte
 		return "", err
 	}
 
-	devicePath := filepath.Join("/dev/disk/by-partuuid", partitionUUID)
+	deviceName, err := getDeviceByPartitionUUID(partitionUUID)
+	if err != nil {
+		return "", err
+	}
+	devicePath := filepath.Join("/dev", deviceName)
 	err = goparted.WaitForPartition(devicePath)
 	if err != nil {
 		return "", err
@@ -116,7 +120,12 @@ func createMDDevice(selectedBlockDevices []string, volumeID string, capacityByte
 		return "", err
 	}
 
-	devicePath = filepath.Join("/dev/disk/by-uuid", getFilesystemUUID(volumeID))
+	deviceName, err = getDeviceByUUID(getFilesystemUUID(volumeID))
+	if err != nil {
+		return "", err
+	}
+
+	devicePath = filepath.Join("/dev", deviceName)
 	err = goparted.WaitForPartition(devicePath)
 	if err != nil {
 		return "", err
@@ -301,4 +310,46 @@ func getVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
 			Unit:      csi.VolumeUsage_INODES,
 		},
 	}, nil
+}
+
+func getDeviceBySerial(serial string) (string, error) {
+	devices, err := blkidprobe.ProcessAllDevices()
+	if err != nil {
+		return "", err
+	}
+	for _, device := range devices {
+		if device.Serial == serial {
+			return device.Name, nil
+		}
+	}
+
+	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, serial)
+}
+
+func getDeviceByPartitionUUID(partitionUUID string) (string, error) {
+	devices, err := blkidprobe.ProcessAllDevices()
+	if err != nil {
+		return "", err
+	}
+	for _, device := range devices {
+		if device.PartUUID == partitionUUID {
+			return device.Name, nil
+		}
+	}
+
+	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, partitionUUID)
+}
+
+func getDeviceByUUID(uuid string) (string, error) {
+	devices, err := blkidprobe.ProcessAllDevices()
+	if err != nil {
+		return "", err
+	}
+	for _, device := range devices {
+		if device.UUID == uuid {
+			return device.Name, nil
+		}
+	}
+
+	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, uuid)
 }
