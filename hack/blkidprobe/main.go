@@ -20,7 +20,10 @@ func main() {
 		}
 
 		for _, dev := range devices {
-			fmt.Printf("Name: %s, Type: %s, UUID: %s, PartUUID: %s\n", dev.Name, dev.DevType, dev.UUID, dev.PartUUID) //nolint:forbidigo // it is not debug
+			fmt.Printf( //nolint:forbidigo // it is not debug
+				"Name: %s, ParentName: %s, Type: %s, Transport: %s, UUID: %s, PartUUID: %s\n",
+				dev.Name, dev.ParentName, dev.DevType, dev.DevTransport, dev.UUID, dev.PartUUID,
+			)
 		}
 
 		return

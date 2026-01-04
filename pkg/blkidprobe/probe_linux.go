@@ -50,14 +50,16 @@ var validTags = []string{ //nolint:gochecknoglobals // constant for validation
 
 // DeviceInfo contains information about a block device.
 type DeviceInfo struct {
-	Name     string
-	DevType  string
-	UUID     string
-	PartUUID string
+	Name         string
+	DevType      string
+	DevTransport string
+	UUID         string
+	PartUUID     string
+	ParentName   string
 }
 
-// scsiTypeNames mirrors util-linux blkdev_scsi_type_to_name().
-// https://github.com/util-linux/util-linux/blob/master/lib/blkdev.c#L336-L376
+// Values are taken from util-linux blkdev_scsi_type_to_name constant.
+// https://github.com/util-linux/util-linux/blob/v2.41/lib/blkdev.c#L335-L375
 var scsiTypeNames = map[int]string{ //nolint:gochecknoglobals // static lookup table
 	0:   "disk",      // SCSI_TYPE_DISK
 	1:   "tape",      // SCSI_TYPE_TAPE
@@ -77,10 +79,12 @@ var scsiTypeNames = map[int]string{ //nolint:gochecknoglobals // static lookup t
 }
 
 const (
-	FSTYPE   = "TYPE"
-	UUID     = "UUID"
-	PARTUUID = "PART_ENTRY_UUID"
-	TypeDisk = "disk"
+	FSTYPE        = "TYPE"
+	UUID          = "UUID"
+	PARTUUID      = "PART_ENTRY_UUID"
+	TypeDisk      = "disk"
+	TypeLoop      = "loop"
+	TransportNVME = "nvme"
 )
 
 //nolint:revive // it is just long, not complex
@@ -125,7 +129,8 @@ func validateLookupValueArgs(devPath string, tag string) error {
 }
 
 // LookupValue probes a block device (or image file) and returns a value for the given tag.
-// it mimics code from https://www.kernel.org/pub/linux/utils/util-linux/v2.41/libblkid-docs/libblkid-Low-level-probing.html#blkid-probe-step-back
+// Thanks to libblkid documentation for inspiration:
+// https://www.kernel.org/pub/linux/utils/util-linux/v2.41/libblkid-docs/libblkid-Low-level-probing.html#blkid-probe-step-back
 // If the probe succeeds but the tag is absent, this returns ErrTagNotFound.
 func LookupValue(devPath string, tag string) (string, error) {
 	err := validateLookupValueArgs(devPath, tag)
@@ -171,9 +176,27 @@ func LookupValue(devPath string, tag string) (string, error) {
 	return C.GoString(bufPtr), nil
 }
 
-// It mimics util-linux lsblk(8) get_type() logic:
-// https://github.com/util-linux/util-linux/blob/master/misc-utils/lsblk.c#L448-L506
-func getDeviceType(name string) string {
+// Thanks to util-linux lsblk(8) get_transport() code for inspiration.
+// We intentionally skip SCSI host/path detection heuristics to keep it simple,
+// but we will need to detect sata in future.
+// https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L503-L561
+func GetDeviceTransport(name string) string {
+	if strings.HasPrefix(name, "nvme") {
+		return TransportNVME
+	}
+	if strings.HasPrefix(name, "vd") {
+		return "virtio"
+	}
+	if strings.HasPrefix(name, "mmcblk") {
+		return "mmc"
+	}
+
+	return ""
+}
+
+// Thanks to util-linux lsblk(8) get_type() code for inspiration.
+// https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L447-L501
+func GetDeviceType(name string) string {
 	// Partition check based on sysfs: existence of "partition" attribute.
 	_, err := os.Stat(filepath.Join("/sys/class/block", name, "partition"))
 	if err == nil {
@@ -186,8 +209,8 @@ func getDeviceType(name string) string {
 	}
 
 	// Loop devices.
-	if strings.HasPrefix(name, "loop") {
-		return "loop"
+	if strings.HasPrefix(name, TypeLoop) {
+		return TypeLoop
 	}
 
 	// Linux MD RAID devices: use md/level if possible (e.g. "raid1").
@@ -261,9 +284,9 @@ func getSCSIDeviceType(name string) string {
 // similar to process_all_devices() in lsblk.c but without partitions processing.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1934-L1990
 func ProcessAllDevices() ([]DeviceInfo, error) {
-	entries, err := os.ReadDir("/sys/class/block")
+	entries, err := os.ReadDir("/sys/block")
 	if err != nil {
-		return nil, fmt.Errorf("failed to read /sys/class/block: %w", err)
+		return nil, fmt.Errorf("failed to read /sys/block: %w", err)
 	}
 
 	devices := make([]DeviceInfo, 0, len(entries))
@@ -271,20 +294,91 @@ func ProcessAllDevices() ([]DeviceInfo, error) {
 		name := entry.Name()
 		devPath := filepath.Join("/dev", name)
 
-		devType := getDeviceType(name)
-
 		// We ignore errors here to ensure we return all devices found.
 		// Devices that fail to probe will have empty UUID/PartUUID.
+		devType := GetDeviceType(name)
+		devTransport := GetDeviceTransport(name)
 		uuid, _ := LookupValue(devPath, UUID)
 		partUUID, _ := LookupValue(devPath, PARTUUID)
 
 		devices = append(devices, DeviceInfo{
-			Name:     name,
-			DevType:  devType,
-			UUID:     uuid,
-			PartUUID: partUUID,
+			Name:         name,
+			DevType:      devType,
+			DevTransport: devTransport,
+			UUID:         uuid,
+			PartUUID:     partUUID,
+			ParentName:   "",
 		})
+		dependencies, err := ProcessDependencies(name)
+		if err != nil {
+			return nil, fmt.Errorf("failed to process dependencies for %s: %w", name, err)
+		}
+		devices = append(devices, dependencies...)
 	}
 
 	return devices, nil
+}
+
+// ProcessDependencies mimics util-linux lsblk process_dependencies() logic.
+// It returns a list of dependent device names (partitions and holders).
+// https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1682-L1778
+func ProcessDependencies(name string) ([]DeviceInfo, error) {
+	sysPath := filepath.Join("/sys/block", name)
+	deps := make([]DeviceInfo, 0)
+
+	// 1. Process partitions
+	// Iterate over entries in /sys/block/<name>
+	entries, err := os.ReadDir(sysPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s: %w", sysPath, err)
+	}
+
+	for _, entry := range entries {
+		// We look for subdirectories that are partitions.
+		// A common heuristic is checking for the "partition" attribute file.
+		if !entry.IsDir() {
+			continue
+		}
+		subName := entry.Name()
+		// Check if it is a partition
+		_, err := os.Stat(filepath.Join(sysPath, subName, "partition"))
+		if err == nil {
+			devType := GetDeviceType(subName)
+			devTransport := GetDeviceTransport(subName)
+			uuid, _ := LookupValue(filepath.Join("/dev", subName), UUID)
+			partUUID, _ := LookupValue(filepath.Join("/dev", subName), PARTUUID)
+			deps = append(deps, DeviceInfo{
+				Name:         subName,
+				DevType:      devType,
+				DevTransport: devTransport,
+				UUID:         uuid,
+				PartUUID:     partUUID,
+				ParentName:   name,
+			})
+		}
+	}
+
+	// 2. Process holders
+	// util-linux iterates over the "holders" subdirectory.
+	holdersPath := filepath.Join(sysPath, "holders")
+	holderEntries, err := os.ReadDir(holdersPath)
+	if err == nil {
+		for _, holder := range holderEntries {
+			holderName := holder.Name()
+			devType := GetDeviceType(holderName)
+			devTransport := GetDeviceTransport(holderName)
+			uuid, _ := LookupValue(filepath.Join("/dev", holderName), UUID)
+			partUUID, _ := LookupValue(filepath.Join("/dev", holderName), PARTUUID)
+			deps = append(deps, DeviceInfo{
+				Name:         holderName,
+				DevType:      devType,
+				DevTransport: devTransport,
+				UUID:         uuid,
+				PartUUID:     partUUID,
+				ParentName:   name,
+			})
+		}
+	}
+
+	return deps, nil
 }

@@ -77,6 +77,7 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 
 .PHONY: build
 build: fmt vet ## Build manager binary.
+	go build -o bin/blkidprobe hack/blkidprobe/main.go
 	go build -o bin/manager cmd/main.go
 
 .PHONY: run

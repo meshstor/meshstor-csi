@@ -21,16 +21,21 @@ var (
 
 // DeviceInfo contains information about a block device.
 type DeviceInfo struct {
-	Name     string
-	DevType  string
-	UUID     string
-	PartUUID string
+	Name         string
+	DevType      string
+	DevTransport string
+	UUID         string
+	PartUUID     string
+	ParentName   string
 }
 
 const (
-	FSTYPE   = "TYPE"
-	UUID     = "UUID"
-	PARTUUID = "PART_ENTRY_UUID"
+	FSTYPE        = "TYPE"
+	UUID          = "UUID"
+	PARTUUID      = "PART_ENTRY_UUID"
+	TypeDisk      = "disk"
+	TypeLoop      = "loop"
+	TransportNVME = "nvme"
 )
 
 // LookupValue is unsupported without linux+cgo.
@@ -38,7 +43,15 @@ func LookupValue(devPath string, tag string) (string, error) {
 	return "", ErrUnsupported
 }
 
-// ProbeAllDevices probes all block devices. Unsupported on non-linux/non-cgo.
-func ProbeAllDevices() ([]DeviceInfo, error) {
+// ProcessAllDevices probes all block devices. Unsupported on non-linux/non-cgo.
+func ProcessAllDevices() ([]DeviceInfo, error) {
 	return nil, ErrUnsupported
+}
+
+func GetDeviceType(name string) string {
+	return ""
+}
+
+func GetDeviceTransport(name string) string {
+	return ""
 }

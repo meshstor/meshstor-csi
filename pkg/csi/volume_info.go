@@ -3,14 +3,16 @@ package csi
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"path/filepath"
 	"regexp"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
-	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 	"github.com/prometheus/procfs"
 	"golang.org/x/sys/unix"
 	"k8s.io/klog"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 )
 
 var (
@@ -18,7 +20,10 @@ var (
 	ErrInvalidVolumeID = errors.New("invalid volume ID")
 )
 
-var volumeIDRegex = regexp.MustCompile(`^pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var (
+	allowedDeviceTypes = []string{blkidprobe.TypeDisk} //nolint:gochecknoglobals // it is constant
+	volumeIDRegex      = regexp.MustCompile(`^pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+)
 
 // isValidVolumeID checks if volumeID matches Kubernetes PV naming produced by the provisioner:
 // pvc-<uuid>, for example: pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb.
@@ -34,6 +39,18 @@ func getFilesystemUUID(volumeID string) string {
 	}
 	// "pvc-" (4) + 8 hex chars + "-" (1) = 13 bytes to skip
 	return "77777777-" + volumeID[13:]
+}
+
+// getPartitionUUID returns the partition UUID for the volume.
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777777-ab73-44a4-9b2a-07d927c803a7.
+func getPartitionUUID(volumeID string) string {
+	if !isValidVolumeID(volumeID) {
+		return ""
+	}
+	randomHexSegment := fmt.Sprintf("%04x", rand.Uint32()&0xffff) //nolint:gosec,mnd // no safe random needed here
+
+	// "pvc-" (4) + 8 hex chars + "-" (1) + 4 hex chars + "-" (1) = 18 bytes to skip
+	return "77777777-" + randomHexSegment + "-" + volumeID[18:]
 }
 
 // getDeviceByVolumeID finds a block device with the matching filesystem UUID.
