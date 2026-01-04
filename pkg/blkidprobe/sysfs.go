@@ -46,6 +46,11 @@ var scsiTypeNames = map[int]string{ //nolint:gochecknoglobals // static lookup t
 	127: "no-lun",    // SCSI_TYPE_NO_LUN
 }
 
+const (
+	SysfsBlockPath = "/sys/block"
+	SysfsClassPath = "/sys/class/block"
+)
+
 //nolint:revive // it is just long, not complex
 func validateLookupValueArgs(devPath string, tag string) error {
 	if devPath == "" {
@@ -111,7 +116,7 @@ func GetDeviceTransport(name string) string {
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L447-L501
 func GetDeviceType(name string) string {
 	// Partition check based on sysfs: existence of "partition" attribute.
-	_, err := os.Stat(filepath.Join("/sys/class/block", name, "partition")) //nolint:gosec // yes, it is user input
+	_, err := os.Stat(filepath.Join(SysfsClassPath, name, "partition")) //nolint:gosec // yes, it is user input
 	if err == nil {
 		return TypePartition
 	}
@@ -137,7 +142,7 @@ func GetDeviceType(name string) string {
 }
 
 func getDMDeviceType(name string) string {
-	dmUUIDBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "dm", "uuid"))
+	dmUUIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "dm", "uuid")) //nolint:gosec // yes, it is user input
 	if err != nil {
 		// No UUID or error - just mark it as DM device.
 		return "dm"
@@ -164,7 +169,7 @@ func getDMDeviceType(name string) string {
 }
 
 func getMDDeviceType(name string) string {
-	mdLevelBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "md", "level"))
+	mdLevelBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "md", "level")) //nolint:gosec // yes, it is user input
 	if err == nil {
 		mdLevel := strings.TrimSpace(string(mdLevelBytes))
 		if mdLevel != "" {
@@ -176,7 +181,7 @@ func getMDDeviceType(name string) string {
 }
 
 func getSCSIDeviceType(name string) string {
-	scsiTypeBytes, err := os.ReadFile(filepath.Join("/sys/class/block", name, "device", "type"))
+	scsiTypeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "device", "type")) //nolint:gosec // yes, it is user input
 	if err != nil {
 		return TypeDisk
 	}
@@ -193,11 +198,20 @@ func getSCSIDeviceType(name string) string {
 	return TypeDisk
 }
 
+func getDeviceSerial(name string) string {
+	serialBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "device", "serial")) //nolint:gosec // yes, it is user input
+	if err != nil {
+		return ""
+	}
+
+	return strings.TrimSpace(string(serialBytes))
+}
+
 // ProcessAllDevices probes all block devices in /sys/block and returns their information.
 // Similar to process_all_devices() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1934-L1990
 func ProcessAllDevices() ([]DeviceInfo, error) {
-	entries, err := os.ReadDir("/sys/block")
+	entries, err := os.ReadDir(SysfsBlockPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read /sys/block: %w", err)
 	}
@@ -218,7 +232,7 @@ func ProcessAllDevices() ([]DeviceInfo, error) {
 //
 //nolint:revive // it is just long, not complex
 func ProcessDependencies(name string) []DeviceInfo {
-	sysPath := filepath.Join("/sys/block", name)
+	sysPath := filepath.Join(SysfsBlockPath, name)
 	deps := make([]DeviceInfo, 0)
 
 	// 1. Process partitions
@@ -265,9 +279,10 @@ func getDeviceInfo(name string, parentName string) DeviceInfo {
 	// We ignore errors here to ensure we return all devices found.
 	// Devices that fail to probe will have empty UUID/PartUUID.
 	devType := GetDeviceType(name)
+	devSerial := getDeviceSerial(name)
 	devTransport := GetDeviceTransport(name)
-	uuid, _ := LookupValue(filepath.Join("/dev", name), UUID)
-	partUUID, _ := LookupValue(filepath.Join("/dev", name), PARTUUID)
+	uuid, _ := LookupValue(name, UUID)
+	partUUID, _ := LookupValue(name, PARTUUID)
 
 	return DeviceInfo{
 		Name:         name,
@@ -276,5 +291,6 @@ func getDeviceInfo(name string, parentName string) DeviceInfo {
 		UUID:         uuid,
 		PartUUID:     partUUID,
 		ParentName:   parentName,
+		Serial:       devSerial,
 	}
 }

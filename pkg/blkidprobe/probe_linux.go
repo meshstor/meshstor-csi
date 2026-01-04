@@ -11,6 +11,7 @@ import "C"
 
 import (
 	"fmt"
+	"path/filepath"
 	"unsafe"
 )
 
@@ -18,7 +19,8 @@ import (
 // Thanks to libblkid documentation for inspiration:
 // https://www.kernel.org/pub/linux/utils/util-linux/v2.41/libblkid-docs/libblkid-Low-level-probing.html#blkid-probe-step-back
 // If the probe succeeds but the tag is absent, this returns ErrTagNotFound.
-func LookupValue(devPath string, tag string) (string, error) {
+func LookupValue(devName string, tag string) (string, error) {
+	devPath := filepath.Join("/dev", devName)
 	err := validateLookupValueArgs(devPath, tag)
 	if err != nil {
 		return "", err

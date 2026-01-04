@@ -23,6 +23,7 @@ type DeviceInfo struct {
 	UUID         string
 	PartUUID     string
 	ParentName   string
+	Serial       string
 }
 
 const (
