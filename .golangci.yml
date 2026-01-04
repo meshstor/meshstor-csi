@@ -37,6 +37,11 @@ linters:
   exclusions:
     paths:
       - spec/
+    rules:
+      - path: api/
+        linters:
+          - modernize
+
 formatters:
   enable:
     - gofmt

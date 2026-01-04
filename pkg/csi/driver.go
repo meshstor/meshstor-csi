@@ -31,10 +31,14 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"k8s.io/client-go/dynamic"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8sscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 )
 
 const (
@@ -50,9 +54,9 @@ type Driver struct {
 	controllerServer
 	nodeServer
 
-	srv        *grpc.Server
-	endpoint   string
-	kubeClient dynamic.Interface
+	srv       *grpc.Server
+	endpoint  string
+	k8sClient client.Client
 }
 
 // NewDriver creates a new driver.
@@ -184,7 +188,7 @@ func ParseEndpoint(endpoint string) (string, string, error) {
 }
 
 func (d *Driver) initKubeClient() error {
-	if d.kubeClient != nil {
+	if d.k8sClient != nil {
 		return nil
 	}
 
@@ -197,9 +201,19 @@ func (d *Driver) initKubeClient() error {
 		}
 	}
 
-	d.kubeClient, err = dynamic.NewForConfig(cfg)
+	scheme := runtime.NewScheme()
+	err = k8sscheme.AddToScheme(scheme)
 	if err != nil {
-		return fmt.Errorf("failed to create dynamic client: %w", err)
+		return fmt.Errorf("failed to add k8s scheme: %w", err)
+	}
+	err = meshstorv1.AddToScheme(scheme)
+	if err != nil {
+		return fmt.Errorf("failed to add meshstor scheme: %w", err)
+	}
+
+	d.k8sClient, err = client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return fmt.Errorf("failed to create k8s client: %w", err)
 	}
 
 	return nil

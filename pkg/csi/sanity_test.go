@@ -26,11 +26,12 @@ import (
 
 	"bou.ke/monkey"
 	"github.com/kubernetes-csi/csi-test/v5/pkg/sanity"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/dynamic"
-	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8sscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 )
@@ -40,7 +41,7 @@ const testNodeID = "test-node-id"
 func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	// Allow only loop devices for sanity test
 	allowedDeviceTypes = []string{blkidprobe.TypeLoop}
-	monkey.Patch(getMeshStorNodes, func(context.Context, dynamic.Interface) (map[string][]string, error) {
+	monkey.Patch(getMeshStorNodes, func(context.Context, client.Client) (map[string][]string, error) {
 		return map[string][]string{testNodeID: {"loop777"}}, nil
 	})
 	// force valid volume ID
@@ -57,7 +58,7 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 
 		return newVolumeID[offset:end]
 	})
-	monkey.Patch(getVolumeCapacityBytes, func(*unstructured.Unstructured) (uint64, error) { return uint64(1024 * 1024 * 1024), nil })
+	monkey.Patch(getVolumeCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(1024 * 1024 * 1024), nil })
 	t.Cleanup(monkey.UnpatchAll)
 
 	// Create a temporary directory for the socket
@@ -67,17 +68,11 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 
 	// Start the driver
 	drv := NewDriver(endpoint, testNodeID)
-	drv.kubeClient = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
-		runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{
-			meshStorVolumeGVR: "MeshStorVolumeList", // custom CR list kind
-			{
-				Group:    "",
-				Version:  "v1",
-				Resource: "nodes",
-			}: "NodeList",
-		},
-	)
+	scheme := runtime.NewScheme()
+	_ = k8sscheme.AddToScheme(scheme)
+	_ = meshstorv1.AddToScheme(scheme)
+
+	drv.k8sClient = fake.NewClientBuilder().WithScheme(scheme).Build()
 	go func() {
 		err := drv.Run()
 		if err != nil {

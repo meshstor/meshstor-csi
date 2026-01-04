@@ -22,7 +22,6 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog"
 )
 
@@ -64,7 +63,7 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 
 // CreateVolume creates a volume.
 //
-//nolint:revive // it is just long, not complex
+//nolint:revive,cyclop // it is just long, not complex
 func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
 	klog.Infof("CreateVolume: %s", req.GetName())
 
@@ -97,23 +96,17 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	}
 
 	// Create volume CR if needed.
-	volumeCR, err := getVolumeCR(ctx, d.driver.kubeClient, req.GetName())
+	volumeCR, err := getVolumeCR(ctx, d.driver.k8sClient, req.GetName())
 	if err != nil {
 		return nil, err
 	}
 	if volumeCR == nil {
-		err = createVolumeCR(ctx, d.driver.kubeClient, req.GetName(), alignedCapacityBytes)
+		err = createVolumeCR(ctx, d.driver.k8sClient, req.GetName(), alignedCapacityBytes)
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		volumeCapacityBytes, found, err := unstructured.NestedInt64(volumeCR.Object, "spec", "capacityBytes")
-		if err != nil || !found {
-			return nil, status.Error(codes.Internal, "Failed to get volume capacity bytes")
-		}
-		if volumeCapacityBytes != alignedCapacityBytes {
-			return nil, status.Errorf(codes.AlreadyExists, "Volume with the same name exists but with different capacity")
-		}
+	} else if volumeCR.Spec.CapacityBytes != alignedCapacityBytes {
+		return nil, status.Errorf(codes.AlreadyExists, "Volume with the same name exists but with different capacity")
 	}
 
 	return &csi.CreateVolumeResponse{Volume: &volume}, nil
@@ -161,7 +154,7 @@ func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *
 		}
 	}
 
-	volumeCR, err := getVolumeCR(ctx, d.driver.kubeClient, req.GetVolumeId())
+	volumeCR, err := getVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}

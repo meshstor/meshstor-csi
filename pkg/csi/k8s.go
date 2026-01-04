@@ -23,22 +23,24 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/dynamic"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 )
 
-const selectedBlockDevicesLabelKey = "storage.csi.meshstor.io/selected-block-devices"
+// Regenerate with: grep kubebuilder pkg/csi/k8s.go | sort -u
+// +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 
-var meshStorVolumeGVR = schema.GroupVersionResource{ //nolint:gochecknoglobals // it is just a constant
-	Group:    "csi.meshstor.io",
-	Version:  "v1alpha1",
-	Resource: "meshstorvolumes",
-}
+const selectedBlockDevicesLabelKey = "storage.csi.meshstor.io/selected-block-devices"
 
 type Partition struct {
 	NodeID        string `json:"nodeID"` //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
@@ -47,23 +49,19 @@ type Partition struct {
 	LastUpdatedAt string `json:"lastUpdatedAt,omitempty"`
 }
 
-func createVolumeCR(ctx context.Context, client dynamic.Interface, volumeID string, capacityBytes int64) error {
-	meshStorVolume := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": meshStorVolumeGVR.Group + "/" + meshStorVolumeGVR.Version,
-			"kind":       "MeshStorVolume",
-			"metadata": map[string]any{
-				"name": volumeID,
-			},
-			"spec": map[string]any{
-				"capacityBytes": capacityBytes,
-				"partitions":    []any{},
-			},
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
+func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID string, capacityBytes int64) error {
+	meshStorVolume := &meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: volumeID,
+		},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			CapacityBytes: capacityBytes,
+			Partitions:    []meshstorv1.MeshStorVolumePartitionSpec{},
 		},
 	}
 
-	volumeClient := client.Resource(meshStorVolumeGVR)
-	_, err := volumeClient.Create(ctx, meshStorVolume, metav1.CreateOptions{})
+	err := k8sClient.Create(ctx, meshStorVolume)
 	if err != nil {
 		return status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)
 	}
@@ -71,9 +69,10 @@ func createVolumeCR(ctx context.Context, client dynamic.Interface, volumeID stri
 	return nil
 }
 
-func getVolumeCR(ctx context.Context, client dynamic.Interface, name string) (*unstructured.Unstructured, error) {
-	volumeClient := client.Resource(meshStorVolumeGVR)
-	volume, err := volumeClient.Get(ctx, name, metav1.GetOptions{})
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
+func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*meshstorv1.MeshStorVolume, error) {
+	volume := &meshstorv1.MeshStorVolume{}
+	err := k8sClient.Get(ctx, types.NamespacedName{Name: name}, volume)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR: %v", err)
 	}
@@ -84,42 +83,13 @@ func getVolumeCR(ctx context.Context, client dynamic.Interface, name string) (*u
 	return volume, nil
 }
 
-func getVolumeCapacityBytes(volumeCR *unstructured.Unstructured) (uint64, error) {
-	capacityBytes, found, err := unstructured.NestedInt64(volumeCR.Object, "spec", "capacityBytes")
-	if err != nil || !found {
-		return 0, err
-	}
-
+func getVolumeCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
+	capacityBytes := volumeCR.Spec.CapacityBytes
 	if capacityBytes < 0 {
 		return 0, status.Errorf(codes.Internal, "Volume capacity is negative: %d", capacityBytes)
 	}
 
 	return uint64(capacityBytes), nil
-}
-
-// getPartitionsFromCR returns the array of Partition from the volume CR.
-//
-//nolint:revive // it is just long, not complex
-func getPartitionsFromCR(volumeCR *unstructured.Unstructured) ([]Partition, error) {
-	partitions, found, err := unstructured.NestedSlice(volumeCR.Object, "spec", "partitions")
-	if err != nil || !found {
-		return []Partition{}, err
-	}
-	partitionsList := make([]Partition, 0)
-	for _, partition := range partitions {
-		partitionMap, ok := partition.(map[string]any)
-		if !ok {
-			continue
-		}
-		var p Partition
-		err := runtime.DefaultUnstructuredConverter.FromUnstructured(partitionMap, &p)
-		if err != nil {
-			continue
-		}
-		partitionsList = append(partitionsList, p)
-	}
-
-	return partitionsList, nil
 }
 
 func isPartitionUUIDExists(partitions []Partition, partitionUUID string) bool {
@@ -133,24 +103,18 @@ func isPartitionUUIDExists(partitions []Partition, partitionUUID string) bool {
 }
 
 // getMeshStorNodes gets the meshstor nodes from the Kubernetes API.
+// +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
 //
 //nolint:revive // it is just long, not complex
-func getMeshStorNodes(ctx context.Context, client dynamic.Interface) (map[string][]string, error) {
-	nodeGVR := schema.GroupVersionResource{
-		Group:    "",
-		Version:  "v1",
-		Resource: "nodes",
-	}
-	nodeClient := client.Resource(nodeGVR)
-	list, err := nodeClient.List(ctx, metav1.ListOptions{
-		LabelSelector: selectedBlockDevicesLabelKey,
-	})
+func getMeshStorNodes(ctx context.Context, k8sClient client.Client) (map[string][]string, error) {
+	nodeList := &corev1.NodeList{}
+	err := k8sClient.List(ctx, nodeList, client.HasLabels{selectedBlockDevicesLabelKey})
 	if err != nil {
 		return nil, err
 	}
 
-	nodeDevices := make(map[string][]string, len(list.Items))
-	for _, item := range list.Items {
+	nodeDevices := make(map[string][]string, len(nodeList.Items))
+	for _, item := range nodeList.Items {
 		devices, found := item.GetLabels()[selectedBlockDevicesLabelKey]
 		if !found || devices == "" {
 			continue
@@ -168,32 +132,51 @@ func getMeshStorNodes(ctx context.Context, client dynamic.Interface) (map[string
 	return nodeDevices, nil
 }
 
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+//
+//nolint:revive // it is just long, not complex
 func updateVolumeCRWithRequest(
 	ctx context.Context,
-	client dynamic.Interface,
+	k8sClient client.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
 	nodeID string,
 	partitionUUID string,
 ) error {
-	nodeDevices, err := getMeshStorNodes(ctx, client)
+	nodeDevices, err := getMeshStorNodes(ctx, k8sClient)
 	if err != nil {
 		return err
 	}
-	partitions := make([]Partition, 0, len(nodeDevices))
-	partitions = append(partitions, Partition{
-		NodeID:        nodeID,
-		State:         "active",
-		PartitionUUID: partitionUUID,
-		LastUpdatedAt: time.Now().Format(time.RFC3339),
-	})
-	for node := range nodeDevices {
-		if node == nodeID {
-			continue
-		}
-		partitions = append(partitions, Partition{
-			NodeID: node,
+
+	partitionsSpec := make([]meshstorv1.MeshStorVolumePartitionSpec, 0, len(nodeDevices))
+	partitionsStatus := make([]meshstorv1.MeshStorVolumePartitionStatus, 0, len(nodeDevices))
+	if partitionUUID != "" {
+		partitionsSpec = append(partitionsSpec, meshstorv1.MeshStorVolumePartitionSpec{
+			NodeID:        nodeID,
+			PartitionUUID: partitionUUID,
+		})
+		partitionsStatus = append(partitionsStatus, meshstorv1.MeshStorVolumePartitionStatus{
+			NodeID:        nodeID,
+			State:         "active",
+			PartitionUUID: partitionUUID,
+			LastUpdatedAt: &metav1.Time{Time: time.Now()},
 		})
 	}
-	klog.Infof("Partitions: %v", partitions)
+	for node := range nodeDevices {
+		if partitionUUID != "" && node == nodeID {
+			continue
+		}
+		partitionsSpec = append(partitionsSpec, meshstorv1.MeshStorVolumePartitionSpec{
+			NodeID: node,
+		})
+		partitionsStatus = append(partitionsStatus, meshstorv1.MeshStorVolumePartitionStatus{
+			NodeID:        node,
+			State:         "requested",
+			LastUpdatedAt: &metav1.Time{Time: time.Now()},
+		})
+	}
+	klog.Infof("Partitions Spec: %v", partitionsSpec)
+	klog.Infof("Partitions Status: %v", partitionsStatus)
 
 	return nil
 }

@@ -31,6 +31,7 @@ import (
 	"k8s.io/klog"
 	mountutils "k8s.io/mount-utils"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
@@ -108,13 +109,10 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	partitions := []Partition{}
-	volumeCR, err := getVolumeCR(ctx, n.driver.kubeClient, req.GetVolumeId())
+	partitions := make([]meshstorv1.MeshStorVolumePartitionSpec, 0)
+	volumeCR, err := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
 	if err == nil && volumeCR != nil {
-		partitions, err = getPartitionsFromCR(volumeCR)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to get volume CR: %v", err)
-		}
+		partitions = volumeCR.Spec.Partitions
 	}
 
 	if len(partitions) == 0 {
@@ -131,7 +129,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 		if len(selectedBlockDevices) == 0 {
 			// update volume CR with remote block devices
-			err = updateVolumeCRWithRequest(ctx, n.driver.kubeClient, n.nodeID, "")
+			err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, n.nodeID, "")
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "Failed to update volume CR with remote block devices: %v", err)
 			}
@@ -144,7 +142,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, err
 		}
 		klog.Infof("Partition UUID: %s", partitionUUID)
-		err = updateVolumeCRWithRequest(ctx, n.driver.kubeClient, n.nodeID, partitionUUID)
+		err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, n.nodeID, partitionUUID)
 		if err != nil {
 			return nil, err
 		}
@@ -448,7 +446,7 @@ func buildMountOptions(req *csi.NodePublishVolumeRequest, mountVolume *csi.Volum
 //
 //nolint:revive,cyclop // it is just long, not complex
 func (n *nodeServer) getSelectedBlockDevices(ctx context.Context, capacityBytes uint64) ([]string, error) {
-	nodes, err := getMeshStorNodes(ctx, n.driver.kubeClient)
+	nodes, err := getMeshStorNodes(ctx, n.driver.k8sClient)
 	if err != nil {
 		return []string{}, err
 	}

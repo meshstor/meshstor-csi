@@ -15,6 +15,7 @@ RUN apk add --no-cache musl-dev gcc util-linux-dev util-linux-static
 
 # Copy the go source
 COPY cmd/main.go cmd/main.go
+COPY api/ api/
 COPY pkg/ pkg/
 
 # Build
