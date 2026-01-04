@@ -41,8 +41,8 @@ const testNodeID = "test-node-id"
 func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	// Allow only loop devices for sanity test
 	allowedDeviceTypes = []string{blkidprobe.TypeLoop}
-	monkey.Patch(getMeshStorNodes, func(context.Context, client.Client) (map[string][]string, error) {
-		return map[string][]string{testNodeID: {"loop777"}}, nil
+	monkey.Patch(getMeshStorNodes, func(context.Context, client.Client, string) ([]string, map[string][]string, error) {
+		return []string{"loop777"}, map[string][]string{}, nil
 	})
 	// force valid volume ID
 	monkey.Patch(isValidVolumeID, func(volumeID string) bool { return true })

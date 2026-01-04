@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -119,13 +120,14 @@ func getVolumeCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error)
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
 //
 //nolint:revive // it is just long, not complex
-func getMeshStorNodes(ctx context.Context, k8sClient client.Client) (map[string][]string, error) {
+func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID string) ([]string, map[string][]string, error) {
 	nodeList := &corev1.NodeList{}
 	err := k8sClient.List(ctx, nodeList, client.HasLabels{selectedBlockDevicesLabelKey})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
+	var localNodeDevices []string
 	nodeDevices := make(map[string][]string, len(nodeList.Items))
 	for _, item := range nodeList.Items {
 		devices, found := item.GetLabels()[selectedBlockDevicesLabelKey]
@@ -139,27 +141,14 @@ func getMeshStorNodes(ctx context.Context, k8sClient client.Client) (map[string]
 				devicesList = append(devicesList, device)
 			}
 		}
-		nodeDevices[item.GetName()] = devicesList
-	}
-
-	return nodeDevices, nil
-}
-
-func getNodesToRequest(ctx context.Context, k8sClient client.Client, nodeID string) ([]string, error) {
-	nodes, err := getMeshStorNodes(ctx, k8sClient)
-	if err != nil {
-		return []string{}, err
-	}
-
-	nodesToRequest := make([]string, 0)
-	for node := range nodes {
-		if node == nodeID {
-			continue
+		if item.GetName() == nodeID {
+			localNodeDevices = devicesList
+		} else {
+			nodeDevices[item.GetName()] = devicesList
 		}
-		nodesToRequest = append(nodesToRequest, node)
 	}
 
-	return nodesToRequest, nil
+	return localNodeDevices, nodeDevices, nil
 }
 
 func getNodesFromPartitionsStatus(partitionsStatus []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) []string {
@@ -201,6 +190,7 @@ func updateVolumeCRWithRequest(
 	ctx context.Context,
 	k8sClient client.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
+	nodes map[string][]string,
 	nodeID string,
 	partitionUUID string,
 	volumeContext map[string]string,
@@ -210,10 +200,7 @@ func updateVolumeCRWithRequest(
 		return err
 	}
 	nodesFromPartitionsStatus := getNodesFromPartitionsStatus(volumeCR.Status.Partitions, nodeID)
-	nodesToRequest, err := getNodesToRequest(ctx, k8sClient, nodeID)
-	if err != nil {
-		return err
-	}
+	nodesToRequest := slices.Collect(maps.Keys(nodes))
 	nodesToRequest = slices.DeleteFunc(nodesToRequest, func(node string) bool {
 		return slices.Contains(nodesFromPartitionsStatus, node)
 	})

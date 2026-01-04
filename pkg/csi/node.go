@@ -30,7 +30,6 @@ import (
 	"google.golang.org/grpc/status"
 	"k8s.io/klog"
 	mountutils "k8s.io/mount-utils"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
@@ -102,6 +101,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	klog.Infof("Volume CR: %+v", volumeCR)
 
+	localNodeDevices, nodes, err := getMeshStorNodes(ctx, n.driver.k8sClient, n.nodeID)
+	if err != nil {
+		return nil, err
+	}
+
 	devName, err := findDeviceByVolumeID(req.GetVolumeId())
 	if err != nil {
 		return nil, err
@@ -138,7 +142,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, err
 		}
 
-		selectedBlockDevices, err := getSelectedBlockDevices(ctx, n.driver.k8sClient, n.nodeID, capacityBytes)
+		selectedBlockDevices, err := getSelectedBlockDevices(localNodeDevices, capacityBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -154,7 +158,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// request remote block devices
-	err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, n.nodeID, devName, req.GetVolumeContext())
+	err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, nodes, n.nodeID, devName, req.GetVolumeContext())
 	if err != nil {
 		return nil, err
 	}
@@ -467,21 +471,15 @@ func buildMountOptions(req *csi.NodePublishVolumeRequest, mountVolume *csi.Volum
 // If no selected block devices are found, we should fallback to remote block devices.
 //
 //nolint:revive,cyclop,funlen // it is just long, not complex
-func getSelectedBlockDevices(ctx context.Context, k8sClient client.Client, nodeID string, capacityBytes uint64) ([]string, error) {
-	nodes, err := getMeshStorNodes(ctx, k8sClient)
-	if err != nil {
-		return []string{}, err
-	}
-
-	preSelectedBlockDevices, ok := nodes[nodeID]
-	if !ok {
+func getSelectedBlockDevices(preSelectedBlockDevices []string, capacityBytes uint64) ([]string, error) {
+	if len(preSelectedBlockDevices) == 0 {
 		klog.Warning("No selected block devices found, using remote block devices")
 		return []string{}, nil
 	}
 
 	selectedBlockDevices := make([]string, 0)
 	if len(preSelectedBlockDevices) == 1 && preSelectedBlockDevices[0] == "any" {
-		preSelectedBlockDevices, err = getNvmeDevices()
+		preSelectedBlockDevices, err := getNvmeDevices()
 		if err != nil {
 			return []string{}, err
 		}

@@ -32,19 +32,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	devicePath := filepath.Join("/dev", devName)
-	err = goparted.WaitForDevice(devicePath)
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "Failed to wait for partition: %s\n", err)
-		os.Exit(1)
-	}
-
-	err = goparted.FormatXFS(devicePath, partitionUUID)
+	devPath := filepath.Join("/dev", devName)
+	err = goparted.FormatXFS(devPath, partitionUUID)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Failed to format partition: %s\n", err)
 		os.Exit(1)
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "Partition created and formatted successfully: %s\n", devicePath)
+	_, _ = fmt.Fprintf(os.Stdout, "Partition created and formatted successfully: %s\n", devPath)
 	os.Exit(0)
 }
