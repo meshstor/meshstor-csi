@@ -18,6 +18,7 @@ package csi
 
 import (
 	"context"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +26,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 )
+
+const selectedBlockDevicesLabelKey = "storage.csi.meshstor.io/selected-block-devices"
 
 var meshStorVolumeGVR = schema.GroupVersionResource{ //nolint:gochecknoglobals // it is just a constant
 	Group:    "csi.meshstor.io",
@@ -103,4 +106,37 @@ func isPartitionUUIDExistsInCR(ctx context.Context, client dynamic.Interface, pa
 	}
 
 	return false, nil
+}
+
+func getMeshStorNodes(ctx context.Context, client dynamic.Interface) (map[string][]string, error) {
+	nodeGVR := schema.GroupVersionResource{
+		Group:    "",
+		Version:  "v1",
+		Resource: "nodes",
+	}
+	nodeClient := client.Resource(nodeGVR)
+	list, err := nodeClient.List(ctx, metav1.ListOptions{
+		LabelSelector: selectedBlockDevicesLabelKey,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	nodeDevices := make(map[string][]string, len(list.Items))
+	for _, item := range list.Items {
+		devices, found := item.GetLabels()[selectedBlockDevicesLabelKey]
+		if !found || devices == "" {
+			continue
+		}
+		devicesList := make([]string, 0)
+		for device := range strings.SplitSeq(devices, ",") {
+			device = strings.TrimSpace(device)
+			if device != "" {
+				devicesList = append(devicesList, device)
+			}
+		}
+		nodeDevices[item.GetName()] = devicesList
+	}
+
+	return nodeDevices, nil
 }

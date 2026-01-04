@@ -20,15 +20,17 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"sync"
-
-	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/klog"
 	mountutils "k8s.io/mount-utils"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 )
 
 type nodeServer struct {
@@ -107,6 +109,12 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.Internal, "Failed to check MeshStorVolume existence: %v", err)
 	}
 	if !exists {
+		selectedBlockDevices, err := n.getSelectedBlockDevices(ctx)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "Failed to get selected block devices: %v", err)
+		}
+		klog.Infof("Selected block devices: %v", strings.Join(selectedBlockDevices, ","))
+
 		// is partition UUID exists?
 		partitionUUID := getPartitionUUID(req.GetVolumeId())
 		exists, err := isPartitionUUIDExistsInCR(ctx, n.driver.kubeClient, partitionUUID)
@@ -382,4 +390,33 @@ func buildMountOptions(req *csi.NodePublishVolumeRequest, mountVolume *csi.Volum
 	}
 
 	return options
+}
+
+func (n *nodeServer) getSelectedBlockDevices(ctx context.Context) ([]string, error) {
+	nodes, err := getMeshStorNodes(ctx, n.driver.kubeClient)
+	if err != nil {
+		return []string{}, err
+	}
+
+	preSelectedBlockDevices := nodes[n.nodeID]
+	selectedBlockDevices := make([]string, 0)
+	if len(preSelectedBlockDevices) == 1 && preSelectedBlockDevices[0] == "any" {
+		selectedBlockDevices, err = getNvmeDevices()
+		if err != nil {
+			return []string{}, err
+		}
+	} else if len(preSelectedBlockDevices) >= 1 {
+		for _, device := range preSelectedBlockDevices {
+			deviceType := blkidprobe.GetDeviceType(device)
+			if slices.Contains(allowedDeviceTypes, deviceType) {
+				selectedBlockDevices = append(selectedBlockDevices, device)
+			}
+		}
+	}
+
+	if len(selectedBlockDevices) == 0 {
+		return []string{}, status.Error(codes.NotFound, "No selected block devices found")
+	}
+
+	return selectedBlockDevices, nil
 }

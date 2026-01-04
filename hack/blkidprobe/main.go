@@ -12,7 +12,7 @@ import (
 //nolint:revive // it is readable
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "all" {
-		devices, err := blkidprobe.ProbeAllDevices()
+		devices, err := blkidprobe.ProcessAllDevices()
 		if err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, err.Error())
 

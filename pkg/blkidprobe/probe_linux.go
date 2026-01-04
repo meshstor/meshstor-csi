@@ -257,8 +257,10 @@ func getSCSIDeviceType(name string) string {
 	return TypeDisk
 }
 
-// ProbeAllDevices probes all block devices in /sys/class/block and returns their information.
-func ProbeAllDevices() ([]DeviceInfo, error) {
+// ProcessAllDevices probes all block devices in /sys/block and returns their information.
+// similar to process_all_devices() in lsblk.c but without partitions processing.
+// https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1934-L1990
+func ProcessAllDevices() ([]DeviceInfo, error) {
 	entries, err := os.ReadDir("/sys/class/block")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read /sys/class/block: %w", err)

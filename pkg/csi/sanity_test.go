@@ -28,9 +28,19 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 )
 
+const testNodeID = "test-node-id"
+
 func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
+	// Allow only loop devices for sanity test
+	allowedDeviceTypes = []string{blkidprobe.TypeLoop}
+	monkey.Patch(getMeshStorNodes, func(context.Context, dynamic.Interface) (map[string][]string, error) {
+		return map[string][]string{testNodeID: {"loop777"}}, nil
+	})
+
 	// Force volume ID helpers to accept and map our precreated losetup volume.
 	monkey.Patch(isValidVolumeID, func(string) bool { return true })
 	monkey.Patch(getFilesystemUUID, func(string) string { return "77777777-0000-0000-0000-000000000001" })
@@ -43,7 +53,7 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	endpoint := "unix://" + socketPath
 
 	// Start the driver
-	drv := NewDriver(endpoint, "test-node-id")
+	drv := NewDriver(endpoint, testNodeID)
 	drv.kubeClient = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{

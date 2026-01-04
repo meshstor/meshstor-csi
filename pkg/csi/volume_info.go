@@ -44,7 +44,7 @@ func getDeviceByVolumeID(volumeID string) (string, error) {
 		return "", ErrInvalidVolumeID
 	}
 
-	devices, err := blkidprobe.ProbeAllDevices()
+	devices, err := blkidprobe.ProcessAllDevices()
 	if err != nil {
 		return "", err
 	}
@@ -56,6 +56,22 @@ func getDeviceByVolumeID(volumeID string) (string, error) {
 	}
 
 	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, fsUUID)
+}
+
+func getNvmeDevices() ([]string, error) {
+	devices, err := blkidprobe.ProcessAllDevices()
+	if err != nil {
+		return nil, err
+	}
+
+	nvmeDevices := make([]string, 0)
+	for _, device := range devices {
+		if device.DevTransport == blkidprobe.TransportNVME && device.DevType == blkidprobe.TypeDisk {
+			nvmeDevices = append(nvmeDevices, filepath.Join("/dev", device.Name))
+		}
+	}
+
+	return nvmeDevices, nil
 }
 
 //nolint:revive,cyclop // it is just long, not complex
