@@ -156,6 +156,7 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		if err != nil {
 			return nil, err
 		}
+		klog.Infof("Volume %s: CR deleted successfully", req.GetVolumeId())
 
 		return &csi.DeleteVolumeResponse{}, nil
 	}
@@ -252,12 +253,13 @@ func (d *controllerServer) ControllerModifyVolume(ctx context.Context, req *csi.
 	return nil, status.Error(codes.Unimplemented, "ControllerModifyVolume not supported")
 }
 
-//nolint:revive // it is just long, not complex
+//nolint:revive,cyclop // it is just long, not complex
 func removeLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
+	var localCRPartitionUUID string
 	nodeID := os.Getenv("NODE_NAME")
 	if nodeID != "" && volumeCR != nil {
-		localPartitionUUID, _ := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, nodeID)
-		if localPartitionUUID == "" {
+		localCRPartitionUUID, _ = getPartitionsFromVolumeCR(volumeCR.Status.Partitions, nodeID)
+		if localCRPartitionUUID == "" {
 			klog.Infof("Volume %q: no local partition found for node %q", volumeID, nodeID)
 			return nil, nil //nolint:nilnil // it is ok if nothing to remove
 		}
@@ -269,8 +271,23 @@ func removeLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume) 
 	}
 
 	partition, err := findPartitionByVolumeID(volumeID)
-	if err != nil || partition == nil {
+	if err != nil {
 		return nil, err
+	}
+	if partition == nil {
+		if localCRPartitionUUID != "" {
+			klog.Warningf("Volume %s: no local partition found while CR has partition %s", volumeID, localCRPartitionUUID)
+		} else {
+			klog.Infof("Volume %s: no local partition found", volumeID)
+		}
+
+		return nil, nil //nolint:nilnil // it is ok if nothing to remove
+	}
+
+	if localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
+		klog.Warningf("Volume %s: local partition %s does not match CR partition %s", volumeID, partition.PartitionUUID, localCRPartitionUUID)
+
+		return nil, nil //nolint:nilnil // it is ok if nothing to remove
 	}
 
 	klog.Infof("Volume %s: found local partition %s", volumeID, partition.PartitionUUID)

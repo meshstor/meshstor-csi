@@ -16,6 +16,7 @@ rules:
   - meshstorvolumes
   verbs:
   - create
+  - delete
   - get
   - update
 - apiGroups:

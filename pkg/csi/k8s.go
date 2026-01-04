@@ -43,6 +43,7 @@ import (
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 
@@ -241,7 +242,7 @@ func updateVolumeCRWithRequest(
 			State:         partitionStateRequested,
 			LastUpdatedAt: &metav1.Time{Time: time.Now()},
 		})
-		klog.Infof("Volume %s: added %s node: %d/%d", volumeCR.Name, node, len(partitionsStatus), requestedReplicas)
+		klog.Infof("Volume %s: requested partition on %s node (%d/%d)", volumeCR.Name, node, len(partitionsStatus), requestedReplicas)
 	}
 
 	if len(partitionsStatus) < requestedReplicas {
