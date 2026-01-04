@@ -75,17 +75,6 @@ spec:
               formattedAt:
                 format: date-time
                 type: string
-              partitions:
-                items:
-                  properties:
-                    nodeID:
-                      type: string
-                    partitionUUID:
-                      type: string
-                  required:
-                  - nodeID
-                  type: object
-                type: array
             required:
             - capacityBytes
             type: object
@@ -102,6 +91,8 @@ spec:
                 type: string
               partitions:
                 items:
+                  description: MeshStorVolumePartitionStatus defines the status of
+                    a particular partition of the volume.
                   properties:
                     lastUpdatedAt:
                       format: date-time

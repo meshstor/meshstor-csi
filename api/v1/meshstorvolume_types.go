@@ -22,16 +22,10 @@ import (
 
 // NOTE: json tags are required. Any new fields you add must have json tags for the fields to be serialized.
 
-type MeshStorVolumePartitionSpec struct {
-	NodeID        string `json:"nodeID"`                  //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
-	PartitionUUID string `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
-}
-
 // MeshStorVolumeSpec defines the desired state of MeshStorVolume.
 type MeshStorVolumeSpec struct {
-	CapacityBytes int64                         `json:"capacityBytes"`
-	FormattedAt   *metav1.Time                  `json:"formattedAt,omitempty"`
-	Partitions    []MeshStorVolumePartitionSpec `json:"partitions,omitempty"`
+	CapacityBytes int64        `json:"capacityBytes"`
+	FormattedAt   *metav1.Time `json:"formattedAt,omitempty"`
 }
 
 // MeshStorVolumeStatus defines the observed state of MeshStorVolume.
@@ -46,6 +40,7 @@ type MeshStorVolumeStatus struct {
 	Partitions     []MeshStorVolumePartitionStatus `json:"partitions,omitempty"`
 }
 
+// MeshStorVolumePartitionStatus defines the status of a particular partition of the volume.
 type MeshStorVolumePartitionStatus struct {
 	NodeID        string       `json:"nodeID"`                  //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
 	PartitionUUID string       `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names

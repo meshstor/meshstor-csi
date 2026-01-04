@@ -18,6 +18,8 @@ package csi
 
 import (
 	"context"
+	"fmt"
+	"hash/fnv"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,9 +44,13 @@ import (
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 
-const selectedBlockDevicesLabelKey = "storage.csi.meshstor.io/selected-block-devices"
+const (
+	selectedBlockDevicesLabelKey = "storage.csi.meshstor.io/selected-block-devices"
+	nodeLabelPrefix              = "storage.csi.meshstor.io/node-"
+)
 
 const (
+	partitionStateNew       = "New"
 	partitionStateRequested = "Requested"
 	partitionStateCreated   = "Created"
 	partitionStateFailed    = "Failed"
@@ -66,7 +72,10 @@ func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID strin
 		},
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes: capacityBytes,
-			Partitions:    []meshstorv1.MeshStorVolumePartitionSpec{},
+		},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			Phase:      partitionStateNew,
+			Partitions: []meshstorv1.MeshStorVolumePartitionStatus{},
 		},
 	}
 
@@ -90,7 +99,7 @@ func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*me
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR: %v", err)
 	}
 
-	if len(volumeCR.Spec.Partitions) == 0 && !volumeCR.Spec.FormattedAt.IsZero() {
+	if len(volumeCR.Status.Partitions) == 0 && !volumeCR.Spec.FormattedAt.IsZero() {
 		return nil, status.Errorf(codes.InvalidArgument, "Volume cannot be formatted and don't have any partitions")
 	}
 
@@ -153,9 +162,9 @@ func getNodesToRequest(ctx context.Context, k8sClient client.Client, nodeID stri
 	return nodesToRequest, nil
 }
 
-func getNodesFromPartitionsSpec(partitionsSpec []meshstorv1.MeshStorVolumePartitionSpec, nodeID string) []string {
+func getNodesFromPartitionsStatus(partitionsStatus []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) []string {
 	nodes := make([]string, 0)
-	for _, partition := range partitionsSpec {
+	for _, partition := range partitionsStatus {
 		if partition.NodeID == nodeID {
 			continue
 		}
@@ -184,45 +193,6 @@ func parseRequestedReplicas(volumeContext map[string]string) (int, error) {
 	return replicas, nil
 }
 
-func updatePartititon( //nolint:revive // helper for keeping partitions slices in sync
-	partitionsSpec []meshstorv1.MeshStorVolumePartitionSpec,
-	partitionsStatus []meshstorv1.MeshStorVolumePartitionStatus,
-	nodeID string,
-	partitionUUID string,
-	state string,
-) ([]meshstorv1.MeshStorVolumePartitionSpec, []meshstorv1.MeshStorVolumePartitionStatus) {
-	partitionsSpec = slices.DeleteFunc(partitionsSpec, func(partition meshstorv1.MeshStorVolumePartitionSpec) bool {
-		return partition.NodeID == nodeID
-	})
-	partitionsStatus = slices.DeleteFunc(partitionsStatus, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
-		return partition.NodeID == nodeID
-	})
-
-	partitionsSpec = append([]meshstorv1.MeshStorVolumePartitionSpec{{
-		NodeID:        nodeID,
-		PartitionUUID: partitionUUID,
-	}}, partitionsSpec...)
-
-	partitionsStatus = append([]meshstorv1.MeshStorVolumePartitionStatus{{
-		NodeID:        nodeID,
-		PartitionUUID: partitionUUID,
-		State:         state,
-		LastUpdatedAt: &metav1.Time{Time: time.Now()},
-	}}, partitionsStatus...)
-
-	return partitionsSpec, partitionsStatus
-}
-
-func getPartitionState(partition []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) string {
-	for _, partition := range partition {
-		if partition.NodeID == nodeID {
-			return partition.State
-		}
-	}
-
-	return ""
-}
-
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 //
@@ -239,60 +209,58 @@ func updateVolumeCRWithRequest(
 	if err != nil {
 		return err
 	}
-	nodesFromPartitionsSpec := getNodesFromPartitionsSpec(volumeCR.Spec.Partitions, nodeID)
+	nodesFromPartitionsStatus := getNodesFromPartitionsStatus(volumeCR.Status.Partitions, nodeID)
 	nodesToRequest, err := getNodesToRequest(ctx, k8sClient, nodeID)
 	if err != nil {
 		return err
 	}
 	nodesToRequest = slices.DeleteFunc(nodesToRequest, func(node string) bool {
-		return slices.Contains(nodesFromPartitionsSpec, node)
+		return slices.Contains(nodesFromPartitionsStatus, node)
 	})
-	partitionsSpec := slices.Clone(volumeCR.Spec.Partitions)
 	partitionsStatus := slices.Clone(volumeCR.Status.Partitions)
 
 	if partitionUUID != "" {
-		partitionsSpec, partitionsStatus = updatePartititon(
-			partitionsSpec,
-			partitionsStatus,
-			nodeID,
-			partitionUUID,
-			partitionStateCreated,
-		)
+		partitionsStatus = slices.DeleteFunc(partitionsStatus, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
+			return partition.NodeID == nodeID
+		})
+
+		partitionsStatus = append([]meshstorv1.MeshStorVolumePartitionStatus{{
+			NodeID:        nodeID,
+			PartitionUUID: partitionUUID,
+			State:         partitionStateRequested,
+			LastUpdatedAt: &metav1.Time{Time: time.Now()},
+		}}, partitionsStatus...)
 	}
 
 	// remove partitions with state "failed" from partitionsSpec and partitionsStatus
-	partitionsSpec = slices.DeleteFunc(partitionsSpec, func(partition meshstorv1.MeshStorVolumePartitionSpec) bool {
-		state := getPartitionState(partitionsStatus, partition.NodeID)
-		return state == partitionStateFailed || state == partitionStateDeleting || state == ""
-	})
 	partitionsStatus = slices.DeleteFunc(partitionsStatus, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
-		state := getPartitionState(partitionsStatus, partition.NodeID)
-		return state == partitionStateFailed || state == partitionStateDeleting || state == ""
+		return partition.State == partitionStateFailed || partition.State == partitionStateDeleting || partition.State == ""
 	})
 
 	for _, node := range nodesToRequest {
-		if len(partitionsSpec) >= requestedReplicas {
+		if len(partitionsStatus) >= requestedReplicas {
 			break
 		}
-		partitionsSpec = append(partitionsSpec, meshstorv1.MeshStorVolumePartitionSpec{
-			NodeID: node,
-		})
 		partitionsStatus = append(partitionsStatus, meshstorv1.MeshStorVolumePartitionStatus{
 			NodeID:        node,
 			State:         partitionStateRequested,
 			LastUpdatedAt: &metav1.Time{Time: time.Now()},
 		})
-		klog.Infof("Added %s node: %d/%d", node, len(partitionsSpec), requestedReplicas)
+		klog.Infof("Volume %q: added %s node: %d/%d", volumeCR.Name, node, len(partitionsStatus), requestedReplicas)
 	}
 
-	volumeCR.Spec.Partitions = partitionsSpec
-	err = k8sClient.Update(ctx, volumeCR)
+	if len(partitionsStatus) < requestedReplicas {
+		klog.Errorf("Not enough nodes to request partitions: %d/%d", len(partitionsStatus), requestedReplicas)
+	}
+
+	volumeCR.Status.Phase = partitionStateRequested
+	volumeCR.Status.Partitions = partitionsStatus
+	err = k8sClient.Status().Update(ctx, volumeCR)
 	if err != nil {
 		return err
 	}
 
-	volumeCR.Status.Partitions = partitionsStatus
-	err = k8sClient.Status().Update(ctx, volumeCR)
+	err = updateVolumeCRWithCalculatedLabels(ctx, k8sClient, volumeCR)
 	if err != nil {
 		return err
 	}
@@ -314,4 +282,49 @@ func updateVolumeCRWithFormattedAt(
 	}
 
 	return nil
+}
+
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
+//
+//nolint:revive // it is just long, not complex
+func updateVolumeCRWithCalculatedLabels(
+	ctx context.Context,
+	k8sClient client.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+) error {
+	if volumeCR.Labels == nil {
+		volumeCR.Labels = make(map[string]string)
+	}
+
+	for label := range volumeCR.Labels {
+		if strings.HasPrefix(label, nodeLabelPrefix) {
+			continue
+		}
+		delete(volumeCR.Labels, label)
+	}
+
+	for _, partition := range volumeCR.Status.Partitions {
+		label, err := getNodeLabelFromName(partition.NodeID)
+		if err != nil {
+			return err
+		}
+		volumeCR.Labels[label] = partition.PartitionUUID
+	}
+
+	err := k8sClient.Update(ctx, volumeCR)
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func getNodeLabelFromName(name string) (string, error) {
+	hash := fnv.New64a()
+	_, err := hash.Write([]byte(name))
+	if err != nil {
+		return "", status.Errorf(codes.Unavailable, "Failed to get node label from name: %v", err)
+	}
+
+	return fmt.Sprintf("%s%x", nodeLabelPrefix, hash.Sum64()), nil
 }
