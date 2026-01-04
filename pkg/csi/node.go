@@ -106,16 +106,18 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, err
 	}
 
-	partitionName, partitionUUID, err := findPartitionByVolumeID(req.GetVolumeId())
+	partition, err := findPartitionByVolumeID(req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}
-	klog.Infof("Volume %q: existing local partition %q with UUID %q", req.GetVolumeId(), partitionName, partitionUUID)
+	if partition != nil {
+		klog.Infof("Volume %q: existing local partition %q with UUID %q", req.GetVolumeId(), partition.Name, partition.PartUUID)
+	}
 
 	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, n.nodeID)
 	klog.Infof("Volume %q: CR partitions local=%q, remote=%+v", req.GetVolumeId(), localPartitionUUID, remotePartitions)
-	if localPartitionUUID != "" && localPartitionUUID != partitionUUID {
-		klog.Warningf("Volume %q: local partition %q does not match CR partition %q", req.GetVolumeId(), partitionUUID, localPartitionUUID)
+	if partition != nil && localPartitionUUID != "" && localPartitionUUID != partition.PartUUID {
+		klog.Warningf("Volume %q: local partition %q does not match CR partition %q", req.GetVolumeId(), partition.PartUUID, localPartitionUUID)
 	}
 	var connectedPartitionNames []string
 	if len(remotePartitions) > 0 {
@@ -130,7 +132,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.Unavailable, "No connected remote partitions and local partition found")
 	}
 
-	err = assembleMDDevices(append(connectedPartitionNames, partitionName))
+	err = assembleMDDevice(partition, connectedPartitionNames)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +141,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// - If it is a brand new PV;
 	// - If there are remote partitions with data.
 	// We should not create a local partition if PV was formatted and we have not connected any remote partitions with data
-	if partitionName == "" && (len(connectedPartitionNames) > 0 || volumeCR.Spec.FormattedAt.IsZero()) { //nolint:nestif // well, it is readable
+	if partition == nil && (len(connectedPartitionNames) > 0 || volumeCR.Spec.FormattedAt.IsZero()) { //nolint:nestif // well, it is readable
 		klog.Infof("Volume %q: local partition not found", req.GetVolumeId())
 		capacityBytes, err := getVolumeCapacityBytes(volumeCR)
 		if err != nil {
@@ -153,26 +155,26 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		klog.Infof("Volume %q: selected block devices %q", req.GetVolumeId(), selectedBlockDevices)
 
 		if len(selectedBlockDevices) > 0 {
-			partitionName, partitionUUID, err = createPartition(selectedBlockDevices, req.GetVolumeId(), capacityBytes)
+			partition, err = createPartition(selectedBlockDevices, req.GetVolumeId(), capacityBytes)
 			if err != nil {
 				return nil, err
 			}
-			klog.Infof("Volume %q: created new partition %s", req.GetVolumeId(), partitionName)
+			klog.Infof("Volume %q: created new partition %s with UUID %s", req.GetVolumeId(), partition.Name, partition.PartUUID)
 		}
 	}
 
 	// request remote block devices
-	err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, nodes, n.nodeID, partitionUUID, req.GetVolumeContext())
+	err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, nodes, n.nodeID, partition, req.GetVolumeContext())
 	if err != nil {
 		return nil, err
 	}
 
-	if partitionName == "" && len(connectedPartitionNames) == 0 {
+	if partition == nil && len(connectedPartitionNames) == 0 {
 		return nil, status.Errorf(codes.Unavailable, "No connected block devices and local partition found, retry")
 	}
 
 	if volumeCR.Spec.FormattedAt.IsZero() {
-		mdDeviceName, err := createMDDevice(req.GetVolumeId(), partitionName, connectedPartitionNames)
+		mdDeviceName, err := createMDDevice(req.GetVolumeId(), partition, connectedPartitionNames)
 		if err != nil {
 			return nil, err
 		}
@@ -542,8 +544,12 @@ func connectRemotePartitions(remotePartitions []meshstorv1.MeshStorVolumePartiti
 	return []string{}, nil
 }
 
-func assembleMDDevices(partitionNames []string) error {
-	klog.Infof("Assembling MD devices: %+v", partitionNames)
+func assembleMDDevice(partition *blkidprobe.DeviceInfo, connectedPartitionNames []string) error {
+	allPartitionNames := connectedPartitionNames
+	if partition != nil {
+		allPartitionNames = append(allPartitionNames, partition.Name)
+	}
+	klog.Infof("Assembling MD devices: %+v", allPartitionNames)
 	// TODO
 	return nil
 }

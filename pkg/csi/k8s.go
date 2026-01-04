@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/pkg/blkidprobe"
 )
 
 // Regenerate with: grep kubebuilder pkg/csi/k8s.go | sort -u
@@ -192,7 +193,7 @@ func updateVolumeCRWithRequest(
 	volumeCR *meshstorv1.MeshStorVolume,
 	nodes map[string][]string,
 	nodeID string,
-	partitionUUID string,
+	partition *blkidprobe.DeviceInfo,
 	volumeContext map[string]string,
 ) error {
 	requestedReplicas, err := parseRequestedReplicas(volumeContext)
@@ -206,14 +207,14 @@ func updateVolumeCRWithRequest(
 	})
 	partitionsStatus := slices.Clone(volumeCR.Status.Partitions)
 
-	if partitionUUID != "" {
+	if partition != nil {
 		partitionsStatus = slices.DeleteFunc(partitionsStatus, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
 			return partition.NodeID == nodeID
 		})
 
 		partitionsStatus = append([]meshstorv1.MeshStorVolumePartitionStatus{{
 			NodeID:        nodeID,
-			PartitionUUID: partitionUUID,
+			PartitionUUID: partition.PartUUID,
 			State:         partitionStateRequested,
 			LastUpdatedAt: &metav1.Time{Time: time.Now()},
 		}}, partitionsStatus...)
