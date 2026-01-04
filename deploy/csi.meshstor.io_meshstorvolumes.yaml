@@ -1,0 +1,131 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.18.0
+  name: meshstorvolumes.csi.meshstor.io
+spec:
+  group: csi.meshstor.io
+  names:
+    kind: MeshStorVolume
+    listKind: MeshStorVolumeList
+    plural: meshstorvolumes
+    shortNames:
+    - msvol
+    singular: meshstorvolume
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.mdState
+      name: MDState
+      type: string
+    - jsonPath: .status.totalDevices
+      name: TotalDevices
+      type: integer
+    - jsonPath: .status.activeDevices
+      name: ActiveDevices
+      type: integer
+    - jsonPath: .status.failedDevices
+      name: FailedDevices
+      type: integer
+    - jsonPath: .status.downDevices
+      name: DownDevices
+      type: integer
+    - jsonPath: .status.syncPercentage
+      name: Sync
+      type: string
+    - jsonPath: .status.partitions[*].nodeID
+      name: Partitions
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: MeshStorVolume is the Schema for the meshstorvolumes API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MeshStorVolumeSpec defines the desired state of MeshStorVolume.
+            properties:
+              capacityBytes:
+                format: int64
+                type: integer
+              partitions:
+                items:
+                  properties:
+                    nodeID:
+                      type: string
+                    partitionUUID:
+                      type: string
+                  required:
+                  - nodeID
+                  type: object
+                type: array
+            required:
+            - capacityBytes
+            type: object
+          status:
+            description: MeshStorVolumeStatus defines the observed state of MeshStorVolume.
+            properties:
+              activeDevices:
+                format: int64
+                type: integer
+              downDevices:
+                format: int64
+                type: integer
+              failedDevices:
+                format: int64
+                type: integer
+              mdState:
+                type: string
+              partitions:
+                items:
+                  properties:
+                    lastUpdatedAt:
+                      format: date-time
+                      type: string
+                    nodeID:
+                      type: string
+                    partitionUUID:
+                      type: string
+                    state:
+                      type: string
+                  required:
+                  - nodeID
+                  type: object
+                type: array
+              phase:
+                type: string
+              syncPercentage:
+                type: string
+              totalDevices:
+                format: int64
+                type: integer
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
