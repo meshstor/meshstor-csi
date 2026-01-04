@@ -33,7 +33,7 @@ FROM alpine:latest
 LABEL org.opencontainers.image.source=https://github.com/meshstor/meshstor-csi
 WORKDIR /
 
-RUN apk add --no-cache nvme-cli kubectl
+RUN apk add --no-cache nvme-cli parted xfsprogs
 COPY --from=builder /workspace/manager .
 USER 65532:65532
 

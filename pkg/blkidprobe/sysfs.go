@@ -207,6 +207,20 @@ func getDeviceSerial(name string) string {
 	return strings.TrimSpace(string(serialBytes))
 }
 
+func getDeviceStartSector(name string) uint64 {
+	startBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "start")) //nolint:gosec // yes, it is user input
+	if err != nil {
+		return 0
+	}
+
+	start, err := strconv.ParseUint(strings.TrimSpace(string(startBytes)), 10, 64)
+	if err != nil {
+		return 0
+	}
+
+	return start / 8 //nolint:mnd // start in sectors
+}
+
 func getDeviceMajMin(name string) string {
 	majMinBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, name, "dev")) //nolint:gosec // yes, it is user input
 	if err != nil {
@@ -290,6 +304,7 @@ func getDeviceInfo(name string, parentName string) DeviceInfo {
 	devType := GetDeviceType(name)
 	devSerial := getDeviceSerial(name)
 	devTransport := GetDeviceTransport(name)
+	devStartSector := getDeviceStartSector(name)
 	devMajMin := getDeviceMajMin(name)
 	uuid, _ := LookupValue(name, UUID)
 	partUUID, _ := LookupValue(name, PARTUUID)
@@ -303,5 +318,6 @@ func getDeviceInfo(name string, parentName string) DeviceInfo {
 		ParentName:   parentName,
 		Serial:       devSerial,
 		MajMin:       devMajMin,
+		StartSector:  devStartSector,
 	}
 }

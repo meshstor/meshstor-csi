@@ -25,6 +25,7 @@ type DeviceInfo struct {
 	ParentName   string
 	Serial       string
 	MajMin       string
+	StartSector  uint64
 }
 
 const (
