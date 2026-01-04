@@ -6,9 +6,9 @@ spec:
   capacityBytes: 1073741824
   partitions:
     - nodeID: server1
-      partitionID: 77777777-b5cc-48cf-8004-8b9cb3e25a74
+      partitionUUID: 77777777-b5cc-48cf-8004-8b9cb3e25a74
     - nodeID: server7
-      partitionID: 77777777-abcc-48cf-8004-8b9cb3e25a74
+      partitionUUID: 77777777-abcc-48cf-8004-8b9cb3e25a74
     - nodeID: server3
     - nodeID: server5
 status:
@@ -19,11 +19,11 @@ status:
   spareDevices: 0
   partitions:
     - nodeID: server1
-      partitionID: 77777777-b5cc-48cf-8004-8b9cb3e25a74
+      partitionUUID: 77777777-b5cc-48cf-8004-8b9cb3e25a74
       state: active sync
       lastUpdatedAt: "2025-12-25T19:52:04Z"
     - nodeID: server7
-      partitionID: 77777777-abcc-48cf-8004-8b9cb3e25a74
+      partitionUUID: 77777777-abcc-48cf-8004-8b9cb3e25a74
       state: active sync
       lastUpdatedAt: "2025-12-25T19:52:04Z"
     - nodeID: server3

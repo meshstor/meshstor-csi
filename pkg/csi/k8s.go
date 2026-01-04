@@ -41,9 +41,9 @@ var meshStorVolumeGVR = schema.GroupVersionResource{ //nolint:gochecknoglobals /
 }
 
 type Partition struct {
-	NodeID        string `json:"nodeID"`                //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
-	PartitionID   string `json:"partitionID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
+	NodeID        string `json:"nodeID"` //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
 	State         string `json:"state,omitempty"`
+	PartitionUUID string `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
 	LastUpdatedAt string `json:"lastUpdatedAt,omitempty"`
 }
 
@@ -124,7 +124,7 @@ func getPartitionsFromCR(volumeCR *unstructured.Unstructured) ([]Partition, erro
 
 func isPartitionUUIDExists(partitions []Partition, partitionUUID string) bool {
 	for _, partition := range partitions {
-		if partition.PartitionID == partitionUUID {
+		if partition.PartitionUUID == partitionUUID {
 			return true
 		}
 	}
@@ -173,7 +173,7 @@ func updateVolumeCRWithRequest(
 	client dynamic.Interface,
 	nodeID string,
 	volumeID string,
-	partitionID string,
+	partitionUUID string,
 ) error {
 	nodeDevices, err := getMeshStorNodes(ctx, client)
 	if err != nil {
@@ -183,7 +183,7 @@ func updateVolumeCRWithRequest(
 	partitions = append(partitions, Partition{
 		NodeID:        nodeID,
 		State:         "active",
-		PartitionID: partitionID,
+		PartitionUUID: partitionUUID,
 		LastUpdatedAt: time.Now().Format(time.RFC3339),
 	})
 	for node := range nodeDevices {

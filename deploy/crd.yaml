@@ -63,7 +63,7 @@ spec:
                     properties:
                       nodeID:
                         type: string
-                      partitionID:
+                      partitionUUID:
                         type: string
                     required:
                       - nodeID
@@ -91,7 +91,7 @@ spec:
                     properties:
                       nodeID:
                         type: string
-                      partitionID:
+                      partitionUUID:
                         type: string
                       state:
                         type: string

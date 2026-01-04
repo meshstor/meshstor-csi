@@ -84,6 +84,7 @@ const (
 	PARTUUID      = "PART_ENTRY_UUID"
 	TypeDisk      = "disk"
 	TypeLoop      = "loop"
+	TypePartition = "part"
 	TransportNVME = "nvme"
 )
 
@@ -200,7 +201,7 @@ func GetDeviceType(name string) string {
 	// Partition check based on sysfs: existence of "partition" attribute.
 	_, err := os.Stat(filepath.Join("/sys/class/block", name, "partition"))
 	if err == nil {
-		return "part"
+		return TypePartition
 	}
 
 	// DM devices (device-mapper): infer type from dm/uuid prefix.
@@ -241,7 +242,7 @@ func getDMDeviceType(name string) string {
 	}
 	// kpartx hack: remove partition number from "part*" prefix (e.g. "part1" -> "part")
 	if len(prefix) >= 4 && strings.EqualFold(prefix[:4], "part") {
-		prefix = "part"
+		prefix = TypePartition
 	}
 	if prefix != "" {
 		return strings.ToLower(prefix)
@@ -281,7 +282,7 @@ func getSCSIDeviceType(name string) string {
 }
 
 // ProcessAllDevices probes all block devices in /sys/block and returns their information.
-// similar to process_all_devices() in lsblk.c but without partitions processing.
+// Similar to process_all_devices() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1934-L1990
 func ProcessAllDevices() ([]DeviceInfo, error) {
 	entries, err := os.ReadDir("/sys/block")
@@ -293,18 +294,18 @@ func ProcessAllDevices() ([]DeviceInfo, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		devices = append(devices, getDeviceInfo(name, ""))
-		devices = append(devices, processDependencies(name)...)
+		devices = append(devices, ProcessDependencies(name)...)
 	}
 
 	return devices, nil
 }
 
-// processDependencies mimics util-linux lsblk process_dependencies() logic.
-// It returns a list of dependent device names (partitions and holders).
+// ProcessDependencies returns a list of dependent device names (partitions and holders).
+// Similar to process_dependencies() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1682-L1778
 //
 //nolint:revive // it is just long, not complex
-func processDependencies(name string) []DeviceInfo {
+func ProcessDependencies(name string) []DeviceInfo {
 	sysPath := filepath.Join("/sys/block", name)
 	deps := make([]DeviceInfo, 0)
 
