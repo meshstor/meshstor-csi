@@ -21,8 +21,6 @@ import (
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"k8s.io/klog"
-
-	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 )
 
 // GetPluginInfo returns the name and version of the plugin.
@@ -54,82 +52,124 @@ func (d *Driver) GetPluginCapabilities(ctx context.Context, req *csi.GetPluginCa
 
 // Probe returns the health and readiness of the plugin.
 //
-//nolint:revive,cyclop // yes, it is complex
+//nolint:revive,cyclop,funlen,gocognit // yes, it is complex
 func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeResponse, error) {
 	klog.Infof("Node %s: probe request received", d.nodeID)
 	volumeCRs, err := getVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
-		return nil, err
+		klog.Errorf("Node %s: failed to get volume CRs: %v", d.nodeID, err)
+		return &csi.ProbeResponse{}, nil
 	}
 	klog.Infof("Node %s: volume CRs: %+v", d.nodeID, volumeCRs)
 
 	localNodeDevices, _, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
-		return nil, err
+		klog.Errorf("Node %s: failed to get mesh stor nodes: %v", d.nodeID, err)
+		return &csi.ProbeResponse{}, nil
 	}
 
+	partitionsForImporting := make([]NVMEoFPartition, 0)
+	partitionsForExporting := make([]NVMEoFPartition, 0)
 	for i := range volumeCRs {
 		volumeCR := &volumeCRs[i]
 		klog.Infof("Volume %s: checking", volumeCR.Name)
-		state := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
 
-		switch state {
-		case partitionStateRequested:
-			klog.Infof("Volume %s: partition is requested", volumeCR.Name)
-			err = d.handleRequestedPartition(ctx, volumeCR, localNodeDevices)
-			if err != nil {
-				return nil, err
+		if volumeCR.Status.NodeName == d.nodeID {
+			for _, remotePartition := range volumeCR.Status.Partitions {
+				if remotePartition.NodeID == d.nodeID {
+					continue
+				}
+				partitionsForImporting = append(partitionsForImporting, NVMEoFPartition{
+					RemoteNodeID:      remotePartition.NodeID,
+					PartitionUUID:     remotePartition.PartitionUUID,
+					NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
+				})
 			}
+
+			continue
+		}
+
+		state := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
+		switch state {
+		case partitionStateRequested, partitionStateCreated, partitionStateSyncing, partitionStateSynced:
+			if volumeCR.Status.NodeName == "" {
+				// volume is not mounted on any node, skipping
+				continue
+			}
+
+			klog.Infof("Volume %s: handling volume for node %s", volumeCR.Name, volumeCR.Status.NodeName)
+
+			localPartition, err := findPartitionByVolumeID(volumeCR.Name)
+			if err != nil {
+				klog.Errorf("Volume %s: failed to find partition by volume ID: %v", volumeCR.Name, err)
+
+				continue
+			}
+			if localPartition == nil {
+				localPartition, err = createLocalPartition(volumeCR.Name, volumeCR, localNodeDevices)
+				if err != nil {
+					// we are in trouble here: local partition creation failed.
+					// TODO: need to increase failure count and retry
+					klog.Errorf("Volume %s: local partition creation failed: %v", volumeCR.Name, err)
+
+					continue
+				}
+			}
+			if localPartition == nil {
+				// we are in trouble here: local partition creation failed.
+				// TODO: need to increase failure count and retry
+				klog.Infof("Volume %s: no local partition created, increasing failure count and retrying", volumeCR.Name)
+
+				continue
+			}
+			if state == partitionStateRequested {
+				// Provider host can do transitions from Requested to Created.
+				// All other states are handled by consumer hosts.
+				err = updateVolumeCRWithLocalPartitionStatus(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, partitionStateCreated)
+				if err != nil {
+					klog.Errorf("Volume %s: failed to update local partition status: %v", volumeCR.Name, err)
+					continue
+				}
+				klog.Infof("Volume %s: updated local partition status to %q", volumeCR.Name, partitionStateCreated)
+			}
+			partitionsForExporting = append(partitionsForExporting, NVMEoFPartition{
+				RemoteNodeID:      volumeCR.Status.NodeName,
+				PartitionUUID:     localPartition.PartitionUUID,
+				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
+			})
+
 		case partitionStateDeleting:
 			klog.Infof("Volume %s: partition is deleting", volumeCR.Name)
 			deleted, err := cleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR)
 			if err != nil {
-				return nil, err
+				klog.Errorf("Volume %s: failed to cleanup local volume: %v", volumeCR.Name, err)
+				continue
 			}
 			if !deleted {
 				klog.Infof("Volume %s: waiting for remote partitions deletion", volumeCR.Name)
 			}
-		case partitionStateCreated, partitionStateSyncing, partitionStateSynced:
-			if volumeCR.Status.NodeName == d.nodeID {
-				klog.Infof("Volume %s: mounting remote block devices", volumeCR.Name)
-				klog.Infof("Volume %s: updating md device status", volumeCR.Name)
-			} else {
-				klog.Infof("Volume %s: checking nvme export status", volumeCR.Name)
-			}
-		case partitionStateFailed:
-			klog.Infof("Volume %s: partition is failed", volumeCR.Name)
-			// TODO: think more about this
 		default:
 			klog.Errorf("Volume %s: unknown partition state %q", volumeCR.Name, state)
 		}
 	}
 
+	networkAddresses, err := getMeshStorNetworkAddress(ctx, d.k8sClient)
+	if err != nil {
+		klog.Errorf("Node %s: failed to get network addresses: %v", d.nodeID, err)
+		return &csi.ProbeResponse{}, nil
+	}
+
+	err = exportPartitions(d.nodeID, partitionsForExporting, networkAddresses)
+	if err != nil {
+		klog.Errorf("Node %s: failed to export partitions: %v", d.nodeID, err)
+		return &csi.ProbeResponse{}, nil
+	}
+
+	err = importPartitions(d.nodeID, partitionsForImporting, networkAddresses)
+	if err != nil {
+		klog.Errorf("Node %s: failed to import partitions: %v", d.nodeID, err)
+		return &csi.ProbeResponse{}, nil
+	}
+
 	return &csi.ProbeResponse{}, nil
-}
-
-func (d *Driver) handleRequestedPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNodeDevices []string) error {
-	partition, err := findPartitionByVolumeID(volumeCR.Name)
-	if err != nil {
-		return err
-	}
-	if partition != nil {
-		klog.Infof("Volume %s: existing local partition %q with UUID %q", volumeCR.Name, partition.Name, partition.PartitionUUID)
-	} else {
-		partition, err = createLocalPartitionIfMissing(volumeCR.Name, volumeCR, localNodeDevices)
-		if err != nil {
-			return err
-		}
-		if partition == nil {
-			klog.Infof("Volume %s: waiting for local block devices to create partition", volumeCR.Name)
-			return nil
-		}
-	}
-
-	err = updateVolumeCRWithLocalPartitionStatus(ctx, d.k8sClient, volumeCR, d.nodeID, partition.PartitionUUID, partitionStateCreated)
-	if err != nil {
-		return err
-	}
-	klog.Infof("Volume %s: updated local partition status to %q", volumeCR.Name, partitionStateCreated)
-
-	return nil
 }

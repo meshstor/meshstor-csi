@@ -1,0 +1,310 @@
+package csi
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"k8s.io/klog"
+)
+
+const (
+	nvmeTargetRootPath        = "/sys/kernel/config/nvmet"
+	nvmeTCPPort               = "4420"
+	configDirectoryPermission = 0o755
+	configFilePermission      = 0o644
+	nvmeSubsystemPrefix       = "nqn.2025-12.io.meshstor"
+)
+
+type NVMEoFPartition struct {
+	NVMEoFNamespaceID uint16 `json:"nvmeofNamespaceID"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name
+	PartitionUUID     string `json:"partitionUUID"`     //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
+	RemoteNodeID      string `json:"remoteNodeID"`      //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
+}
+
+var (
+	ErrNetworkAddressesNotFound = errors.New("network addresses not found")
+	ErrCreatePortPath           = errors.New("create port path")
+	ErrAddressFamilyNotFound    = errors.New("address family not found")
+	ErrPartitionUUIDEmpty       = errors.New("partition UUID is empty")
+	ErrRemoteNodeIDEmpty        = errors.New("remote node ID is empty")
+	ErrCreateSubsystemPath      = errors.New("create subsystem path")
+	ErrCreateNamespacePath      = errors.New("create namespace path")
+	ErrCreateHostPath           = errors.New("create host path")
+	ErrCreateSubsystemHostsPath = errors.New("create subsystem hosts path")
+	ErrCreatePortSubsystemPath  = errors.New("create port subsystem path")
+	ErrWriteConfigValue         = errors.New("write config value")
+	ErrCreateSymlink            = errors.New("create symlink")
+	ErrRemoveExistingSymlink    = errors.New("remove existing symlink")
+	ErrReadSymlink              = errors.New("read symlink")
+	ErrPathIsNotASymlink        = errors.New("path is not a symlink")
+	ErrStatSymlink              = errors.New("stat symlink")
+	ErrGetCurrentWorkingDir     = errors.New("get current working directory")
+	ErrChangeWorkingDir         = errors.New("change working directory")
+)
+
+//nolint:revive // it is readable code
+func exportPartitions(nodeID string, partitionsForExporting []NVMEoFPartition, networkAddresses map[string]string) error {
+	localAddresses, found := networkAddresses[nodeID]
+	if !found {
+		return fmt.Errorf("%w: %s", ErrNetworkAddressesNotFound, nodeID)
+	}
+
+	localAddressList := strings.Split(localAddresses, ",")
+	portIDs := make([]string, 0, len(localAddressList))
+	for i, localAddress := range localAddressList {
+		portID := fmt.Sprintf("77%02d", i+1)
+		portIDs = append(portIDs, portID)
+		err := ensurePortConfigured(portID, localAddress)
+		if err != nil {
+			return err
+		}
+	}
+
+	namespacePaths := make([]string, 0, len(partitionsForExporting))
+	for _, partition := range partitionsForExporting {
+		namespacePath, err := configurePartitionExport(partition, portIDs, nodeID)
+		if err != nil {
+			return err
+		}
+		namespacePaths = append(namespacePaths, namespacePath)
+	}
+
+	filesForDeletion, _ := filepath.Glob(filepath.Join(nvmeTargetRootPath, "subsystems", "*", "namespaces", "*"))
+	for _, namespacePath := range filesForDeletion {
+		if !slices.Contains(namespacePaths, namespacePath) {
+			err := os.RemoveAll(namespacePath)
+			if err != nil {
+				return err
+			}
+			klog.Infof("Deleted nvmeof subsystem namespace %s", namespacePath)
+		}
+	}
+
+	return nil
+}
+
+func ensurePortConfigured(portID string, localAddress string) error {
+	portPath := filepath.Join(nvmeTargetRootPath, "ports", portID)
+	err := os.MkdirAll(portPath, configDirectoryPermission)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCreatePortPath, err)
+	}
+
+	addressFamily := getAddressFamily(localAddress)
+	if addressFamily == "" {
+		return fmt.Errorf("%w: %s", ErrAddressFamilyNotFound, localAddress)
+	}
+
+	err = writeConfigValue(filepath.Join(portPath, "addr_adrfam"), addressFamily)
+	if err != nil {
+		return err
+	}
+
+	err = writeConfigValue(filepath.Join(portPath, "addr_traddr"), localAddress)
+	if err != nil {
+		return err
+	}
+
+	err = writeConfigValue(filepath.Join(portPath, "addr_trtype"), "tcp")
+	if err != nil {
+		return err
+	}
+
+	err = writeConfigValue(filepath.Join(portPath, "addr_trsvcid"), nvmeTCPPort)
+	if err != nil {
+		return err
+	}
+
+	err = writeConfigValue(filepath.Join(portPath, "addr_treq"), "not required")
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+//nolint:revive // it is readable code
+func configurePartitionExport(partition NVMEoFPartition, portIDs []string, localNodeID string) (string, error) {
+	partitionUUID := partition.PartitionUUID
+	if partitionUUID == "" {
+		return "", fmt.Errorf("%w", ErrPartitionUUIDEmpty)
+	}
+
+	remoteNodeID := partition.RemoteNodeID
+	if remoteNodeID == "" {
+		return "", fmt.Errorf("%w", ErrRemoteNodeIDEmpty)
+	}
+
+	subsystemQualifiedName := fmt.Sprintf("%s:%s:%s", nvmeSubsystemPrefix, localNodeID, remoteNodeID)
+	subsystemPath := filepath.Join(nvmeTargetRootPath, "subsystems", subsystemQualifiedName)
+	err := os.MkdirAll(subsystemPath, configDirectoryPermission)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrCreateSubsystemPath, err)
+	}
+
+	namespacePath, err := configureNamespace(subsystemPath, partition.PartitionUUID, partition.NVMEoFNamespaceID)
+	if err != nil {
+		return "", err
+	}
+
+	err = configureHostAccess(subsystemPath, remoteNodeID)
+	if err != nil {
+		return "", err
+	}
+
+	for _, portID := range portIDs {
+		portSubsystemPath := filepath.Join(nvmeTargetRootPath, "ports", portID, "subsystems", subsystemQualifiedName)
+		err = ensureSymlink(subsystemPath, portSubsystemPath)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	klog.Infof("Exported partition %s for remote node %s", remoteNodeID, partitionUUID)
+
+	return namespacePath, nil
+}
+
+func configureNamespace(subsystemPath string, partitionUUID string, nvmeofNamespaceID uint16) (string, error) {
+	nvmeNamespaceID := strconv.FormatInt(int64(nvmeofNamespaceID), 10)
+	namespacePath := filepath.Join(subsystemPath, "namespaces", nvmeNamespaceID)
+	err := os.MkdirAll(namespacePath, configDirectoryPermission)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrCreateNamespacePath, err)
+	}
+
+	devicePath := filepath.Join("/dev/disk/by-partuuid", partitionUUID)
+	err = writeConfigValue(filepath.Join(namespacePath, "device_path"), devicePath)
+	if err != nil {
+		return "", err
+	}
+
+	err = writeConfigValue(filepath.Join(namespacePath, "device_nguid"), partitionUUID)
+	if err != nil {
+		return "", err
+	}
+
+	err = writeConfigValue(filepath.Join(namespacePath, "enable"), "1")
+	if err != nil {
+		return "", err
+	}
+
+	return namespacePath, nil
+}
+
+func configureHostAccess(subsystemPath string, hostIdentifier string) error {
+	hostQualifiedName := getHostQualifiedName(hostIdentifier)
+	rootHostsPath := filepath.Join(nvmeTargetRootPath, "hosts", hostQualifiedName)
+	err := os.MkdirAll(rootHostsPath, configDirectoryPermission)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCreateHostPath, err)
+	}
+
+	hostLinkPath := filepath.Join(subsystemPath, "allowed_hosts", hostQualifiedName)
+	err = ensureSymlink(rootHostsPath, hostLinkPath)
+	if err != nil {
+		return err
+	}
+
+	err = writeConfigValue(filepath.Join(subsystemPath, "attr_allow_any_host"), "0")
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+//nolint:revive,cyclop // it is readable code
+func ensureSymlink(sourcePath string, targetPath string) error {
+	linkInfo, err := os.Lstat(targetPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %w", ErrStatSymlink, err)
+	}
+
+	//nolint:nestif // it is readable code
+	if err == nil {
+		if linkInfo.Mode()&os.ModeSymlink == 0 {
+			return fmt.Errorf("%w: %s", ErrPathIsNotASymlink, targetPath)
+		}
+
+		existingTarget, err := os.Readlink(targetPath)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrReadSymlink, err)
+		}
+		if !filepath.IsAbs(existingTarget) {
+			existingTarget, err = filepath.Abs(filepath.Join(filepath.Dir(targetPath), existingTarget))
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrReadSymlink, err)
+			}
+		}
+		if existingTarget == sourcePath {
+			return nil
+		}
+
+		err = os.Remove(targetPath)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrRemoveExistingSymlink, err)
+		}
+	}
+
+	err = os.Symlink(sourcePath, targetPath)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCreateSymlink, err)
+	}
+
+	return nil
+}
+
+func writeConfigValue(path string, value string) error {
+	newData := []byte(value + "\n")
+	existingData, err := os.ReadFile(path) //nolint:gosec // it is ok to read file to compare the content
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %w", ErrWriteConfigValue, err)
+	}
+
+	if err == nil && bytes.Equal(existingData, newData) {
+		return nil
+	}
+
+	err = os.WriteFile(path, newData, configFilePermission)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrWriteConfigValue, err)
+	}
+
+	return nil
+}
+
+func getAddressFamily(address string) string {
+	parsedIP := net.ParseIP(address)
+	if parsedIP == nil {
+		return ""
+	}
+
+	if parsedIP.To4() != nil {
+		return "ipv4"
+	}
+	if parsedIP.To16() != nil {
+		return "ipv6"
+	}
+
+	return ""
+}
+
+func getHostQualifiedName(nodeID string) string {
+	if nodeID == "" {
+		return ""
+	}
+
+	return fmt.Sprintf("%s:%s", nvmeSubsystemPrefix, nodeID)
+}
+
+func importPartitions(nodeID string, partitionsForImporting []NVMEoFPartition, networkAddresses map[string]string) error {
+	return nil
+}

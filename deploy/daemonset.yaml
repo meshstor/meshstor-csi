@@ -17,6 +17,7 @@ spec:
         - operator: Exists
       priorityClassName: system-node-critical
       dnsPolicy: ClusterFirstWithHostNet
+      hostNetwork: true
       #imagePullSecrets:
       #  - name: ghcr.io
       containers:
@@ -61,6 +62,10 @@ spec:
               name: plugin-dir
             - mountPath: /registration
               name: registration-dir
+            # We need to be able to manage nvmet
+            - name: kernel-config
+              mountPath: /sys/kernel/config
+              mountPropagation: HostToContainer
             # We need to be able to trigger udevadm from container
             - name: udev
               mountPath: /run/udev
@@ -109,6 +114,11 @@ spec:
             path: /var/lib/kubelet/plugins_registry/
             type: Directory
           name: registration-dir
+        # We need to be able to manage nvmet
+        - hostPath:
+            path: /sys/kernel/config
+            type: Directory
+          name: kernel-config
         # We need to be able to trigger udevadm from container
         - hostPath:
             path: /run/udev
