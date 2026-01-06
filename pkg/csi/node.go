@@ -146,7 +146,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 
 		// create local partition if PV never was formatted or if there are remote partitions with data
-		partition, err = createLocalPartitionIfMissing(req.GetVolumeId(), volumeCR, localNodeDevices)
+		partition, err = createLocalPartition(req.GetVolumeId(), volumeCR, localNodeDevices)
 		if err != nil {
 			return nil, err
 		}
@@ -204,6 +204,19 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 
 	// mdadm --stop /dev/md0
 	// nvme disconnect
+
+	// we update volume CR with empty node name to indicate that volume is not mounted on any node
+	volumeCR, err := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	klog.Infof("Volume %s: CR %+v", req.GetVolumeId(), volumeCR)
+	volumeCR.Status.NodeName = ""
+	err = n.driver.k8sClient.Status().Update(ctx, volumeCR)
+	if err != nil {
+		return nil, err
+	}
+	klog.Infof("Volume %s: updated CR with empty node name", req.GetVolumeId())
 
 	return &csi.NodeUnstageVolumeResponse{}, nil
 }
@@ -520,7 +533,7 @@ func getSelectedBlockDevices(volumeID string, preSelectedBlockDevices []string, 
 	return selectedBlockDevices, nil
 }
 
-func createLocalPartitionIfMissing(volumeID string, volumeCR *meshstorv1.MeshStorVolume, localNodeDevices []string) (*blkid.DeviceInfo, error) {
+func createLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume, localNodeDevices []string) (*blkid.DeviceInfo, error) {
 	klog.Infof("Volume %s: local partition not found", volumeID)
 
 	capacityBytes, err := getVolumeCapacityBytes(volumeCR)
@@ -534,7 +547,7 @@ func createLocalPartitionIfMissing(volumeID string, volumeCR *meshstorv1.MeshSto
 	}
 
 	if len(selectedBlockDevices) == 0 {
-		klog.Warningf("Volume %s: no selected block devices found, using remote block devices", volumeID)
+		klog.Warningf("Volume %s: no selected block devices found", volumeID)
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 

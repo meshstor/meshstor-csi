@@ -75,8 +75,11 @@ spec:
               formattedAt:
                 format: date-time
                 type: string
+              nvmeofNamespaceID:
+                type: integer
             required:
             - capacityBytes
+            - nvmeofNamespaceID
             type: object
           status:
             description: MeshStorVolumeStatus defines the observed state of MeshStorVolume.

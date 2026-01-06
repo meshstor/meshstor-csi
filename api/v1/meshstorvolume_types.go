@@ -24,8 +24,9 @@ import (
 
 // MeshStorVolumeSpec defines the desired state of MeshStorVolume.
 type MeshStorVolumeSpec struct {
-	CapacityBytes int64        `json:"capacityBytes"`
-	FormattedAt   *metav1.Time `json:"formattedAt,omitempty"`
+	CapacityBytes     int64        `json:"capacityBytes"`
+	FormattedAt       *metav1.Time `json:"formattedAt,omitempty"`
+	NVMEoFNamespaceID uint16       `json:"nvmeofNamespaceID"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name
 }
 
 // MeshStorVolumeStatus defines the observed state of MeshStorVolume.

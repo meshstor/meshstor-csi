@@ -31,10 +31,6 @@ func cleanupLocalVolumeCR(
 		return true, nil
 	}
 
-	volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartitionStatus) bool {
-		return partitionCR.State == partitionStateFailed
-	})
-
 	if partition != nil {
 		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartitionStatus) bool {
 			return partitionCR.PartitionUUID == partition.PartitionUUID

@@ -51,6 +51,8 @@ import (
 const (
 	selectedBlockDevicesLabelKey = "meshstor.io/selected-block-devices"
 	nodeLabelPrefix              = "meshstor.io/node-"
+	meshstorAddressLabelKey      = "meshstor.io/address"
+	calicoAddressLabelKey        = "projectcalico.org/IPv4Address"
 )
 
 const (
@@ -64,7 +66,6 @@ const (
 	partitionStateCreated   = "Created"
 	partitionStateSynced    = "Synced"
 	partitionStateSyncing   = "Syncing"
-	partitionStateFailed    = "Failed"
 	partitionStateDeleting  = "Deleting"
 )
 
@@ -77,12 +78,18 @@ type Partition struct {
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
 func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID string, capacityBytes int64) error {
+	nvmeofNamespaceID, err := calculateNVMEoFNamespaceID(ctx, k8sClient, volumeID)
+	if err != nil {
+		return err
+	}
+
 	meshStorVolume := &meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: volumeID,
 		},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes: capacityBytes,
+			CapacityBytes:     capacityBytes,
+			NVMEoFNamespaceID: nvmeofNamespaceID,
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			Phase:      crPhaseNew,
@@ -90,7 +97,7 @@ func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID strin
 		},
 	}
 
-	err := k8sClient.Create(ctx, meshStorVolume)
+	err = k8sClient.Create(ctx, meshStorVolume)
 	if err != nil {
 		return status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)
 	}
@@ -238,11 +245,6 @@ func updateVolumeCRWithRequest(
 			LastUpdatedAt: &metav1.Time{Time: time.Now()},
 		}}, partitionsStatus...)
 	}
-
-	// remove partitions with state "failed" from partitionsSpec and partitionsStatus
-	// partitionsStatus = slices.DeleteFunc(partitionsStatus, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
-	//     return partition.State == partitionStateFailed || partition.State == partitionStateDeleting || partition.State == ""
-	// })
 
 	for _, node := range nodesToRequest {
 		if len(partitionsStatus) >= requestedReplicas {
@@ -398,4 +400,64 @@ func getVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID s
 	}
 
 	return volumeCRs.Items, nil
+}
+
+// +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
+//
+//nolint:revive // it is just long, not complex
+func getMeshStorNetworkAddress(ctx context.Context, k8sClient client.Client) (map[string]string, error) {
+	networkAddresses := make(map[string]string)
+	nodeList := &corev1.NodeList{}
+	err := k8sClient.List(ctx, nodeList)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, node := range nodeList.Items {
+		networkAddress, found := node.GetAnnotations()[meshstorAddressLabelKey]
+		if found {
+			networkAddresses[node.GetName()] = strings.TrimSpace(networkAddress)
+			continue
+		}
+		calicoAddress, found := node.GetAnnotations()[calicoAddressLabelKey]
+		if found {
+			networkAddresses[node.GetName()] = strings.TrimSpace(strings.Split(calicoAddress, "/")[0])
+			continue
+		}
+
+		for _, address := range node.Status.Addresses {
+			if address.Type == corev1.NodeInternalIP {
+				networkAddresses[node.GetName()] = strings.TrimSpace(address.Address)
+				break
+			}
+			if address.Type == corev1.NodeHostName {
+				networkAddresses[node.GetName()] = strings.TrimSpace(address.Address)
+				break
+			}
+		}
+	}
+
+	return networkAddresses, nil
+}
+
+func calculateNVMEoFNamespaceID(ctx context.Context, k8sClient client.Client, volumeID string) (uint16, error) {
+	hasher := fnv.New32a()
+	_, err := hasher.Write([]byte(volumeID))
+	if err != nil {
+		return 0, status.Errorf(codes.Unavailable, "Failed to hash volume ID: %v", err)
+	}
+	namespaceID := (uint16(hasher.Sum32()) & 0x1FFF) + 1 //nolint:gosec,mnd // it is safe, result should be from 1 to 8192
+
+	volumeCRList := &meshstorv1.MeshStorVolumeList{}
+	err = k8sClient.List(ctx, volumeCRList)
+	if err != nil {
+		return 0, err
+	}
+	for _, volumeCR := range volumeCRList.Items {
+		if volumeCR.Spec.NVMEoFNamespaceID == namespaceID {
+			return calculateNVMEoFNamespaceID(ctx, k8sClient, volumeID+"1")
+		}
+	}
+
+	return namespaceID, nil
 }
