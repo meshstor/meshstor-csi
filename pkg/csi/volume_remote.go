@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"k8s.io/klog"
 )
 
@@ -19,7 +20,6 @@ const (
 	nvmeTCPPort               = "4420"
 	configDirectoryPermission = 0o755
 	configFilePermission      = 0o644
-	nvmeSubsystemPrefix       = "nqn.2025-12.io.meshstor"
 )
 
 type NVMEoFPartition struct {
@@ -142,7 +142,7 @@ func configurePartitionExport(partition NVMEoFPartition, portIDs []string, local
 		return "", fmt.Errorf("%w", ErrRemoteNodeIDEmpty)
 	}
 
-	subsystemQualifiedName := fmt.Sprintf("%s:%s:%s", nvmeSubsystemPrefix, localNodeID, remoteNodeID)
+	subsystemQualifiedName := fmt.Sprintf("%s:%s:%s", blkid.NVMEoFSubsystemPrefix, localNodeID, remoteNodeID)
 	subsystemPath := filepath.Join(nvmeTargetRootPath, "subsystems", subsystemQualifiedName)
 	err := os.MkdirAll(subsystemPath, configDirectoryPermission)
 	if err != nil {
@@ -302,7 +302,7 @@ func getHostQualifiedName(nodeID string) string {
 		return ""
 	}
 
-	return fmt.Sprintf("%s:%s", nvmeSubsystemPrefix, nodeID)
+	return fmt.Sprintf("%s:%s", blkid.NVMEoFSubsystemPrefix, nodeID)
 }
 
 func importPartitions(nodeID string, partitionsForImporting []NVMEoFPartition, networkAddresses map[string]string) error {

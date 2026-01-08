@@ -32,8 +32,9 @@ var scsiTypeNames = map[int]string{ //nolint:gochecknoglobals // static lookup t
 }
 
 const (
-	SysfsBlockPath = "/sys/block"
-	SysfsClassPath = "/sys/class/block"
+	SysfsBlockPath        = "/sys/block"
+	SysfsClassPath        = "/sys/class/block"
+	NVMEoFSubsystemPrefix = "nqn.2025-12.io.meshstor"
 )
 
 // getDeviceTransport returns the transport type of a block device.
@@ -43,6 +44,11 @@ const (
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L503-L561
 func getDeviceTransport(name string) string {
 	if strings.HasPrefix(name, "nvme") {
+		nvmeoFQualifiedName := getNVMEoFQualifiedName(name)
+		if strings.HasPrefix(nvmeoFQualifiedName, NVMEoFSubsystemPrefix) {
+			return TransportNVMEoF
+		}
+
 		return TransportNVME
 	}
 	if strings.HasPrefix(name, "vd") {
@@ -160,6 +166,47 @@ func getDeviceMajMin(name string) string {
 	return strings.TrimSpace(string(majMinBytes))
 }
 
+func getNVMEoFNamespaceID(name string) uint16 {
+	nvmeoFNamespaceIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "nsid"))
+	if err != nil {
+		return 0
+	}
+
+	nvmeoFNamespaceID, err := strconv.ParseUint(strings.TrimSpace(string(nvmeoFNamespaceIDBytes)), 10, 16)
+	if err != nil {
+		return 0
+	}
+
+	return uint16(nvmeoFNamespaceID)
+}
+
+func getNVMEoFGlobalID(name string) string {
+	nvmeoFGlobalIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "nguid"))
+	if err != nil {
+		return ""
+	}
+
+	return strings.ToLower(strings.TrimSpace(string(nvmeoFGlobalIDBytes)))
+}
+
+func getNVMEoFQualifiedName(name string) string {
+	nvmeoFQualifiedNameBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "device", "subsysnqn"))
+	if err != nil {
+		return ""
+	}
+
+	return strings.ToLower(strings.TrimSpace(string(nvmeoFQualifiedNameBytes)))
+}
+
+func isHidden(name string) bool {
+	hiddenBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "hidden"))
+	if err != nil {
+		return false
+	}
+
+	return strings.TrimSpace(string(hiddenBytes)) == "1"
+}
+
 // ProcessAllDevices probes all block devices in /sys/block and returns their information.
 // Similar to process_all_devices() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1934-L1990
@@ -172,8 +219,11 @@ func ProcessAllDevices() ([]DeviceInfo, error) {
 	devices := make([]DeviceInfo, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		devices = append(devices, getDeviceInfo(name, ""))
 		devices = append(devices, ProcessDependencies(name)...)
+		if isHidden(name) {
+			continue
+		}
+		devices = append(devices, getDeviceInfo(name, ""))
 	}
 
 	return devices, nil
@@ -208,6 +258,10 @@ func ProcessDependencies(name string) []DeviceInfo {
 			continue
 		}
 
+		if isHidden(subName) {
+			continue
+		}
+
 		// Collect device information.
 		deps = append(deps, getDeviceInfo(subName, name))
 	}
@@ -222,6 +276,10 @@ func ProcessDependencies(name string) []DeviceInfo {
 
 	for _, holder := range holderEntries {
 		holderName := holder.Name()
+		if isHidden(holderName) {
+			continue
+		}
+
 		deps = append(deps, getDeviceInfo(holderName, name))
 	}
 
@@ -255,9 +313,9 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 			value = strings.TrimSpace(value)
 			switch key {
 			case UUID:
-				uuid = value
+				uuid = strings.ToLower(value)
 			case PARTUUID:
-				partitionUUID = value
+				partitionUUID = strings.ToLower(value)
 			}
 
 			if uuid != "" && partitionUUID != "" {
@@ -266,14 +324,21 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 		}
 	}
 
+	deviceTransport := getDeviceTransport(deviceName)
+	if deviceTransport == TransportNVMEoF {
+		partitionUUID = getNVMEoFGlobalID(deviceName)
+	}
+
 	return DeviceInfo{
-		Name:            deviceName,
-		ParentName:      parentName,
-		UUID:            strings.ToLower(uuid),
-		PartitionUUID:   strings.ToLower(partitionUUID),
-		DeviceType:      GetDeviceType(deviceName),
-		DeviceTransport: getDeviceTransport(deviceName),
-		Serial:          getDeviceSerial(deviceName),
-		MajMin:          getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
+		Name:                deviceName,
+		ParentName:          parentName,
+		UUID:                uuid,
+		PartitionUUID:       partitionUUID,
+		DeviceTransport:     deviceTransport,
+		DeviceType:          GetDeviceType(deviceName),
+		Serial:              getDeviceSerial(deviceName),
+		MajMin:              getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
+		NVMEoFNamespaceID:   getNVMEoFNamespaceID(deviceName),
+		NVMEoFQualifiedName: getNVMEoFQualifiedName(deviceName),
 	}
 }

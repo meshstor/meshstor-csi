@@ -14,21 +14,24 @@ var (
 
 // DeviceInfo contains information about a block device.
 type DeviceInfo struct {
-	Name            string
-	DeviceType      string
-	DeviceTransport string
-	UUID            string
-	PartitionUUID   string
-	ParentName      string
-	Serial          string
-	MajMin          string
+	Name                string
+	DeviceType          string
+	DeviceTransport     string
+	UUID                string
+	PartitionUUID       string
+	ParentName          string
+	Serial              string
+	MajMin              string
+	NVMEoFNamespaceID   uint16
+	NVMEoFQualifiedName string
 }
 
 const (
-	UUID          = "UUID"
-	PARTUUID      = "PART_ENTRY_UUID"
-	TypeDisk      = "disk"
-	TypeLoop      = "loop"
-	TypePartition = "part"
-	TransportNVME = "nvme"
+	UUID            = "UUID"
+	PARTUUID        = "PART_ENTRY_UUID"
+	TypeDisk        = "disk"
+	TypeLoop        = "loop"
+	TypePartition   = "part"
+	TransportNVME   = "nvme"
+	TransportNVMEoF = "nvmeof"
 )
