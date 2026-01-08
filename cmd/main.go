@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -25,12 +26,28 @@ import (
 	"k8s.io/klog"
 )
 
+//nolint:revive,cyclop // it is still readable
 func main() {
 	endpoint := flag.String("endpoint", "unix://tmp/csi.sock", "CSI Endpoint")
 	version := flag.Bool("version", false, "Print the version and exit.")
 	nodeID := flag.String("nodeid", "", "Node ID")
+	role := flag.String("role", "", "Role: controller or node")
 
 	flag.Parse()
+
+	if *role == "" {
+		fileInfo, err := os.Stat("/sys/kernel/config/nvmet")
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			klog.Fatalf("Failed to stat /sys/kernel/config/nvmet: %v", err)
+		}
+		if err == nil && fileInfo.IsDir() {
+			*role = "node"
+		} else {
+			*role = "controller"
+		}
+	} else if *role != "controller" && *role != "node" {
+		klog.Fatalf("Invalid role: %s. Must be controller or node.", *role)
+	}
 
 	if *nodeID == "" {
 		klog.Fatalln("nodeID must be provided")
@@ -46,7 +63,7 @@ func main() {
 		os.Exit(0)
 	}
 
-	err := csi.NewDriver(*endpoint, *nodeID).Run()
+	err := csi.NewDriver(*endpoint, *nodeID, *role).Run()
 	if err != nil {
 		klog.Fatalln(err)
 	}

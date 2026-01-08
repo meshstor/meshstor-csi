@@ -69,7 +69,7 @@ func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
 	endpoint := "unix://" + socketPath
 
 	// Start the driver
-	driver := NewDriver(endpoint, testNodeID)
+	driver := NewDriver(endpoint, testNodeID, "controller")
 	scheme := runtime.NewScheme()
 	_ = k8sscheme.AddToScheme(scheme)
 	_ = meshstorv1.AddToScheme(scheme)

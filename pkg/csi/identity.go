@@ -60,7 +60,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		klog.Errorf("Node %s: failed to get volume CRs: %v", d.nodeID, err)
 		return &csi.ProbeResponse{}, nil
 	}
-	klog.Infof("Node %s: volume CRs: %+v", d.nodeID, volumeCRs)
+	// klog.Infof("Node %s: volume CRs: %+v", d.nodeID, volumeCRs)
 
 	localNodeDevices, _, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
@@ -156,6 +156,9 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	networkAddresses, err := getMeshStorNetworkAddress(ctx, d.k8sClient)
 	if err != nil {
 		klog.Errorf("Node %s: failed to get network addresses: %v", d.nodeID, err)
+		return &csi.ProbeResponse{}, nil
+	}
+	if d.role == "controller" {
 		return &csi.ProbeResponse{}, nil
 	}
 

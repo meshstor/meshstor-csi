@@ -57,10 +57,11 @@ type Driver struct {
 	grpcServer *grpc.Server
 	endpoint   string
 	k8sClient  client.Client
+	role       string
 }
 
 // NewDriver creates a new driver.
-func NewDriver(endpoint string, nodeID string) *Driver {
+func NewDriver(endpoint string, nodeID string, role string) *Driver {
 	klog.Infof(
 		"Driver: %v version %v commit %v date %v",
 		DriverName,
@@ -69,7 +70,7 @@ func NewDriver(endpoint string, nodeID string) *Driver {
 		buildDate,
 	)
 
-	driver := &Driver{endpoint: endpoint}
+	driver := &Driver{endpoint: endpoint, role: role}
 	driver.controllerServer = newControllerServer(driver)
 	driver.nodeServer = newNodeServer(nodeID, driver)
 
@@ -109,7 +110,7 @@ func (d *Driver) Run() error {
 	csi.RegisterIdentityServer(d.grpcServer, d)
 	csi.RegisterControllerServer(d.grpcServer, d)
 	csi.RegisterNodeServer(d.grpcServer, d)
-	klog.Infof("Listening for connection on address: %#v", listener.Addr())
+	klog.Infof("Listening for %s connection on address: %#v", d.role, listener.Addr())
 
 	return d.grpcServer.Serve(listener)
 }
