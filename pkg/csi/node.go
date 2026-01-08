@@ -97,9 +97,9 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if err != nil {
 		return nil, err
 	}
-	klog.Infof("Volume %s: CR %+v", req.GetVolumeId(), volumeCR)
+	// klog.Infof("Volume %s: CR %+v", req.GetVolumeId(), volumeCR)
 
-	localNodeDevices, nodes, err := getMeshStorNodes(ctx, n.driver.k8sClient, n.nodeID)
+	nodeDevices, _, err := getMeshStorNodes(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -146,14 +146,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 
 		// create local partition if PV never was formatted or if there are remote partitions with data
-		partition, err = createLocalPartition(req.GetVolumeId(), volumeCR, localNodeDevices)
+		partition, err = createLocalPartition(req.GetVolumeId(), volumeCR, nodeDevices[n.nodeID])
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	// request remote block devices
-	err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, nodes, n.nodeID, partition, req.GetVolumeContext())
+	err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, nodeDevices, n.nodeID, partition, req.GetVolumeContext())
 	if err != nil {
 		return nil, err
 	}

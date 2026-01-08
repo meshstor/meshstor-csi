@@ -62,11 +62,12 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	}
 	// klog.Infof("Node %s: volume CRs: %+v", d.nodeID, volumeCRs)
 
-	localNodeDevices, _, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
+	nodeDevices, networkAddresses, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		klog.Errorf("Node %s: failed to get mesh stor nodes: %v", d.nodeID, err)
 		return &csi.ProbeResponse{}, nil
 	}
+	localNodeDevices := nodeDevices[d.nodeID]
 
 	partitionsForImporting := make([]NVMEoFPartition, 0)
 	partitionsForExporting := make([]NVMEoFPartition, 0)
@@ -153,11 +154,6 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		}
 	}
 
-	networkAddresses, err := getMeshStorNetworkAddress(ctx, d.k8sClient)
-	if err != nil {
-		klog.Errorf("Node %s: failed to get network addresses: %v", d.nodeID, err)
-		return &csi.ProbeResponse{}, nil
-	}
 	if d.role == "controller" {
 		return &csi.ProbeResponse{}, nil
 	}

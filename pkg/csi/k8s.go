@@ -137,35 +137,41 @@ func getVolumeCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error)
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
 //
 //nolint:revive // it is just long, not complex
-func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID string) ([]string, map[string][]string, error) {
+func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID string) (map[string][]string, map[string]string, error) {
 	nodeList := &corev1.NodeList{}
-	err := k8sClient.List(ctx, nodeList, client.HasLabels{selectedBlockDevicesLabelKey})
+	err := k8sClient.List(ctx, nodeList)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	var localNodeDevices []string
+	networkAddresses := make(map[string]string, len(nodeList.Items))
 	nodeDevices := make(map[string][]string, len(nodeList.Items))
-	for _, item := range nodeList.Items {
-		devices, found := item.GetLabels()[selectedBlockDevicesLabelKey]
-		if !found || devices == "" {
-			continue
+	nodeDevices[nodeID] = []string{}
+	for _, node := range nodeList.Items {
+		devices, found := node.GetLabels()[selectedBlockDevicesLabelKey]
+		if found && devices != "" {
+			nodeDevices[node.GetName()] = parseSelectedBlockDevicesLabelValue(devices)
 		}
-		devicesList := make([]string, 0)
-		for device := range strings.SplitSeq(devices, ",") {
-			device = strings.TrimSpace(device)
-			if device != "" {
-				devicesList = append(devicesList, device)
-			}
-		}
-		if item.GetName() == nodeID {
-			localNodeDevices = devicesList
-		} else {
-			nodeDevices[item.GetName()] = devicesList
+		networkAddress, found := getNodeNetworkAddress(node)
+		if found {
+			networkAddresses[node.GetName()] = networkAddress
 		}
 	}
 
-	return localNodeDevices, nodeDevices, nil
+	return nodeDevices, networkAddresses, nil
+}
+
+func parseSelectedBlockDevicesLabelValue(selectedBlockDevicesLabelValue string) []string {
+	deviceNames := make([]string, 0)
+	for deviceName := range strings.SplitSeq(selectedBlockDevicesLabelValue, ",") {
+		deviceName = strings.TrimSpace(deviceName)
+		if deviceName == "" {
+			continue
+		}
+		deviceNames = append(deviceNames, deviceName)
+	}
+
+	return deviceNames
 }
 
 func getNodesFromPartitionsStatus(partitionsStatus []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) []string {
@@ -226,6 +232,7 @@ func updateVolumeCRWithRequest(
 	if err != nil {
 		return err
 	}
+	delete(nodes, nodeID)
 	nodesFromPartitionsStatus := getNodesFromPartitionsStatus(volumeCR.Status.Partitions, nodeID)
 	nodesToRequest := slices.Collect(maps.Keys(nodes))
 	nodesToRequest = slices.DeleteFunc(nodesToRequest, func(node string) bool {
@@ -402,42 +409,35 @@ func getVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID s
 	return volumeCRs.Items, nil
 }
 
-// +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
-//
 //nolint:revive // it is just long, not complex
-func getMeshStorNetworkAddress(ctx context.Context, k8sClient client.Client) (map[string]string, error) {
-	networkAddresses := make(map[string]string)
-	nodeList := &corev1.NodeList{}
-	err := k8sClient.List(ctx, nodeList)
-	if err != nil {
-		return nil, err
+func getNodeNetworkAddress(node corev1.Node) (string, bool) {
+	annotations := node.GetAnnotations()
+	networkAddress, found := annotations[meshstorAddressLabelKey]
+	if found {
+		return strings.TrimSpace(networkAddress), true
 	}
 
-	for _, node := range nodeList.Items {
-		networkAddress, found := node.GetAnnotations()[meshstorAddressLabelKey]
-		if found {
-			networkAddresses[node.GetName()] = strings.TrimSpace(networkAddress)
-			continue
-		}
-		calicoAddress, found := node.GetAnnotations()[calicoAddressLabelKey]
-		if found {
-			networkAddresses[node.GetName()] = strings.TrimSpace(strings.Split(calicoAddress, "/")[0])
-			continue
+	calicoAddress, found := annotations[calicoAddressLabelKey]
+	if found {
+		calicoAddress = strings.TrimSpace(calicoAddress)
+		calicoAddressParts := strings.Split(calicoAddress, "/")
+		if len(calicoAddressParts) == 0 {
+			return "", true
 		}
 
-		for _, address := range node.Status.Addresses {
-			if address.Type == corev1.NodeInternalIP {
-				networkAddresses[node.GetName()] = strings.TrimSpace(address.Address)
-				break
-			}
-			if address.Type == corev1.NodeHostName {
-				networkAddresses[node.GetName()] = strings.TrimSpace(address.Address)
-				break
-			}
+		return strings.TrimSpace(calicoAddressParts[0]), true
+	}
+
+	for _, address := range node.Status.Addresses {
+		if address.Type == corev1.NodeInternalIP {
+			return strings.TrimSpace(address.Address), true
+		}
+		if address.Type == corev1.NodeHostName {
+			return strings.TrimSpace(address.Address), true
 		}
 	}
 
-	return networkAddresses, nil
+	return "", false
 }
 
 func calculateNVMEoFNamespaceID(ctx context.Context, k8sClient client.Client, volumeID string) (uint16, error) {

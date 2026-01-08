@@ -37,13 +37,18 @@ import (
 
 const testNodeID = "test-node-id"
 
-func TestSanity(t *testing.T) { //nolint:paralleltest // it is only 1sec
+//nolint:paralleltest,revive,funlen // it is only 1sec
+func TestSanity(t *testing.T) {
 	patches := gomonkey.NewPatches()
 
 	// Allow only loop devices for sanity test
 	allowedDeviceTypes = []string{blkid.TypeLoop}
-	patches.ApplyFunc(getMeshStorNodes, func(context.Context, client.Client, string) ([]string, map[string][]string, error) {
-		return []string{"loop777"}, map[string][]string{}, nil
+	patches.ApplyFunc(getMeshStorNodes, func(context.Context, client.Client, string) (map[string][]string, map[string]string, error) {
+		return map[string][]string{
+				testNodeID: {"loop777"},
+			}, map[string]string{
+				testNodeID: "127.0.0.1",
+			}, nil
 	})
 	// force valid volume ID
 	patches.ApplyFunc(isValidVolumeID, func(volumeID string) bool { return true })
