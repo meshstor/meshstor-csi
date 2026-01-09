@@ -20,7 +20,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -69,8 +68,11 @@ func TestSanity(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	// Create a temporary directory for the socket
-	tempDir := os.TempDir()
-	socketPath := filepath.Join(tempDir, "csi.sock")
+	tempDirAbsolutePath, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatalf("failed to get absolute temp directory path: %v", err)
+	}
+	socketPath := filepath.Join(tempDirAbsolutePath, "csi.sock")
 	endpoint := "unix://" + socketPath
 
 	// Start the driver
