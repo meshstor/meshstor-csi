@@ -134,7 +134,20 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 
 		case partitionStateDeleting:
 			klog.Infof("Volume %s: partition is deleting", volumeCR.Name)
-			deleted, err := cleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR)
+
+			err := d.lockVolume(volumeCR.Name)
+			if err != nil {
+				continue
+			}
+
+			localPartition, err := removeLocalPartition(volumeCR.Name, d.nodeID, volumeCR)
+			d.unlockVolume(volumeCR.Name)
+			if err != nil {
+				klog.Errorf("Volume %s: failed to remove local partition: %v", volumeCR.Name, err)
+				continue
+			}
+
+			deleted, err := cleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR, localPartition)
 			if err != nil {
 				klog.Errorf("Volume %s: failed to cleanup local volume: %v", volumeCR.Name, err)
 				continue

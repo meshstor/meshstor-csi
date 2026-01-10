@@ -21,12 +21,8 @@ func cleanupLocalVolumeCR(
 	volumeID string,
 	nodeID string,
 	volumeCR *meshstorv1.MeshStorVolume,
+	partition *blkid.DeviceInfo,
 ) (bool, error) {
-	partition, err := removeLocalPartition(volumeID, nodeID, volumeCR)
-	if err != nil {
-		return false, err
-	}
-
 	if volumeCR == nil {
 		return true, nil
 	}
@@ -43,7 +39,7 @@ func cleanupLocalVolumeCR(
 	}
 
 	if len(volumeCR.Status.Partitions) == 0 {
-		err = deleteVolumeCR(ctx, k8sClient, volumeID)
+		err := deleteVolumeCR(ctx, k8sClient, volumeID)
 		if err != nil {
 			return false, err
 		}
@@ -53,7 +49,7 @@ func cleanupLocalVolumeCR(
 	}
 
 	klog.Infof("Volume %s: remote partitions to be deleted: %+v", volumeID, volumeCR.Status.Partitions)
-	err = updateVolumeCRWithPartitionStatusDelete(ctx, k8sClient, volumeCR)
+	err := updateVolumeCRWithPartitionStatusDelete(ctx, k8sClient, volumeCR)
 	if err != nil {
 		return false, err
 	}

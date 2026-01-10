@@ -132,7 +132,19 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		// and we should remove local partition
 		klog.Warningf("Volume %q: NODE_NAME environment variable not set", req.GetVolumeId())
 	}
-	deleted, err := cleanupLocalVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId(), nodeID, volumeCR)
+
+	err := d.driver.lockVolume(req.GetVolumeId())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to lock volume: %v", err)
+	}
+
+	localPartition, err := removeLocalPartition(req.GetVolumeId(), nodeID, volumeCR)
+	d.driver.unlockVolume(req.GetVolumeId())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to remove local partition: %v", err)
+	}
+
+	deleted, err := cleanupLocalVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId(), nodeID, volumeCR, localPartition)
 	if err != nil {
 		return nil, err
 	}
