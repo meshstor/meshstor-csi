@@ -395,3 +395,39 @@ func parseRemoteNodeIDFromNQN(nqn string) string {
 
 	return parts[1] // source-node-id
 }
+
+//nolint:revive // it is readable code
+func stopMDDevices(volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
+	klog.Infof("Node %s: stopping MD devices", nodeID)
+	mdDeviceUUIDs := make([]string, 0, len(volumeCRs))
+	for _, volumeCR := range volumeCRs {
+		if volumeCR.Status.NodeName != nodeID {
+			continue
+		}
+		mdDeviceUUIDs = append(mdDeviceUUIDs, getMDDeviceUUID(volumeCR.GetName()))
+	}
+
+	devices, err := blkid.ProcessAllDevices()
+	if err != nil {
+		return err
+	}
+
+	for _, device := range devices {
+		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 {
+			continue
+		}
+		if slices.Contains(mdDeviceUUIDs, device.PartitionUUID) {
+			continue
+		}
+		commandArgs := []string{"mdadm", "--stop", device.Name}
+		cmd := exec.Command(commandArgs[0], commandArgs[1:]...)
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			klog.Errorf("Failed to stop MD device: %v: %s", err, string(output))
+			continue
+		}
+		klog.Infof("Stopped MD device: %s", device.Name)
+	}
+
+	return nil
+}

@@ -54,17 +54,23 @@ func (d *Driver) GetPluginCapabilities(ctx context.Context, req *csi.GetPluginCa
 //
 //nolint:revive,cyclop,funlen,gocognit // yes, it is complex
 func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeResponse, error) {
-	klog.Infof("Node %s: probe request received", d.nodeID)
+	klog.Infof("Probe request received")
+
 	volumeCRs, err := getVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
-		klog.Errorf("Node %s: failed to get volume CRs: %v", d.nodeID, err)
+		klog.Errorf("Probe: failed to get volume CRs: %v", err)
 		return &csi.ProbeResponse{}, nil
 	}
-	// klog.Infof("Node %s: volume CRs: %+v", d.nodeID, volumeCRs)
+
+	err = stopMDDevices(volumeCRs, d.nodeID)
+	if err != nil {
+		klog.Errorf("Probe: failed to stop MD devices: %v", err)
+		return &csi.ProbeResponse{}, nil
+	}
 
 	nodeDevices, networkAddresses, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
-		klog.Errorf("Node %s: failed to get mesh stor nodes: %v", d.nodeID, err)
+		klog.Errorf("Probe: failed to get mesh stor nodes: %v", err)
 		return &csi.ProbeResponse{}, nil
 	}
 	localNodeDevices := nodeDevices[d.nodeID]
@@ -72,16 +78,13 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	partitionsForExporting := make([]NVMEoFPartition, 0)
 	for i := range volumeCRs {
 		volumeCR := &volumeCRs[i]
-		klog.Infof("Volume %s: checking", volumeCR.Name)
+		if volumeCR.Status.NodeName == d.nodeID || volumeCR.Status.NodeName == "" {
+			continue
+		}
 
 		state := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
 		switch state {
 		case partitionStateRequested, partitionStateCreated, partitionStateSyncing, partitionStateSynced:
-			if volumeCR.Status.NodeName == "" {
-				// volume is not mounted on any node, skipping
-				continue
-			}
-
 			klog.Infof("Volume %s: handling volume for node %s", volumeCR.Name, volumeCR.Status.NodeName)
 
 			localPartition, err := findPartitionByVolumeID(volumeCR.Name)
@@ -91,7 +94,13 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 				continue
 			}
 			if localPartition == nil {
+				err := d.lockVolume(volumeCR.Name)
+				if err != nil {
+					continue
+				}
+
 				localPartition, err = createLocalPartition(volumeCR.Name, volumeCR, localNodeDevices)
+				d.unlockVolume(volumeCR.Name)
 				if err != nil {
 					// we are in trouble here: local partition creation failed.
 					// TODO: need to increase failure count and retry
@@ -133,6 +142,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 			if !deleted {
 				klog.Infof("Volume %s: waiting for remote partitions deletion", volumeCR.Name)
 			}
+
 		default:
 			klog.Errorf("Volume %s: unknown partition state %q", volumeCR.Name, state)
 		}
@@ -144,13 +154,13 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 
 	err = exportPartitions(partitionsForExporting, d.nodeID, networkAddresses)
 	if err != nil {
-		klog.Errorf("Node %s: failed to export partitions: %v", d.nodeID, err)
+		klog.Errorf("Probe: failed to export partitions: %v", err)
 		return &csi.ProbeResponse{}, nil
 	}
 
 	err = importPartitions(volumeCRs, d.nodeID, networkAddresses)
 	if err != nil {
-		klog.Errorf("Node %s: failed to import partitions: %v", d.nodeID, err)
+		klog.Errorf("Probe: failed to import partitions: %v", err)
 		return &csi.ProbeResponse{}, nil
 	}
 
