@@ -69,26 +69,10 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	}
 	localNodeDevices := nodeDevices[d.nodeID]
 
-	partitionsForImporting := make([]NVMEoFPartition, 0)
 	partitionsForExporting := make([]NVMEoFPartition, 0)
 	for i := range volumeCRs {
 		volumeCR := &volumeCRs[i]
 		klog.Infof("Volume %s: checking", volumeCR.Name)
-
-		if volumeCR.Status.NodeName == d.nodeID {
-			for _, remotePartition := range volumeCR.Status.Partitions {
-				if remotePartition.NodeID == d.nodeID {
-					continue
-				}
-				partitionsForImporting = append(partitionsForImporting, NVMEoFPartition{
-					RemoteNodeID:      remotePartition.NodeID,
-					PartitionUUID:     remotePartition.PartitionUUID,
-					NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
-				})
-			}
-
-			continue
-		}
 
 		state := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
 		switch state {
@@ -158,13 +142,13 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		return &csi.ProbeResponse{}, nil
 	}
 
-	err = exportPartitions(d.nodeID, partitionsForExporting, networkAddresses)
+	err = exportPartitions(partitionsForExporting, d.nodeID, networkAddresses)
 	if err != nil {
 		klog.Errorf("Node %s: failed to export partitions: %v", d.nodeID, err)
 		return &csi.ProbeResponse{}, nil
 	}
 
-	err = importPartitions(d.nodeID, partitionsForImporting, networkAddresses)
+	err = importPartitions(volumeCRs, d.nodeID, networkAddresses)
 	if err != nil {
 		klog.Errorf("Node %s: failed to import partitions: %v", d.nodeID, err)
 		return &csi.ProbeResponse{}, nil

@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"k8s.io/klog"
 )
@@ -50,7 +52,7 @@ var (
 )
 
 //nolint:revive // it is readable code
-func exportPartitions(nodeID string, partitionsForExporting []NVMEoFPartition, networkAddresses map[string]string) error {
+func exportPartitions(partitionsForExporting []NVMEoFPartition, nodeID string, networkAddresses map[string]string) error {
 	localAddresses, found := networkAddresses[nodeID]
 	if !found {
 		return fmt.Errorf("%w: %s", ErrNetworkAddressesNotFound, nodeID)
@@ -59,7 +61,7 @@ func exportPartitions(nodeID string, partitionsForExporting []NVMEoFPartition, n
 	localAddressList := strings.Split(localAddresses, ",")
 	portIDs := make([]string, 0, len(localAddressList))
 	for i, localAddress := range localAddressList {
-		portID := fmt.Sprintf("77%02d", i+1)
+		portID := fmt.Sprintf("7%03d", i+1)
 		portIDs = append(portIDs, portID)
 		err := ensurePortConfigured(portID, localAddress)
 		if err != nil {
@@ -305,6 +307,91 @@ func getHostQualifiedName(nodeID string) string {
 	return fmt.Sprintf("%s:%s", blkid.NVMEoFSubsystemPrefix, nodeID)
 }
 
-func importPartitions(nodeID string, partitionsForImporting []NVMEoFPartition, networkAddresses map[string]string) error {
+//nolint:revive,cyclop,funlen // it is readable code
+func importPartitions(volumeCRs []meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) error {
+	// Get partitions for importing
+	partitionsForImporting := make([]NVMEoFPartition, 0)
+	for _, volumeCR := range volumeCRs {
+		if volumeCR.Status.NodeName == nodeID {
+			for _, remotePartition := range volumeCR.Status.Partitions {
+				if remotePartition.NodeID == nodeID {
+					continue
+				}
+				partitionsForImporting = append(partitionsForImporting, NVMEoFPartition{
+					RemoteNodeID:      remotePartition.NodeID,
+					PartitionUUID:     remotePartition.PartitionUUID,
+					NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
+				})
+			}
+
+			continue
+		}
+	}
+
+	// Get mounted partitions
+	mountedPartitions, err := blkid.ProcessAllDevices()
+	if err != nil {
+		return err
+	}
+
+	// Extract connected node IDs from mounted partitions
+	connectedNodeIDs := make([]string, 0, len(mountedPartitions))
+	for _, mountedPartition := range mountedPartitions {
+		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
+			continue
+		}
+		connectedNodeID := parseRemoteNodeIDFromNQN(mountedPartition.NVMEoFQualifiedName)
+		if connectedNodeID == "" {
+			continue
+		}
+		connectedNodeIDs = append(connectedNodeIDs, connectedNodeID)
+	}
+	klog.Infof("Connected node IDs: %+v", connectedNodeIDs)
+
+	// Get partitions to connect
+	partitionsToConnect := make([]NVMEoFPartition, 0, len(partitionsForImporting))
+	for _, partitionForImporting := range partitionsForImporting {
+		if slices.Contains(connectedNodeIDs, partitionForImporting.RemoteNodeID) {
+			continue
+		}
+		partitionsToConnect = append(partitionsToConnect, partitionForImporting)
+	}
+	klog.Infof("Partitions to connect: %+v", partitionsToConnect)
+
+	// Connect partitions
+	for _, partitionForImporting := range partitionsToConnect {
+		remoteAddress, found := networkAddresses[partitionForImporting.RemoteNodeID]
+		if !found || remoteAddress == "" {
+			klog.Errorf("Node %s: network address not found", partitionForImporting.RemoteNodeID)
+			continue
+		}
+
+		commandArgs := []string{
+			"nvme", "connect",
+			"--transport=tcp",
+			"--traddr", remoteAddress,
+			"--trsvcid", nvmeTCPPort,
+			"--nqn", fmt.Sprintf("%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partitionForImporting.RemoteNodeID, nodeID),
+			"--hostnqn", getHostQualifiedName(nodeID),
+		}
+		klog.Infof("Command: %s", strings.Join(commandArgs, " "))
+		output, err := exec.Command(commandArgs[0], commandArgs[1:]...).CombinedOutput()
+		if err != nil {
+			klog.Errorf("Node %s: failed to connect: %v: %s", partitionForImporting.RemoteNodeID, err, string(output))
+			continue
+		}
+		klog.Infof("Node %s: connected", partitionForImporting.RemoteNodeID)
+	}
+
 	return nil
+}
+
+func parseRemoteNodeIDFromNQN(nqn string) string {
+	parts := strings.Split(nqn, ":")
+	// nqn.2025-12.io.meshstor:source-node-id:target-node-id
+	if len(parts) != 3 { //nolint:mnd // yes, magic number
+		return ""
+	}
+
+	return parts[1] // source-node-id
 }
