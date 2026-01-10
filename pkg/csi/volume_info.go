@@ -50,7 +50,7 @@ func getVolumeIDSuffix(volumeID string, offset int, end int) string {
 }
 
 // getFilesystemUUID returns the filesystem UUID for the volume.
-// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777777-6223-44a4-9b2a-07d927c803a7.
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777772-6223-44a4-9b2a-07d927c803a7.
 func getFilesystemUUID(volumeID string) string {
 	if !isValidVolumeID(volumeID) {
 		return ""
@@ -60,7 +60,7 @@ func getFilesystemUUID(volumeID string) string {
 }
 
 // getPartitionUUID returns the partition UUID for the volume.
-// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777777-ab73-44a4-9b2a-07d927c803a7.
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777770-ab73-44a4-9b2a-07d927c803a7.
 func getPartitionUUID(volumeID string) string {
 	if !isValidVolumeID(volumeID) {
 		return ""
@@ -82,18 +82,13 @@ func getPartitionLabel(volumeID string) string {
 }
 
 // getMDDeviceUUID returns the MD UUID for the software RAID device.
-// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777777:622344a4:9b2a07d9:27c803a7.
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777771-622344a49b2a07d927c803a7.
 func getMDDeviceUUID(volumeID string) string {
 	if !isValidVolumeID(volumeID) {
 		return ""
 	}
-
-	return mdPrefix[0:8] + ":" + //nolint:mnd // yes, magic numbers
-		getVolumeIDSuffix(volumeID, 13, 17) + //nolint:mnd // yes, magic numbers
-		getVolumeIDSuffix(volumeID, 18, 22) + ":" + //nolint:mnd // yes, magic numbers
-		getVolumeIDSuffix(volumeID, 23, 27) + //nolint:mnd // yes, magic numbers
-		getVolumeIDSuffix(volumeID, 28, 32) + ":" + //nolint:mnd // yes, magic numbers
-		getVolumeIDSuffix(volumeID, 32, 40) //nolint:mnd // yes, magic numbers
+	// "pvc-" (4) + 8 hex chars + "-" (1) = 13 bytes to skip
+	return mdPrefix + getVolumeIDSuffix(volumeID, 13, 40) //nolint:mnd // yes, magic numbers
 }
 
 func createMDDevice(volumeID string, partition *blkid.DeviceInfo, connectedPartitionNames []string) (string, error) {
@@ -110,7 +105,7 @@ func createMDDevice(volumeID string, partition *blkid.DeviceInfo, connectedParti
 	klog.Infof("Volume %s: partition names for MD device: %v", volumeID, allPartitionNames)
 
 	mdDevicePath := filepath.Join("/dev", allPartitionNames[0])
-	// mdadm --create /dev/md0 --level=1 --layout=n2 --chunk=64
+	// mdadm --create /dev/md444 --level=1 --layout=n2 --chunk=64 --bitmap=internal --verbose --raid-devices=2 --metadata=1.2 --homehost=any --write-zeroes --name mmmmmmm-4b3a-aa14-234e643da4f5 --uuid=88888888-81f5-4b3a-aa14-234e643da4f5  /dev/nvme0n1p4 /dev/nvme0n1p5
 	// commandArgs := []string{"mdadm", "--create", deviceName, "--level=1", "--layout=n2", "--chunk=64"}
 	// cmd := exec.Command(commandArgs[0], commandArgs[1:]...) //nolint:gosec,noctx // ignore security risk and freezing risk here
 	// output, err := cmd.CombinedOutput()

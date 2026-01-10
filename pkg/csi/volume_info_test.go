@@ -204,7 +204,7 @@ func TestGetMDDeviceUUID(t *testing.T) {
 		{
 			name: "valid_example",
 			in:   "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			want: "77777771:622344a4:9b2a07d9:27c803a7",
+			want: "77777771-6223-44a4-9b2a-07d927c803a7",
 		},
 		{
 			name: "invalid_empty",

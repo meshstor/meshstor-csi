@@ -187,6 +187,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 // NodeUnstageVolume is called by the CO when a workload
 // that was using the specified volume is being moved to a different node.
+//
+//nolint:revive,cyclop // it is readable code
 func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
@@ -226,6 +228,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 			}
 			klog.Infof("Volume %s: local partition %s deleted", req.GetVolumeId(), partition.PartitionUUID)
 		}
+
 		return &csi.NodeUnstageVolumeResponse{}, nil
 	}
 

@@ -312,19 +312,18 @@ func importPartitions(volumeCRs []meshstorv1.MeshStorVolume, nodeID string, netw
 	// Get partitions for importing
 	partitionsForImporting := make([]NVMEoFPartition, 0)
 	for _, volumeCR := range volumeCRs {
-		if volumeCR.Status.NodeName == nodeID {
-			for _, remotePartition := range volumeCR.Status.Partitions {
-				if remotePartition.NodeID == nodeID {
-					continue
-				}
-				partitionsForImporting = append(partitionsForImporting, NVMEoFPartition{
-					RemoteNodeID:      remotePartition.NodeID,
-					PartitionUUID:     remotePartition.PartitionUUID,
-					NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
-				})
-			}
-
+		if volumeCR.Status.NodeName != nodeID {
 			continue
+		}
+		for _, remotePartition := range volumeCR.Status.Partitions {
+			if remotePartition.NodeID == nodeID {
+				continue
+			}
+			partitionsForImporting = append(partitionsForImporting, NVMEoFPartition{
+				RemoteNodeID:      remotePartition.NodeID,
+				PartitionUUID:     remotePartition.PartitionUUID,
+				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
+			})
 		}
 	}
 
@@ -374,13 +373,13 @@ func importPartitions(volumeCRs []meshstorv1.MeshStorVolume, nodeID string, netw
 			"--nqn", fmt.Sprintf("%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partitionForImporting.RemoteNodeID, nodeID),
 			"--hostnqn", getHostQualifiedName(nodeID),
 		}
-		klog.Infof("Command: %s", strings.Join(commandArgs, " "))
-		output, err := exec.Command(commandArgs[0], commandArgs[1:]...).CombinedOutput()
+		cmd := exec.Command(commandArgs[0], commandArgs[1:]...)
+		output, err := cmd.CombinedOutput()
 		if err != nil {
-			klog.Errorf("Node %s: failed to connect: %v: %s", partitionForImporting.RemoteNodeID, err, string(output))
+			klog.Errorf("Failed to connect to node %s: %v: %s", partitionForImporting.RemoteNodeID, err, string(output))
 			continue
 		}
-		klog.Infof("Node %s: connected", partitionForImporting.RemoteNodeID)
+		klog.Infof("Connected %s node successfully", partitionForImporting.RemoteNodeID)
 	}
 
 	return nil
