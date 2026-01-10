@@ -2,6 +2,10 @@
 
 set -o errexit
 
+make
+make lint || :
+sudo make test
+make docker-push
 kubectl delete -n meshstor -f ./hack/test-image/test-replicated.yaml || :
 kubectl delete -f deploy || :
 sudo crictl rmi ghcr.io/meshstor/meshstor-csi:edge || :

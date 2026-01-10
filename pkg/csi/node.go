@@ -207,9 +207,28 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 
 	// we update volume CR with empty node name to indicate that volume is not mounted on any node
 	volumeCR, err := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
-	if err != nil {
+	if err != nil && status.Code(err) != codes.NotFound {
 		return nil, err
 	}
+
+	// if volume CR is not found anymore, this controller was offline if removed moment of deletion
+	// we will not have any other event for deletion of this volume
+	if err != nil && status.Code(err) == codes.NotFound {
+		partition, err := findPartitionByVolumeID(req.GetVolumeId())
+		if err != nil {
+			return nil, err
+		}
+		if partition != nil {
+			klog.Infof("Volume %s: found removed local partition %s", req.GetVolumeId(), partition.PartitionUUID)
+			err = goparted.RemovePartition(partition.ParentName, partition.PartitionUUID)
+			if err != nil {
+				return nil, err
+			}
+			klog.Infof("Volume %s: local partition %s deleted", req.GetVolumeId(), partition.PartitionUUID)
+		}
+		return &csi.NodeUnstageVolumeResponse{}, nil
+	}
+
 	klog.Infof("Volume %s: CR %+v", req.GetVolumeId(), volumeCR)
 	volumeCR.Status.NodeName = ""
 	err = n.driver.k8sClient.Status().Update(ctx, volumeCR)
