@@ -66,7 +66,7 @@ func cleanupLocalVolumeCR(
 func removeLocalPartition(volumeID string, nodeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
 	var localCRPartitionUUID string
 	if nodeID != "" && volumeCR != nil {
-		localCRPartitionUUID, _ = getPartitionsFromVolumeCR(volumeCR.Status.Partitions, nodeID)
+		localCRPartitionUUID, _ = getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID)
 		if localCRPartitionUUID == "" {
 			klog.Infof("Volume %q: no local partition found for node %q", volumeID, nodeID)
 			return nil, nil //nolint:nilnil // it is ok if nothing to remove

@@ -99,7 +99,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	// klog.Infof("Volume %s: CR %+v", req.GetVolumeId(), volumeCR)
 
-	nodeDevices, _, err := getMeshStorNodes(ctx, n.driver.k8sClient, n.nodeID)
+	nodeDevices, networkAddresses, err := getMeshStorNodes(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -112,14 +112,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		klog.Infof("Volume %s: existing local partition %q with UUID %q", req.GetVolumeId(), partition.Name, partition.PartitionUUID)
 	}
 
-	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, n.nodeID)
+	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID)
 	klog.Infof("Volume %s: CR partitions local=%q, remote=%+v", req.GetVolumeId(), localPartitionUUID, remotePartitions)
 	if partition != nil && localPartitionUUID != "" && localPartitionUUID != partition.PartitionUUID {
 		klog.Warningf("Volume %s: local partition %q does not match CR partition %q", req.GetVolumeId(), partition.PartitionUUID, localPartitionUUID)
 	}
 	var connectedPartitionNames []string
 	if len(remotePartitions) > 0 {
-		connectedPartitionNames, err = connectRemotePartitions(remotePartitions)
+		connectedPartitionNames, err = connectRemotePartitions(*volumeCR, n.nodeID, networkAddresses)
 		if err != nil {
 			return nil, err
 		}
@@ -583,10 +583,41 @@ func createLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume, 
 	return partition, nil
 }
 
-func connectRemotePartitions(remotePartitions []meshstorv1.MeshStorVolumePartitionStatus) ([]string, error) {
-	klog.Infof("Connecting remote block devices: %+v", remotePartitions)
-	// TODO
-	return []string{}, nil
+//nolint:revive // it is just long, not complex
+func connectRemotePartitions(volumeCR meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) ([]string, error) {
+	connectedPartitionNames := make([]string, 0, len(volumeCR.Status.Partitions))
+	err := importPartitions([]meshstorv1.MeshStorVolume{volumeCR}, nodeID, networkAddresses)
+	if err != nil {
+		return connectedPartitionNames, err
+	}
+
+	mountedPartitions, err := blkid.ProcessAllDevices()
+	if err != nil {
+		return connectedPartitionNames, err
+	}
+	for _, mountedPartition := range mountedPartitions {
+		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
+			continue
+		}
+		if mountedPartition.NVMEoFNamespaceID != volumeCR.Spec.NVMEoFNamespaceID {
+			continue
+		}
+		remoteNodeID := parseRemoteNodeIDFromNQN(mountedPartition.NVMEoFQualifiedName)
+		if remoteNodeID == "" {
+			continue
+		}
+
+		found := slices.ContainsFunc(volumeCR.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
+			return partition.NodeID == remoteNodeID && partition.PartitionUUID == mountedPartition.PartitionUUID
+		})
+		if !found {
+			continue
+		}
+
+		connectedPartitionNames = append(connectedPartitionNames, mountedPartition.Name)
+	}
+
+	return connectedPartitionNames, nil
 }
 
 func assembleMDDevice(partition *blkid.DeviceInfo, connectedPartitionNames []string) error {
@@ -599,14 +630,18 @@ func assembleMDDevice(partition *blkid.DeviceInfo, connectedPartitionNames []str
 	return nil
 }
 
-func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) (string, []meshstorv1.MeshStorVolumePartitionStatus) {
+func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartitionStatus, nvmeofNamespaceID uint16, nodeID string) (string, []NVMEoFPartition) {
 	var localPartitionUUID string
-	var remotePartitions []meshstorv1.MeshStorVolumePartitionStatus
+	var remotePartitions []NVMEoFPartition
 	for _, partition := range partitions {
 		if partition.NodeID == nodeID {
 			localPartitionUUID = partition.PartitionUUID
 		} else if partition.State == partitionStateCreated || partition.State == partitionStateSyncing || partition.State == partitionStateSynced {
-			remotePartitions = append(remotePartitions, partition)
+			remotePartitions = append(remotePartitions, NVMEoFPartition{
+				RemoteNodeID:      partition.NodeID,
+				PartitionUUID:     partition.PartitionUUID,
+				NVMEoFNamespaceID: nvmeofNamespaceID,
+			})
 		}
 	}
 
