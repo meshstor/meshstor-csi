@@ -303,6 +303,15 @@ func getDeviceTransportAddress(deviceName string) string {
 	return ""
 }
 
+func getMDDeviceUUID(name string) string {
+	mdUUIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "md", "uuid"))
+	if err != nil {
+		return ""
+	}
+
+	return strings.ToLower(strings.TrimSpace(string(mdUUIDBytes)))
+}
+
 // Run blkid -o export -p <device> to get the device information.
 // parses result into DeviceInfo.
 //
@@ -313,7 +322,7 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 
 	devicePath := filepath.Join("/dev", filepath.Base(deviceName))
 	cmd := exec.Command("blkid", "-o", "export", "-p", devicePath) //nolint:gosec // it should be safe with filepath.Base
-	output, err := cmd.Output()
+	output, err := cmd.CombinedOutput()
 	if err == nil { // we intentionally ignore errors here
 		for line := range strings.SplitSeq(string(output), "\n") {
 			line = strings.TrimSpace(line)
@@ -341,9 +350,12 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 		}
 	}
 
+	deviceType := GetDeviceType(deviceName)
 	deviceTransport := getDeviceTransport(deviceName)
 	if deviceTransport == TransportNVMEoF {
 		partitionUUID = getNVMEoFGlobalID(deviceName)
+	} else if deviceType == TypeMD || deviceType == TypeMD1 {
+		partitionUUID = getMDDeviceUUID(deviceName)
 	}
 
 	return DeviceInfo{
@@ -352,7 +364,7 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 		UUID:                   uuid,
 		PartitionUUID:          partitionUUID,
 		DeviceTransport:        deviceTransport,
-		DeviceType:             GetDeviceType(deviceName),
+		DeviceType:             deviceType,
 		Serial:                 getDeviceSerial(deviceName),
 		MajMin:                 getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
 		NVMEoFNamespaceID:      getNVMEoFNamespaceID(deviceName),

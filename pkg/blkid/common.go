@@ -31,6 +31,8 @@ const (
 	UUID            = "UUID"
 	PARTUUID        = "PART_ENTRY_UUID"
 	TypeDisk        = "disk"
+	TypeMD          = "md"
+	TypeMD1         = "raid1"
 	TypeLoop        = "loop"
 	TypePartition   = "part"
 	TransportNVME   = "nvme"
