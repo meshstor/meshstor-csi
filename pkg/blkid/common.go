@@ -14,16 +14,17 @@ var (
 
 // DeviceInfo contains information about a block device.
 type DeviceInfo struct {
-	Name                string
-	DeviceType          string
-	DeviceTransport     string
-	UUID                string
-	PartitionUUID       string
-	ParentName          string
-	Serial              string
-	MajMin              string
-	NVMEoFNamespaceID   uint16
-	NVMEoFQualifiedName string
+	Name                   string
+	DeviceType             string
+	DeviceTransport        string
+	DeviceTransportAddress string
+	UUID                   string
+	PartitionUUID          string
+	ParentName             string
+	Serial                 string
+	MajMin                 string
+	NVMEoFNamespaceID      uint16
+	NVMEoFQualifiedName    string
 }
 
 const (

@@ -286,6 +286,23 @@ func ProcessDependencies(name string) []DeviceInfo {
 	return deps
 }
 
+func getDeviceTransportAddress(deviceName string) string {
+	deviceTransportAddressBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device", "address"))
+	if err != nil {
+		return ""
+	}
+
+	parts := strings.SplitSeq(strings.TrimSpace(string(deviceTransportAddressBytes)), ",")
+	for part := range parts {
+		address, found := strings.CutPrefix(part, "traddr=")
+		if found {
+			return strings.ToLower(address)
+		}
+	}
+
+	return ""
+}
+
 // Run blkid -o export -p <device> to get the device information.
 // parses result into DeviceInfo.
 //
@@ -330,15 +347,16 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 	}
 
 	return DeviceInfo{
-		Name:                deviceName,
-		ParentName:          parentName,
-		UUID:                uuid,
-		PartitionUUID:       partitionUUID,
-		DeviceTransport:     deviceTransport,
-		DeviceType:          GetDeviceType(deviceName),
-		Serial:              getDeviceSerial(deviceName),
-		MajMin:              getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
-		NVMEoFNamespaceID:   getNVMEoFNamespaceID(deviceName),
-		NVMEoFQualifiedName: getNVMEoFQualifiedName(deviceName),
+		Name:                   deviceName,
+		ParentName:             parentName,
+		UUID:                   uuid,
+		PartitionUUID:          partitionUUID,
+		DeviceTransport:        deviceTransport,
+		DeviceType:             GetDeviceType(deviceName),
+		Serial:                 getDeviceSerial(deviceName),
+		MajMin:                 getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
+		NVMEoFNamespaceID:      getNVMEoFNamespaceID(deviceName),
+		NVMEoFQualifiedName:    getNVMEoFQualifiedName(deviceName),
+		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
 	}
 }
