@@ -8,11 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/container-storage-interface/spec/lib/go/csi"
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
-	"github.com/prometheus/procfs"
 	"k8s.io/klog"
 )
 
@@ -57,44 +55,6 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	}
 
 	return mdDeviceName, nil
-}
-
-//nolint:revive,cyclop // it is just long, not complex
-func getVolumeConditionFromMDStat(volumeID string, mdDeviceName string) (*csi.VolumeCondition, error) {
-	fs, err := procfs.NewFS("/proc")
-	if err != nil {
-		return nil, err
-	}
-
-	mdStats, err := fs.MDStat()
-	if err != nil {
-		return nil, err
-	}
-
-	abnormal := true
-	message := "Volume is not found in mdstat"
-
-	for _, stat := range mdStats {
-		if stat.Name == mdDeviceName {
-			abnormal = false
-			message = fmt.Sprintf("State: %s, Partitions: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
-			if stat.ActivityState != "active" && stat.ActivityState != "clean" {
-				abnormal = true
-			}
-			if stat.DisksFailed > 0 || stat.DisksDown > 0 {
-				abnormal = true
-				message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
-			}
-			klog.Infof("Volume %s: volume condition: %s", volumeID, message)
-
-			break
-		}
-	}
-
-	return &csi.VolumeCondition{
-		Abnormal: abnormal,
-		Message:  message,
-	}, nil
 }
 
 func assembleMDDevice(partition *blkid.DeviceInfo, connectedPartitionNames []string) error {

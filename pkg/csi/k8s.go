@@ -18,13 +18,9 @@ package csi
 
 import (
 	"context"
-	"fmt"
-	"hash/fnv"
 	"maps"
-	"math"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -129,15 +125,6 @@ func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*me
 	return volumeCR, nil
 }
 
-// this function is needed for properly mocking volume size in tests.
-func getVolumeCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
-	if volumeCR.Spec.CapacityBytes < 0 {
-		return 0, status.Errorf(codes.InvalidArgument, "Invalid volume capacityBytes: %d", volumeCR.Spec.CapacityBytes)
-	}
-
-	return uint64(volumeCR.Spec.CapacityBytes), nil //nolint:gosec // we checked value above
-}
-
 // getMeshStorNodes gets the meshstor nodes from the Kubernetes API.
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
 //
@@ -164,60 +151,6 @@ func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID strin
 	}
 
 	return nodeDevices, networkAddresses, nil
-}
-
-func parseSelectedBlockDevicesLabelValue(selectedBlockDevicesLabelValue string) []string {
-	deviceNames := make([]string, 0)
-	for deviceName := range strings.SplitSeq(selectedBlockDevicesLabelValue, ",") {
-		deviceName = strings.TrimSpace(deviceName)
-		if deviceName == "" {
-			continue
-		}
-		deviceNames = append(deviceNames, deviceName)
-	}
-
-	return deviceNames
-}
-
-func getNodesFromPartitionsStatus(partitionsStatus []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) []string {
-	nodes := make([]string, 0)
-	for _, partition := range partitionsStatus {
-		if partition.NodeID == nodeID {
-			continue
-		}
-		nodes = append(nodes, partition.NodeID)
-	}
-
-	return nodes
-}
-
-func getPartitionState(partitions []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) string {
-	for _, partition := range partitions {
-		if partition.NodeID == nodeID {
-			return partition.State
-		}
-	}
-
-	return ""
-}
-
-func parseRequestedReplicas(volumeContext map[string]string) (int, error) {
-	const defaultReplicas = 2
-
-	replicasString, ok := volumeContext["replicas"]
-	if !ok {
-		return defaultReplicas, nil
-	}
-
-	replicas, err := strconv.Atoi(replicasString)
-	if err != nil {
-		return defaultReplicas, status.Errorf(codes.InvalidArgument, "Failed to convert replicas to int: %v", err)
-	}
-	if replicas < 1 {
-		return defaultReplicas, status.Errorf(codes.InvalidArgument, "Invalid replicas: %d", replicas)
-	}
-
-	return replicas, nil
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
@@ -341,16 +274,6 @@ func updateVolumeCRWithCalculatedLabels(
 	return nil
 }
 
-func getNodeLabelFromName(name string) (string, error) {
-	hash := fnv.New64a()
-	_, err := hash.Write([]byte(name))
-	if err != nil {
-		return "", status.Errorf(codes.Unavailable, "Failed to get node label from name: %v", err)
-	}
-
-	return fmt.Sprintf("%s%x", nodeLabelPrefix, hash.Sum64()), nil
-}
-
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 func updateVolumeCRWithPartitionStatusDelete(
 	ctx context.Context,
@@ -414,74 +337,6 @@ func getVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID s
 	return volumeCRs.Items, nil
 }
 
-//nolint:revive // it is just long, not complex
-func getNodeNetworkAddress(node corev1.Node) (string, bool) {
-	annotations := node.GetAnnotations()
-	networkAddress, found := annotations[meshstorAddressLabelKey]
-	if found {
-		return strings.TrimSpace(networkAddress), true
-	}
-
-	calicoAddress, found := annotations[calicoAddressLabelKey]
-	if found {
-		calicoAddress = strings.TrimSpace(calicoAddress)
-		calicoAddressParts := strings.Split(calicoAddress, "/")
-		if len(calicoAddressParts) == 0 {
-			return "", true
-		}
-
-		return strings.TrimSpace(calicoAddressParts[0]), true
-	}
-
-	for _, address := range node.Status.Addresses {
-		if address.Type == corev1.NodeInternalIP {
-			return strings.TrimSpace(address.Address), true
-		}
-		if address.Type == corev1.NodeHostName {
-			return strings.TrimSpace(address.Address), true
-		}
-	}
-
-	return "", false
-}
-
-func calculateNVMEoFNamespaceID(ctx context.Context, k8sClient client.Client, volumeID string) (uint16, error) {
-	hasher := fnv.New32a()
-	_, err := hasher.Write([]byte(volumeID))
-	if err != nil {
-		return 0, status.Errorf(codes.Unavailable, "Failed to hash volume ID: %v", err)
-	}
-	namespaceID := (uint16(hasher.Sum32()) & 0x1FFF) + 1 //nolint:gosec,mnd // it is safe, result should be from 1 to 8192
-
-	volumeCRList := &meshstorv1.MeshStorVolumeList{}
-	err = k8sClient.List(ctx, volumeCRList)
-	if err != nil {
-		return 0, err
-	}
-	for _, volumeCR := range volumeCRList.Items {
-		if volumeCR.Spec.NVMEoFNamespaceID == namespaceID {
-			return calculateNVMEoFNamespaceID(ctx, k8sClient, volumeID+"1")
-		}
-	}
-
-	return namespaceID, nil
-}
-
-func countRootDevices(devices []blkid.DeviceInfo, deviceName string) uint16 {
-	count := uint16(0)
-	for _, device := range devices {
-		if device.ParentName != deviceName {
-			continue
-		}
-		if strings.HasPrefix(device.PartitionUUID, partitionPrefix) {
-			continue
-		}
-		count++
-	}
-
-	return count
-}
-
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 //
@@ -532,7 +387,7 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 				Device:     device.Name,
 				Model:      device.Model,
 				Serial:     device.Serial,
-				Size:       formatBytesBinary(device.Size),
+				Size:       getHumanReadableSize(device.Size),
 				MultiQueue: device.MultiQueue,
 			},
 		}
@@ -551,8 +406,8 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 				Name: deviceCR.Name,
 			},
 			Status: meshstorv1.MeshStorNodeDeviceStatus{
-				BiggestUsableFreeSpace: formatBytesBinary(biggestUsableFreeSpace),
-				NumberOfVolumes:        countRootDevices(localDevices, device.Name),
+				BiggestUsableFreeSpace: getHumanReadableSize(biggestUsableFreeSpace),
+				NumberOfVolumes:        countCSIPartitions(localDevices, device.Name),
 				UpdatedAt:              &metav1.Time{Time: time.Now()},
 			},
 		}
@@ -564,28 +419,4 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 	}
 
 	return nil
-}
-
-func formatBytesBinary(valueBytes uint64) string {
-	if valueBytes < 1024 { //nolint:mnd // yes, magic number
-		return fmt.Sprintf("%dB", valueBytes)
-	}
-
-	value := float64(valueBytes)
-	units := []string{"Ki", "Mi", "Gi", "Ti", "Pi", "Ei"}
-
-	valueUnit := value / 1024 //nolint:mnd // yes, magic number here too
-	unitIndex := 0
-	for unitIndex < len(units)-1 && valueUnit >= 1024 {
-		valueUnit /= 1024
-		unitIndex++
-	}
-
-	// Keep this stable and readable: 1 decimal, no trailing zeros.
-	rounded := math.Round(valueUnit*10) / 10 //nolint:mnd // yes, also magic number
-	if rounded == math.Trunc(rounded) {
-		return fmt.Sprintf("%.0f%s", rounded, units[unitIndex])
-	}
-
-	return fmt.Sprintf("%.1f%s", rounded, units[unitIndex])
 }
