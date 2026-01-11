@@ -67,9 +67,6 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	var localCRPartitionUUID string
 	if nodeID != "" && volumeCR != nil {
 		localCRPartitionUUID, _ = getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID)
-		if localCRPartitionUUID == "" {
-			klog.Infof("Volume %q: no local partition found for node %q", volumeID, nodeID)
-		}
 	}
 
 	partition, err := findPartitionByVolumeID(volumeID)
@@ -87,12 +84,11 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	}
 
 	if localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
-		klog.Warningf("Volume %s: local partition %s does not match CR partition %s", volumeID, partition.PartitionUUID, localCRPartitionUUID)
+		klog.Errorf("Volume %s: local partition %s does not match CR partition %s", volumeID, partition.PartitionUUID, localCRPartitionUUID)
 
 		return nil, nil //nolint:nilnil // it is ok if nothing to remove
 	}
 
-	klog.Infof("Volume %s: found local partition %s", volumeID, partition.PartitionUUID)
 	devicePath := filepath.Join("/dev", partition.ParentName)
 	err = goparted.RemovePartition(ctx, devicePath, partition.PartitionUUID)
 	if err != nil {

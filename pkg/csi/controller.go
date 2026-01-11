@@ -79,19 +79,13 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Error(codes.InvalidArgument, "CapacityRange cannot be empty")
 	}
 
-	// align up to 1 MiB
+	// align size up to 1 MiB
 	requiredBytes := capacityRange.GetRequiredBytes()
 	limitBytes := capacityRange.GetLimitBytes()
 	const MiB int64 = 1024 * 1024
 	alignedCapacityBytes := ((requiredBytes + MiB - 1) / MiB) * MiB
 	if requiredBytes <= 0 || limitBytes < 0 || alignedCapacityBytes < 0 || (limitBytes > 0 && alignedCapacityBytes > limitBytes) {
 		return nil, status.Errorf(codes.OutOfRange, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)
-	}
-
-	volume := csi.Volume{
-		VolumeId:      req.GetName(),
-		CapacityBytes: alignedCapacityBytes,
-		VolumeContext: req.GetParameters(),
 	}
 
 	// Create volume CR if needed.
@@ -107,7 +101,11 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Errorf(codes.AlreadyExists, "Volume with the same name exists but with different capacity")
 	}
 
-	return &csi.CreateVolumeResponse{Volume: &volume}, nil
+	return &csi.CreateVolumeResponse{Volume: &csi.Volume{
+		VolumeId:      req.GetName(),
+		CapacityBytes: alignedCapacityBytes,
+		VolumeContext: req.GetParameters(),
+	}}, nil
 }
 
 // DeleteVolume deletes a volume.
@@ -118,11 +116,13 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
+	// get volume CR
 	volumeCR, volumeErr := getVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId())
 	if volumeErr != nil && status.Code(volumeErr) != codes.NotFound {
 		return nil, volumeErr
 	}
 
+	// get node ID
 	nodeID := os.Getenv("NODE_NAME")
 	if nodeID == "" {
 		// if NODE_NAME is not set, we most likely are in sanity test environment
@@ -130,17 +130,18 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		klog.Warningf("Volume %q: NODE_NAME environment variable not set", req.GetVolumeId())
 	}
 
+	// lock volume and remove local partition
 	err := d.driver.lockVolume(req.GetVolumeId())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to lock volume: %v", err)
 	}
-
 	localPartition, err := removeLocalPartition(ctx, req.GetVolumeId(), nodeID, volumeCR)
 	d.driver.unlockVolume(req.GetVolumeId())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to remove local partition: %v", err)
 	}
 
+	// cleanup volume CR
 	deleted, err := cleanupLocalVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId(), nodeID, volumeCR, localPartition)
 	if err != nil {
 		return nil, err

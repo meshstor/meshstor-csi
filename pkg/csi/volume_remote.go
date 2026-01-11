@@ -401,7 +401,7 @@ func parseRemoteNodeIDFromNQN(nqn string) string {
 
 //nolint:revive // it is readable code
 func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
-	klog.Infof("Node %s: stopping MD devices", nodeID)
+	klog.Infof("Stopping MD devices")
 	mdDeviceUUIDs := make([]string, 0, len(volumeCRs))
 	for _, volumeCR := range volumeCRs {
 		if volumeCR.Status.NodeName != nodeID {
