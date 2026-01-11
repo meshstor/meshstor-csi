@@ -99,14 +99,14 @@ spec:
                   description: MeshStorVolumePartitionStatus defines the status of
                     a particular partition of the volume.
                   properties:
-                    lastUpdatedAt:
-                      format: date-time
-                      type: string
                     nodeID:
                       type: string
                     partitionUUID:
                       type: string
                     state:
+                      type: string
+                    updatedAt:
+                      format: date-time
                       type: string
                   required:
                   - nodeID

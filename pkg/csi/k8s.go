@@ -78,7 +78,7 @@ type Partition struct {
 	NodeID        string `json:"nodeID"` //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
 	State         string `json:"state,omitempty"`
 	PartitionUUID string `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
-	LastUpdatedAt string `json:"lastUpdatedAt,omitempty"`
+	UpdatedAt     string `json:"updatedAt,omitempty"`
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
@@ -254,7 +254,7 @@ func updateVolumeCRWithRequest(
 			NodeID:        nodeID,
 			PartitionUUID: partition.PartitionUUID,
 			State:         partitionStateCreated,
-			LastUpdatedAt: &metav1.Time{Time: time.Now()},
+			UpdatedAt:     &metav1.Time{Time: time.Now()},
 		}}, partitionsStatus...)
 	}
 
@@ -263,9 +263,9 @@ func updateVolumeCRWithRequest(
 			break
 		}
 		partitionsStatus = append(partitionsStatus, meshstorv1.MeshStorVolumePartitionStatus{
-			NodeID:        node,
-			State:         partitionStateRequested,
-			LastUpdatedAt: &metav1.Time{Time: time.Now()},
+			NodeID:    node,
+			State:     partitionStateRequested,
+			UpdatedAt: &metav1.Time{Time: time.Now()},
 		})
 		klog.Infof("Volume %s: requested partition on %s node (%d/%d)", volumeCR.Name, node, len(partitionsStatus), requestedReplicas)
 	}
@@ -360,7 +360,7 @@ func updateVolumeCRWithPartitionStatusDelete(
 	volumeCR.Status.Phase = crPhaseDeleting
 	for i := range volumeCR.Status.Partitions {
 		volumeCR.Status.Partitions[i].State = partitionStateDeleting
-		volumeCR.Status.Partitions[i].LastUpdatedAt = &metav1.Time{Time: time.Now()}
+		volumeCR.Status.Partitions[i].UpdatedAt = &metav1.Time{Time: time.Now()}
 	}
 
 	return k8sClient.Status().Update(ctx, volumeCR)
@@ -382,7 +382,7 @@ func updateVolumeCRWithLocalPartitionStatus(
 		NodeID:        nodeID,
 		PartitionUUID: partitionUUID,
 		State:         state,
-		LastUpdatedAt: &metav1.Time{Time: time.Now()},
+		UpdatedAt:     &metav1.Time{Time: time.Now()},
 	})
 
 	return k8sClient.Status().Update(ctx, volumeCR)

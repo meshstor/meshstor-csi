@@ -34,10 +34,10 @@ type MeshStorVolumeStatus struct {
 	Phase          string                          `json:"phase,omitempty"`
 	NodeName       string                          `json:"nodeName,omitempty"`
 	MDState        string                          `json:"mdState,omitempty"`
-	TotalDevices   int16                           `json:"totalDevices,omitempty"`
-	ActiveDevices  int16                           `json:"activeDevices,omitempty"`
-	FailedDevices  int16                           `json:"failedDevices,omitempty"`
-	DownDevices    int16                           `json:"downDevices,omitempty"`
+	TotalDevices   uint16                          `json:"totalDevices,omitempty"`
+	ActiveDevices  uint16                          `json:"activeDevices,omitempty"`
+	FailedDevices  uint16                          `json:"failedDevices,omitempty"`
+	DownDevices    uint16                          `json:"downDevices,omitempty"`
 	SyncPercentage string                          `json:"syncPercentage,omitempty"`
 	Partitions     []MeshStorVolumePartitionStatus `json:"partitions,omitempty"`
 }
@@ -47,7 +47,7 @@ type MeshStorVolumePartitionStatus struct {
 	NodeID        string       `json:"nodeID"`                  //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
 	PartitionUUID string       `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
 	State         string       `json:"state,omitempty"`
-	LastUpdatedAt *metav1.Time `json:"lastUpdatedAt,omitempty"`
+	UpdatedAt     *metav1.Time `json:"updatedAt,omitempty"`
 }
 
 // +kubebuilder:resource:scope=Cluster,shortName=msvol
