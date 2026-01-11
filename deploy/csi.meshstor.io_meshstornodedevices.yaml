@@ -4,16 +4,16 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.18.0
-  name: meshstornodes.csi.meshstor.io
+  name: meshstornodedevices.csi.meshstor.io
 spec:
   group: csi.meshstor.io
   names:
-    kind: MeshStorNode
-    listKind: MeshStorNodeList
-    plural: meshstornodes
+    kind: MeshStorNodeDevice
+    listKind: MeshStorNodeDeviceList
+    plural: meshstornodedevices
     shortNames:
-    - msnode
-    singular: meshstornode
+    - msnd
+    singular: meshstornodedevice
   scope: Cluster
   versions:
   - additionalPrinterColumns:
@@ -23,7 +23,8 @@ spec:
     name: v1
     schema:
       openAPIV3Schema:
-        description: MeshStorNode is the Schema for the meshstornodes API.
+        description: MeshStorNodeDevice is the Schema for the meshstornodedevices
+          API.
         properties:
           apiVersion:
             description: |-
@@ -43,10 +44,15 @@ spec:
           metadata:
             type: object
           spec:
-            description: MeshStorNodeSpec defines the desired state of MeshStorNode.
+            description: MeshStorNodeDeviceSpec defines the desired state of MeshStorNodeDevice.
+            properties:
+              device:
+                type: string
+              node:
+                type: string
             type: object
           status:
-            description: MeshStorNodeStatus defines the observed state of MeshStorNode.
+            description: MeshStorNodeDeviceStatus defines the observed state of MeshStorNodeDevice.
             properties:
               lastUpdatedAt:
                 format: date-time

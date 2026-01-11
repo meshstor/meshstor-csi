@@ -22,38 +22,41 @@ import (
 
 // NOTE: json tags are required. Any new fields you add must have json tags for the fields to be serialized.
 
-// MeshStorNodeSpec defines the desired state of MeshStorNode.
-type MeshStorNodeSpec struct{}
+// MeshStorNodeDeviceSpec defines the desired state of MeshStorNodeDevice.
+type MeshStorNodeDeviceSpec struct {
+	Node   string `json:"node,omitempty"`
+	Device string `json:"device,omitempty"`
+}
 
-// MeshStorNodeStatus defines the observed state of MeshStorNode.
-type MeshStorNodeStatus struct {
+// MeshStorNodeDeviceStatus defines the observed state of MeshStorNodeDevice.
+type MeshStorNodeDeviceStatus struct {
 	LastUpdatedAt *metav1.Time `json:"lastUpdatedAt,omitempty"`
 }
 
-// +kubebuilder:resource:scope=Cluster,shortName=msnode
+// +kubebuilder:resource:scope=Cluster,shortName=msnd
 // +kubebuilder:printcolumn:name="lastUpdatedAt",type=date,JSONPath=".status.lastUpdatedAt"
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 
-// MeshStorNode is the Schema for the meshstornodes API.
-type MeshStorNode struct {
+// MeshStorNodeDevice is the Schema for the meshstornodedevices API.
+type MeshStorNodeDevice struct {
 	metav1.TypeMeta   `json:",inline"` //nolint:revive // controller-gen needs it
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   MeshStorNodeSpec   `json:"spec,omitempty"`
-	Status MeshStorNodeStatus `json:"status,omitempty"`
+	Spec   MeshStorNodeDeviceSpec   `json:"spec,omitempty"`
+	Status MeshStorNodeDeviceStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 
-// MeshStorNodeList contains a list of MeshStorNode.
-type MeshStorNodeList struct {
+// MeshStorNodeDeviceList contains a list of MeshStorNodeDevice.
+type MeshStorNodeDeviceList struct {
 	metav1.TypeMeta `json:",inline"` //nolint:revive // controller-gen needs it
 	metav1.ListMeta `json:"metadata,omitempty"`
 
-	Items []MeshStorNode `json:"items"`
+	Items []MeshStorNodeDevice `json:"items"`
 }
 
 func init() { //nolint:gochecknoinits // this init is simple enough
-	SchemeBuilder.Register(&MeshStorNode{}, &MeshStorNodeList{})
+	SchemeBuilder.Register(&MeshStorNodeDevice{}, &MeshStorNodeDeviceList{})
 }
