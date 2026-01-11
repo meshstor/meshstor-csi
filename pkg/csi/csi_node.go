@@ -211,13 +211,9 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return nil, status.Errorf(codes.Internal, "Failed to get volume CRs by node ID: %v", err)
 	}
 
-	// we update volume CR with empty node name to indicate that volume is not mounted on any node
 	volumeCRIndex := slices.IndexFunc(volumeCRs, func(volumeCR meshstorv1.MeshStorVolume) bool {
 		return volumeCR.Name == req.GetVolumeId()
 	})
-	if volumeCRIndex == -1 {
-		return nil, status.Errorf(codes.NotFound, "Volume CR not found: %s", req.GetVolumeId())
-	}
 
 	// if volume CR is not found anymore, this controller was offline in the moment of deletion
 	// we will not have any other event for deletion of this volume
@@ -242,6 +238,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return &csi.NodeUnstageVolumeResponse{}, nil
 	}
 
+	// we update volume CR with empty node name to indicate that volume is not mounted on any node
 	volumeCRs[volumeCRIndex].Status.NodeName = ""
 	err = n.driver.k8sClient.Status().Update(ctx, &volumeCRs[volumeCRIndex])
 	if err != nil {
@@ -249,6 +246,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	}
 	klog.Infof("Volume %s: updated CR with empty node name", req.GetVolumeId())
 
+	// stop MD device for the local partitions
 	err = stopMDDevices(ctx, volumeCRs, n.nodeID)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to stop MD devices: %v", err)
