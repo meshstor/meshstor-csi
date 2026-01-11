@@ -62,7 +62,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		return &csi.ProbeResponse{}, nil
 	}
 
-	err = stopMDDevices(volumeCRs, d.nodeID)
+	err = stopMDDevices(ctx, volumeCRs, d.nodeID)
 	if err != nil {
 		klog.Errorf("Probe: failed to stop MD devices: %v", err)
 		return &csi.ProbeResponse{}, nil
@@ -99,7 +99,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 					continue
 				}
 
-				localPartition, err = createLocalPartition(volumeCR.Name, volumeCR, localNodeDevices)
+				localPartition, err = createLocalPartition(ctx, volumeCR.Name, volumeCR, localNodeDevices)
 				d.unlockVolume(volumeCR.Name)
 				if err != nil {
 					// we are in trouble here: local partition creation failed.
@@ -140,7 +140,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 				continue
 			}
 
-			localPartition, err := removeLocalPartition(volumeCR.Name, d.nodeID, volumeCR)
+			localPartition, err := removeLocalPartition(ctx, volumeCR.Name, d.nodeID, volumeCR)
 			d.unlockVolume(volumeCR.Name)
 			if err != nil {
 				klog.Errorf("Volume %s: failed to remove local partition: %v", volumeCR.Name, err)
@@ -171,7 +171,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		return &csi.ProbeResponse{}, nil
 	}
 
-	err = importPartitions(volumeCRs, d.nodeID, networkAddresses)
+	err = importPartitions(ctx, volumeCRs, d.nodeID, networkAddresses)
 	if err != nil {
 		klog.Errorf("Probe: failed to import partitions: %v", err)
 		return &csi.ProbeResponse{}, nil

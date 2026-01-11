@@ -1,6 +1,7 @@
 package csi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -91,7 +92,7 @@ func getMDDeviceUUID(volumeID string) string {
 	return mdPrefix + getVolumeIDSuffix(volumeID, 13, 40) //nolint:mnd // yes, magic numbers
 }
 
-func createMDDevice(volumeID string, partition *blkid.DeviceInfo, connectedPartitionNames []string) (string, error) {
+func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitionNames []string) (string, error) {
 	klog.Infof("Volume %s: creating MD device", volumeID)
 	mdDeviceUUID := getMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
@@ -149,7 +150,7 @@ func findPartitionByVolumeID(volumeID string) (*blkid.DeviceInfo, error) {
 	return partition, nil
 }
 
-func createPartition(selectedBlockDevices []string, volumeID string, capacityBytes uint64) (*blkid.DeviceInfo, error) {
+func createPartition(ctx context.Context, selectedBlockDevices []string, volumeID string, capacityBytes uint64) (*blkid.DeviceInfo, error) {
 	devicePath := filepath.Join("/dev", selectedBlockDevices[0])
 	partitionUUID := getPartitionUUID(volumeID)
 	partitionLabel := getPartitionLabel(volumeID)
@@ -157,7 +158,7 @@ func createPartition(selectedBlockDevices []string, volumeID string, capacityByt
 		return nil, fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
 	}
 
-	partitionName, err := goparted.CreatePartition(devicePath, partitionUUID, partitionLabel, capacityBytes)
+	partitionName, err := goparted.CreatePartition(ctx, devicePath, partitionUUID, partitionLabel, capacityBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -316,9 +317,9 @@ func getDeviceByMajMin(majMin string) (string, error) {
 	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, majMin)
 }
 
-func formatMDDevice(mdDeviceName string, volumeID string) error {
+func formatMDDevice(ctx context.Context, mdDeviceName string, volumeID string) error {
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	fsUUID := getFilesystemUUID(volumeID)
 
-	return goparted.FormatXFS(mdDevicePath, fsUUID)
+	return goparted.FormatXFS(ctx, mdDevicePath, fsUUID)
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ func main() {
 		_, _ = fmt.Fprintf(os.Stderr, "Usage: %s <device> <partition name> <partition size>\n", filepath.Base(os.Args[0]))
 		os.Exit(2) //nolint:mnd // 2 is the standard error code for command line arguments error
 	}
+	ctx := context.Background()
 
 	device := os.Args[1]
 	partitionName := os.Args[2]
@@ -26,14 +28,14 @@ func main() {
 	}
 	partitionUUID := uuid.New().String()
 
-	deviceName, err := goparted.CreatePartition(device, partitionUUID, partitionName, partitionSizeBytes)
+	deviceName, err := goparted.CreatePartition(ctx, device, partitionUUID, partitionName, partitionSizeBytes)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Failed to create partition: %s\n", err)
 		os.Exit(1)
 	}
 
 	devicePath := filepath.Join("/dev", deviceName)
-	err = goparted.FormatXFS(devicePath, partitionUUID)
+	err = goparted.FormatXFS(ctx, devicePath, partitionUUID)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Failed to format partition: %s\n", err)
 		os.Exit(1)

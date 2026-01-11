@@ -63,13 +63,12 @@ func cleanupLocalVolumeCR(
 }
 
 //nolint:revive,cyclop // it is just long, not complex
-func removeLocalPartition(volumeID string, nodeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
+func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
 	var localCRPartitionUUID string
 	if nodeID != "" && volumeCR != nil {
 		localCRPartitionUUID, _ = getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID)
 		if localCRPartitionUUID == "" {
 			klog.Infof("Volume %q: no local partition found for node %q", volumeID, nodeID)
-			return nil, nil //nolint:nilnil // it is ok if nothing to remove
 		}
 	}
 
@@ -95,7 +94,7 @@ func removeLocalPartition(volumeID string, nodeID string, volumeCR *meshstorv1.M
 
 	klog.Infof("Volume %s: found local partition %s", volumeID, partition.PartitionUUID)
 	devicePath := filepath.Join("/dev", partition.ParentName)
-	err = goparted.RemovePartition(devicePath, partition.PartitionUUID)
+	err = goparted.RemovePartition(ctx, devicePath, partition.PartitionUUID)
 	if err != nil {
 		return nil, err
 	}

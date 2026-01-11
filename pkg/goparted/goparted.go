@@ -1,6 +1,7 @@
 package goparted
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -138,7 +139,7 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 }
 
 //nolint:revive,cyclop // it is still readable
-func CreatePartition(devicePath string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (string, error) {
+func CreatePartition(ctx context.Context, devicePath string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (string, error) {
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
 		return "", err
@@ -179,11 +180,11 @@ func CreatePartition(devicePath string, partitionUUID string, partitionName stri
 		return "", closeErr
 	}
 
-	return ensurePartitionDevNode(devicePath, partitionUUID)
+	return ensurePartitionDevNode(ctx, devicePath, partitionUUID)
 }
 
-func ProbeDevice(devicePath string) error {
-	cmd := exec.Command("partprobe", devicePath) //nolint:gosec,noctx // ignore security risk and freezing risk here
+func ProbeDevice(ctx context.Context, devicePath string) error {
+	cmd := exec.CommandContext(ctx, "partprobe", devicePath) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("partprobe %s failed: %s: %w", devicePath, string(output), err)
@@ -192,8 +193,8 @@ func ProbeDevice(devicePath string) error {
 	return nil
 }
 
-func UdevSettle() error {
-	cmd := exec.Command("udevadm", "settle", "--timeout=10") //nolint:gosec,noctx // ignore security risk and freezing risk here
+func UdevSettle(ctx context.Context) error {
+	cmd := exec.CommandContext(ctx, "udevadm", "settle", "--timeout=10") //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("udevadm settle failed: %s: %w", string(output), err)
@@ -207,7 +208,7 @@ func UdevSettle() error {
 // create it (equivalent to: mknod /dev/<name> b <major> <minor>).
 //
 //nolint:revive // it is not complex, just long
-func ensurePartitionDevNode(devicePath string, partitionUUID string) (string, error) {
+func ensurePartitionDevNode(ctx context.Context, devicePath string, partitionUUID string) (string, error) {
 	parent := filepath.Base(devicePath)
 
 	const (
@@ -217,12 +218,12 @@ func ensurePartitionDevNode(devicePath string, partitionUUID string) (string, er
 
 	var lastErr error
 	for range retries {
-		err := ProbeDevice(devicePath)
+		err := ProbeDevice(ctx, devicePath)
 		if err != nil {
 			return "", err
 		}
 
-		err = UdevSettle()
+		err = UdevSettle(ctx)
 		if err != nil {
 			return "", err
 		}
@@ -264,7 +265,7 @@ func findPartitionByPartUUID(parent string, partitionUUID string) (string, error
 }
 
 //nolint:revive // it is not complex, just long
-func RemovePartition(devicePath string, partitionUUID string) error {
+func RemovePartition(ctx context.Context, devicePath string, partitionUUID string) error {
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
 		return err
@@ -296,12 +297,12 @@ func RemovePartition(devicePath string, partitionUUID string) error {
 		return err
 	}
 
-	err = ProbeDevice(devicePath)
+	err = ProbeDevice(ctx, devicePath)
 	if err != nil {
 		return err
 	}
 
-	err = UdevSettle()
+	err = UdevSettle(ctx)
 	if err != nil {
 		return err
 	}
@@ -321,11 +322,11 @@ func WaitForDevice(devicePath string) error {
 	return fmt.Errorf("%w: %s", ErrPartitionNotFound, devicePath)
 }
 
-func FormatXFS(devicePath string, fsUUID string) error {
+func FormatXFS(ctx context.Context, devicePath string, fsUUID string) error {
 	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html
 	// mkfs.xfs -d su=128k,sw=8 -l version=2,su=128k -isize=512 agcount=128 /dev/sdX
 	commandArgs := []string{"mkfs.xfs", "-f", "-m", "uuid=" + fsUUID, devicePath}
-	cmd := exec.Command(commandArgs[0], commandArgs[1:]...) //nolint:gosec,noctx // ignore security risk and freezing risk here
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("xfs format failed: %s: %w", string(output), err)

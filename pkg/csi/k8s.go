@@ -479,7 +479,7 @@ func countRootDevices(devices []blkid.DeviceInfo, deviceName string) uint16 {
 		count++
 	}
 
-	return uint16(count)
+	return count
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch

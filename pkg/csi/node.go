@@ -119,7 +119,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	var connectedPartitionNames []string
 	if len(remotePartitions) > 0 {
-		connectedPartitionNames, err = connectRemotePartitions(*volumeCR, n.nodeID, networkAddresses)
+		connectedPartitionNames, err = connectRemotePartitions(ctx, *volumeCR, n.nodeID, networkAddresses)
 		if err != nil {
 			return nil, err
 		}
@@ -146,7 +146,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 
 		// create local partition if PV never was formatted or if there are remote partitions with data
-		partition, err = createLocalPartition(req.GetVolumeId(), volumeCR, nodeDevices[n.nodeID])
+		partition, err = createLocalPartition(ctx, req.GetVolumeId(), volumeCR, nodeDevices[n.nodeID])
 		if err != nil {
 			return nil, err
 		}
@@ -163,13 +163,13 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	if volumeCR.Spec.FormattedAt.IsZero() {
-		mdDeviceName, err := createMDDevice(req.GetVolumeId(), partition, connectedPartitionNames)
+		mdDeviceName, err := createMDDevice(ctx, req.GetVolumeId(), partition, connectedPartitionNames)
 		if err != nil {
 			return nil, err
 		}
 		klog.Infof("Volume %s: created %s MD device", req.GetVolumeId(), mdDeviceName)
 
-		err = formatMDDevice(mdDeviceName, req.GetVolumeId())
+		err = formatMDDevice(ctx, mdDeviceName, req.GetVolumeId())
 		if err != nil {
 			return nil, err
 		}
@@ -222,7 +222,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		}
 		if partition != nil {
 			klog.Infof("Volume %s: found removed local partition %s", req.GetVolumeId(), partition.PartitionUUID)
-			err = goparted.RemovePartition(partition.ParentName, partition.PartitionUUID)
+			err = goparted.RemovePartition(ctx, partition.ParentName, partition.PartitionUUID)
 			if err != nil {
 				return nil, err
 			}
@@ -232,7 +232,6 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return &csi.NodeUnstageVolumeResponse{}, nil
 	}
 
-	klog.Infof("Volume %s: CR %+v", req.GetVolumeId(), volumeCR)
 	volumeCR.Status.NodeName = ""
 	err = n.driver.k8sClient.Status().Update(ctx, volumeCR)
 	if err != nil {
@@ -557,7 +556,7 @@ func getSelectedBlockDevices(volumeID string, preSelectedBlockDevices []string, 
 	return selectedBlockDevices, nil
 }
 
-func createLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume, localNodeDevices []string) (*blkid.DeviceInfo, error) {
+func createLocalPartition(ctx context.Context, volumeID string, volumeCR *meshstorv1.MeshStorVolume, localNodeDevices []string) (*blkid.DeviceInfo, error) {
 	klog.Infof("Volume %s: local partition not found", volumeID)
 
 	capacityBytes, err := getVolumeCapacityBytes(volumeCR)
@@ -576,7 +575,7 @@ func createLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume, 
 	}
 
 	klog.Infof("Volume %s: selected block devices %q", volumeID, selectedBlockDevices)
-	partition, err := createPartition(selectedBlockDevices, volumeID, capacityBytes)
+	partition, err := createPartition(ctx, selectedBlockDevices, volumeID, capacityBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -586,9 +585,9 @@ func createLocalPartition(volumeID string, volumeCR *meshstorv1.MeshStorVolume, 
 }
 
 //nolint:revive // it is just long, not complex
-func connectRemotePartitions(volumeCR meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) ([]string, error) {
+func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) ([]string, error) {
 	connectedPartitionNames := make([]string, 0, len(volumeCR.Status.Partitions))
-	err := importPartitions([]meshstorv1.MeshStorVolume{volumeCR}, nodeID, networkAddresses)
+	err := importPartitions(ctx, []meshstorv1.MeshStorVolume{volumeCR}, nodeID, networkAddresses)
 	if err != nil {
 		return connectedPartitionNames, err
 	}

@@ -2,6 +2,7 @@ package csi
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -308,7 +309,7 @@ func getHostQualifiedName(nodeID string) string {
 }
 
 //nolint:revive,cyclop,funlen // it is readable code
-func importPartitions(volumeCRs []meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) error {
+func importPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) error {
 	// Get partitions for importing
 	partitionsForImporting := make([]NVMEoFPartition, 0)
 	for _, volumeCR := range volumeCRs {
@@ -376,7 +377,7 @@ func importPartitions(volumeCRs []meshstorv1.MeshStorVolume, nodeID string, netw
 			"--nqn", fmt.Sprintf("%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partitionForImporting.RemoteNodeID, nodeID),
 			"--hostnqn", getHostQualifiedName(nodeID),
 		}
-		cmd := exec.Command(commandArgs[0], commandArgs[1:]...)
+		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			klog.Errorf("Failed to connect to node %s: %v: %s", partitionForImporting.RemoteNodeID, err, string(output))
@@ -399,7 +400,7 @@ func parseRemoteNodeIDFromNQN(nqn string) string {
 }
 
 //nolint:revive // it is readable code
-func stopMDDevices(volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
+func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
 	klog.Infof("Node %s: stopping MD devices", nodeID)
 	mdDeviceUUIDs := make([]string, 0, len(volumeCRs))
 	for _, volumeCR := range volumeCRs {
@@ -422,7 +423,7 @@ func stopMDDevices(volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
 			continue
 		}
 		commandArgs := []string{"mdadm", "--stop", device.Name}
-		cmd := exec.Command(commandArgs[0], commandArgs[1:]...)
+		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			klog.Errorf("Failed to stop MD device: %v: %s", err, string(output))

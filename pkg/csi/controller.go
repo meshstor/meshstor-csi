@@ -122,9 +122,6 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 	if volumeErr != nil && status.Code(volumeErr) != codes.NotFound {
 		return nil, volumeErr
 	}
-	if volumeCR != nil {
-		klog.Infof("Volume %s: CR %+v", req.GetVolumeId(), volumeCR)
-	}
 
 	nodeID := os.Getenv("NODE_NAME")
 	if nodeID == "" {
@@ -138,7 +135,7 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		return nil, status.Errorf(codes.Internal, "Failed to lock volume: %v", err)
 	}
 
-	localPartition, err := removeLocalPartition(req.GetVolumeId(), nodeID, volumeCR)
+	localPartition, err := removeLocalPartition(ctx, req.GetVolumeId(), nodeID, volumeCR)
 	d.driver.unlockVolume(req.GetVolumeId())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to remove local partition: %v", err)
