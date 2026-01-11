@@ -265,7 +265,12 @@ func findPartitionByPartUUID(parent string, partitionUUID string) (string, error
 }
 
 //nolint:revive // it is not complex, just long
-func RemovePartition(ctx context.Context, devicePath string, partitionUUID string) error {
+func RemovePartition(ctx context.Context, devicePath string, partitionPath string, partitionUUID string) error {
+	err := zeroFSSuperblock(ctx, partitionPath)
+	if err != nil {
+		return err
+	}
+
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
 		return err
@@ -320,6 +325,17 @@ func WaitForDevice(devicePath string) error {
 	}
 
 	return fmt.Errorf("%w: %s", ErrPartitionNotFound, devicePath)
+}
+
+func zeroFSSuperblock(ctx context.Context, partitionPath string) error {
+	commandArgs := []string{"wipefs", "--all", partitionPath}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("wipefs failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	return nil
 }
 
 func FormatXFS(ctx context.Context, devicePath string, fsUUID string) error {

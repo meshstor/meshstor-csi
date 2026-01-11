@@ -19,12 +19,9 @@ package csi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -34,7 +31,6 @@ import (
 	mountutils "k8s.io/mount-utils"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
-	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
@@ -226,11 +222,9 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		}
 		if partition != nil {
 			klog.Infof("Volume %s: found removed local partition %s", req.GetVolumeId(), partition.PartitionUUID)
-			err = zeroMDSuperblock(ctx, partition.Name)
-			if err != nil {
-				return nil, err
-			}
-			err = goparted.RemovePartition(ctx, partition.ParentName, partition.PartitionUUID)
+			devicePath := filepath.Join("/dev", partition.ParentName)
+			partitionPath := filepath.Join("/dev", partition.Name)
+			err = goparted.RemovePartition(ctx, devicePath, partitionPath, partition.PartitionUUID)
 			if err != nil {
 				return nil, err
 			}
@@ -277,24 +271,9 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, status.Error(codes.Internal, "Failed to create target path")
 	}
 
-	mdDeviceName, err := getMDDeviceByVolumeID(req.GetVolumeId())
-	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
-	}
-
-	mounted, err := isMounted(mdDeviceName, req.GetTargetPath())
+	err = mountMDDevice(req)
 	if err != nil {
 		return nil, err
-	}
-	if !mounted {
-		mdDevicePath := filepath.Join("/dev", mdDeviceName)
-		mountVolume := req.GetVolumeCapability().GetMount()
-		options := buildMountOptions(req, mountVolume)
-
-		err = mountutils.New("").Mount(mdDevicePath, req.GetTargetPath(), mountVolume.GetFsType(), options)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to mount device %s: %v", mdDeviceName, err)
-		}
 	}
 
 	return &csi.NodePublishVolumeResponse{}, nil
@@ -469,40 +448,6 @@ func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolume
 	}
 
 	return nil
-}
-
-func isMounted(mdDeviceName, target string) (bool, error) {
-	mountPoints, err := mountutils.New("").List()
-	if err != nil {
-		return false, status.Errorf(codes.Internal, "Failed to list mount points: %v", err)
-	}
-
-	for _, mountPoint := range mountPoints { // short-circuit if already mounted
-		if mountPoint.Path != target {
-			continue
-		}
-
-		if mountPoint.Device == filepath.Join("/dev", mdDeviceName) {
-			return true, nil
-		}
-
-		return false, status.Errorf(codes.FailedPrecondition, "Target path %s already mounted by %s", target, mountPoint.Device)
-	}
-
-	return false, nil
-}
-
-func buildMountOptions(req *csi.NodePublishVolumeRequest, mountVolume *csi.VolumeCapability_MountVolume) []string {
-	options := []string{"noatime", "nodiratime", "logbufs=8", "logbsize=256k", "largeio", "inode64", "swalloc", "allocsize=131072k"}
-	if req.GetReadonly() {
-		options = append(options, "ro")
-	}
-
-	if mountVolume != nil {
-		options = append(options, mountVolume.GetMountFlags()...)
-	}
-
-	return options
 }
 
 // getSelectedBlockDevices gets the selected block devices for the node.

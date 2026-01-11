@@ -89,12 +89,9 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 		return nil, nil //nolint:nilnil // it is ok if nothing to remove
 	}
 
-	err = zeroMDSuperblock(ctx, partition.Name)
-	if err != nil {
-		return nil, err
-	}
 	devicePath := filepath.Join("/dev", partition.ParentName)
-	err = goparted.RemovePartition(ctx, devicePath, partition.PartitionUUID)
+	partitionPath := filepath.Join("/dev", partition.Name)
+	err = goparted.RemovePartition(ctx, devicePath, partitionPath, partition.PartitionUUID)
 	if err != nil {
 		return nil, err
 	}
