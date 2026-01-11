@@ -19,9 +19,11 @@ package csi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -622,12 +624,18 @@ func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVo
 }
 
 func assembleMDDevice(partition *blkid.DeviceInfo, connectedPartitionNames []string) error {
-	allPartitionNames := connectedPartitionNames
-	if partition != nil {
-		allPartitionNames = append(allPartitionNames, partition.Name)
+	allPartitionPaths := make([]string, 0)
+	for _, partitionName := range connectedPartitionNames {
+		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partitionName))
 	}
-	klog.Infof("Assembling MD devices: %+v", allPartitionNames)
+	if partition != nil {
+		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+	}
+	klog.Infof("All partition paths: %q", allPartitionPaths)
+
 	// TODO
+	// mdadm --assemble --scan --config=auto --homehost=any --verbose --run /dev/md444 /dev/nvme0n1p4 /dev/nvme0n1p5
+
 	return nil
 }
 
@@ -647,4 +655,26 @@ func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartitionSt
 	}
 
 	return localPartitionUUID, remotePartitions
+}
+
+func calculateMDDeviceName() string {
+	globPattern := "/dev/md[0-9][0-9][0-9]*"
+	files, err := filepath.Glob(globPattern)
+	if err != nil || len(files) == 0 {
+		return "md101"
+	}
+
+	highestNumber := 100
+	for _, file := range files {
+		number := strings.TrimPrefix(filepath.Base(file), "md")
+		numberInt, err := strconv.Atoi(number)
+		if err != nil {
+			continue
+		}
+		if numberInt > highestNumber {
+			highestNumber = numberInt
+		}
+	}
+
+	return fmt.Sprintf("md%d", highestNumber+1)
 }

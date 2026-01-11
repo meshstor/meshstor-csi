@@ -49,6 +49,8 @@ func TestSanity(t *testing.T) {
 				testNodeID: "127.0.0.1",
 			}, nil
 	})
+	// force md777 device path
+	patches.ApplyFunc(calculateMDDeviceName, func() string { return "md777" })
 	// force valid volume ID
 	patches.ApplyFunc(isValidVolumeID, func(volumeID string) bool { return true })
 	// force valid volume ID suffix

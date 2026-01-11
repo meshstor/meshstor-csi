@@ -94,32 +94,36 @@ func getMDDeviceUUID(volumeID string) string {
 
 func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitionNames []string) (string, error) {
 	klog.Infof("Volume %s: creating MD device", volumeID)
+	mdDeviceName := calculateMDDeviceName()
+	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	mdDeviceUUID := getMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
 	}
 
-	allPartitionNames := connectedPartitionNames
+	allPartitionPaths := make([]string, 0, len(connectedPartitionNames)+1)
+	for _, partitionName := range connectedPartitionNames {
+		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partitionName))
+	}
 	if partition != nil {
-		allPartitionNames = append(allPartitionNames, partition.Name)
+		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 	}
-	klog.Infof("Volume %s: partition names for MD device: %v", volumeID, allPartitionNames)
-
-	mdDevicePath := filepath.Join("/dev", allPartitionNames[0])
-	// mdadm --create /dev/md444 --level=1 --layout=n2 --chunk=64 --bitmap=internal --verbose --raid-devices=2 --metadata=1.2 --homehost=any --write-zeroes --name mmmmmmm-4b3a-aa14-234e643da4f5 --uuid=88888888-81f5-4b3a-aa14-234e643da4f5  /dev/nvme0n1p4 /dev/nvme0n1p5
-	// commandArgs := []string{"mdadm", "--create", deviceName, "--level=1", "--layout=n2", "--chunk=64"}
-	// cmd := exec.Command(commandArgs[0], commandArgs[1:]...) //nolint:gosec,noctx // ignore security risk and freezing risk here
-	// output, err := cmd.CombinedOutput()
-	// if err != nil {
-	//	 return "", fmt.Errorf("mdadm create failed: %s: %w", string(output), err)
-	// }
-
-	err := goparted.WaitForDevice(mdDevicePath)
-	if err != nil {
-		return "", err
+	if len(allPartitionPaths) == 0 {
+		return "", fmt.Errorf("%w: no partitions found", ErrInvalidVolumeID)
+	} else if len(allPartitionPaths) == 1 {
+		allPartitionPaths = append(allPartitionPaths, "missing")
 	}
 
-	return allPartitionNames[0], nil
+	commandArgs := make([]string, 0, 12+len(allPartitionPaths)) //nolint:mnd // yes, magic numbers
+	commandArgs = append(commandArgs, "mdadm", "--create", "--level=1", "--bitmap=internal", "--verbose", "--raid-devices=2", "--metadata=1.2", "--homehost=any", "--write-zeroes")
+	commandArgs = append(commandArgs, "--uuid", mdDeviceUUID)
+	commandArgs = append(commandArgs, mdDevicePath)
+	commandArgs = append(commandArgs, allPartitionPaths...)
+	klog.Infof("Volume %s: creating MD device: %s", volumeID, strings.Join(commandArgs, " "))
+
+	mdDeviceName = filepath.Base(allPartitionPaths[0])
+
+	return mdDeviceName, nil
 }
 
 //nolint:revive // it is just long, not complex
