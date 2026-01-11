@@ -171,7 +171,9 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 		klog.Infof("Volume %s: created %s MD device", req.GetVolumeId(), mdDeviceName)
 
-		err = formatMDDevice(ctx, mdDeviceName, req.GetVolumeId())
+		fsUUID := getFilesystemUUID(req.GetVolumeId())
+		mdDevicePath := filepath.Join("/dev", mdDeviceName)
+		err = goparted.FormatXFS(ctx, mdDevicePath, fsUUID)
 		if err != nil {
 			return nil, err
 		}
@@ -632,22 +634,6 @@ func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVo
 	}
 
 	return connectedPartitionNames, nil
-}
-
-func assembleMDDevice(partition *blkid.DeviceInfo, connectedPartitionNames []string) error {
-	allPartitionPaths := make([]string, 0)
-	for _, partitionName := range connectedPartitionNames {
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partitionName))
-	}
-	if partition != nil {
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
-	}
-	klog.Infof("All partition paths: %q", allPartitionPaths)
-
-	// TODO
-	// mdadm --assemble --scan --config=auto --homehost=any --verbose --run /dev/md444 /dev/nvme0n1p4 /dev/nvme0n1p5
-
-	return nil
 }
 
 func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartitionStatus, nvmeofNamespaceID uint16, nodeID string) (string, []NVMEoFPartition) {
