@@ -347,6 +347,11 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 		return err
 	}
 
+	nodeLabel, err := getNodeLabelFromName(nodeID)
+	if err != nil {
+		return err
+	}
+
 	localDevices, err := blkid.ProcessAllDevices()
 	if err != nil {
 		return err
@@ -369,6 +374,7 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 		}
 	}
 
+	processedDevices := make(map[string]bool)
 	for _, deviceName := range preSelectedDevices {
 		deviceIndex := slices.IndexFunc(localDevices, func(device blkid.DeviceInfo) bool {
 			return device.Name == deviceName
@@ -381,6 +387,9 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 		deviceCR := &meshstorv1.MeshStorNodeDevice{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: nodeID + "-" + device.Name,
+				Labels: map[string]string{
+					nodeLabel: nodeID,
+				},
 			},
 			Spec: meshstorv1.MeshStorNodeDeviceSpec{
 				Node:       nodeID,
@@ -396,6 +405,7 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 		if err != nil {
 			return err
 		}
+		processedDevices[deviceCR.Name] = true
 
 		biggestUsableFreeSpace, err := goparted.GetBiggestGap(filepath.Join("/dev", device.Name))
 		if err != nil {
@@ -415,6 +425,21 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 		err = k8sClient.Status().Patch(ctx, deviceStatusCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID))
 		if err != nil {
 			return err
+		}
+	}
+
+	existingDevices := &meshstorv1.MeshStorNodeDeviceList{}
+	err = k8sClient.List(ctx, existingDevices, client.MatchingLabels{nodeLabel: nodeID})
+	if err != nil {
+		return err
+	}
+
+	for _, deviceCR := range existingDevices.Items {
+		if !processedDevices[deviceCR.Name] {
+			err = k8sClient.Delete(ctx, &deviceCR)
+			if err != nil {
+				return err
+			}
 		}
 	}
 
