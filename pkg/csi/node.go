@@ -206,24 +206,32 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	// mdadm --stop /dev/md0
-	// nvme disconnect
-
-	// we update volume CR with empty node name to indicate that volume is not mounted on any node
-	volumeCR, err := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
-	if err != nil && status.Code(err) != codes.NotFound {
-		return nil, err
+	volumeCRs, err := getVolumeCRsByNodeID(ctx, n.driver.k8sClient, n.nodeID)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to get volume CRs by node ID: %v", err)
 	}
 
-	// if volume CR is not found anymore, this controller was offline if removed moment of deletion
+	// we update volume CR with empty node name to indicate that volume is not mounted on any node
+	volumeCRIndex := slices.IndexFunc(volumeCRs, func(volumeCR meshstorv1.MeshStorVolume) bool {
+		return volumeCR.Name == req.GetVolumeId()
+	})
+	if volumeCRIndex == -1 {
+		return nil, status.Errorf(codes.NotFound, "Volume CR not found: %s", req.GetVolumeId())
+	}
+
+	// if volume CR is not found anymore, this controller was offline in the moment of deletion
 	// we will not have any other event for deletion of this volume
-	if err != nil && status.Code(err) == codes.NotFound {
+	if volumeCRIndex == -1 {
 		partition, err := findPartitionByVolumeID(req.GetVolumeId())
 		if err != nil {
 			return nil, err
 		}
 		if partition != nil {
 			klog.Infof("Volume %s: found removed local partition %s", req.GetVolumeId(), partition.PartitionUUID)
+			err = zeroMDSuperblock(ctx, partition.Name)
+			if err != nil {
+				return nil, err
+			}
 			err = goparted.RemovePartition(ctx, partition.ParentName, partition.PartitionUUID)
 			if err != nil {
 				return nil, err
@@ -234,12 +242,17 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return &csi.NodeUnstageVolumeResponse{}, nil
 	}
 
-	volumeCR.Status.NodeName = ""
-	err = n.driver.k8sClient.Status().Update(ctx, volumeCR)
+	volumeCRs[volumeCRIndex].Status.NodeName = ""
+	err = n.driver.k8sClient.Status().Update(ctx, &volumeCRs[volumeCRIndex])
 	if err != nil {
 		return nil, err
 	}
 	klog.Infof("Volume %s: updated CR with empty node name", req.GetVolumeId())
+
+	err = stopMDDevices(ctx, volumeCRs, n.nodeID)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to stop MD devices: %v", err)
+	}
 
 	return &csi.NodeUnstageVolumeResponse{}, nil
 }

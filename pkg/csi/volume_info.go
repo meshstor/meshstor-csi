@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -121,7 +122,16 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	commandArgs = append(commandArgs, allPartitionPaths...)
 	klog.Infof("Volume %s: creating MD device: %s", volumeID, strings.Join(commandArgs, " "))
 
-	mdDeviceName = filepath.Base(allPartitionPaths[0])
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("mdadm create failed: %s: %w", string(output), err)
+	}
+
+	err = goparted.WaitForDevice(mdDevicePath)
+	if err != nil {
+		return "", err
+	}
 
 	return mdDeviceName, nil
 }
