@@ -84,6 +84,7 @@ func TestSanity(t *testing.T) {
 	driver.k8sClient = fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&meshstorv1.MeshStorVolume{}).
+		WithStatusSubresource(&meshstorv1.MeshStorNodeDevice{}).
 		Build()
 	go func() {
 		err := driver.Run()

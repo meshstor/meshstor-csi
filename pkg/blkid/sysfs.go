@@ -207,6 +207,48 @@ func isHidden(name string) bool {
 	return strings.TrimSpace(string(hiddenBytes)) == "1"
 }
 
+func getDeviceSize(name string) uint64 {
+	sizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "size"))
+	if err != nil {
+		return 0
+	}
+
+	size, err := strconv.ParseUint(strings.TrimSpace(string(sizeBytes)), 10, 64)
+	if err != nil {
+		return 0
+	}
+
+	return size
+}
+
+// Thanks to util-linux lsblk(8) process_mq() code for inspiration.
+// https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L801-L816
+func getDeviceMultiQueue(name string) uint16 {
+	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(name), "mq"))
+	if err != nil {
+		return 0
+	}
+
+	multiQueue := uint16(0)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		multiQueue++
+	}
+
+	return multiQueue
+}
+
+func getDeviceModel(name string) string {
+	modelBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "device", "model"))
+	if err != nil {
+		return ""
+	}
+
+	return strings.TrimSpace(string(modelBytes))
+}
+
 // ProcessAllDevices probes all block devices in /sys/block and returns their information.
 // Similar to process_all_devices() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1934-L1990
@@ -365,8 +407,11 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 		PartitionUUID:          partitionUUID,
 		DeviceTransport:        deviceTransport,
 		DeviceType:             deviceType,
+		Size:                   getDeviceSize(deviceName),
+		Model:                  getDeviceModel(deviceName),
 		Serial:                 getDeviceSerial(deviceName),
 		MajMin:                 getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
+		MultiQueue:             getDeviceMultiQueue(deviceName),
 		NVMEoFNamespaceID:      getNVMEoFNamespaceID(deviceName),
 		NVMEoFQualifiedName:    getNVMEoFQualifiedName(deviceName),
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),

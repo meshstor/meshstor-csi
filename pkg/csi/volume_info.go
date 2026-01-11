@@ -192,6 +192,7 @@ func getMDDeviceByVolumeID(volumeID string) (string, error) {
 	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, fsUUID)
 }
 
+//nolint:revive // it is just long, not complex
 func getNvmeDevices() ([]string, error) {
 	devices, err := blkid.ProcessAllDevices()
 	if err != nil {
@@ -200,9 +201,16 @@ func getNvmeDevices() ([]string, error) {
 
 	nvmeDevices := make([]string, 0)
 	for _, device := range devices {
-		if device.DeviceTransport == blkid.TransportNVME && device.DeviceType == blkid.TypeDisk {
-			nvmeDevices = append(nvmeDevices, device.Name)
+		if device.DeviceTransport != blkid.TransportNVME {
+			continue
 		}
+		if device.DeviceType != blkid.TypeDisk {
+			continue
+		}
+		if strings.HasPrefix(device.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
+			continue
+		}
+		nvmeDevices = append(nvmeDevices, device.Name)
 	}
 
 	return nvmeDevices, nil

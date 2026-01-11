@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"hash/fnv"
 	"maps"
+	"math"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,10 +39,13 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 // Regenerate with: grep kubebuilder pkg/csi/k8s.go | sort -u
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
@@ -460,4 +465,127 @@ func calculateNVMEoFNamespaceID(ctx context.Context, k8sClient client.Client, vo
 	}
 
 	return namespaceID, nil
+}
+
+func countRootDevices(devices []blkid.DeviceInfo, deviceName string) uint16 {
+	count := uint16(0)
+	for _, device := range devices {
+		if device.ParentName != deviceName {
+			continue
+		}
+		if strings.HasPrefix(device.PartitionUUID, partitionPrefix) {
+			continue
+		}
+		count++
+	}
+
+	return uint16(count)
+}
+
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
+//
+//nolint:revive,cyclop,funlen,gocognit // it is just long, not complex
+func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID string) error {
+	nodeDevices, _, err := getMeshStorNodes(ctx, k8sClient, nodeID)
+	if err != nil {
+		return err
+	}
+
+	localDevices, err := blkid.ProcessAllDevices()
+	if err != nil {
+		return err
+	}
+
+	preSelectedDevices := nodeDevices[nodeID]
+	if len(preSelectedDevices) == 1 && preSelectedDevices[0] == "any" {
+		preSelectedDevices = []string{}
+		for _, device := range localDevices {
+			if device.DeviceTransport != blkid.TransportNVME {
+				continue
+			}
+			if device.DeviceType != blkid.TypeDisk {
+				continue
+			}
+			if strings.HasPrefix(device.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
+				continue
+			}
+			preSelectedDevices = append(preSelectedDevices, device.Name)
+		}
+	}
+
+	for _, deviceName := range preSelectedDevices {
+		deviceIndex := slices.IndexFunc(localDevices, func(device blkid.DeviceInfo) bool {
+			return device.Name == deviceName
+		})
+		if deviceIndex == -1 {
+			continue
+		}
+		device := localDevices[deviceIndex]
+
+		deviceCR := &meshstorv1.MeshStorNodeDevice{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: nodeID + "-" + device.Name,
+			},
+			Spec: meshstorv1.MeshStorNodeDeviceSpec{
+				Node:       nodeID,
+				Device:     device.Name,
+				Model:      device.Model,
+				Serial:     device.Serial,
+				Size:       formatBytesBinary(device.Size),
+				MultiQueue: device.MultiQueue,
+			},
+		}
+		deviceCR.SetGroupVersionKind(meshstorv1.GroupVersion.WithKind("MeshStorNodeDevice"))
+		err = k8sClient.Patch(ctx, deviceCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID))
+		if err != nil {
+			return err
+		}
+
+		biggestUsableFreeSpace, err := goparted.GetBiggestGap(filepath.Join("/dev", device.Name))
+		if err != nil {
+			return err
+		}
+		deviceStatusCR := &meshstorv1.MeshStorNodeDevice{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: deviceCR.Name,
+			},
+			Status: meshstorv1.MeshStorNodeDeviceStatus{
+				BiggestUsableFreeSpace: formatBytesBinary(biggestUsableFreeSpace),
+				NumberOfVolumes:        countRootDevices(localDevices, device.Name),
+				UpdatedAt:              &metav1.Time{Time: time.Now()},
+			},
+		}
+		deviceStatusCR.SetGroupVersionKind(meshstorv1.GroupVersion.WithKind("MeshStorNodeDevice"))
+		err = k8sClient.Status().Patch(ctx, deviceStatusCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID))
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func formatBytesBinary(valueBytes uint64) string {
+	if valueBytes < 1024 { //nolint:mnd // yes, magic number
+		return fmt.Sprintf("%dB", valueBytes)
+	}
+
+	value := float64(valueBytes)
+	units := []string{"Ki", "Mi", "Gi", "Ti", "Pi", "Ei"}
+
+	valueUnit := value / 1024 //nolint:mnd // yes, magic number here too
+	unitIndex := 0
+	for unitIndex < len(units)-1 && valueUnit >= 1024 {
+		valueUnit /= 1024
+		unitIndex++
+	}
+
+	// Keep this stable and readable: 1 decimal, no trailing zeros.
+	rounded := math.Round(valueUnit*10) / 10 //nolint:mnd // yes, also magic number
+	if rounded == math.Trunc(rounded) {
+		return fmt.Sprintf("%.0f%s", rounded, units[unitIndex])
+	}
+
+	return fmt.Sprintf("%.1f%s", rounded, units[unitIndex])
 }

@@ -13,6 +13,19 @@ rules:
 - apiGroups:
   - csi.meshstor.io
   resources:
+  - meshstornodedevices
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - csi.meshstor.io
+  resources:
+  - meshstornodedevices/status
+  verbs:
+  - patch
+- apiGroups:
+  - csi.meshstor.io
+  resources:
   - meshstorvolumes
   verbs:
   - create

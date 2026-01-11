@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1
+package v1 //nolint:revive // it is expected to have that much struct declarations in the file
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,17 +24,29 @@ import (
 
 // MeshStorNodeDeviceSpec defines the desired state of MeshStorNodeDevice.
 type MeshStorNodeDeviceSpec struct {
-	Node   string `json:"node,omitempty"`
-	Device string `json:"device,omitempty"`
+	Node       string `json:"node,omitempty"`
+	Device     string `json:"device,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Serial     string `json:"serial,omitempty"`
+	Size       string `json:"size,omitempty"`
+	MultiQueue uint16 `json:"multiQueue,omitempty"`
 }
 
 // MeshStorNodeDeviceStatus defines the observed state of MeshStorNodeDevice.
 type MeshStorNodeDeviceStatus struct {
-	LastUpdatedAt *metav1.Time `json:"lastUpdatedAt,omitempty"`
+	BiggestUsableFreeSpace string       `json:"biggestUsableFreeSpace,omitempty"`
+	NumberOfVolumes        uint16       `json:"numberOfVolumes,omitempty"`
+	UpdatedAt              *metav1.Time `json:"updatedAt,omitempty"`
 }
 
 // +kubebuilder:resource:scope=Cluster,shortName=msnd
-// +kubebuilder:printcolumn:name="lastUpdatedAt",type=date,JSONPath=".status.lastUpdatedAt"
+// +kubebuilder:printcolumn:name="Model",type=string,JSONPath=".spec.model"
+// +kubebuilder:printcolumn:name="Serial",type=string,JSONPath=".spec.serial"
+// +kubebuilder:printcolumn:name="NumberOfVolumes",type=number,JSONPath=".status.numberOfVolumes"
+// +kubebuilder:printcolumn:name="MultiQueue",type=number,JSONPath=".spec.multiQueue"
+// +kubebuilder:printcolumn:name="BiggestUsableFreeSpace",type=string,JSONPath=".status.biggestUsableFreeSpace"
+// +kubebuilder:printcolumn:name="Size",type=string,JSONPath=".spec.size"
+// +kubebuilder:printcolumn:name="UpdatedAt",type=date,JSONPath=".status.updatedAt"
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 

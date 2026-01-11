@@ -22,6 +22,9 @@ type DeviceInfo struct {
 	PartitionUUID          string
 	ParentName             string
 	Serial                 string
+	Size                   uint64
+	MultiQueue             uint16
+	Model                  string
 	MajMin                 string
 	NVMEoFNamespaceID      uint16
 	NVMEoFQualifiedName    string

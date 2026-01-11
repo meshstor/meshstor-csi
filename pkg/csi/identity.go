@@ -177,5 +177,11 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		return &csi.ProbeResponse{}, nil
 	}
 
+	err = updateNodeDeviceStats(ctx, d.k8sClient, d.nodeID)
+	if err != nil {
+		klog.Errorf("Probe: failed to update node device stats: %v", err)
+		return &csi.ProbeResponse{}, nil
+	}
+
 	return &csi.ProbeResponse{}, nil
 }

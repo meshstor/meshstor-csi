@@ -319,6 +319,9 @@ func importPartitions(volumeCRs []meshstorv1.MeshStorVolume, nodeID string, netw
 			if remotePartition.NodeID == nodeID {
 				continue
 			}
+			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSynced && remotePartition.State != partitionStateSyncing {
+				continue
+			}
 			partitionsForImporting = append(partitionsForImporting, NVMEoFPartition{
 				RemoteNodeID:      remotePartition.NodeID,
 				PartitionUUID:     remotePartition.PartitionUUID,
