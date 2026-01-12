@@ -108,6 +108,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	if partition != nil {
 		klog.Infof("Volume %s: existing local partition %q with UUID %q", req.GetVolumeId(), partition.Name, partition.PartitionUUID)
+		partition.MDEventsCounter = getMDPartitionEventsCounter(ctx, partition.Name)
 	}
 
 	// get expected partitions from volume CR
@@ -118,24 +119,29 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// connect remote partitions from expected partitions
+	var emptyPartitionNames []string
 	var connectedPartitionNames []string
 	if len(remotePartitions) > 0 {
-		connectedPartitionNames, err = connectRemotePartitions(ctx, *volumeCR, n.nodeID, networkAddresses)
+		emptyPartitionNames, connectedPartitionNames, err = connectRemotePartitions(ctx, *volumeCR, n.nodeID, networkAddresses)
 		if err != nil {
 			return nil, err
 		}
+		klog.Infof("Volume %s: empty remote partitions %q", req.GetVolumeId(), emptyPartitionNames)
 		klog.Infof("Volume %s: connected remote partitions %q", req.GetVolumeId(), connectedPartitionNames)
 	}
 
 	// if PV was formatted, but no ex-raid-members found, we are in trouble
-	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitionNames) == 0 && localPartitionUUID == "" {
+	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitionNames) == 0 && (partition == nil || partition.MDEventsCounter == "-1") {
 		return nil, status.Errorf(codes.Unavailable, "No connected remote partitions and local partition found")
 	}
 
 	// assemble MD device if there are ex-raid-members to assemble
-	err = assembleMDDevice(partition, connectedPartitionNames)
-	if err != nil {
-		return nil, err
+	var mdDeviceName string
+	if len(connectedPartitionNames) > 0 || (partition != nil && partition.MDEventsCounter != "-1") {
+		mdDeviceName, err = assembleMDDevice(ctx, req.GetVolumeId(), partition, connectedPartitionNames)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// If local partition is not found, we need to create it locally in cases:
@@ -144,7 +150,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// We should not create a local partition if PV was formatted and we have not connected any remote partitions with data
 	if partition == nil {
 		// we are in trouble here if we have formatted PV, but no ex-raid-members found
-		if len(connectedPartitionNames) == 0 && !volumeCR.Spec.FormattedAt.IsZero() {
+		if !volumeCR.Spec.FormattedAt.IsZero() && mdDeviceName == "" {
 			return nil, status.Errorf(codes.Unavailable, "No connected block devices and local partition found, retry")
 		}
 
@@ -161,17 +167,19 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, err
 	}
 
-	if partition == nil && len(connectedPartitionNames) == 0 {
-		return nil, status.Errorf(codes.Unavailable, "No connected block devices and local partition found, retry")
-	}
-
-	if volumeCR.Spec.FormattedAt.IsZero() {
-		mdDeviceName, err := createMDDevice(ctx, req.GetVolumeId(), partition, connectedPartitionNames)
+	if mdDeviceName != "" {
+		err = addPartitionsToMDDevice(ctx, req.GetVolumeId(), mdDeviceName, partition, emptyPartitionNames)
 		if err != nil {
 			return nil, err
 		}
-		klog.Infof("Volume %s: created %s MD device", req.GetVolumeId(), mdDeviceName)
+	} else {
+		mdDeviceName, err = createMDDevice(ctx, req.GetVolumeId(), partition, emptyPartitionNames)
+		if err != nil {
+			return nil, err
+		}
+	}
 
+	if volumeCR.Spec.FormattedAt.IsZero() {
 		fsUUID := getFilesystemUUID(req.GetVolumeId())
 		mdDevicePath := filepath.Join("/dev", mdDeviceName)
 		err = goparted.FormatXFS(ctx, mdDevicePath, fsUUID)

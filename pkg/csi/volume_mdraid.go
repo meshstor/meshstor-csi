@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	ErrGetMDUUIDFailed  = errors.New("failed to get MD UUID")
 	ErrMDDeviceNotFound = errors.New("MD device not found")
 )
 
@@ -61,20 +62,80 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	return mdDeviceName, nil
 }
 
-func assembleMDDevice(partition *blkid.DeviceInfo, connectedPartitionNames []string) error {
+func addPartitionsToMDDevice(ctx context.Context, volumeID string, mdDeviceName string, partition *blkid.DeviceInfo, emptyPartitionNames []string) error {
+	klog.Infof("Volume %s: adding empty partitions to MD device %s", volumeID, mdDeviceName)
+	var allPartitionPaths []string
+	if partition != nil && partition.MDEventsCounter == "-1" {
+		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+	}
+	for _, partitionName := range emptyPartitionNames {
+		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partitionName))
+	}
+	if len(allPartitionPaths) == 0 {
+		return nil
+	}
+
+	mdDevicePath := filepath.Join("/dev", mdDeviceName)
+	commandArgs := make([]string, 0, 4+len(allPartitionPaths)) //nolint:mnd // it is just 4 arguments plus partitions
+	commandArgs = append(commandArgs, "mdadm", "--manage", "--add", mdDevicePath)
+	commandArgs = append(commandArgs, allPartitionPaths...)
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mdadm add failed: %s: %w", string(output), err)
+	}
+
+	return nil
+}
+
+//nolint:revive // it is readable code
+func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitionNames []string) (string, error) {
+	klog.Infof("Volume %s: assembling MD device", volumeID)
+
+	// stop MD device
+	mdDeviceName, err := findMDDeviceByUUID(volumeID)
+	if err == nil && mdDeviceName != "" {
+		err = stopMDDevice(ctx, mdDeviceName)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	// add local partition to assemble
 	allPartitionPaths := make([]string, 0)
+	if partition != nil {
+		if partition.MDEventsCounter == "" {
+			partition.MDEventsCounter = getMDPartitionEventsCounter(ctx, partition.Name)
+		}
+		if partition.MDEventsCounter != "-1" {
+			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+		}
+	}
+
+	// add remote partitions to assemble
 	for _, partitionName := range connectedPartitionNames {
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partitionName))
 	}
-	if partition != nil {
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+	if len(allPartitionPaths) == 0 {
+		return "", fmt.Errorf("%w: no partitions to assemble", ErrInvalidVolumeID)
 	}
-	klog.Infof("All partition paths: %q", allPartitionPaths)
 
-	// TODO
-	// mdadm --assemble --scan --config=auto --homehost=any --verbose --run /dev/md444 /dev/nvme0n1p4 /dev/nvme0n1p5
+	// add MD device path to the list of partition paths
+	mdDeviceName = calculateMDDeviceName()
+	mdDevicePath := filepath.Join("/dev", mdDeviceName)
+	allPartitionPaths = append([]string{mdDevicePath}, allPartitionPaths...)
 
-	return nil
+	// assemble MD device
+	commandArgs := make([]string, 0, 4+len(allPartitionPaths)) //nolint:mnd // it is just 4 arguments plus partitions
+	commandArgs = append(commandArgs, "mdadm", "--assemble", "--verbose", "--run")
+	commandArgs = append(commandArgs, allPartitionPaths...)
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("mdadm assemble failed: %s: %w", string(output), err)
+	}
+
+	return mdDeviceName, nil
 }
 
 //nolint:revive // it is readable code
@@ -100,15 +161,83 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 		if slices.Contains(mdDeviceUUIDs, device.PartitionUUID) {
 			continue
 		}
-		commandArgs := []string{"mdadm", "--stop", device.Name}
-		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
-		output, err := cmd.CombinedOutput()
+		err = stopMDDevice(ctx, device.Name)
 		if err != nil {
-			klog.Errorf("Failed to stop MD device: %v: %s", err, string(output))
+			klog.Error(err.Error())
 			continue
 		}
-		klog.Infof("Stopped MD device: %s", device.Name)
 	}
 
 	return nil
+}
+
+func stopMDDevice(ctx context.Context, mdDeviceName string) error {
+	commandArgs := []string{"mdadm", "--stop", mdDeviceName}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mdadm stop failed: %s: %w", string(output), err)
+	}
+	klog.Infof("Stopped MD device: %s", mdDeviceName)
+
+	return nil
+}
+
+//nolint:revive // it is readable code
+func findMDDeviceByUUID(volumeID string) (string, error) {
+	mdDeviceUUID := getMDDeviceUUID(volumeID)
+	if mdDeviceUUID == "" {
+		return "", ErrGetMDUUIDFailed
+	}
+
+	devices, err := blkid.ProcessAllDevices()
+	if err != nil {
+		return "", err
+	}
+
+	for _, device := range devices {
+		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 {
+			continue
+		}
+		if device.PartitionUUID != mdDeviceUUID {
+			continue
+		}
+
+		return device.Name, nil
+	}
+
+	return "", ErrMDDeviceNotFound
+}
+
+// magic string "" means that partition is not examined yet
+// magic number -1 means that partition is not a member of any MD device
+//
+//nolint:revive // it is readable code
+func getMDPartitionEventsCounter(ctx context.Context, name string) string {
+	devicePath := filepath.Join("/dev", filepath.Base(name))
+	cmd := exec.CommandContext(ctx, "mdadm", "--examine", "--export", devicePath) //nolint:gosec // it should be safe with filepath.Base
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "-1"
+	}
+
+	for line := range strings.SplitSeq(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		key, value, found := strings.Cut(line, "=")
+		if !found {
+			continue
+		}
+
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "MD_EVENTS" {
+			return value
+		}
+	}
+
+	return "-1"
 }

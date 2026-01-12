@@ -309,16 +309,17 @@ func getHostQualifiedName(nodeID string) string {
 }
 
 //nolint:revive // it is just long, not complex
-func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) ([]string, error) {
+func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) ([]string, []string, error) {
+	emptyPartitionNames := make([]string, 0, len(volumeCR.Status.Partitions))
 	connectedPartitionNames := make([]string, 0, len(volumeCR.Status.Partitions))
 	err := importPartitions(ctx, []meshstorv1.MeshStorVolume{volumeCR}, nodeID, networkAddresses)
 	if err != nil {
-		return connectedPartitionNames, err
+		return emptyPartitionNames, connectedPartitionNames, err
 	}
 
 	mountedPartitions, err := blkid.ProcessAllDevices()
 	if err != nil {
-		return connectedPartitionNames, err
+		return emptyPartitionNames, connectedPartitionNames, err
 	}
 	for _, mountedPartition := range mountedPartitions {
 		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
@@ -339,10 +340,16 @@ func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVo
 			continue
 		}
 
+		eventsCounter := getMDPartitionEventsCounter(ctx, mountedPartition.Name)
+		if eventsCounter == "" {
+			emptyPartitionNames = append(emptyPartitionNames, mountedPartition.Name)
+			continue
+		}
+
 		connectedPartitionNames = append(connectedPartitionNames, mountedPartition.Name)
 	}
 
-	return connectedPartitionNames, nil
+	return emptyPartitionNames, connectedPartitionNames, nil
 }
 
 //nolint:revive,cyclop,funlen // it is readable code
