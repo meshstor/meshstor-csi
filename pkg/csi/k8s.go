@@ -398,6 +398,7 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 				Serial:     device.Serial,
 				Size:       getHumanReadableSize(device.Size),
 				MultiQueue: device.MultiQueue,
+				SectorSize: device.LogicalSectorSize,
 			},
 		}
 		deviceCR.SetGroupVersionKind(meshstorv1.GroupVersion.WithKind("MeshStorNodeDevice"))

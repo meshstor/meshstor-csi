@@ -78,7 +78,7 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 // NodeStageVolume is called by the CO when a workload
 // that wants to use the specified volume is placed (scheduled) on a node.
 //
-//nolint:revive,cyclop,funlen,gocognit // yes, it is complex. TODO: refactor it.
+//nolint:revive,cyclop,funlen,gocognit,gocyclo // yes, it is complex. TODO: refactor it.
 func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
 	err := n.validateNodeStageVolumeRequest(req)
 	if err != nil {
@@ -95,13 +95,13 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if err != nil {
 		return nil, err
 	}
-	// klog.Infof("Volume %s: CR %+v", req.GetVolumeId(), volumeCR)
 
 	nodeDevices, networkAddresses, err := getMeshStorNodes(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
 		return nil, err
 	}
 
+	// find local partition
 	partition, err := findPartitionByVolumeID(req.GetVolumeId())
 	if err != nil {
 		return nil, err
@@ -110,11 +110,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		klog.Infof("Volume %s: existing local partition %q with UUID %q", req.GetVolumeId(), partition.Name, partition.PartitionUUID)
 	}
 
+	// get expected partitions from volume CR
 	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID)
 	klog.Infof("Volume %s: CR partitions local=%q, remote=%+v", req.GetVolumeId(), localPartitionUUID, remotePartitions)
 	if partition != nil && localPartitionUUID != "" && localPartitionUUID != partition.PartitionUUID {
-		klog.Warningf("Volume %s: local partition %q does not match CR partition %q", req.GetVolumeId(), partition.PartitionUUID, localPartitionUUID)
+		klog.Errorf("Volume %s: local partition %q does not match CR partition %q", req.GetVolumeId(), partition.PartitionUUID, localPartitionUUID)
 	}
+
+	// connect remote partitions from expected partitions
 	var connectedPartitionNames []string
 	if len(remotePartitions) > 0 {
 		connectedPartitionNames, err = connectRemotePartitions(ctx, *volumeCR, n.nodeID, networkAddresses)
@@ -124,10 +127,12 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		klog.Infof("Volume %s: connected remote partitions %q", req.GetVolumeId(), connectedPartitionNames)
 	}
 
+	// if PV was formatted, but no ex-raid-members found, we are in trouble
 	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitionNames) == 0 && localPartitionUUID == "" {
 		return nil, status.Errorf(codes.Unavailable, "No connected remote partitions and local partition found")
 	}
 
+	// assemble MD device if there are ex-raid-members to assemble
 	err = assembleMDDevice(partition, connectedPartitionNames)
 	if err != nil {
 		return nil, err
@@ -138,7 +143,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// - If there are remote partitions with data.
 	// We should not create a local partition if PV was formatted and we have not connected any remote partitions with data
 	if partition == nil {
-		// we are in trouble here if we have formatted PV, but no local partition and no connected block devices
+		// we are in trouble here if we have formatted PV, but no ex-raid-members found
 		if len(connectedPartitionNames) == 0 && !volumeCR.Spec.FormattedAt.IsZero() {
 			return nil, status.Errorf(codes.Unavailable, "No connected block devices and local partition found, retry")
 		}
@@ -330,7 +335,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
 	}
 
-	mdDeviceName, err := getMDDeviceByVolumeID(req.GetVolumeId())
+	mdDeviceName, err := getFilesystemDeviceByVolumeID(req.GetVolumeId())
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}

@@ -2,6 +2,7 @@ package csi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,10 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 	"k8s.io/klog"
+)
+
+var (
+	ErrMDDeviceNotFound = errors.New("MD device not found")
 )
 
 func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitionNames []string) (string, error) {
@@ -41,7 +46,6 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	commandArgs = append(commandArgs, "--uuid", mdDeviceUUID)
 	commandArgs = append(commandArgs, mdDevicePath)
 	commandArgs = append(commandArgs, allPartitionPaths...)
-	klog.Infof("Volume %s: creating MD device: %s", volumeID, strings.Join(commandArgs, " "))
 
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 	output, err := cmd.CombinedOutput()

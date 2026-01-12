@@ -28,6 +28,8 @@ type DeviceInfo struct {
 	MajMin                 string
 	NVMEoFNamespaceID      uint16
 	NVMEoFQualifiedName    string
+	MDEventsCounter        string
+	LogicalSectorSize      uint16
 }
 
 const (

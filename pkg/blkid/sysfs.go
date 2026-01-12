@@ -249,6 +249,20 @@ func getDeviceModel(name string) string {
 	return strings.TrimSpace(string(modelBytes))
 }
 
+func getDeviceLogicalSectorSize(name string) uint16 {
+	logicalSectorSizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "queue", "logical_block_size"))
+	if err != nil {
+		return 0
+	}
+
+	logicalSectorSize, err := strconv.ParseUint(strings.TrimSpace(string(logicalSectorSizeBytes)), 10, 16)
+	if err != nil {
+		return 0
+	}
+
+	return uint16(logicalSectorSize)
+}
+
 // ProcessAllDevices probes all block devices in /sys/block and returns their information.
 // Similar to process_all_devices() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1934-L1990
@@ -415,5 +429,7 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 		NVMEoFNamespaceID:      getNVMEoFNamespaceID(deviceName),
 		NVMEoFQualifiedName:    getNVMEoFQualifiedName(deviceName),
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
+		LogicalSectorSize:      getDeviceLogicalSectorSize(deviceName),
+		MDEventsCounter:        "",
 	}
 }

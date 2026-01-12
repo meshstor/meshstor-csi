@@ -35,6 +35,9 @@ spec:
     - jsonPath: .spec.size
       name: Size
       type: string
+    - jsonPath: .spec.sectorSize
+      name: SectorSize
+      type: number
     - jsonPath: .status.updatedAt
       name: UpdatedAt
       type: date
@@ -72,6 +75,8 @@ spec:
                 type: integer
               node:
                 type: string
+              sectorSize:
+                type: integer
               serial:
                 type: string
               size:

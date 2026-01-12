@@ -59,20 +59,22 @@ func getVolumeConditionFromMDStat(volumeID string, mdDeviceName string) (*csi.Vo
 	message := "Volume is not found in mdstat"
 
 	for _, stat := range mdStats {
-		if stat.Name == mdDeviceName {
-			abnormal = false
-			message = fmt.Sprintf("State: %s, Partitions: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
-			if stat.ActivityState != "active" && stat.ActivityState != "clean" {
-				abnormal = true
-			}
-			if stat.DisksFailed > 0 || stat.DisksDown > 0 {
-				abnormal = true
-				message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
-			}
-			klog.Infof("Volume %s: volume condition: %s", volumeID, message)
-
-			break
+		if stat.Name != mdDeviceName {
+			continue
 		}
+
+		abnormal = false
+		message = fmt.Sprintf("State: %s, Partitions: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
+		if stat.ActivityState != "active" && stat.ActivityState != "clean" {
+			abnormal = true
+		}
+		if stat.DisksFailed > 0 || stat.DisksDown > 0 {
+			abnormal = true
+			message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
+		}
+		klog.Infof("Volume %s: volume condition: %s", volumeID, message)
+
+		break
 	}
 
 	return &csi.VolumeCondition{

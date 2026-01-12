@@ -82,7 +82,7 @@ func getSelectedBlockDevices(volumeID string, preSelectedBlockDevices []string, 
 }
 
 func createLocalPartition(ctx context.Context, volumeID string, volumeCR *meshstorv1.MeshStorVolume, localNodeDevices []string) (*blkid.DeviceInfo, error) {
-	klog.Infof("Volume %s: local partition not found", volumeID)
+	klog.Infof("Volume %s: creating local partition", volumeID)
 
 	capacityBytes, err := getVolumeCapacityBytes(volumeCR)
 	if err != nil {
@@ -95,16 +95,16 @@ func createLocalPartition(ctx context.Context, volumeID string, volumeCR *meshst
 	}
 
 	if len(selectedBlockDevices) == 0 {
-		klog.Warningf("Volume %s: no selected block devices found", volumeID)
+		klog.Errorf("Volume %s: no selected block devices found", volumeID)
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
-
 	klog.Infof("Volume %s: selected block devices %q", volumeID, selectedBlockDevices)
+
 	partition, err := createPartition(ctx, selectedBlockDevices, volumeID, capacityBytes)
 	if err != nil {
 		return nil, err
 	}
-	klog.Infof("Volume %s: created new partition %s with UUID %s", volumeID, partition.Name, partition.PartitionUUID)
+	klog.Infof("Volume %s: created new partition %s with partition UUID %s", volumeID, partition.Name, partition.PartitionUUID)
 
 	return partition, nil
 }

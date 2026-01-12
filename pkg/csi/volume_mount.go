@@ -32,6 +32,7 @@ func isMounted(mdDeviceName, target string) (bool, error) {
 
 //nolint:revive // no issues with readonly flag here
 func buildMountOptions(readonly bool, mountFlags []string) []string {
+	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html#mount-options
 	options := []string{"noatime", "nodiratime", "logbufs=8", "logbsize=256k", "largeio", "inode64", "swalloc", "allocsize=131072k"}
 	if readonly {
 		options = append(options, "ro")
@@ -51,7 +52,7 @@ func mountMDDevice(req *csi.NodePublishVolumeRequest) error {
 	readonly := req.GetReadonly()
 	mountFlags := req.GetVolumeCapability().GetMount().GetMountFlags()
 
-	mdDeviceName, err := getMDDeviceByVolumeID(volumeID)
+	mdDeviceName, err := getFilesystemDeviceByVolumeID(volumeID)
 	if err != nil {
 		return status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}

@@ -23,10 +23,6 @@ import (
 var (
 	ErrDeviceNotFound          = errors.New("failed to find device by UUID")
 	ErrInvalidVolumeID         = errors.New("invalid volume ID")
-	ErrGetMDUUIDFailed         = errors.New("failed to get MD UUID")
-	ErrGetPartitionUUIDFailed  = errors.New("failed to get partition UUID")
-	ErrPartitionNotInSelected  = errors.New("partition is not in the selected block devices")
-	ErrPartitionNotFound       = errors.New("partition not found")
 	ErrMultiplePartitionsFound = errors.New("multiple partitions found for volume ID")
 )
 
@@ -145,7 +141,7 @@ func createPartition(ctx context.Context, selectedBlockDevices []string, volumeI
 
 // getDeviceByVolumeID finds a block device with the matching filesystem UUID.
 // It returns the full device path (e.g. /dev/sda1) or an error if not found.
-func getMDDeviceByVolumeID(volumeID string) (string, error) {
+func getFilesystemDeviceByVolumeID(volumeID string) (string, error) {
 	fsUUID := getFilesystemUUID(volumeID)
 	if fsUUID == "" {
 		return "", ErrInvalidVolumeID

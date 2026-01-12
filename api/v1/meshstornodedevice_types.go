@@ -30,6 +30,7 @@ type MeshStorNodeDeviceSpec struct {
 	Serial     string `json:"serial,omitempty"`
 	Size       string `json:"size,omitempty"`
 	MultiQueue uint16 `json:"multiQueue,omitempty"`
+	SectorSize uint16 `json:"sectorSize,omitempty"`
 }
 
 // MeshStorNodeDeviceStatus defines the observed state of MeshStorNodeDevice.
@@ -46,6 +47,7 @@ type MeshStorNodeDeviceStatus struct {
 // +kubebuilder:printcolumn:name="MultiQueue",type=number,JSONPath=".spec.multiQueue"
 // +kubebuilder:printcolumn:name="BiggestUsableFreeSpace",type=string,JSONPath=".status.biggestUsableFreeSpace"
 // +kubebuilder:printcolumn:name="Size",type=string,JSONPath=".spec.size"
+// +kubebuilder:printcolumn:name="SectorSize",type=number,JSONPath=".spec.sectorSize"
 // +kubebuilder:printcolumn:name="UpdatedAt",type=date,JSONPath=".status.updatedAt"
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

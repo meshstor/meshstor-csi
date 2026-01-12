@@ -15,6 +15,7 @@ import (
 	"github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/partition/gpt"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"k8s.io/klog"
 )
 
 const alignBytes = uint64(1024 * 1024) // 1 MiB
@@ -339,9 +340,16 @@ func zeroFSSuperblock(ctx context.Context, partitionPath string) error {
 }
 
 func FormatXFS(ctx context.Context, devicePath string, fsUUID string) error {
-	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html
-	// mkfs.xfs -d su=128k,sw=8 -l version=2,su=128k -isize=512 agcount=128 /dev/sdX
-	commandArgs := []string{"mkfs.xfs", "-f", "-m", "uuid=" + fsUUID, devicePath}
+	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html#formatting-options
+	commandArgs := []string{
+		"mkfs.xfs", "-f",
+		"-i", "size=512",
+		"-s", "size=4k",
+		// TODO: "-d", "agcount=32", // for raid10 use: "-d", "agcount=32,su=512k,sw=2",
+		"-l", "version=2", // for raid10 use: "-l", "version=2,su=512k",
+		"-m", "uuid=" + fsUUID, devicePath,
+	}
+	klog.Infof("Formatting XFS filesystem command: %s", strings.Join(commandArgs, " "))
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
