@@ -81,7 +81,7 @@ func TestGetFilesystemUUID(t *testing.T) {
 	}
 }
 
-//nolint:revive,funlen // it is just long, not complex
+//nolint:funlen // it is just long, not complex
 func TestGetPartitionUUID(t *testing.T) {
 	t.Parallel()
 

@@ -43,7 +43,6 @@ func getVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
 	}, nil
 }
 
-//nolint:revive,cyclop // it is just long, not complex
 func getVolumeConditionFromMDStat(volumeID string, mdDeviceName string) (*csi.VolumeCondition, error) {
 	fs, err := procfs.NewFS("/proc")
 	if err != nil {

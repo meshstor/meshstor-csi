@@ -52,7 +52,7 @@ func (d *Driver) GetPluginCapabilities(ctx context.Context, req *csi.GetPluginCa
 
 // Probe returns the health and readiness of the plugin.
 //
-//nolint:revive,cyclop,funlen,gocognit // yes, it is complex
+//nolint:funlen,gocognit // yes, it is complex, we need to simplify it
 func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeResponse, error) {
 	klog.Infof("Probe request received")
 

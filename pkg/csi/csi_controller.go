@@ -63,8 +63,6 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 }
 
 // CreateVolume creates a volume.
-//
-//nolint:revive,cyclop // it is just long, not complex
 func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
 	if len(req.GetName()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume Name cannot be empty")
@@ -82,7 +80,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	// align size up to 1 MiB
 	requiredBytes := capacityRange.GetRequiredBytes()
 	limitBytes := capacityRange.GetLimitBytes()
-	const MiB int64 = 1024 * 1024
+	const MiB int64 = 1024 * 1024 //nolint:revive //skip uppercase check
 	alignedCapacityBytes := ((requiredBytes + MiB - 1) / MiB) * MiB
 	if requiredBytes <= 0 || limitBytes < 0 || alignedCapacityBytes < 0 || (limitBytes > 0 && alignedCapacityBytes > limitBytes) {
 		return nil, status.Errorf(codes.OutOfRange, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)
@@ -109,8 +107,6 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 }
 
 // DeleteVolume deletes a volume.
-//
-//nolint:revive,cyclop // it is just long, not complex
 func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")

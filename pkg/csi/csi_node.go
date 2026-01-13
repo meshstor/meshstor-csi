@@ -78,7 +78,7 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 // NodeStageVolume is called by the CO when a workload
 // that wants to use the specified volume is placed (scheduled) on a node.
 //
-//nolint:revive,cyclop,funlen,gocognit,gocyclo // yes, it is complex. TODO: refactor it.
+//nolint:funlen,gocognit,gocyclo // yes, it is complex, we need to simplify it
 func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
 	err := n.validateNodeStageVolumeRequest(req)
 	if err != nil {
@@ -200,8 +200,6 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 // NodeUnstageVolume is called by the CO when a workload
 // that was using the specified volume is being moved to a different node.
-//
-//nolint:revive,cyclop // it is readable code
 func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
@@ -265,8 +263,6 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 }
 
 // NodePublishVolume mounts the volume on the node.
-//
-//nolint:revive,cyclop // it is just long, not complex
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
 	err := n.validateNodePublishVolumeRequest(req)
 	if err != nil {
@@ -293,8 +289,6 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 }
 
 // NodeUnpublishVolume unmount the volume from the target path.
-//
-//nolint:revive,cyclop // it is just long, not complex
 func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
@@ -332,8 +326,6 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 }
 
 // NodeGetVolumeStats get the volume stats.
-//
-//nolint:revive // it is just long, not complex
 func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
 	if len(req.GetVolumeId()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")

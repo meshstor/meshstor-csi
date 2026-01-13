@@ -288,8 +288,6 @@ func ProcessAllDevices() ([]DeviceInfo, error) {
 // ProcessDependencies returns a list of dependent device names (partitions and holders).
 // Similar to process_dependencies() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1682-L1778
-//
-//nolint:revive // it is just long, not complex
 func ProcessDependencies(name string) []DeviceInfo {
 	sysPath := filepath.Join(SysfsBlockPath, filepath.Base(name))
 	deps := make([]DeviceInfo, 0)
@@ -370,8 +368,6 @@ func getMDDeviceUUID(name string) string {
 
 // Run blkid -o export -p <device> to get the device information.
 // parses result into DeviceInfo.
-//
-//nolint:revive,cyclop // it is just long, not complex
 func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 	uuid := ""
 	partitionUUID := ""
@@ -398,6 +394,7 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 				uuid = strings.ToLower(value)
 			case PARTUUID:
 				partitionUUID = strings.ToLower(value)
+			default:
 			}
 
 			if uuid != "" && partitionUUID != "" {

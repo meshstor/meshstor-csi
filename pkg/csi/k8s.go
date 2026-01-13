@@ -127,8 +127,6 @@ func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*me
 
 // getMeshStorNodes gets the meshstor nodes from the Kubernetes API.
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
-//
-//nolint:revive // it is just long, not complex
 func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID string) (map[string][]string, map[string]string, error) {
 	nodeList := &corev1.NodeList{}
 	err := k8sClient.List(ctx, nodeList)
@@ -156,7 +154,7 @@ func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID strin
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 //
-//nolint:revive,cyclop,funlen // it is just long, not complex
+//nolint:funlen // it is just long, not complex
 func updateVolumeCRWithRequest(
 	ctx context.Context,
 	k8sClient client.Client,
@@ -240,8 +238,6 @@ func updateVolumeCRWithFormattedAt(
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
-//
-//nolint:revive // it is just long, not complex
 func updateVolumeCRWithCalculatedLabels(
 	ctx context.Context,
 	k8sClient client.Client,
@@ -340,7 +336,7 @@ func getVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID s
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 //
-//nolint:revive,cyclop,funlen,gocognit // it is just long, not complex
+//nolint:gocognit,funlen // yes, it is complex, we need to simplify it
 func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID string) error {
 	nodeDevices, _, err := getMeshStorNodes(ctx, k8sClient, nodeID)
 	if err != nil {

@@ -4,10 +4,11 @@ run:
 linters:
   default: all
   disable:
-    - wsl
-    - wsl_v5
+    - godox  # TODO: remove it
+    - wsl    # many false-positive results
+    - wsl_v5 # many false-positive results
+    - cyclop # many false-positive results, we rely on gocyclo
     - depguard
-    - godox
     - wrapcheck
     - exhaustruct
   settings:
@@ -20,19 +21,27 @@ linters:
     revive:
       enable-all-rules: true
       rules:
-        - name: exported
-          disabled: true
         - name: line-length-limit
           arguments: [200]
         - name: unused-receiver
-          disabled: true
+          arguments:
+            - allow-regex: "^d$|^n$"
         - name: unused-parameter
+          arguments:
+            - allow-regex: "^ctx$|^req$"
+        - name: cyclomatic # many false-positive results, we rely on gocyclo
+          disabled: true
+        - name: cognitive-complexity # many false-positive results, we rely on gocognit
+          disabled: true
+        - name: function-length # some false-positive results, we rely on funlen
+          disabled: true
+        - name: confusing-results # 3 results should be ok
+          disabled: true
+        - name: exported
           disabled: true
         - name: add-constant
           disabled: true
-        - name: package-comments
-          disabled: true
-        - name: confusing-results
+        - name: package-comments # TODO: remove it
           disabled: true
   exclusions:
     paths:

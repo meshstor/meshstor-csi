@@ -17,8 +17,6 @@ import (
 
 // getSelectedBlockDevices gets the selected block devices for the node.
 // If no selected block devices are found, we should fallback to remote block devices.
-//
-//nolint:revive,cyclop,funlen // it is just long, not complex
 func getSelectedBlockDevices(volumeID string, preSelectedBlockDevices []string, capacityBytes uint64) ([]string, error) {
 	if len(preSelectedBlockDevices) == 0 {
 		klog.Warningf("Volume %s: no selected block devices found, using remote block devices", volumeID)
@@ -109,7 +107,6 @@ func createLocalPartition(ctx context.Context, volumeID string, volumeCR *meshst
 	return partition, nil
 }
 
-//nolint:revive // it is just long, not complex
 func cleanupLocalVolumeCR(
 	ctx context.Context,
 	k8sClient client.Client,
@@ -157,7 +154,6 @@ func cleanupLocalVolumeCR(
 	return false, nil
 }
 
-//nolint:revive,cyclop // it is just long, not complex
 func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
 	var localCRPartitionUUID string
 	if nodeID != "" && volumeCR != nil {

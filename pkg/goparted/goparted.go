@@ -97,7 +97,6 @@ func getSortedPartitions(partitions []*gpt.Partition) []*gpt.Partition {
 	return sorted
 }
 
-//nolint:revive // it is readable
 func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, uint64, error) {
 	if gptTable.LogicalSectorSize < 0 {
 		return 0, 0, ErrInvalidSectorSize
@@ -139,7 +138,6 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 	return 0, 0, ErrNoSuitableFreeRegionFound
 }
 
-//nolint:revive,cyclop // it is still readable
 func CreatePartition(ctx context.Context, devicePath string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (string, error) {
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
@@ -207,8 +205,6 @@ func UdevSettle(ctx context.Context) error {
 // ensurePartitionDevNode ensures /dev/<partition> exists for a freshly created partition.
 // We locate the partition in sysfs by matching start+size (in sectors) and, if the /dev node is missing,
 // create it (equivalent to: mknod /dev/<name> b <major> <minor>).
-//
-//nolint:revive // it is not complex, just long
 func ensurePartitionDevNode(ctx context.Context, devicePath string, partitionUUID string) (string, error) {
 	parent := filepath.Base(devicePath)
 
@@ -265,7 +261,6 @@ func findPartitionByPartUUID(parent string, partitionUUID string) (string, error
 	return "", ErrPartitionNotFound
 }
 
-//nolint:revive // it is not complex, just long
 func RemovePartition(ctx context.Context, devicePath string, partitionPath string, partitionUUID string) error {
 	err := zeroFSSuperblock(ctx, partitionPath)
 	if err != nil {
@@ -360,8 +355,6 @@ func FormatXFS(ctx context.Context, devicePath string, fsUUID string) error {
 }
 
 // GetBiggestGap finds the size of the biggest gap on devicePath.
-//
-//nolint:revive,cyclop // it is still readable
 func GetBiggestGap(devicePath string) (uint64, error) {
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadOnly))
 	if err != nil {

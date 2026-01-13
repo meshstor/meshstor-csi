@@ -73,7 +73,6 @@ func getHumanReadableSize(valueBytes uint64) string {
 	return fmt.Sprintf("%.1f%s", rounded, units[unitIndex])
 }
 
-//nolint:revive // it is just long, not complex
 func getNodeNetworkAddress(node corev1.Node) (string, bool) {
 	annotations := node.GetAnnotations()
 	networkAddress, found := annotations[meshstorAddressLabelKey]

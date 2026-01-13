@@ -30,7 +30,7 @@ func isMounted(mdDeviceName, target string) (bool, error) {
 	return false, nil
 }
 
-//nolint:revive // no issues with readonly flag here
+//nolint:revive // readonly is not control flag
 func buildMountOptions(readonly bool, mountFlags []string) []string {
 	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html#mount-options
 	options := []string{"noatime", "nodiratime", "logbufs=8", "logbsize=256k", "largeio", "inode64", "swalloc", "allocsize=131072k"}

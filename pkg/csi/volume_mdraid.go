@@ -62,8 +62,9 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	return mdDeviceName, nil
 }
 
+//nolint:revive // empty is not control flag
 func addPartitionsToMDDevice(ctx context.Context, volumeID string, mdDeviceName string, partition *blkid.DeviceInfo, emptyPartitionNames []string) error {
-	klog.Infof("Volume %s: adding empty partitions to MD device %s", volumeID, mdDeviceName)
+	klog.Infof("Volume %s: adding partitions to MD device %s", volumeID, mdDeviceName)
 	var allPartitionPaths []string
 	if partition != nil && partition.MDEventsCounter == "-1" {
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
@@ -88,7 +89,6 @@ func addPartitionsToMDDevice(ctx context.Context, volumeID string, mdDeviceName 
 	return nil
 }
 
-//nolint:revive // it is readable code
 func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitionNames []string) (string, error) {
 	klog.Infof("Volume %s: assembling MD device", volumeID)
 
@@ -138,7 +138,6 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	return mdDeviceName, nil
 }
 
-//nolint:revive // it is readable code
 func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
 	klog.Infof("Stopping MD devices")
 	mdDeviceUUIDs := make([]string, 0, len(volumeCRs))
@@ -183,7 +182,6 @@ func stopMDDevice(ctx context.Context, mdDeviceName string) error {
 	return nil
 }
 
-//nolint:revive // it is readable code
 func findMDDeviceByUUID(volumeID string) (string, error) {
 	mdDeviceUUID := getMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
@@ -209,10 +207,8 @@ func findMDDeviceByUUID(volumeID string) (string, error) {
 	return "", ErrMDDeviceNotFound
 }
 
-// magic string "" means that partition is not examined yet
-// magic number -1 means that partition is not a member of any MD device
-//
-//nolint:revive // it is readable code
+// magic string "" means that partition is not examined yet.
+// magic number -1 means that partition is not a member of any MD device.
 func getMDPartitionEventsCounter(ctx context.Context, name string) string {
 	devicePath := filepath.Join("/dev", filepath.Base(name))
 	cmd := exec.CommandContext(ctx, "mdadm", "--examine", "--export", devicePath) //nolint:gosec // it should be safe with filepath.Base

@@ -90,7 +90,6 @@ func getMDDeviceUUID(volumeID string) string {
 	return mdPrefix + getVolumeIDSuffix(volumeID, 13, 40) //nolint:mnd // yes, magic numbers
 }
 
-//nolint:revive // it is just long, not complex
 func findPartitionByVolumeID(volumeID string) (*blkid.DeviceInfo, error) {
 	devices, err := blkid.ProcessAllDevices()
 	if err != nil {
@@ -161,7 +160,6 @@ func getFilesystemDeviceByVolumeID(volumeID string) (string, error) {
 	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, fsUUID)
 }
 
-//nolint:revive // it is just long, not complex
 func getNvmeDevices() ([]string, error) {
 	devices, err := blkid.ProcessAllDevices()
 	if err != nil {

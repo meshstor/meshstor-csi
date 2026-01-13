@@ -36,7 +36,7 @@ import (
 
 const testNodeID = "test-node-id"
 
-//nolint:paralleltest,revive,funlen // it is only 1sec
+//nolint:paralleltest // it is only 1sec
 func TestSanity(t *testing.T) {
 	patches := gomonkey.NewPatches()
 
@@ -52,7 +52,7 @@ func TestSanity(t *testing.T) {
 	// force md777 device path
 	patches.ApplyFunc(calculateMDDeviceName, func() string { return "md777" })
 	// force valid volume ID
-	patches.ApplyFunc(isValidVolumeID, func(volumeID string) bool { return true })
+	patches.ApplyFunc(isValidVolumeID, func(volumeID string) bool { return true }) //nolint:revive // volumeID is not used, but we need to keep signature same
 	// force valid volume ID suffix
 	patches.ApplyFunc(getVolumeIDSuffix, func(volumeID string, offset int, end int) string {
 		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(volumeID)))

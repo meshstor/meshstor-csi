@@ -52,7 +52,6 @@ var (
 	ErrChangeWorkingDir         = errors.New("change working directory")
 )
 
-//nolint:revive // it is readable code
 func exportPartitions(partitionsForExporting []NVMEoFPartition, nodeID string, networkAddresses map[string]string) error {
 	localAddresses, found := networkAddresses[nodeID]
 	if !found {
@@ -133,7 +132,6 @@ func ensurePortConfigured(portID string, localAddress string) error {
 	return nil
 }
 
-//nolint:revive // it is readable code
 func configurePartitionExport(partition NVMEoFPartition, portIDs []string, localNodeID string) (string, error) {
 	partitionUUID := partition.PartitionUUID
 	if partitionUUID == "" {
@@ -224,7 +222,6 @@ func configureHostAccess(subsystemPath string, hostIdentifier string) error {
 	return nil
 }
 
-//nolint:revive,cyclop // it is readable code
 func ensureSymlink(sourcePath string, targetPath string) error {
 	linkInfo, err := os.Lstat(targetPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -308,7 +305,6 @@ func getHostQualifiedName(nodeID string) string {
 	return fmt.Sprintf("%s:%s", blkid.NVMEoFSubsystemPrefix, nodeID)
 }
 
-//nolint:revive // it is just long, not complex
 func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) ([]string, []string, error) {
 	emptyPartitionNames := make([]string, 0, len(volumeCR.Status.Partitions))
 	connectedPartitionNames := make([]string, 0, len(volumeCR.Status.Partitions))
@@ -352,7 +348,7 @@ func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVo
 	return emptyPartitionNames, connectedPartitionNames, nil
 }
 
-//nolint:revive,cyclop,funlen // it is readable code
+//nolint:funlen // it is long, but still readable
 func importPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) error {
 	// Get partitions for importing
 	partitionsForImporting := make([]NVMEoFPartition, 0)

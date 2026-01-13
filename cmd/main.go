@@ -26,7 +26,6 @@ import (
 	"k8s.io/klog"
 )
 
-//nolint:revive,cyclop // it is still readable
 func main() {
 	endpoint := flag.String("endpoint", "unix://tmp/csi.sock", "CSI Endpoint")
 	version := flag.Bool("version", false, "Print the version and exit.")

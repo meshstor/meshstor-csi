@@ -121,7 +121,6 @@ func (d *Driver) Stop() {
 	}
 }
 
-//nolint:revive,cyclop // it is just long, not complex
 func (d *Driver) ValidateVolumeCapability(volumeCapability *csi.VolumeCapability) error {
 	if volumeCapability == nil {
 		return status.Error(codes.InvalidArgument, "Volume capability is not provided")
@@ -163,7 +162,7 @@ func (d *Driver) ValidateVolumeCapability(volumeCapability *csi.VolumeCapability
 	return nil
 }
 
-func parseEndpoint(endpoint string) (string, string, error) {
+func parseEndpoint(endpoint string) (string, string, error) { //nolint:revive // named results is overkill here
 	uri, err := url.Parse(endpoint)
 	if err != nil {
 		return "", "", fmt.Errorf("could not parse endpoint: %w", err)
