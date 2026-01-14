@@ -12,6 +12,7 @@ COPY go.sum go.sum
 RUN go mod download
 
 RUN apk add --no-cache musl-dev gcc util-linux-dev util-linux-static
+RUN apk add --no-cache git make linux-headers eudev-dev coreutils
 
 # Copy the go source
 COPY cmd/main.go cmd/main.go
@@ -25,6 +26,9 @@ COPY pkg/ pkg/
 # by leaving it empty we can ensure that the container and binary shipped on it will have the same platform.
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager cmd/main.go
 
+# Build mdadm
+RUN git clone --depth 1 https://github.com/meshstor/mdadm /workspace/mdadm
+RUN cd /workspace/mdadm && make CXFLAGS="-D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64"
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
@@ -33,8 +37,9 @@ FROM alpine:latest
 LABEL org.opencontainers.image.source=https://github.com/meshstor/meshstor-csi
 WORKDIR /
 
-RUN apk add --no-cache nvme-cli parted xfsprogs eudev blkid mdadm
+RUN apk add --no-cache nvme-cli parted xfsprogs eudev eudev-libs blkid wipefs
 COPY --from=builder /workspace/manager .
+COPY --from=builder /workspace/mdadm/mdadm /sbin/mdadm
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]
