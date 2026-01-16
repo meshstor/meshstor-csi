@@ -31,6 +31,7 @@ import (
 	mountutils "k8s.io/mount-utils"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
@@ -119,10 +120,10 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// connect remote partitions from expected partitions
-	var emptyPartitionNames []string
-	var connectedPartitionNames []string
+	var emptyPartitionNames []blkid.DeviceInfo
+	var connectedPartitionNames []blkid.DeviceInfo
 	if len(remotePartitions) > 0 {
-		emptyPartitionNames, connectedPartitionNames, err = connectRemotePartitions(ctx, *volumeCR, n.nodeID, networkAddresses)
+		emptyPartitionNames, connectedPartitionNames, err = connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, networkAddresses)
 		if err != nil {
 			return nil, err
 		}
@@ -167,16 +168,16 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, err
 	}
 
-	if mdDeviceName != "" {
-		err = addPartitionsToMDDevice(ctx, req.GetVolumeId(), mdDeviceName, partition, emptyPartitionNames)
-		if err != nil {
-			return nil, err
-		}
-	} else {
+	// add empty partitions to MD device
+	if mdDeviceName == "" {
 		mdDeviceName, err = createMDDevice(ctx, req.GetVolumeId(), partition, emptyPartitionNames)
 		if err != nil {
 			return nil, err
 		}
+	}
+	err = addPartitionsToMDDevice(ctx, req.GetVolumeId(), mdDeviceName, true, partition, emptyPartitionNames)
+	if err != nil {
+		return nil, err
 	}
 
 	if volumeCR.Spec.FormattedAt.IsZero() {

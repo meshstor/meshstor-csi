@@ -20,7 +20,7 @@ var (
 	ErrMDDeviceNotFound = errors.New("MD device not found")
 )
 
-func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitionNames []string) (string, error) {
+func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
 	klog.Infof("Volume %s: creating MD device", volumeID)
 	mdDeviceName := calculateMDDeviceName()
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
@@ -29,9 +29,9 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 		return "", ErrGetMDUUIDFailed
 	}
 
-	allPartitionPaths := make([]string, 0, len(connectedPartitionNames)+1)
-	for _, partitionName := range connectedPartitionNames {
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partitionName))
+	allPartitionPaths := make([]string, 0, len(connectedPartitions)+1)
+	for _, partition := range connectedPartitions {
+		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 	}
 	if partition != nil {
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
@@ -63,33 +63,40 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 }
 
 //nolint:revive // empty is not control flag
-func addPartitionsToMDDevice(ctx context.Context, volumeID string, mdDeviceName string, partition *blkid.DeviceInfo, emptyPartitionNames []string) error {
+func addPartitionsToMDDevice(ctx context.Context, volumeID string, mdDeviceName string, empty bool, partition *blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
 	klog.Infof("Volume %s: adding partitions to MD device %s", volumeID, mdDeviceName)
 	var allPartitionPaths []string
 	if partition != nil && partition.MDEventsCounter == "-1" {
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 	}
-	for _, partitionName := range emptyPartitionNames {
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partitionName))
+	for _, partition := range partitions {
+		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 	}
 	if len(allPartitionPaths) == 0 {
 		return nil
 	}
 
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
-	commandArgs := make([]string, 0, 4+len(allPartitionPaths)) //nolint:mnd // it is just 4 arguments plus partitions
-	commandArgs = append(commandArgs, "mdadm", "--manage", "--add", mdDevicePath)
-	commandArgs = append(commandArgs, allPartitionPaths...)
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("mdadm add failed: %s: %w", string(output), err)
+	commandArgsTemplate := []string{"mdadm", "--manage"}
+	if empty {
+		commandArgsTemplate = append(commandArgsTemplate, "--add")
+	} else {
+		commandArgsTemplate = append(commandArgsTemplate, "--re-add")
+	}
+	commandArgsTemplate = append(commandArgsTemplate, mdDevicePath)
+	for _, partitionName := range allPartitionPaths {
+		commandArgs := append(slices.Clone(commandArgsTemplate), partitionName)
+		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("mdadm add failed: %s: %w", string(output), err)
+		}
 	}
 
 	return nil
 }
 
-func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitionNames []string) (string, error) {
+func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
 	klog.Infof("Volume %s: assembling MD device", volumeID)
 
 	// stop MD device
@@ -113,8 +120,8 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	}
 
 	// add remote partitions to assemble
-	for _, partitionName := range connectedPartitionNames {
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partitionName))
+	for _, partition := range connectedPartitions {
+		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 	}
 	if len(allPartitionPaths) == 0 {
 		return "", fmt.Errorf("%w: no partitions to assemble", ErrInvalidVolumeID)

@@ -305,12 +305,22 @@ func getHostQualifiedName(nodeID string) string {
 	return fmt.Sprintf("%s:%s", blkid.NVMEoFSubsystemPrefix, nodeID)
 }
 
-func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) ([]string, []string, error) {
-	emptyPartitionNames := make([]string, 0, len(volumeCR.Status.Partitions))
-	connectedPartitionNames := make([]string, 0, len(volumeCR.Status.Partitions))
-	err := importPartitions(ctx, []meshstorv1.MeshStorVolume{volumeCR}, nodeID, networkAddresses)
+func connectRemotePartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+	var emptyPartitionNames []blkid.DeviceInfo
+	var connectedPartitionNames []blkid.DeviceInfo
+	err := importPartitions(ctx, volumeCRs, nodeID, networkAddresses)
 	if err != nil {
 		return emptyPartitionNames, connectedPartitionNames, err
+	}
+
+	crPartitions := make(map[uint16][]meshstorv1.MeshStorVolumePartitionStatus, 0)
+	for _, volumeCR := range volumeCRs {
+		for _, remotePartition := range volumeCR.Status.Partitions {
+			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSyncing && remotePartition.State != partitionStateSynced {
+				continue
+			}
+			crPartitions[volumeCR.Spec.NVMEoFNamespaceID] = append(crPartitions[volumeCR.Spec.NVMEoFNamespaceID], remotePartition)
+		}
 	}
 
 	mountedPartitions, err := blkid.ProcessAllDevices()
@@ -321,7 +331,8 @@ func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVo
 		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
 			continue
 		}
-		if mountedPartition.NVMEoFNamespaceID != volumeCR.Spec.NVMEoFNamespaceID {
+		crPartitions, found := crPartitions[mountedPartition.NVMEoFNamespaceID]
+		if !found {
 			continue
 		}
 		remoteNodeID := parseRemoteNodeIDFromNQN(mountedPartition.NVMEoFQualifiedName)
@@ -329,7 +340,7 @@ func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVo
 			continue
 		}
 
-		found := slices.ContainsFunc(volumeCR.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
+		found = slices.ContainsFunc(crPartitions, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
 			return partition.NodeID == remoteNodeID && partition.PartitionUUID == mountedPartition.PartitionUUID
 		})
 		if !found {
@@ -338,11 +349,11 @@ func connectRemotePartitions(ctx context.Context, volumeCR meshstorv1.MeshStorVo
 
 		eventsCounter := getMDPartitionEventsCounter(ctx, mountedPartition.Name)
 		if eventsCounter == "" {
-			emptyPartitionNames = append(emptyPartitionNames, mountedPartition.Name)
+			emptyPartitionNames = append(emptyPartitionNames, mountedPartition)
 			continue
 		}
 
-		connectedPartitionNames = append(connectedPartitionNames, mountedPartition.Name)
+		connectedPartitionNames = append(connectedPartitionNames, mountedPartition)
 	}
 
 	return emptyPartitionNames, connectedPartitionNames, nil
