@@ -8,9 +8,9 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"k8s.io/klog"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )

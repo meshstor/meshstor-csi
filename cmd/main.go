@@ -22,8 +22,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/meshstor/meshstor-csi/pkg/csi"
 	"k8s.io/klog"
+
+	"github.com/meshstor/meshstor-csi/pkg/csi"
 )
 
 func main() {

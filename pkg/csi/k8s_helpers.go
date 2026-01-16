@@ -6,10 +6,11 @@ import (
 	"strconv"
 	"strings"
 
-	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 )
 
 func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartitionStatus, nvmeofNamespaceID uint16, nodeID string) (string, []NVMEoFPartition) {

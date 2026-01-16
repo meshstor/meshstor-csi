@@ -14,8 +14,8 @@ import (
 
 	"github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/partition/gpt"
+
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
-	"k8s.io/klog"
 )
 
 const alignBytes = uint64(1024 * 1024) // 1 MiB
@@ -344,7 +344,6 @@ func FormatXFS(ctx context.Context, devicePath string, fsUUID string) error {
 		"-l", "version=2", // for raid10 use: "-l", "version=2,su=512k",
 		"-m", "uuid=" + fsUUID, devicePath,
 	}
-	klog.Infof("Formatting XFS filesystem command: %s", strings.Join(commandArgs, " "))
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {

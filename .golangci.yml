@@ -60,6 +60,9 @@ formatters:
   settings:
     golines:
       max-len: 200
+    goimports:
+      local-prefixes:
+        - github.com/meshstor/meshstor-csi
   exclusions:
     paths:
       - spec/

@@ -9,10 +9,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/lo"
+	"k8s.io/klog"
+
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
-	"k8s.io/klog"
 )
 
 var (
