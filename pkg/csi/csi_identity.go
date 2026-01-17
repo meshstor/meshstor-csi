@@ -65,7 +65,6 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	err = stopMDDevices(ctx, volumeCRs, d.nodeID)
 	if err != nil {
 		klog.Errorf("Probe: failed to stop MD devices: %v", err)
-		return &csi.ProbeResponse{}, nil
 	}
 
 	nodeDevices, networkAddresses, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
@@ -168,19 +167,16 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	err = exportPartitions(partitionsForExporting, d.nodeID, networkAddresses)
 	if err != nil {
 		klog.Errorf("Probe: failed to export partitions: %v", err)
-		return &csi.ProbeResponse{}, nil
 	}
 
-	err = importPartitions(ctx, volumeCRs, d.nodeID, networkAddresses)
+	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, networkAddresses)
 	if err != nil {
-		klog.Errorf("Probe: failed to import partitions: %v", err)
-		return &csi.ProbeResponse{}, nil
+		klog.Errorf("Probe: failed to add imported partitions: %v", err)
 	}
 
 	err = updateNodeDeviceStats(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		klog.Errorf("Probe: failed to update node device stats: %v", err)
-		return &csi.ProbeResponse{}, nil
 	}
 
 	return &csi.ProbeResponse{}, nil

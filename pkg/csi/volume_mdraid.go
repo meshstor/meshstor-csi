@@ -20,6 +20,7 @@ import (
 var (
 	ErrGetMDUUIDFailed  = errors.New("failed to get MD UUID")
 	ErrMDDeviceNotFound = errors.New("MD device not found")
+	ErrVolumeCRNotFound = errors.New("volume CR not found")
 )
 
 func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
@@ -246,4 +247,87 @@ func getMDPartitionEventsCounter(ctx context.Context, name string) string {
 	}
 
 	return "-1"
+}
+
+func addImportedPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) error {
+	klog.Infof("Adding imported partitions")
+	emptyPartitions, connectedPartitions, err := connectRemotePartitions(ctx, volumeCRs, nodeID, networkAddresses)
+	if err != nil {
+		return err
+	}
+	emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
+	klog.Infof("Empty remote partitions: %q", emptyPartitionNames)
+	connectedPartitionNames := lo.Map(connectedPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
+	klog.Infof("Connected remote partitions: %q", connectedPartitionNames)
+
+	devices, err := blkid.ProcessAllDevices()
+	if err != nil {
+		return err
+	}
+
+	mdDeviceNameByMDUUID := make(map[string]string, 0)
+	for _, device := range devices {
+		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 {
+			continue
+		}
+		mdDeviceNameByMDUUID[device.PartitionUUID] = device.Name
+	}
+
+	for _, partition := range connectedPartitions {
+		volumeCR, err := getVolumeCRByPartitionUUID(partition, nodeID, volumeCRs)
+		if err != nil {
+			return err
+		}
+		mdDeviceUUID := getMDDeviceUUID(volumeCR.GetName())
+		mdDeviceName, found := mdDeviceNameByMDUUID[mdDeviceUUID]
+		if !found {
+			return ErrMDDeviceNotFound
+		}
+		err = addPartitionsToMDDevice(ctx, volumeCR.GetName(), mdDeviceName, false, nil, []blkid.DeviceInfo{partition})
+		if err != nil {
+			return err
+		}
+	}
+
+	for _, partition := range emptyPartitions {
+		volumeCR, err := getVolumeCRByPartitionUUID(partition, nodeID, volumeCRs)
+		if err != nil {
+			return err
+		}
+		mdDeviceUUID := getMDDeviceUUID(volumeCR.GetName())
+		mdDeviceName, found := mdDeviceNameByMDUUID[mdDeviceUUID]
+		if !found {
+			return ErrMDDeviceNotFound
+		}
+		err = addPartitionsToMDDevice(ctx, volumeCR.GetName(), mdDeviceName, true, nil, []blkid.DeviceInfo{partition})
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func getVolumeCRByPartitionUUID(partition blkid.DeviceInfo, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) (*meshstorv1.MeshStorVolume, error) {
+	for _, volumeCR := range volumeCRs {
+		if volumeCR.Status.NodeName != nodeID || volumeCR.Spec.NVMEoFNamespaceID != partition.NVMEoFNamespaceID {
+			continue
+		}
+		remoteNodeID := parseRemoteNodeIDFromNQN(partition.NVMEoFQualifiedName)
+		for _, remotePartition := range volumeCR.Status.Partitions {
+			if remotePartition.NodeID != remoteNodeID {
+				continue
+			}
+			if remotePartition.PartitionUUID != partition.PartitionUUID {
+				continue
+			}
+			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSyncing && remotePartition.State != partitionStateSynced {
+				continue
+			}
+
+			return &volumeCR, nil
+		}
+	}
+
+	return nil, ErrVolumeCRNotFound
 }
