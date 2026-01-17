@@ -336,6 +336,9 @@ func connectRemotePartitions(ctx context.Context, volumeCRs []meshstorv1.MeshSto
 		if !found {
 			continue
 		}
+		if len(mountedPartition.Holders) > 0 {
+			continue
+		}
 		remoteNodeID := parseRemoteNodeIDFromNQN(mountedPartition.NVMEoFQualifiedName)
 		if remoteNodeID == "" {
 			continue
@@ -349,7 +352,7 @@ func connectRemotePartitions(ctx context.Context, volumeCRs []meshstorv1.MeshSto
 		}
 
 		eventsCounter := getMDPartitionEventsCounter(ctx, mountedPartition.Name)
-		if eventsCounter == "" {
+		if eventsCounter == "-1" {
 			emptyPartitionNames = append(emptyPartitionNames, mountedPartition)
 			continue
 		}

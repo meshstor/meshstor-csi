@@ -43,6 +43,7 @@ import (
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list;delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
@@ -334,7 +335,7 @@ func getVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID s
 	return volumeCRs.Items, nil
 }
 
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list;delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 //
 //nolint:gocognit,funlen // yes, it is complex, we need to simplify it

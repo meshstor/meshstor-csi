@@ -45,7 +45,7 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	}
 
 	commandArgs := make([]string, 0, 12+len(allPartitionPaths)) //nolint:mnd // yes, magic numbers
-	commandArgs = append(commandArgs, "mdadm", "--create", "--level=1", "--bitmap=internal", "--verbose", "--raid-devices=2", "--metadata=1.2", "--homehost=any", "--write-zeroes")
+	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level=1", "--bitmap=internal", "--raid-devices=2", "--metadata=1.2", "--homehost=any", "--write-zeroes")
 	commandArgs = append(commandArgs, "--uuid", mdDeviceUUID)
 	commandArgs = append(commandArgs, mdDevicePath)
 	commandArgs = append(commandArgs, allPartitionPaths...)
@@ -79,7 +79,7 @@ func addPartitionsToMDDevice(ctx context.Context, volumeID string, mdDeviceName 
 	}
 
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
-	commandArgsTemplate := []string{"mdadm", "--manage"}
+	commandArgsTemplate := []string{"mdadm", "--verbose", "--manage"}
 	if empty {
 		commandArgsTemplate = append(commandArgsTemplate, "--add")
 	} else {
@@ -136,7 +136,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 
 	// assemble MD device
 	commandArgs := make([]string, 0, 4+len(allPartitionPaths)) //nolint:mnd // it is just 4 arguments plus partitions
-	commandArgs = append(commandArgs, "mdadm", "--assemble", "--verbose", "--run")
+	commandArgs = append(commandArgs, "mdadm", "--verbose", "--assemble", "--run")
 	commandArgs = append(commandArgs, allPartitionPaths...)
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 	output, err := cmd.CombinedOutput()
@@ -180,7 +180,8 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 }
 
 func stopMDDevice(ctx context.Context, mdDeviceName string) error {
-	commandArgs := []string{"mdadm", "--stop", mdDeviceName}
+	devicePath := filepath.Join("/dev", mdDeviceName)
+	commandArgs := []string{"mdadm", "--verbose", "--stop", devicePath}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {

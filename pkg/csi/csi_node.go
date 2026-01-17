@@ -25,6 +25,7 @@ import (
 	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/klog"
@@ -120,26 +121,28 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// connect remote partitions from expected partitions
-	var emptyPartitionNames []blkid.DeviceInfo
-	var connectedPartitionNames []blkid.DeviceInfo
+	var emptyPartitions []blkid.DeviceInfo
+	var connectedPartitions []blkid.DeviceInfo
 	if len(remotePartitions) > 0 {
-		emptyPartitionNames, connectedPartitionNames, err = connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, networkAddresses)
+		emptyPartitions, connectedPartitions, err = connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, networkAddresses)
 		if err != nil {
 			return nil, err
 		}
-		klog.Infof("Volume %s: empty remote partitions %q", req.GetVolumeId(), emptyPartitionNames)
-		klog.Infof("Volume %s: connected remote partitions %q", req.GetVolumeId(), connectedPartitionNames)
+		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
+		klog.Infof("Volume %s: empty remote partitions: %q", req.GetVolumeId(), emptyPartitionNames)
+		connectedPartitionNames := lo.Map(connectedPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
+		klog.Infof("Volume %s: connected remote partitions: %q", req.GetVolumeId(), connectedPartitionNames)
 	}
 
 	// if PV was formatted, but no ex-raid-members found, we are in trouble
-	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitionNames) == 0 && (partition == nil || partition.MDEventsCounter == "-1") {
+	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitions) == 0 && (partition == nil || partition.MDEventsCounter == "-1") {
 		return nil, status.Errorf(codes.Unavailable, "No connected remote partitions and local partition found")
 	}
 
 	// assemble MD device if there are ex-raid-members to assemble
 	var mdDeviceName string
-	if len(connectedPartitionNames) > 0 || (partition != nil && partition.MDEventsCounter != "-1") {
-		mdDeviceName, err = assembleMDDevice(ctx, req.GetVolumeId(), partition, connectedPartitionNames)
+	if len(connectedPartitions) > 0 || (partition != nil && partition.MDEventsCounter != "-1") {
+		mdDeviceName, err = assembleMDDevice(ctx, req.GetVolumeId(), partition, connectedPartitions)
 		if err != nil {
 			return nil, err
 		}
@@ -170,12 +173,12 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// add empty partitions to MD device
 	if mdDeviceName == "" {
-		mdDeviceName, err = createMDDevice(ctx, req.GetVolumeId(), partition, emptyPartitionNames)
+		mdDeviceName, err = createMDDevice(ctx, req.GetVolumeId(), partition, emptyPartitions)
 		if err != nil {
 			return nil, err
 		}
 	}
-	err = addPartitionsToMDDevice(ctx, req.GetVolumeId(), mdDeviceName, true, partition, emptyPartitionNames)
+	err = addPartitionsToMDDevice(ctx, req.GetVolumeId(), mdDeviceName, true, partition, emptyPartitions)
 	if err != nil {
 		return nil, err
 	}

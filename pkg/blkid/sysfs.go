@@ -366,6 +366,23 @@ func getMDDeviceUUID(name string) string {
 	return strings.ToLower(strings.TrimSpace(string(mdUUIDBytes)))
 }
 
+func getDeviceHolders(name string) []string {
+	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(name), "holders"))
+	if err != nil {
+		return []string{}
+	}
+
+	holders := make([]string, 0)
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		holders = append(holders, entry.Name())
+	}
+
+	return holders
+}
+
 // Run blkid -o export -p <device> to get the device information.
 // parses result into DeviceInfo.
 func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
@@ -422,6 +439,7 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 		Model:                  getDeviceModel(deviceName),
 		Serial:                 getDeviceSerial(deviceName),
 		MajMin:                 getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
+		Holders:                getDeviceHolders(deviceName),
 		MultiQueue:             getDeviceMultiQueue(deviceName),
 		NVMEoFNamespaceID:      getNVMEoFNamespaceID(deviceName),
 		NVMEoFQualifiedName:    getNVMEoFQualifiedName(deviceName),

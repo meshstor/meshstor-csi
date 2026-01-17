@@ -16,6 +16,7 @@ rules:
   - meshstornodedevices
   verbs:
   - create
+  - delete
   - list
   - patch
 - apiGroups:

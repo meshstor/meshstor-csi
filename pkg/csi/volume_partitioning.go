@@ -8,6 +8,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/samber/lo"
 	"k8s.io/klog"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -140,7 +141,8 @@ func cleanupLocalVolumeCR(
 		return true, nil
 	}
 
-	klog.Infof("Volume %s: remote partitions to be deleted: %+v", volumeID, volumeCR.Status.Partitions)
+	remoteNodeNames := lo.Map(volumeCR.Status.Partitions, func(p meshstorv1.MeshStorVolumePartitionStatus, _ int) string { return p.NodeID })
+	klog.Infof("Volume %s: partitions to be deleted on remote nodes: %+v", volumeID, remoteNodeNames)
 	err := updateVolumeCRWithPartitionStatusDelete(ctx, k8sClient, volumeCR)
 	if err != nil {
 		return false, err
