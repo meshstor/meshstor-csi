@@ -30,7 +30,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/klog"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -200,11 +199,11 @@ func updateVolumeCRWithRequest(
 			State:     partitionStateRequested,
 			UpdatedAt: &metav1.Time{Time: time.Now()},
 		})
-		klog.Infof("Volume %s: requested partition on %s node (%d/%d)", volumeCR.Name, node, len(partitionsStatus), requestedReplicas)
+		logInfoS(ctx, "requested partition on node", "node", node, "CRpartitionsCount", len(partitionsStatus), "requestedReplicas", requestedReplicas)
 	}
 
 	if len(partitionsStatus) < requestedReplicas {
-		klog.Errorf("Volume %s: Not enough nodes to request partitions: %d/%d", volumeCR.Name, len(partitionsStatus), requestedReplicas)
+		logErrorS(ctx, nil, "not enough nodes to request partitions", "CRpartitionsCount", len(partitionsStatus), "requestedReplicas", requestedReplicas)
 	}
 
 	volumeCR.Status.NodeName = nodeID

@@ -1,12 +1,15 @@
 package csi
 
 import (
+	"context"
 	"fmt"
+	"strings"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/prometheus/procfs"
 	"golang.org/x/sys/unix"
-	"k8s.io/klog"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 func getVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
@@ -43,7 +46,7 @@ func getVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
 	}, nil
 }
 
-func getVolumeConditionFromMDStat(volumeID string, mdDeviceName string) (*csi.VolumeCondition, error) {
+func getVolumeConditionFromMDStat(ctx context.Context, mdDeviceName string) (*csi.VolumeCondition, error) {
 	fs, err := procfs.NewFS("/proc")
 	if err != nil {
 		return nil, err
@@ -71,7 +74,7 @@ func getVolumeConditionFromMDStat(volumeID string, mdDeviceName string) (*csi.Vo
 			abnormal = true
 			message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
 		}
-		klog.Infof("Volume %s: volume condition: %s", volumeID, message)
+		logInfoS(ctx, "volume condition", "condition", message)
 
 		break
 	}

@@ -28,7 +28,6 @@ import (
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"k8s.io/klog"
 	mountutils "k8s.io/mount-utils"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -109,29 +108,34 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, err
 	}
 	if partition != nil {
-		klog.Infof("Volume %s: existing local partition %q with UUID %q", req.GetVolumeId(), partition.Name, partition.PartitionUUID)
+		logInfoS(ctx, "existing local partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID)
 		partition.MDEventsCounter = getMDPartitionEventsCounter(ctx, partition.Name)
 	}
 
 	// get expected partitions from volume CR
-	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID)
-	klog.Infof("Volume %s: CR partitions local=%q, remote=%+v", req.GetVolumeId(), localPartitionUUID, remotePartitions)
-	if partition != nil && localPartitionUUID != "" && localPartitionUUID != partition.PartitionUUID {
-		klog.Errorf("Volume %s: local partition %q does not match CR partition %q", req.GetVolumeId(), partition.PartitionUUID, localPartitionUUID)
+	localCRPartitionUUID, remoteCRPartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID)
+	remoteCRPartitionsStrings := lo.Map(remoteCRPartitions, func(p NVMEoFPartition, _ int) string { return p.PartitionUUID + "@" + p.RemoteNodeID })
+	logInfoS(ctx, "CR partitions", "localCRPartitionUUID", localCRPartitionUUID, "remoteCRPartitions", remoteCRPartitionsStrings)
+	if partition != nil && localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
+		logErrorS(ctx, nil, "local partition does not match CR partition", "localCRPartitionUUID", localCRPartitionUUID, "localPartitionUUID", partition.PartitionUUID)
 	}
 
 	// connect remote partitions from expected partitions
 	var emptyPartitions []blkid.DeviceInfo
 	var connectedPartitions []blkid.DeviceInfo
-	if len(remotePartitions) > 0 {
+	if len(remoteCRPartitions) > 0 {
 		emptyPartitions, connectedPartitions, err = connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, networkAddresses)
 		if err != nil {
 			return nil, err
 		}
 		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
-		klog.Infof("Volume %s: empty remote partitions: %q", req.GetVolumeId(), emptyPartitionNames)
+		if len(emptyPartitionNames) > 0 {
+			logInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
+		}
 		connectedPartitionNames := lo.Map(connectedPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
-		klog.Infof("Volume %s: connected remote partitions: %q", req.GetVolumeId(), connectedPartitionNames)
+		if len(connectedPartitionNames) > 0 {
+			logInfoS(ctx, "non-empty remote partitions", "partitions", connectedPartitionNames)
+		}
 	}
 
 	// if PV was formatted, but no ex-raid-members found, we are in trouble
@@ -178,7 +182,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, err
 		}
 	}
-	err = addPartitionsToMDDevice(ctx, req.GetVolumeId(), mdDeviceName, true, partition, emptyPartitions)
+	err = addPartitionsToMDDevice(ctx, mdDeviceName, true, partition, emptyPartitions)
 	if err != nil {
 		return nil, err
 	}
@@ -190,13 +194,13 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		if err != nil {
 			return nil, err
 		}
-		klog.Infof("Volume %s: formatted %s MD device", req.GetVolumeId(), mdDeviceName)
+		logInfoS(ctx, "formatted MD device", "mdDeviceName", mdDeviceName)
 
 		err = updateVolumeCRWithFormattedAt(ctx, n.driver.k8sClient, volumeCR)
 		if err != nil {
 			return nil, err
 		}
-		klog.Infof("Volume %s: updated CR with formatted at %s", req.GetVolumeId(), volumeCR.Spec.FormattedAt.Time)
+		logInfoS(ctx, "updated CR with formatted at", "formattedAt", volumeCR.Spec.FormattedAt.Time)
 	}
 
 	return &csi.NodeStageVolumeResponse{}, nil
@@ -236,14 +240,14 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 			return nil, err
 		}
 		if partition != nil {
-			klog.Infof("Volume %s: found removed local partition %s", req.GetVolumeId(), partition.PartitionUUID)
+			logInfoS(ctx, "found removed local partition", "partitionUUID", partition.PartitionUUID)
 			devicePath := filepath.Join("/dev", partition.ParentName)
 			partitionPath := filepath.Join("/dev", partition.Name)
 			err = goparted.RemovePartition(ctx, devicePath, partitionPath, partition.PartitionUUID)
 			if err != nil {
 				return nil, err
 			}
-			klog.Infof("Volume %s: local partition %s deleted", req.GetVolumeId(), partition.PartitionUUID)
+			logInfoS(ctx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
 		}
 
 		return &csi.NodeUnstageVolumeResponse{}, nil
@@ -255,7 +259,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	if err != nil {
 		return nil, err
 	}
-	klog.Infof("Volume %s: updated CR with empty node name", req.GetVolumeId())
+	logInfoS(ctx, "updated CR with empty node name")
 
 	// stop MD device for the local partitions
 	err = stopMDDevices(ctx, volumeCRs, n.nodeID)
@@ -349,10 +353,10 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.Internal, "Failed to check if volume is mounted: %v", err)
 	}
 	if !mounted {
-		return nil, status.Errorf(codes.NotFound, "Volume %s is not mounted", req.GetVolumeId())
+		return nil, status.Errorf(codes.NotFound, "Volume is not mounted")
 	}
 
-	volumeCondition, err := getVolumeConditionFromMDStat(req.GetVolumeId(), mdDeviceName)
+	volumeCondition, err := getVolumeConditionFromMDStat(ctx, mdDeviceName)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to get volume condition: %v", err)
 	}

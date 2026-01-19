@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"os"
 
-	"k8s.io/klog"
+	"k8s.io/klog/v2"
 
 	"github.com/meshstor/meshstor-csi/pkg/csi"
 )
@@ -38,7 +38,7 @@ func main() {
 	if *role == "" {
 		fileInfo, err := os.Stat("/sys/kernel/config/nvmet")
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			klog.Fatalf("Failed to stat /sys/kernel/config/nvmet: %v", err)
+			klog.Fatalf("failed to stat /sys/kernel/config/nvmet: %v", err)
 		}
 		if err == nil && fileInfo.IsDir() {
 			*role = "node"
@@ -46,7 +46,7 @@ func main() {
 			*role = "controller"
 		}
 	} else if *role != "controller" && *role != "node" {
-		klog.Fatalf("Invalid role: %s. Must be controller or node.", *role)
+		klog.Fatalf("invalid role: %s (must be 'controller' or 'node')", *role)
 	}
 
 	if *nodeID == "" {

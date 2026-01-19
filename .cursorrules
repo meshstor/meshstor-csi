@@ -16,11 +16,6 @@ Standard variable names MUST use spellings:
 - prefix "mdDevice" for software raid devices: mdDeviceName (sample value: "md0"), mdDevicePath (sample value: "/dev/md0"), mdDeviceUUID, mdDeviceNames
 - prefix "fs" for filesystem: fsUUID
 
-Logging:
-- volume-aware logs MUST include volumeID first, it MUST start with: `Volume %s:`
-- GOOD: `klog.Warningf("Volume %s: no selected block devices found", volumeID)`
-- BAD: `klog.Warningf("no selected block devices found")`
-
 Comments:
 - MUST explain WHAT and WHY, not HOW (except non-obvious cases).
 - BAD: `// increment i`

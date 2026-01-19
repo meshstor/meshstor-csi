@@ -23,7 +23,6 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"k8s.io/klog"
 )
 
 type controllerServer struct {
@@ -117,13 +116,16 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 	if volumeErr != nil && status.Code(volumeErr) != codes.NotFound {
 		return nil, volumeErr
 	}
+	if volumeErr != nil && status.Code(volumeErr) == codes.NotFound {
+		logErrorS(ctx, nil, "MeshStorVolume CR is not found", "volumeID", req.GetVolumeId())
+	}
 
 	// get node ID
 	nodeID := os.Getenv("NODE_NAME")
 	if nodeID == "" {
 		// if NODE_NAME is not set, we most likely are in sanity test environment
 		// and we should remove local partition
-		klog.Warningf("Volume %q: NODE_NAME environment variable not set", req.GetVolumeId())
+		logErrorS(ctx, nil, "NODE_NAME environment variable not set")
 	}
 
 	// lock volume and remove local partition

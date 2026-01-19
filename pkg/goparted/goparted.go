@@ -186,7 +186,7 @@ func ProbeDevice(ctx context.Context, devicePath string) error {
 	cmd := exec.CommandContext(ctx, "partprobe", devicePath) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("partprobe %s failed: %s: %w", devicePath, string(output), err)
+		return fmt.Errorf("partprobe failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
 	return nil
@@ -196,7 +196,7 @@ func UdevSettle(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, "udevadm", "settle", "--timeout=10") //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("udevadm settle failed: %s: %w", string(output), err)
+		return fmt.Errorf("udevadm settle failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
 	return nil
@@ -347,7 +347,7 @@ func FormatXFS(ctx context.Context, devicePath string, fsUUID string) error {
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("xfs format failed: %s: %w", string(output), err)
+		return fmt.Errorf("xfs format failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
 	return nil

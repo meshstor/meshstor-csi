@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 
-	"k8s.io/klog"
-
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -53,7 +51,7 @@ var (
 	ErrChangeWorkingDir         = errors.New("change working directory")
 )
 
-func exportPartitions(partitionsForExporting []NVMEoFPartition, nodeID string, networkAddresses map[string]string) error {
+func exportPartitions(ctx context.Context, partitionsForExporting []NVMEoFPartition, nodeID string, networkAddresses map[string]string) error {
 	localAddresses, found := networkAddresses[nodeID]
 	if !found {
 		return fmt.Errorf("%w: %s", ErrNetworkAddressesNotFound, nodeID)
@@ -72,7 +70,7 @@ func exportPartitions(partitionsForExporting []NVMEoFPartition, nodeID string, n
 
 	namespacePaths := make([]string, 0, len(partitionsForExporting))
 	for _, partition := range partitionsForExporting {
-		namespacePath, err := configurePartitionExport(partition, portIDs, nodeID)
+		namespacePath, err := configurePartitionExport(ctx, partition, portIDs, nodeID)
 		if err != nil {
 			return err
 		}
@@ -86,7 +84,7 @@ func exportPartitions(partitionsForExporting []NVMEoFPartition, nodeID string, n
 			if err != nil {
 				return err
 			}
-			klog.Infof("Deleted nvmeof subsystem namespace %s", namespacePath)
+			logInfoS(ctx, "deleted nvmeof subsystem namespace", "namespacePath", namespacePath)
 		}
 	}
 
@@ -133,7 +131,7 @@ func ensurePortConfigured(portID string, localAddress string) error {
 	return nil
 }
 
-func configurePartitionExport(partition NVMEoFPartition, portIDs []string, localNodeID string) (string, error) {
+func configurePartitionExport(ctx context.Context, partition NVMEoFPartition, portIDs []string, localNodeID string) (string, error) {
 	partitionUUID := partition.PartitionUUID
 	if partitionUUID == "" {
 		return "", fmt.Errorf("%w", ErrPartitionUUIDEmpty)
@@ -169,7 +167,7 @@ func configurePartitionExport(partition NVMEoFPartition, portIDs []string, local
 		}
 	}
 
-	klog.Infof("Exported partition %s for remote node %s", remoteNodeID, partitionUUID)
+	logInfoS(ctx, "exported partition", "partitionUUID", partitionUUID, "remoteNodeID", remoteNodeID)
 
 	return namespacePath, nil
 }
@@ -404,7 +402,7 @@ func importPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume
 		}
 		connectedNodeIDs = append(connectedNodeIDs, connectedNodeID)
 	}
-	klog.Infof("Connected node IDs: %+v", connectedNodeIDs)
+	logInfoS(ctx, "connected node IDs", "connectedNodeIDs", connectedNodeIDs)
 
 	// Get partitions to connect
 	partitionsToConnect := make([]NVMEoFPartition, 0, len(partitionsForImporting))
@@ -414,13 +412,16 @@ func importPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume
 		}
 		partitionsToConnect = append(partitionsToConnect, partitionForImporting)
 	}
-	klog.Infof("Partitions to connect: %+v", partitionsToConnect)
+	if len(partitionsToConnect) == 0 {
+		return nil
+	}
+	logInfoS(ctx, "partitions to connect", "partitionsToConnect", partitionsToConnect)
 
 	// Connect partitions
 	for _, partitionForImporting := range partitionsToConnect {
 		remoteAddress, found := networkAddresses[partitionForImporting.RemoteNodeID]
 		if !found || remoteAddress == "" {
-			klog.Errorf("Node %s: network address not found", partitionForImporting.RemoteNodeID)
+			logErrorS(ctx, nil, "network address not found for node", "nodeID", partitionForImporting.RemoteNodeID)
 			continue
 		}
 
@@ -435,10 +436,10 @@ func importPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume
 		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 		output, err := cmd.CombinedOutput()
 		if err != nil {
-			klog.Errorf("Failed to connect to node %s: %v: %s", partitionForImporting.RemoteNodeID, err, string(output))
+			logErrorS(ctx, err, "failed to connect to node", "nodeID", partitionForImporting.RemoteNodeID, "output", strings.TrimSuffix(string(output), "\n"))
 			continue
 		}
-		klog.Infof("Connected %s node successfully", partitionForImporting.RemoteNodeID)
+		logInfoS(ctx, "connected node", "nodeID", partitionForImporting.RemoteNodeID)
 	}
 
 	return nil

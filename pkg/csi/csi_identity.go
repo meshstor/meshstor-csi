@@ -20,7 +20,6 @@ import (
 	"context"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
-	"k8s.io/klog"
 )
 
 // GetPluginInfo returns the name and version of the plugin.
@@ -54,22 +53,20 @@ func (d *Driver) GetPluginCapabilities(ctx context.Context, req *csi.GetPluginCa
 //
 //nolint:funlen,gocognit // yes, it is complex, we need to simplify it
 func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeResponse, error) {
-	klog.Infof("Probe request received")
-
 	volumeCRs, err := getVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
-		klog.Errorf("Probe: failed to get volume CRs: %v", err)
+		logErrorS(ctx, err, "failed to get volume CRs")
 		return &csi.ProbeResponse{}, nil
 	}
 
 	err = stopMDDevices(ctx, volumeCRs, d.nodeID)
 	if err != nil {
-		klog.Errorf("Probe: failed to stop MD devices: %v", err)
+		logErrorS(ctx, err, "failed to stop MD devices")
 	}
 
 	nodeDevices, networkAddresses, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
-		klog.Errorf("Probe: failed to get mesh stor nodes: %v", err)
+		logErrorS(ctx, err, "failed to get mesh stor nodes")
 		return &csi.ProbeResponse{}, nil
 	}
 	localNodeDevices := nodeDevices[d.nodeID]
@@ -84,11 +81,11 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		state := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
 		switch state {
 		case partitionStateRequested, partitionStateCreated, partitionStateSyncing, partitionStateSynced:
-			klog.Infof("Volume %s: handling volume for node %s", volumeCR.Name, volumeCR.Status.NodeName)
+			logInfoS(ctx, "handling volume for node", "pvc", volumeCR.Name, "node", volumeCR.Status.NodeName)
 
 			localPartition, err := findPartitionByVolumeID(volumeCR.Name)
 			if err != nil {
-				klog.Errorf("Volume %s: failed to find partition by volume ID: %v", volumeCR.Name, err)
+				logErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeCR.Name)
 
 				continue
 			}
@@ -103,7 +100,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 				if err != nil {
 					// we are in trouble here: local partition creation failed.
 					// TODO: need to increase failure count and retry
-					klog.Errorf("Volume %s: local partition creation failed: %v", volumeCR.Name, err)
+					logErrorS(ctx, err, "local partition creation failed", "pvc", volumeCR.Name)
 
 					continue
 				}
@@ -111,7 +108,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 			if localPartition == nil {
 				// we are in trouble here: local partition creation failed.
 				// TODO: need to increase failure count and retry
-				klog.Infof("Volume %s: no local partition created, increasing failure count and retrying", volumeCR.Name)
+				logInfoS(ctx, "no local partition created, increasing failure count and retrying", "pvc", volumeCR.Name)
 
 				continue
 			}
@@ -120,10 +117,10 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 				// All other states are handled by consumer hosts.
 				err = updateVolumeCRWithLocalPartitionStatus(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, partitionStateCreated)
 				if err != nil {
-					klog.Errorf("Volume %s: failed to update local partition status: %v", volumeCR.Name, err)
+					logErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name)
 					continue
 				}
-				klog.Infof("Volume %s: updated local partition status to %q", volumeCR.Name, partitionStateCreated)
+				logInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", partitionStateCreated)
 			}
 			partitionsForExporting = append(partitionsForExporting, NVMEoFPartition{
 				RemoteNodeID:      volumeCR.Status.NodeName,
@@ -132,7 +129,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 			})
 
 		case partitionStateDeleting:
-			klog.Infof("Volume %s: partition is deleting", volumeCR.Name)
+			logInfoS(ctx, "partition is deleting", "pvc", volumeCR.Name)
 
 			err := d.lockVolume(volumeCR.Name)
 			if err != nil {
@@ -142,21 +139,21 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 			localPartition, err := removeLocalPartition(ctx, volumeCR.Name, d.nodeID, volumeCR)
 			d.unlockVolume(volumeCR.Name)
 			if err != nil {
-				klog.Errorf("Volume %s: failed to remove local partition: %v", volumeCR.Name, err)
+				logErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name)
 				continue
 			}
 
 			deleted, err := cleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR, localPartition)
 			if err != nil {
-				klog.Errorf("Volume %s: failed to cleanup local volume: %v", volumeCR.Name, err)
+				logErrorS(ctx, err, "failed to cleanup local volume", "pvc", volumeCR.Name)
 				continue
 			}
 			if !deleted {
-				klog.Infof("Volume %s: waiting for remote partitions deletion", volumeCR.Name)
+				logInfoS(ctx, "waiting for remote partitions deletion", "pvc", volumeCR.Name)
 			}
 
 		default:
-			klog.Errorf("Volume %s: unknown partition state %q", volumeCR.Name, state)
+			logErrorS(ctx, nil, "unknown partition state", "pvc", volumeCR.Name, "state", state)
 		}
 	}
 
@@ -164,19 +161,19 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		return &csi.ProbeResponse{}, nil
 	}
 
-	err = exportPartitions(partitionsForExporting, d.nodeID, networkAddresses)
+	err = exportPartitions(ctx, partitionsForExporting, d.nodeID, networkAddresses)
 	if err != nil {
-		klog.Errorf("Probe: failed to export partitions: %v", err)
+		logErrorS(ctx, err, "failed to export partitions")
 	}
 
 	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, networkAddresses)
 	if err != nil {
-		klog.Errorf("Probe: failed to add imported partitions: %v", err)
+		logErrorS(ctx, err, "failed to add imported partitions")
 	}
 
 	err = updateNodeDeviceStats(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
-		klog.Errorf("Probe: failed to update node device stats: %v", err)
+		logErrorS(ctx, err, "failed to update node device stats")
 	}
 
 	return &csi.ProbeResponse{}, nil

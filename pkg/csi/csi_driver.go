@@ -35,7 +35,7 @@ import (
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
-	"k8s.io/klog"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -62,12 +62,12 @@ type Driver struct {
 
 // NewDriver creates a new driver.
 func NewDriver(endpoint string, nodeID string, role string) *Driver {
-	klog.Infof(
-		"Driver: %v version %v commit %v date %v",
-		DriverName,
-		driverVersion,
-		gitCommit,
-		buildDate,
+	klog.InfoS(
+		"Driver version info",
+		"driverName", DriverName,
+		"driverVersion", driverVersion,
+		"gitCommit", gitCommit,
+		"buildDate", buildDate,
 	)
 
 	driver := &Driver{endpoint: endpoint, role: role}
@@ -93,24 +93,13 @@ func (d *Driver) Run() error {
 		return err
 	}
 
-	logGRPC := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		klog.Infof("GRPC call: %s", info.FullMethod)
-
-		resp, err := handler(ctx, req)
-		if err != nil {
-			klog.Errorf("GRPC error: %v", err)
-		}
-
-		return resp, err
-	}
-	opts := []grpc.ServerOption{
-		grpc.UnaryInterceptor(logGRPC),
-	}
-	d.grpcServer = grpc.NewServer(opts...)
+	d.grpcServer = grpc.NewServer(
+		grpc.UnaryInterceptor(logUnaryServerCall),
+	)
 	csi.RegisterIdentityServer(d.grpcServer, d)
 	csi.RegisterControllerServer(d.grpcServer, d)
 	csi.RegisterNodeServer(d.grpcServer, d)
-	klog.Infof("Listening for %s connection on address: %#v", d.role, listener.Addr())
+	klog.InfoS("Listening for connection", "role", d.role, "address", listener.Addr().String())
 
 	return d.grpcServer.Serve(listener)
 }

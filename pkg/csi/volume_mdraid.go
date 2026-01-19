@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/samber/lo"
-	"k8s.io/klog"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -24,7 +23,7 @@ var (
 )
 
 func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
-	klog.Infof("Volume %s: creating MD device", volumeID)
+	logInfoS(ctx, "creating MD device")
 	mdDeviceName := calculateMDDeviceName()
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	mdDeviceUUID := getMDDeviceUUID(volumeID)
@@ -54,7 +53,7 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("mdadm create failed: %s: %w", string(output), err)
+		return "", fmt.Errorf("mdadm create failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
 	err = goparted.WaitForDevice(mdDevicePath)
@@ -66,8 +65,8 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 }
 
 //nolint:revive // empty is not control flag
-func addPartitionsToMDDevice(ctx context.Context, volumeID string, mdDeviceName string, empty bool, partition *blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
-	klog.Infof("Volume %s: adding partitions to MD device %s", volumeID, mdDeviceName)
+func addPartitionsToMDDevice(ctx context.Context, mdDeviceName string, empty bool, partition *blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
+	logInfoS(ctx, "adding partitions to MD device", "mdDeviceName", mdDeviceName)
 	var allPartitionPaths []string
 	if partition != nil && partition.MDEventsCounter == "-1" {
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
@@ -92,7 +91,7 @@ func addPartitionsToMDDevice(ctx context.Context, volumeID string, mdDeviceName 
 		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 		output, err := cmd.CombinedOutput()
 		if err != nil {
-			return fmt.Errorf("mdadm add failed: %s: %w", string(output), err)
+			return fmt.Errorf("mdadm add failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 		}
 	}
 
@@ -100,7 +99,7 @@ func addPartitionsToMDDevice(ctx context.Context, volumeID string, mdDeviceName 
 }
 
 func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
-	klog.Infof("Volume %s: assembling MD device", volumeID)
+	logInfoS(ctx, "assembling MD device")
 
 	// stop MD device
 	mdDeviceName, err := findMDDeviceByUUID(volumeID)
@@ -142,14 +141,13 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("mdadm assemble failed: %s: %w", string(output), err)
+		return "", fmt.Errorf("mdadm assemble failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
 	return mdDeviceName, nil
 }
 
 func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
-	klog.Infof("Stopping MD devices")
 	mdDeviceUUIDs := make([]string, 0, len(volumeCRs))
 	for _, volumeCR := range volumeCRs {
 		if volumeCR.Status.NodeName != nodeID {
@@ -172,9 +170,10 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 		}
 		err = stopMDDevice(ctx, device.Name)
 		if err != nil {
-			klog.Error(err.Error())
+			logErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)
 			continue
 		}
+		logInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
 	}
 
 	return nil
@@ -186,9 +185,8 @@ func stopMDDevice(ctx context.Context, mdDeviceName string) error {
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("mdadm stop failed: %s: %w", string(output), err)
+		return fmt.Errorf("mdadm stop failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
-	klog.Infof("Stopped MD device: %s", mdDeviceName)
 
 	return nil
 }
@@ -250,15 +248,18 @@ func getMDPartitionEventsCounter(ctx context.Context, name string) string {
 }
 
 func addImportedPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) error {
-	klog.Infof("Adding imported partitions")
 	emptyPartitions, connectedPartitions, err := connectRemotePartitions(ctx, volumeCRs, nodeID, networkAddresses)
 	if err != nil {
 		return err
 	}
 	emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
-	klog.Infof("Empty remote partitions: %q", emptyPartitionNames)
+	if len(emptyPartitionNames) > 0 {
+		logInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
+	}
 	connectedPartitionNames := lo.Map(connectedPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
-	klog.Infof("Connected remote partitions: %q", connectedPartitionNames)
+	if len(connectedPartitionNames) > 0 {
+		logInfoS(ctx, "non-empty remote partitions", "partitions", connectedPartitionNames)
+	}
 
 	devices, err := blkid.ProcessAllDevices()
 	if err != nil {
@@ -283,7 +284,7 @@ func addImportedPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorV
 		if !found {
 			return ErrMDDeviceNotFound
 		}
-		err = addPartitionsToMDDevice(ctx, volumeCR.GetName(), mdDeviceName, false, nil, []blkid.DeviceInfo{partition})
+		err = addPartitionsToMDDevice(ctx, mdDeviceName, false, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
 			return err
 		}
@@ -299,7 +300,7 @@ func addImportedPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorV
 		if !found {
 			return ErrMDDeviceNotFound
 		}
-		err = addPartitionsToMDDevice(ctx, volumeCR.GetName(), mdDeviceName, true, nil, []blkid.DeviceInfo{partition})
+		err = addPartitionsToMDDevice(ctx, mdDeviceName, true, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
 			return err
 		}
