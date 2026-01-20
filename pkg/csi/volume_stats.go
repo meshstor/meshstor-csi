@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/procfs"
 	"golang.org/x/sys/unix"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -83,4 +84,40 @@ func getVolumeConditionFromMDStat(ctx context.Context, mdDeviceName string) (*cs
 		Abnormal: abnormal,
 		Message:  message,
 	}, nil
+}
+
+func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.MeshStorVolume) bool {
+	for _, volumeCR := range volumeCRs {
+		for _, crPartition := range volumeCR.Status.Partitions {
+			if crPartition.PartitionUUID == localPartition.PartitionUUID {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func countCSIPartitions(ctx context.Context, devices []blkid.DeviceInfo, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
+	knownCount := uint16(0)
+	unknownCount := uint16(0)
+	for _, localPartition := range devices {
+		if localPartition.ParentName != deviceName {
+			continue
+		}
+		if localPartition.DeviceType != blkid.TypePartition {
+			continue
+		}
+		if !strings.HasPrefix(localPartition.PartitionUUID, partitionPrefix) {
+			continue
+		}
+		if isPartitionKnown(localPartition, volumeCRs) {
+			knownCount++
+			continue
+		}
+		logInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", localPartition.Name, "partitionUUID", localPartition.PartitionUUID)
+		unknownCount++
+	}
+
+	return knownCount, unknownCount
 }

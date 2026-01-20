@@ -190,18 +190,3 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 
 	return partition, nil
 }
-
-func countCSIPartitions(devices []blkid.DeviceInfo, deviceName string) uint16 {
-	count := uint16(0)
-	for _, device := range devices {
-		if device.ParentName != deviceName {
-			continue
-		}
-		if strings.HasPrefix(device.PartitionUUID, partitionPrefix) {
-			continue
-		}
-		count++
-	}
-
-	return count
-}

@@ -338,7 +338,7 @@ func getVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID s
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 //
 //nolint:gocognit,funlen // yes, it is complex, we need to simplify it
-func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID string) error {
+func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) error {
 	nodeDevices, _, err := getMeshStorNodes(ctx, k8sClient, nodeID)
 	if err != nil {
 		return err
@@ -409,13 +409,15 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 		if err != nil {
 			return err
 		}
+		knownCount, unknownCount := countCSIPartitions(ctx, localDevices, device.Name, volumeCRs)
 		deviceStatusCR := &meshstorv1.MeshStorNodeDevice{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: deviceCR.Name,
 			},
 			Status: meshstorv1.MeshStorNodeDeviceStatus{
 				BiggestUsableFreeSpace: getHumanReadableSize(biggestUsableFreeSpace),
-				NumberOfVolumes:        countCSIPartitions(localDevices, device.Name),
+				NumberOfVolumes:        knownCount,
+				NumberOfUnknownVolumes: unknownCount,
 				UpdatedAt:              &metav1.Time{Time: time.Now()},
 			},
 		}

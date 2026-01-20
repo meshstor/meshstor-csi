@@ -37,6 +37,7 @@ type MeshStorNodeDeviceSpec struct {
 type MeshStorNodeDeviceStatus struct {
 	BiggestUsableFreeSpace string       `json:"biggestUsableFreeSpace,omitempty"`
 	NumberOfVolumes        uint16       `json:"numberOfVolumes,omitempty"`
+	NumberOfUnknownVolumes uint16       `json:"numberOfUnknownVolumes,omitempty"`
 	UpdatedAt              *metav1.Time `json:"updatedAt,omitempty"`
 }
 
@@ -44,6 +45,7 @@ type MeshStorNodeDeviceStatus struct {
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=".spec.model"
 // +kubebuilder:printcolumn:name="Serial",type=string,JSONPath=".spec.serial"
 // +kubebuilder:printcolumn:name="NumberOfVolumes",type=number,JSONPath=".status.numberOfVolumes"
+// +kubebuilder:printcolumn:name="NumberOfUnknownVolumes",type=number,JSONPath=".status.numberOfUnknownVolumes"
 // +kubebuilder:printcolumn:name="MultiQueue",type=number,JSONPath=".spec.multiQueue"
 // +kubebuilder:printcolumn:name="BiggestUsableFreeSpace",type=string,JSONPath=".status.biggestUsableFreeSpace"
 // +kubebuilder:printcolumn:name="Size",type=string,JSONPath=".spec.size"

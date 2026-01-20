@@ -26,6 +26,9 @@ spec:
     - jsonPath: .status.numberOfVolumes
       name: NumberOfVolumes
       type: number
+    - jsonPath: .status.numberOfUnknownVolumes
+      name: NumberOfUnknownVolumes
+      type: number
     - jsonPath: .spec.multiQueue
       name: MultiQueue
       type: number
@@ -87,6 +90,8 @@ spec:
             properties:
               biggestUsableFreeSpace:
                 type: string
+              numberOfUnknownVolumes:
+                type: integer
               numberOfVolumes:
                 type: integer
               updatedAt:

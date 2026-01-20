@@ -171,7 +171,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		logErrorS(ctx, err, "failed to add imported partitions")
 	}
 
-	err = updateNodeDeviceStats(ctx, d.k8sClient, d.nodeID)
+	err = updateNodeDeviceStats(ctx, d.k8sClient, d.nodeID, volumeCRs)
 	if err != nil {
 		logErrorS(ctx, err, "failed to update node device stats")
 	}
