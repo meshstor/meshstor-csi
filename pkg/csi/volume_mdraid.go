@@ -23,7 +23,6 @@ var (
 )
 
 func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
-	logInfoS(ctx, "creating MD device")
 	mdDeviceName := calculateMDDeviceName()
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	mdDeviceUUID := getMDDeviceUUID(volumeID)
@@ -60,13 +59,13 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	if err != nil {
 		return "", err
 	}
+	logInfoS(ctx, "created MD device", "mdDeviceName", mdDeviceName)
 
 	return mdDeviceName, nil
 }
 
 //nolint:revive // empty is not control flag
 func addPartitionsToMDDevice(ctx context.Context, mdDeviceName string, empty bool, partition *blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
-	logInfoS(ctx, "adding partitions to MD device", "mdDeviceName", mdDeviceName)
 	var allPartitionPaths []string
 	if partition != nil && partition.MDEventsCounter == "-1" {
 		holders := blkid.GetDeviceHolders(partition.Name)
@@ -84,6 +83,7 @@ func addPartitionsToMDDevice(ctx context.Context, mdDeviceName string, empty boo
 	if len(allPartitionPaths) == 0 {
 		return nil
 	}
+	logInfoS(ctx, "adding partitions to MD device", "mdDeviceName", mdDeviceName, "partitions", allPartitionPaths)
 
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	commandArgsTemplate := []string{"mdadm", "--verbose", "--manage"}
@@ -106,7 +106,6 @@ func addPartitionsToMDDevice(ctx context.Context, mdDeviceName string, empty boo
 }
 
 func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
-	logInfoS(ctx, "assembling MD device")
 
 	// stop MD device
 	mdDeviceName, err := findMDDeviceByUUID(volumeID)
@@ -135,6 +134,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	if len(allPartitionPaths) == 0 {
 		return "", fmt.Errorf("%w: no partitions to assemble", ErrInvalidVolumeID)
 	}
+	logInfoS(ctx, "assembling MD device", "mdDeviceName", mdDeviceName, "partitions", allPartitionPaths)
 
 	// add MD device path to the list of partition paths
 	mdDeviceName = calculateMDDeviceName()
@@ -150,6 +150,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	if err != nil {
 		return "", fmt.Errorf("mdadm assemble failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
+	logInfoS(ctx, "assembled MD device", "mdDeviceName", mdDeviceName)
 
 	return mdDeviceName, nil
 }

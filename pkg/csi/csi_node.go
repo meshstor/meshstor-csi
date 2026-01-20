@@ -181,10 +181,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		if err != nil {
 			return nil, err
 		}
-	}
-	err = addPartitionsToMDDevice(ctx, mdDeviceName, true, partition, emptyPartitions)
-	if err != nil {
-		return nil, err
+	} else {
+		err = addPartitionsToMDDevice(ctx, mdDeviceName, true, partition, emptyPartitions)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if volumeCR.Spec.FormattedAt.IsZero() {

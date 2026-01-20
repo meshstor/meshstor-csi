@@ -100,20 +100,13 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 
 				localPartition, err = createLocalPartition(ctx, volumeCR.Name, volumeCR, localNodeDevices)
 				d.unlockVolume(volumeCR.Name)
-				if err != nil {
+				if err != nil || localPartition == nil {
 					// we are in trouble here: local partition creation failed.
 					// TODO: need to increase failure count and retry
 					logErrorS(ctx, err, "local partition creation failed", "pvc", volumeCR.Name)
 
 					continue
 				}
-			}
-			if localPartition == nil {
-				// we are in trouble here: local partition creation failed.
-				// TODO: need to increase failure count and retry
-				logInfoS(ctx, "no local partition created, increasing failure count and retrying", "pvc", volumeCR.Name)
-
-				continue
 			}
 			if state == partitionStateRequested {
 				// Provider host can do transitions from Requested to Created.
