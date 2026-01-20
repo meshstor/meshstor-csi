@@ -29,6 +29,7 @@ type DeviceInfo struct {
 	NVMEoFNamespaceID      uint16
 	NVMEoFQualifiedName    string
 	MDEventsCounter        string
+	MDState                string
 	LogicalSectorSize      uint16
 	Holders                []string
 }

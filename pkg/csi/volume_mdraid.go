@@ -69,9 +69,16 @@ func addPartitionsToMDDevice(ctx context.Context, mdDeviceName string, empty boo
 	logInfoS(ctx, "adding partitions to MD device", "mdDeviceName", mdDeviceName)
 	var allPartitionPaths []string
 	if partition != nil && partition.MDEventsCounter == "-1" {
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+		holders := blkid.GetDeviceHolders(partition.Name)
+		if len(holders) == 0 {
+			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+		}
 	}
 	for _, partition := range partitions {
+		holders := blkid.GetDeviceHolders(partition.Name)
+		if len(holders) > 0 {
+			continue
+		}
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 	}
 	if len(allPartitionPaths) == 0 {
@@ -165,7 +172,7 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 {
 			continue
 		}
-		if !strings.HasPrefix(device.PartitionUUID, mdPrefix) {
+		if device.MDState != "inactive" && !strings.HasPrefix(device.PartitionUUID, mdPrefix) {
 			continue
 		}
 		if slices.Contains(mdDeviceUUIDs, device.PartitionUUID) {

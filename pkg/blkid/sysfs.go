@@ -363,10 +363,49 @@ func getMDDeviceUUID(name string) string {
 		return ""
 	}
 
-	return strings.ToLower(strings.TrimSpace(string(mdUUIDBytes)))
+	mdUUID := strings.ToLower(strings.TrimSpace(string(mdUUIDBytes)))
+	if mdUUID != "" && mdUUID != "00000000-0000-0000-0000-000000000000" {
+		return mdUUID
+	}
+
+	devicePath := filepath.Join("/dev", filepath.Base(name))
+	cmd := exec.Command("mdadm", "--detail", "--export", devicePath)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "" // we intentionally ignore errors here
+	}
+
+	for line := range strings.SplitSeq(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		key, value, found := strings.Cut(line, "=")
+		if !found {
+			continue
+		}
+
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "MD_UUID" {
+			return value
+		}
+	}
+
+	return ""
 }
 
-func getDeviceHolders(name string) []string {
+func getMDDeviceState(mdDeviceName string) string {
+	mdArrayStateBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", "array_state"))
+	if err != nil {
+		return ""
+	}
+
+	return strings.ToLower(strings.TrimSpace(string(mdArrayStateBytes)))
+}
+
+func GetDeviceHolders(name string) []string {
 	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(name), "holders"))
 	if err != nil {
 		return []string{}
@@ -439,7 +478,8 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 		Model:                  getDeviceModel(deviceName),
 		Serial:                 getDeviceSerial(deviceName),
 		MajMin:                 getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
-		Holders:                getDeviceHolders(deviceName),
+		MDState:                getMDDeviceState(deviceName),
+		Holders:                GetDeviceHolders(deviceName),
 		MultiQueue:             getDeviceMultiQueue(deviceName),
 		NVMEoFNamespaceID:      getNVMEoFNamespaceID(deviceName),
 		NVMEoFQualifiedName:    getNVMEoFQualifiedName(deviceName),
