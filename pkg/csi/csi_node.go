@@ -209,11 +209,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 // NodeUnstageVolume is called by the CO when a workload
 // that was using the specified volume is being moved to a different node.
 func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
-	if len(req.GetVolumeId()) == 0 {
+	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
-	if len(req.GetStagingTargetPath()) == 0 {
+	if req.GetStagingTargetPath() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Staging target path not provided")
 	}
 
@@ -298,11 +298,11 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 // NodeUnpublishVolume unmount the volume from the target path.
 func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
-	if len(req.GetVolumeId()) == 0 {
+	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
-	if len(req.GetTargetPath()) == 0 {
+	if req.GetTargetPath() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Target path not provided")
 	}
 
@@ -335,11 +335,11 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 
 // NodeGetVolumeStats get the volume stats.
 func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
-	if len(req.GetVolumeId()) == 0 {
+	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
-	if len(req.GetVolumePath()) == 0 {
+	if req.GetVolumePath() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
 	}
 
@@ -396,11 +396,11 @@ func (n *nodeServer) unlockVolume(volumeID string) {
 }
 
 func (n *nodeServer) validateNodeStageVolumeRequest(req *csi.NodeStageVolumeRequest) error {
-	if len(req.GetVolumeId()) == 0 {
+	if req.GetVolumeId() == "" {
 		return status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
-	if len(req.GetStagingTargetPath()) == 0 {
+	if req.GetStagingTargetPath() == "" {
 		return status.Error(codes.InvalidArgument, "Staging target path not provided")
 	}
 
@@ -412,11 +412,11 @@ func (n *nodeServer) validateNodeStageVolumeRequest(req *csi.NodeStageVolumeRequ
 }
 
 func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolumeRequest) error {
-	if len(req.GetVolumeId()) == 0 {
+	if req.GetVolumeId() == "" {
 		return status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
-	if len(req.GetTargetPath()) == 0 {
+	if req.GetTargetPath() == "" {
 		return status.Error(codes.InvalidArgument, "Target path not provided")
 	}
 

@@ -63,7 +63,7 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 
 // CreateVolume creates a volume.
 func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
-	if len(req.GetName()) == 0 {
+	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Volume Name cannot be empty")
 	}
 
@@ -107,7 +107,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 
 // DeleteVolume deletes a volume.
 func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
-	if len(req.GetVolumeId()) == 0 {
+	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
@@ -163,7 +163,7 @@ func (d *controllerServer) ControllerUnpublishVolume(ctx context.Context, req *c
 
 // ValidateVolumeCapabilities validate volume capabilities.
 func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *csi.ValidateVolumeCapabilitiesRequest) (*csi.ValidateVolumeCapabilitiesResponse, error) {
-	if len(req.GetVolumeId()) == 0 {
+	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
