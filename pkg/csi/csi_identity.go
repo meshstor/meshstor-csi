@@ -74,13 +74,16 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	partitionsForExporting := make([]NVMEoFPartition, 0)
 	for i := range volumeCRs {
 		volumeCR := &volumeCRs[i]
-		if volumeCR.Status.NodeName == d.nodeID || volumeCR.Status.NodeName == "" {
+		if volumeCR.Status.NodeName == d.nodeID {
 			continue
 		}
 
 		state := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
 		switch state {
 		case partitionStateRequested, partitionStateCreated, partitionStateSyncing, partitionStateSynced:
+			if volumeCR.Status.NodeName == "" {
+				continue
+			}
 			logInfoS(ctx, "handling volume for node", "pvc", volumeCR.Name, "node", volumeCR.Status.NodeName)
 
 			localPartition, err := findPartitionByVolumeID(volumeCR.Name)

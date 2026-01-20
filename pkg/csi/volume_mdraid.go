@@ -45,7 +45,7 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	}
 
 	commandArgs := make([]string, 0, 12+len(allPartitionPaths)) //nolint:mnd // yes, magic numbers
-	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level=1", "--bitmap=internal", "--raid-devices=2", "--metadata=1.2", "--homehost=any", "--write-zeroes")
+	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level=1", "--bitmap=internal", "--raid-devices=2", "--metadata=1.2", "--homehost=any")
 	commandArgs = append(commandArgs, "--uuid", mdDeviceUUID)
 	commandArgs = append(commandArgs, mdDevicePath)
 	commandArgs = append(commandArgs, allPartitionPaths...)
@@ -163,6 +163,9 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 
 	for _, device := range devices {
 		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 {
+			continue
+		}
+		if !strings.HasPrefix(device.PartitionUUID, mdPrefix) {
 			continue
 		}
 		if slices.Contains(mdDeviceUUIDs, device.PartitionUUID) {

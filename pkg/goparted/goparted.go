@@ -239,6 +239,11 @@ func ensurePartitionDevNode(ctx context.Context, devicePath string, partitionUUI
 			// Partition is found
 			return partitionName, nil
 		}
+
+		err = zeroPartition(ctx, devicePath)
+		if err != nil {
+			return "", err
+		}
 	}
 
 	if lastErr == nil {
@@ -329,6 +334,17 @@ func zeroFSSuperblock(ctx context.Context, partitionPath string) error {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("wipefs failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	return nil
+}
+
+func zeroPartition(ctx context.Context, partitionPath string) error {
+	commandArgs := []string{"shred", "-f", "-n", "1", "-z", "-v", partitionPath}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("shred failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
 	return nil
