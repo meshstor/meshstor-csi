@@ -17,14 +17,14 @@ import (
 )
 
 var (
-	ErrGetMDUUIDFailed  = errors.New("failed to get MD UUID")
-	ErrMDDeviceNotFound = errors.New("MD device not found")
-	ErrVolumeCRNotFound = errors.New("volume CR not found")
+	ErrGetMDUUIDFailed   = errors.New("failed to get MD UUID")
+	ErrMDDeviceNotFound  = errors.New("MD device not found")
+	ErrVolumeCRNotFound  = errors.New("volume CR not found")
+	ErrNoPartitionsFound = errors.New("no partitions found")
 )
 
 func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
 	mdDeviceName := calculateMDDeviceName()
-	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	mdDeviceUUID := getMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
@@ -46,7 +46,7 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 		}
 	}
 	if len(allPartitionPaths) == 0 {
-		return "", fmt.Errorf("%w: no partitions found", ErrInvalidVolumeID)
+		return "", ErrNoPartitionsFound
 	} else if len(allPartitionPaths) == 1 {
 		allPartitionPaths = append(allPartitionPaths, "missing")
 	}
@@ -54,7 +54,7 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	commandArgs := make([]string, 0, 12+len(allPartitionPaths)) //nolint:mnd // yes, magic numbers
 	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level=1", "--bitmap=internal", "--raid-devices=2", "--metadata=1.2", "--homehost=any")
 	commandArgs = append(commandArgs, "--uuid", mdDeviceUUID)
-	commandArgs = append(commandArgs, mdDevicePath)
+	commandArgs = append(commandArgs, filepath.Join("/dev", mdDeviceName))
 	commandArgs = append(commandArgs, allPartitionPaths...)
 
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
@@ -63,7 +63,7 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 		return "", fmt.Errorf("mdadm create failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
-	err = goparted.WaitForDevice(mdDevicePath)
+	err = goparted.WaitForMDDevice(ctx, mdDeviceName)
 	if err != nil {
 		return "", err
 	}
@@ -133,7 +133,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	allPartitionPaths := make([]string, 0)
 	if partition != nil {
 		if partition.MDEventsCounter == "" {
-			partition.MDEventsCounter = getMDPartitionEventsCounter(ctx, partition.Name)
+			partition.MDEventsCounter = getMDPartitionEventsCounter(ctx, *partition)
 		}
 		if partition.MDEventsCounter != "-1" {
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
@@ -247,8 +247,8 @@ func findMDDeviceByUUID(volumeID string) (string, error) {
 
 // magic string "" means that partition is not examined yet.
 // magic number -1 means that partition is not a member of any MD device.
-func getMDPartitionEventsCounter(ctx context.Context, name string) string {
-	devicePath := filepath.Join("/dev", filepath.Base(name))
+func getMDPartitionEventsCounter(ctx context.Context, partition blkid.DeviceInfo) string {
+	devicePath := filepath.Join("/dev", filepath.Base(partition.Name))
 	cmd := exec.CommandContext(ctx, "mdadm", "--examine", "--export", devicePath) //nolint:gosec // it should be safe with filepath.Base
 	output, err := cmd.CombinedOutput()
 	if err != nil {

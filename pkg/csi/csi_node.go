@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 
@@ -109,7 +108,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	if partition != nil {
 		logInfoS(ctx, "existing local partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID)
-		partition.MDEventsCounter = getMDPartitionEventsCounter(ctx, partition.Name)
+		partition.MDEventsCounter = getMDPartitionEventsCounter(ctx, *partition)
 	}
 
 	// get expected partitions from volume CR
@@ -191,8 +190,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	if volumeCR.Spec.FormattedAt.IsZero() {
 		fsUUID := getFilesystemUUID(req.GetVolumeId())
-		mdDevicePath := filepath.Join("/dev", mdDeviceName)
-		err = goparted.FormatXFS(ctx, mdDevicePath, fsUUID)
+		err = goparted.FormatXFS(ctx, mdDeviceName, fsUUID)
 		if err != nil {
 			return nil, err
 		}
@@ -243,9 +241,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		}
 		if partition != nil {
 			logInfoS(ctx, "found removed local partition", "partitionUUID", partition.PartitionUUID)
-			devicePath := filepath.Join("/dev", partition.ParentName)
-			partitionPath := filepath.Join("/dev", partition.Name)
-			err = goparted.RemovePartition(ctx, devicePath, partitionPath, partition.PartitionUUID)
+			err = goparted.RemovePartition(ctx, partition)
 			if err != nil {
 				return nil, err
 			}

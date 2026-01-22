@@ -2,7 +2,6 @@ package csi
 
 import (
 	"context"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -59,8 +58,7 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 		}
 
 		// check if it has enough space
-		devicePath := filepath.Join("/dev", deviceName)
-		freeSpaceBytes, err := goparted.GetBiggestGap(devicePath)
+		freeSpaceBytes, err := goparted.GetBiggestGap(deviceName)
 		if err != nil {
 			logErrorS(ctx, err, "failed to get free space on device", "devicePath", deviceName)
 			continue
@@ -181,9 +179,7 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 		return nil, nil //nolint:nilnil // it is ok if nothing to remove
 	}
 
-	devicePath := filepath.Join("/dev", partition.ParentName)
-	partitionPath := filepath.Join("/dev", partition.Name)
-	err = goparted.RemovePartition(ctx, devicePath, partitionPath, partition.PartitionUUID)
+	err = goparted.RemovePartition(ctx, partition)
 	if err != nil {
 		return nil, err
 	}

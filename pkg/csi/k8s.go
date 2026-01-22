@@ -19,7 +19,6 @@ package csi
 import (
 	"context"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -405,7 +404,7 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 		}
 		processedDevices[deviceCR.Name] = true
 
-		biggestUsableFreeSpace, err := goparted.GetBiggestGap(filepath.Join("/dev", device.Name))
+		biggestUsableFreeSpace, err := goparted.GetBiggestGap(device.Name)
 		if err != nil {
 			return err
 		}

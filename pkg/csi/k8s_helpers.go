@@ -31,14 +31,14 @@ func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartitionSt
 	return localPartitionUUID, remotePartitions
 }
 
-func getPartitionState(partitions []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) string {
+func getPartitionState(partitions []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) (string, bool) {
 	for _, partition := range partitions {
 		if partition.NodeID == nodeID {
-			return partition.State
+			return partition.State, true
 		}
 	}
 
-	return ""
+	return "", false
 }
 
 // this function is needed for properly mocking volume size in tests.

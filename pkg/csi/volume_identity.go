@@ -119,24 +119,19 @@ func findPartitionByVolumeID(volumeID string) (*blkid.DeviceInfo, error) {
 }
 
 func createPartition(ctx context.Context, selectedBlockDevices []string, volumeID string, capacityBytes uint64) (*blkid.DeviceInfo, error) {
-	devicePath := filepath.Join("/dev", selectedBlockDevices[0])
+	deviceName := selectedBlockDevices[0]
 	partitionUUID := getPartitionUUID(volumeID)
 	partitionLabel := getPartitionLabel(volumeID)
 	if partitionUUID == "" || partitionLabel == "" {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
 	}
 
-	partitionName, err := goparted.CreatePartition(ctx, devicePath, partitionUUID, partitionLabel, capacityBytes)
+	partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionLabel, capacityBytes)
 	if err != nil {
 		return nil, err
 	}
 
-	return &blkid.DeviceInfo{
-		Name:          partitionName,
-		PartitionUUID: partitionUUID,
-		ParentName:    devicePath,
-		DeviceType:    blkid.TypePartition,
-	}, nil
+	return partition, nil
 }
 
 // getDeviceByVolumeID finds a block device with the matching filesystem UUID.

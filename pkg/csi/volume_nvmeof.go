@@ -349,7 +349,7 @@ func connectRemotePartitions(ctx context.Context, volumeCRs []meshstorv1.MeshSto
 			continue
 		}
 
-		eventsCounter := getMDPartitionEventsCounter(ctx, mountedPartition.Name)
+		eventsCounter := getMDPartitionEventsCounter(ctx, mountedPartition)
 		if eventsCounter == "-1" {
 			emptyPartitionNames = append(emptyPartitionNames, mountedPartition)
 			continue

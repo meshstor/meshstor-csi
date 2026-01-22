@@ -138,25 +138,26 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 	return 0, 0, ErrNoSuitableFreeRegionFound
 }
 
-func CreatePartition(ctx context.Context, devicePath string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (string, error) {
+func CreatePartition(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {
+	devicePath := filepath.Join("/dev", deviceName)
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	table, err := disk.GetPartitionTable()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	gptTable, ok := table.(*gpt.Table)
 	if !ok {
-		return "", ErrDiskNotGPT
+		return nil, ErrDiskNotGPT
 	}
 
 	start, end, err := findAlignedFreeRegion(gptTable, partitionSizeBytes)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	gptTable.Partitions = append(gptTable.Partitions, &gpt.Partition{
@@ -170,20 +171,21 @@ func CreatePartition(ctx context.Context, devicePath string, partitionUUID strin
 	err = disk.Partition(gptTable)
 	if err != nil {
 		if !strings.Contains(err.Error(), "unable to re-read the partition table. Kernel still uses old partition table") {
-			return "", err
+			return nil, err
 		}
 	}
 
 	closeErr := disk.Close()
 	if closeErr != nil {
-		return "", closeErr
+		return nil, closeErr
 	}
 
-	return ensurePartitionDevNode(ctx, devicePath, partitionUUID)
+	return ensurePartitionDevNode(ctx, deviceName, partitionUUID)
 }
 
-func ProbeDevice(ctx context.Context, devicePath string) error {
-	cmd := exec.CommandContext(ctx, "partprobe", devicePath) //nolint:gosec // ignore security risk and freezing risk here
+func ProbeDevice(ctx context.Context, parentName string) error {
+	parentPath := filepath.Join("/dev", parentName)
+	cmd := exec.CommandContext(ctx, "partprobe", parentPath) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("partprobe failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
@@ -205,9 +207,7 @@ func UdevSettle(ctx context.Context) error {
 // ensurePartitionDevNode ensures /dev/<partition> exists for a freshly created partition.
 // We locate the partition in sysfs by matching start+size (in sectors) and, if the /dev node is missing,
 // create it (equivalent to: mknod /dev/<name> b <major> <minor>).
-func ensurePartitionDevNode(ctx context.Context, devicePath string, partitionUUID string) (string, error) {
-	parent := filepath.Base(devicePath)
-
+func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
 	const (
 		retries       = 100
 		retryInterval = 100 * time.Millisecond
@@ -215,17 +215,17 @@ func ensurePartitionDevNode(ctx context.Context, devicePath string, partitionUUI
 
 	var lastErr error
 	for range retries {
-		err := ProbeDevice(ctx, devicePath)
+		err := ProbeDevice(ctx, parentName)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 
 		err = UdevSettle(ctx)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 
-		partitionName, err := findPartitionByPartUUID(parent, partitionUUID)
+		partition, err := findPartitionByPartitionUUID(parentName, partitionUUID)
 		if err != nil {
 			lastErr = err
 			time.Sleep(retryInterval)
@@ -233,16 +233,21 @@ func ensurePartitionDevNode(ctx context.Context, devicePath string, partitionUUI
 			continue
 		}
 
-		devicePath := filepath.Join("/dev", partitionName)
-		_, err = os.Stat(devicePath)
+		partitionPath := filepath.Join("/dev", partition.Name)
+		_, err = os.Stat(partitionPath)
 		if err == nil {
 			// Partition is found
-			return partitionName, nil
+			return partition, nil
 		}
 
-		err = zeroPartition(ctx, devicePath)
+		err = zeroSuperblock(ctx, partition.Name, partition.ParentName)
 		if err != nil {
-			return "", err
+			return nil, err
+		}
+
+		err = zeroPartition(ctx, partition.Name)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -250,29 +255,35 @@ func ensurePartitionDevNode(ctx context.Context, devicePath string, partitionUUI
 		lastErr = ErrPartitionNotFound
 	}
 
-	return "", lastErr
+	return nil, lastErr
 }
 
-func findPartitionByPartUUID(parent string, partitionUUID string) (string, error) {
-	devices := blkid.ProcessDependencies(parent)
-	for _, device := range devices {
-		if device.PartitionUUID != partitionUUID {
+func findPartitionByPartitionUUID(parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
+	partitions := blkid.ProcessDependencies(parentName)
+	for _, partition := range partitions {
+		if partition.PartitionUUID != partitionUUID {
 			continue // UUID is not ready yet
 		}
 
-		return device.Name, nil
+		return &partition, nil
 	}
 
-	return "", ErrPartitionNotFound
+	return nil, ErrPartitionNotFound
 }
 
-func RemovePartition(ctx context.Context, devicePath string, partitionPath string, partitionUUID string) error {
-	err := zeroFSSuperblock(ctx, partitionPath)
+func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
+	holders := blkid.GetDeviceHolders(partition.Name)
+	if len(holders) > 0 {
+		return fmt.Errorf("%w: %s", ErrPartitionInUse, strings.Join(holders, ", "))
+	}
+
+	err := zeroSuperblock(ctx, partition.Name, partition.ParentName)
 	if err != nil {
 		return err
 	}
 
-	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
+	parentPath := filepath.Join("/dev", partition.ParentName)
+	disk, err := diskfs.Open(parentPath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
 		return err
 	}
@@ -288,7 +299,7 @@ func RemovePartition(ctx context.Context, devicePath string, partitionPath strin
 	}
 
 	gptTable.Partitions = slices.DeleteFunc(gptTable.Partitions, func(p *gpt.Partition) bool {
-		return strings.EqualFold(p.UUID(), partitionUUID)
+		return strings.EqualFold(p.UUID(), partition.PartitionUUID)
 	})
 
 	err = disk.Partition(gptTable)
@@ -303,7 +314,7 @@ func RemovePartition(ctx context.Context, devicePath string, partitionPath strin
 		return err
 	}
 
-	err = ProbeDevice(ctx, devicePath)
+	err = ProbeDevice(ctx, partition.ParentName)
 	if err != nil {
 		return err
 	}
@@ -316,20 +327,26 @@ func RemovePartition(ctx context.Context, devicePath string, partitionPath strin
 	return nil
 }
 
-func WaitForDevice(devicePath string) error {
+func WaitForMDDevice(ctx context.Context, mdDeviceName string) error {
+	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	for range 100 { // 100 * 0.1s = 10s
-		_, err := os.Stat(devicePath)
+		err := UdevSettle(ctx)
+		if err != nil {
+			return err
+		}
+
+		_, err = os.Stat(mdDevicePath)
 		if err == nil {
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond) //nolint:mnd // 100ms is 0.1 second
 	}
 
-	return fmt.Errorf("%w: %s", ErrPartitionNotFound, devicePath)
+	return fmt.Errorf("%w: %s", ErrMDDeviceNotFound, mdDeviceName)
 }
 
-func zeroFSSuperblock(ctx context.Context, partitionPath string) error {
-	commandArgs := []string{"wipefs", "--all", partitionPath}
+func zeroSuperblock(ctx context.Context, partitionName string, parentName string) error {
+	commandArgs := []string{"wipefs", "--all", filepath.Join("/dev", partitionName)}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -339,7 +356,8 @@ func zeroFSSuperblock(ctx context.Context, partitionPath string) error {
 	return nil
 }
 
-func zeroPartition(ctx context.Context, partitionPath string) error {
+func zeroPartition(ctx context.Context, partitionName string) error {
+	partitionPath := filepath.Join("/dev", partitionName)
 	commandArgs := []string{"shred", "-f", "-n", "1", "-z", "-v", partitionPath}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 	output, err := cmd.CombinedOutput()
@@ -350,8 +368,9 @@ func zeroPartition(ctx context.Context, partitionPath string) error {
 	return nil
 }
 
-func FormatXFS(ctx context.Context, devicePath string, fsUUID string) error {
+func FormatXFS(ctx context.Context, deviceName string, fsUUID string) error {
 	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html#formatting-options
+	devicePath := filepath.Join("/dev", deviceName)
 	commandArgs := []string{
 		"mkfs.xfs", "-f",
 		"-i", "size=512",
@@ -370,7 +389,8 @@ func FormatXFS(ctx context.Context, devicePath string, fsUUID string) error {
 }
 
 // GetBiggestGap finds the size of the biggest gap on devicePath.
-func GetBiggestGap(devicePath string) (uint64, error) {
+func GetBiggestGap(deviceName string) (uint64, error) {
+	devicePath := filepath.Join("/dev", deviceName)
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadOnly))
 	if err != nil {
 		return 0, err
