@@ -5,39 +5,87 @@ package blkid
 // to check this stub, run:
 // grep "^func " pkg/blkid/sysfs.go pkg/blkid/sysfs_stub.go | cut -d : -f 2 | sort | uniq -c
 
-func getDeviceTransport(name string) string {
+func getDeviceTransport(deviceName string) string {
 	return ""
 }
 
-func GetDeviceType(name string) string {
+func GetDeviceType(deviceName string) string {
 	return ""
 }
 
-func getDMDeviceType(name string) string {
+func getDMDeviceType(deviceName string) string {
 	return ""
 }
 
-func getMDDeviceType(name string) string {
+func getMDDeviceType(deviceName string) string {
 	return ""
 }
 
-func getSCSIDeviceType(name string) string {
+func getSCSIDeviceType(deviceName string) string {
 	return ""
 }
 
-func getDeviceSerial(name string) string {
+func getDeviceSerial(deviceName string) string {
 	return ""
 }
 
-func getDeviceMajMin(name string) string {
+func getDeviceMajMin(deviceName string) string {
 	return ""
+}
+
+func getNVMEoFNamespaceID(deviceName string) uint16 {
+	return 0
+}
+
+func getNVMEoFGlobalID(deviceName string) string {
+	return ""
+}
+
+func getNVMEoFQualifiedName(deviceName string) string {
+	return ""
+}
+
+func isHidden(deviceName string) bool {
+	return false
+}
+
+func getDeviceSize(deviceName string) uint64 {
+	return 0
+}
+
+func getDeviceMultiQueue(deviceName string) uint16 {
+	return 0
+}
+
+func getDeviceModel(deviceName string) string {
+	return ""
+}
+
+func getDeviceLogicalSectorSize(deviceName string) uint16 {
+	return 0
 }
 
 func ProcessAllDevices() ([]DeviceInfo, error) {
 	return nil, ErrUnsupported
 }
 
-func ProcessDependencies(name string) []DeviceInfo {
+func ProcessDependencies(parentName string) []DeviceInfo {
+	return nil
+}
+
+func getDeviceTransportAddress(deviceName string) string {
+	return ""
+}
+
+func getMDDeviceUUID(mdDeviceName string) string {
+	return ""
+}
+
+func getMDDeviceState(mdDeviceName string) string {
+	return ""
+}
+
+func GetDeviceHolders(deviceName string) []string {
 	return nil
 }
 

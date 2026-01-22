@@ -149,7 +149,7 @@ func configurePartitionExport(ctx context.Context, partition NVMEoFPartition, po
 		return "", fmt.Errorf("%w: %w", ErrCreateSubsystemPath, err)
 	}
 
-	namespacePath, err := configureNamespace(subsystemPath, partition.PartitionUUID, partition.NVMEoFNamespaceID)
+	namespacePath, err := configureNamespace(subsystemPath, partitionUUID, partition.NVMEoFNamespaceID)
 	if err != nil {
 		return "", err
 	}
@@ -312,13 +312,13 @@ func connectRemotePartitions(ctx context.Context, volumeCRs []meshstorv1.MeshSto
 		return emptyPartitionNames, connectedPartitionNames, err
 	}
 
-	crPartitions := make(map[uint16][]meshstorv1.MeshStorVolumePartitionStatus, 0)
+	crPartitionsByNamespaceID := make(map[uint16][]meshstorv1.MeshStorVolumePartitionStatus, 0)
 	for _, volumeCR := range volumeCRs {
 		for _, remotePartition := range volumeCR.Status.Partitions {
 			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSyncing && remotePartition.State != partitionStateSynced {
 				continue
 			}
-			crPartitions[volumeCR.Spec.NVMEoFNamespaceID] = append(crPartitions[volumeCR.Spec.NVMEoFNamespaceID], remotePartition)
+			crPartitionsByNamespaceID[volumeCR.Spec.NVMEoFNamespaceID] = append(crPartitionsByNamespaceID[volumeCR.Spec.NVMEoFNamespaceID], remotePartition)
 		}
 	}
 
@@ -330,7 +330,7 @@ func connectRemotePartitions(ctx context.Context, volumeCRs []meshstorv1.MeshSto
 		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
 			continue
 		}
-		crPartitions, found := crPartitions[mountedPartition.NVMEoFNamespaceID]
+		crPartitions, found := crPartitionsByNamespaceID[mountedPartition.NVMEoFNamespaceID]
 		if !found {
 			continue
 		}

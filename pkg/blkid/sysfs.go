@@ -41,19 +41,19 @@ const (
 // We intentionally skip SCSI host/path detection heuristics to keep it simple,
 // but we will need to detect sata in future.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L503-L561
-func getDeviceTransport(name string) string {
-	if strings.HasPrefix(name, "nvme") {
-		nvmeoFQualifiedName := getNVMEoFQualifiedName(name)
+func getDeviceTransport(deviceName string) string {
+	if strings.HasPrefix(deviceName, "nvme") {
+		nvmeoFQualifiedName := getNVMEoFQualifiedName(deviceName)
 		if strings.HasPrefix(nvmeoFQualifiedName, NVMEoFSubsystemPrefix) {
 			return TransportNVMEoF
 		}
 
 		return TransportNVME
 	}
-	if strings.HasPrefix(name, "vd") {
+	if strings.HasPrefix(deviceName, "vd") {
 		return "virtio"
 	}
-	if strings.HasPrefix(name, "mmcblk") {
+	if strings.HasPrefix(deviceName, "mmcblk") {
 		return "mmc"
 	}
 
@@ -63,35 +63,35 @@ func getDeviceTransport(name string) string {
 // GetDeviceType returns the type of a block device.
 // Thanks to util-linux lsblk(8) get_type() code for inspiration.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L447-L501
-func GetDeviceType(name string) string {
+func GetDeviceType(deviceName string) string {
 	// Partition check based on sysfs: existence of "partition" attribute.
-	_, err := os.Stat(filepath.Join(SysfsClassPath, filepath.Base(name), "partition"))
+	_, err := os.Stat(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "partition"))
 	if err == nil {
 		return TypePartition
 	}
 
 	// DM devices (device-mapper): infer type from dm/uuid prefix.
-	if strings.HasPrefix(name, "dm-") {
-		return getDMDeviceType(name)
+	if strings.HasPrefix(deviceName, "dm-") {
+		return getDMDeviceType(deviceName)
 	}
 
 	// Loop devices.
-	if strings.HasPrefix(name, TypeLoop) {
+	if strings.HasPrefix(deviceName, TypeLoop) {
 		return TypeLoop
 	}
 
 	// Linux MD RAID devices: use md/level if possible (e.g. "raid1").
-	if strings.HasPrefix(name, "md") {
-		return getMDDeviceType(name)
+	if strings.HasPrefix(deviceName, "md") {
+		return getMDDeviceType(deviceName)
 	}
 
 	// Fallback: if SCSI type is available, map it to a human-readable string.
 	// If not available or unmapped, default to "disk".
-	return getSCSIDeviceType(name)
+	return getSCSIDeviceType(deviceName)
 }
 
-func getDMDeviceType(name string) string {
-	dmUUIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "dm", "uuid"))
+func getDMDeviceType(deviceName string) string {
+	dmUUIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "dm", "uuid"))
 	if err != nil {
 		// No UUID or error - just mark it as DM device.
 		return "dm"
@@ -117,8 +117,8 @@ func getDMDeviceType(name string) string {
 	return "dm"
 }
 
-func getMDDeviceType(name string) string {
-	mdLevelBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "md", "level"))
+func getMDDeviceType(deviceName string) string {
+	mdLevelBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "md", "level"))
 	if err == nil {
 		mdLevel := strings.TrimSpace(string(mdLevelBytes))
 		if mdLevel != "" {
@@ -129,8 +129,8 @@ func getMDDeviceType(name string) string {
 	return "md"
 }
 
-func getSCSIDeviceType(name string) string {
-	scsiTypeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "device", "type"))
+func getSCSIDeviceType(deviceName string) string {
+	scsiTypeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device", "type"))
 	if err != nil {
 		return TypeDisk
 	}
@@ -147,8 +147,8 @@ func getSCSIDeviceType(name string) string {
 	return TypeDisk
 }
 
-func getDeviceSerial(name string) string {
-	serialBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "device", "serial"))
+func getDeviceSerial(deviceName string) string {
+	serialBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device", "serial"))
 	if err != nil {
 		return ""
 	}
@@ -156,8 +156,8 @@ func getDeviceSerial(name string) string {
 	return strings.TrimSpace(string(serialBytes))
 }
 
-func getDeviceMajMin(name string) string {
-	majMinBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "dev"))
+func getDeviceMajMin(deviceName string) string {
+	majMinBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "dev"))
 	if err != nil {
 		return ""
 	}
@@ -165,8 +165,8 @@ func getDeviceMajMin(name string) string {
 	return strings.TrimSpace(string(majMinBytes))
 }
 
-func getNVMEoFNamespaceID(name string) uint16 {
-	nvmeoFNamespaceIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "nsid"))
+func getNVMEoFNamespaceID(deviceName string) uint16 {
+	nvmeoFNamespaceIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "nsid"))
 	if err != nil {
 		return 0
 	}
@@ -179,8 +179,8 @@ func getNVMEoFNamespaceID(name string) uint16 {
 	return uint16(nvmeoFNamespaceID)
 }
 
-func getNVMEoFGlobalID(name string) string {
-	nvmeoFGlobalIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "nguid"))
+func getNVMEoFGlobalID(deviceName string) string {
+	nvmeoFGlobalIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "nguid"))
 	if err != nil {
 		return ""
 	}
@@ -188,8 +188,8 @@ func getNVMEoFGlobalID(name string) string {
 	return strings.ToLower(strings.TrimSpace(string(nvmeoFGlobalIDBytes)))
 }
 
-func getNVMEoFQualifiedName(name string) string {
-	nvmeoFQualifiedNameBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "device", "subsysnqn"))
+func getNVMEoFQualifiedName(deviceName string) string {
+	nvmeoFQualifiedNameBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device", "subsysnqn"))
 	if err != nil {
 		return ""
 	}
@@ -197,8 +197,8 @@ func getNVMEoFQualifiedName(name string) string {
 	return strings.ToLower(strings.TrimSpace(string(nvmeoFQualifiedNameBytes)))
 }
 
-func isHidden(name string) bool {
-	hiddenBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "hidden"))
+func isHidden(deviceName string) bool {
+	hiddenBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "hidden"))
 	if err != nil {
 		return false
 	}
@@ -206,8 +206,8 @@ func isHidden(name string) bool {
 	return strings.TrimSpace(string(hiddenBytes)) == "1"
 }
 
-func getDeviceSize(name string) uint64 {
-	sizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "size"))
+func getDeviceSize(deviceName string) uint64 {
+	sizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "size"))
 	if err != nil {
 		return 0
 	}
@@ -222,8 +222,8 @@ func getDeviceSize(name string) uint64 {
 
 // Thanks to util-linux lsblk(8) process_mq() code for inspiration.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L801-L816
-func getDeviceMultiQueue(name string) uint16 {
-	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(name), "mq"))
+func getDeviceMultiQueue(deviceName string) uint16 {
+	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "mq"))
 	if err != nil {
 		return 0
 	}
@@ -239,8 +239,8 @@ func getDeviceMultiQueue(name string) uint16 {
 	return multiQueue
 }
 
-func getDeviceModel(name string) string {
-	modelBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "device", "model"))
+func getDeviceModel(deviceName string) string {
+	modelBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device", "model"))
 	if err != nil {
 		return ""
 	}
@@ -248,8 +248,8 @@ func getDeviceModel(name string) string {
 	return strings.TrimSpace(string(modelBytes))
 }
 
-func getDeviceLogicalSectorSize(name string) uint16 {
-	logicalSectorSizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "queue", "logical_block_size"))
+func getDeviceLogicalSectorSize(deviceName string) uint16 {
+	logicalSectorSizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "queue", "logical_block_size"))
 	if err != nil {
 		return 0
 	}
@@ -287,8 +287,8 @@ func ProcessAllDevices() ([]DeviceInfo, error) {
 // ProcessDependencies returns a list of dependent device names (partitions and holders).
 // Similar to process_dependencies() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1682-L1778
-func ProcessDependencies(name string) []DeviceInfo {
-	sysPath := filepath.Join(SysfsBlockPath, filepath.Base(name))
+func ProcessDependencies(parentName string) []DeviceInfo {
+	sysPath := filepath.Join(SysfsBlockPath, filepath.Base(parentName))
 	deps := make([]DeviceInfo, 0)
 
 	// 1. Process partitions
@@ -316,7 +316,7 @@ func ProcessDependencies(name string) []DeviceInfo {
 		}
 
 		// Collect device information.
-		deps = append(deps, getDeviceInfo(subName, name))
+		deps = append(deps, getDeviceInfo(subName, parentName))
 	}
 
 	// 2. Process holders
@@ -333,7 +333,7 @@ func ProcessDependencies(name string) []DeviceInfo {
 			continue
 		}
 
-		deps = append(deps, getDeviceInfo(holderName, name))
+		deps = append(deps, getDeviceInfo(holderName, parentName))
 	}
 
 	return deps
@@ -356,8 +356,8 @@ func getDeviceTransportAddress(deviceName string) string {
 	return ""
 }
 
-func getMDDeviceUUID(name string) string {
-	mdUUIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(name), "md", "uuid"))
+func getMDDeviceUUID(mdDeviceName string) string {
+	mdUUIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", "uuid"))
 	if err != nil {
 		return ""
 	}
@@ -367,8 +367,8 @@ func getMDDeviceUUID(name string) string {
 		return mdUUID
 	}
 
-	devicePath := filepath.Join("/dev", filepath.Base(name))
-	cmd := exec.Command("mdadm", "--detail", "--export", devicePath)
+	mdDevicePath := filepath.Join("/dev", filepath.Base(mdDeviceName))
+	cmd := exec.Command("mdadm", "--detail", "--export", mdDevicePath) //nolint:gosec // it should be safe with filepath.Base
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "" // we intentionally ignore errors here
@@ -404,8 +404,8 @@ func getMDDeviceState(mdDeviceName string) string {
 	return strings.ToLower(strings.TrimSpace(string(mdArrayStateBytes)))
 }
 
-func GetDeviceHolders(name string) []string {
-	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(name), "holders"))
+func GetDeviceHolders(deviceName string) []string {
+	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders"))
 	if err != nil {
 		return []string{}
 	}
