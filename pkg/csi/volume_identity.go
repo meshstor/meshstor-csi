@@ -153,7 +153,7 @@ func getFilesystemDeviceByVolumeID(volumeID string) (string, error) {
 	}
 
 	for _, device := range devices {
-		if device.UUID == fsUUID {
+		if device.FSUUID == fsUUID {
 			return device.Name, nil
 		}
 	}

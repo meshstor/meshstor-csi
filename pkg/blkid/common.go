@@ -18,7 +18,8 @@ type DeviceInfo struct {
 	DeviceType             string
 	DeviceTransport        string
 	DeviceTransportAddress string
-	UUID                   string
+	FSUUID                 string
+	MDUUID                 string
 	PartitionUUID          string
 	ParentName             string
 	Serial                 string
@@ -35,13 +36,14 @@ type DeviceInfo struct {
 }
 
 const (
-	UUID            = "UUID"
-	PARTUUID        = "PART_ENTRY_UUID"
-	TypeDisk        = "disk"
-	TypeMD          = "md"
-	TypeMD1         = "raid1"
-	TypeLoop        = "loop"
-	TypePartition   = "part"
-	TransportNVME   = "nvme"
-	TransportNVMEoF = "nvmeof"
+	FSUUID                = "UUID"
+	PARTUUID              = "PART_ENTRY_UUID"
+	TypeDisk              = "disk"
+	TypeMD                = "md"
+	TypeMD1               = "raid1"
+	TypeLoop              = "loop"
+	TypePartition         = "part"
+	TransportNVME         = "nvme"
+	TransportNVMEoF       = "nvmeof"
+	NVMEoFSubsystemPrefix = "nqn.2025-12.io.meshstor"
 )

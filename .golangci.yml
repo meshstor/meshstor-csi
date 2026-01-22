@@ -50,6 +50,10 @@ linters:
       - path: api/
         linters:
           - modernize
+      - path: pkg/blkid/sysfs_stub.go
+        linters:
+          - revive
+          - unused
 
 formatters:
   enable:

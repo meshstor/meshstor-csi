@@ -32,9 +32,8 @@ var scsiTypeNames = map[int]string{ //nolint:gochecknoglobals // static lookup t
 }
 
 const (
-	SysfsBlockPath        = "/sys/block"
-	SysfsClassPath        = "/sys/class/block"
-	NVMEoFSubsystemPrefix = "nqn.2025-12.io.meshstor"
+	SysfsBlockPath = "/sys/block"
+	SysfsClassPath = "/sys/class/block"
 )
 
 // getDeviceTransport returns the transport type of a block device.
@@ -424,9 +423,12 @@ func GetDeviceHolders(name string) []string {
 
 // Run blkid -o export -p <device> to get the device information.
 // parses result into DeviceInfo.
+//
+//nolint:funlen // it is just long, not complex
 func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
-	uuid := ""
-	partitionUUID := ""
+	var fsUUID string
+	var mdUUID string
+	var partitionUUID string
 
 	devicePath := filepath.Join("/dev", filepath.Base(deviceName))
 	cmd := exec.Command("blkid", "-o", "export", "-p", devicePath) //nolint:gosec // it should be safe with filepath.Base
@@ -446,14 +448,14 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 			key = strings.TrimSpace(key)
 			value = strings.TrimSpace(value)
 			switch key {
-			case UUID:
-				uuid = strings.ToLower(value)
+			case FSUUID:
+				fsUUID = strings.ToLower(value)
 			case PARTUUID:
 				partitionUUID = strings.ToLower(value)
 			default:
 			}
 
-			if uuid != "" && partitionUUID != "" {
+			if fsUUID != "" && partitionUUID != "" {
 				break
 			}
 		}
@@ -461,16 +463,34 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 
 	deviceType := GetDeviceType(deviceName)
 	deviceTransport := getDeviceTransport(deviceName)
-	if deviceTransport == TransportNVMEoF {
+	if deviceTransport == TransportNVMEoF { //nolint:gocritic // it is intentionally if-else for readability
+		// remote NVMe-oF device has no PART_ENTRY_UUID in blkid output
+		// /dev/nvme2n1: UUID="77777771-3f1b-437d-a954-8235423f6c49"
+		// /sys/class/block/nvme2n1/nguid:77777770-f7ff-437d-a954-8235423f6c49
 		partitionUUID = getNVMEoFGlobalID(deviceName)
+		mdUUID = fsUUID
+		fsUUID = ""
 	} else if deviceType == TypeMD || deviceType == TypeMD1 {
-		partitionUUID = getMDDeviceUUID(deviceName)
+		// md device has no PART_ENTRY_UUID in blkid output
+		// /dev/md101: UUID="77777772-3f1b-437d-a954-8235423f6c49"
+		// /sys/class/block/md101/md/uuid:77777771-3f1b-437d-a954-8235423f6c49
+		partitionUUID = ""
+		mdUUID = getMDDeviceUUID(deviceName)
+		// fsUUID = fsUUID
+	} else {
+		// regular partition
+		// /dev/nvme1n1p1: UUID="77777771-3f1b-437d-a954-8235423f6c49" PART_ENTRY_UUID="77777770-f9ea-437d-a954-8235423f6c49"
+		// /sys/class/block/nvme1n1p1/uevent:PARTUUID=77777770-f9ea-437d-a954-8235423f6c49
+		// partitionUUID = partitionUUID
+		mdUUID = fsUUID
+		fsUUID = ""
 	}
 
 	return DeviceInfo{
 		Name:                   deviceName,
 		ParentName:             parentName,
-		UUID:                   uuid,
+		FSUUID:                 fsUUID,
+		MDUUID:                 mdUUID,
 		PartitionUUID:          partitionUUID,
 		DeviceTransport:        deviceTransport,
 		DeviceType:             deviceType,

@@ -182,7 +182,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, err
 		}
 	} else {
-		err = addPartitionsToMDDevice(ctx, mdDeviceName, true, partition, emptyPartitions)
+		mdDeviceUUID := getMDDeviceUUID(req.GetVolumeId())
+		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDeviceName, true, partition, emptyPartitions)
 		if err != nil {
 			return nil, err
 		}
