@@ -51,8 +51,12 @@ func (d *Driver) GetPluginCapabilities(ctx context.Context, req *csi.GetPluginCa
 
 // Probe returns the health and readiness of the plugin.
 //
-//nolint:funlen,gocognit // yes, it is complex, we need to simplify it
+//nolint:funlen,gocognit,gocyclo // yes, it is complex, we need to simplify it
 func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeResponse, error) {
+	if d.role == "controller" {
+		return &csi.ProbeResponse{}, nil
+	}
+
 	volumeCRs, err := getVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get volume CRs")
@@ -74,92 +78,93 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	partitionsForExporting := make([]NVMEoFPartition, 0)
 	for i := range volumeCRs {
 		volumeCR := &volumeCRs[i]
-		if volumeCR.Status.NodeName == d.nodeID {
+		if volumeCR.Status.NodeName == d.nodeID || volumeCR.Status.NodeName == "" {
 			continue
 		}
+		state, ok := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
+		if !ok {
+			continue
+		}
+		if state != partitionStateRequested && state != partitionStateCreated && state != partitionStateSyncing && state != partitionStateSynced {
+			continue
+		}
+		logInfoS(ctx, "handling volume for node", "pvc", volumeCR.Name, "node", volumeCR.Status.NodeName)
 
-		state := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
-		switch state {
-		case partitionStateRequested, partitionStateCreated, partitionStateSyncing, partitionStateSynced:
-			if volumeCR.Status.NodeName == "" {
-				continue
-			}
-			logInfoS(ctx, "handling volume for node", "pvc", volumeCR.Name, "node", volumeCR.Status.NodeName)
+		localPartition, err := findPartitionByVolumeID(volumeCR.Name)
+		if err != nil {
+			logErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeCR.Name)
 
-			localPartition, err := findPartitionByVolumeID(volumeCR.Name)
-			if err != nil {
-				logErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeCR.Name)
-
-				continue
-			}
-			if localPartition == nil {
-				err := d.lockVolume(volumeCR.Name)
-				if err != nil {
-					continue
-				}
-
-				localPartition, err = createLocalPartition(ctx, volumeCR.Name, volumeCR, localNodeDevices)
-				d.unlockVolume(volumeCR.Name)
-				if err != nil || localPartition == nil {
-					// we are in trouble here: local partition creation failed.
-					// TODO: need to increase failure count and retry
-					logErrorS(ctx, err, "local partition creation failed", "pvc", volumeCR.Name)
-
-					continue
-				}
-			}
-			if state == partitionStateRequested {
-				// Provider host can do transitions from Requested to Created.
-				// All other states are handled by consumer hosts.
-				err = updateVolumeCRWithLocalPartitionStatus(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, partitionStateCreated)
-				if err != nil {
-					logErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name)
-					continue
-				}
-				logInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", partitionStateCreated)
-			}
-			partitionsForExporting = append(partitionsForExporting, NVMEoFPartition{
-				RemoteNodeID:      volumeCR.Status.NodeName,
-				PartitionUUID:     localPartition.PartitionUUID,
-				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
-			})
-
-		case partitionStateDeleting:
-			logInfoS(ctx, "partition is deleting", "pvc", volumeCR.Name)
-
+			continue
+		}
+		if localPartition == nil {
 			err := d.lockVolume(volumeCR.Name)
 			if err != nil {
 				continue
 			}
 
-			localPartition, err := removeLocalPartition(ctx, volumeCR.Name, d.nodeID, volumeCR)
+			localPartition, err = createLocalPartition(ctx, volumeCR.Name, volumeCR, localNodeDevices)
 			d.unlockVolume(volumeCR.Name)
-			if err != nil {
-				logErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name)
+			if err != nil || localPartition == nil {
+				// we are in trouble here: local partition creation failed.
+				// TODO: need to increase failure count and retry
+				logErrorS(ctx, err, "local partition creation failed", "pvc", volumeCR.Name)
+
 				continue
 			}
-
-			deleted, err := cleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR, localPartition)
-			if err != nil {
-				logErrorS(ctx, err, "failed to cleanup local volume", "pvc", volumeCR.Name)
-				continue
-			}
-			if !deleted {
-				logInfoS(ctx, "waiting for remote partitions deletion", "pvc", volumeCR.Name)
-			}
-
-		default:
-			logErrorS(ctx, nil, "unknown partition state", "pvc", volumeCR.Name, "state", state)
 		}
-	}
-
-	if d.role == "controller" {
-		return &csi.ProbeResponse{}, nil
+		if state == partitionStateRequested {
+			// Provider host can do transitions from Requested to Created.
+			// All other states are handled by consumer hosts.
+			err = updateVolumeCRWithLocalPartitionStatus(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, partitionStateCreated)
+			if err != nil {
+				logErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name)
+				continue
+			}
+			logInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", partitionStateCreated)
+		}
+		partitionsForExporting = append(partitionsForExporting, NVMEoFPartition{
+			RemoteNodeID:      volumeCR.Status.NodeName,
+			PartitionUUID:     localPartition.PartitionUUID,
+			NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
+		})
 	}
 
 	err = exportPartitions(ctx, partitionsForExporting, d.nodeID, networkAddresses)
 	if err != nil {
 		logErrorS(ctx, err, "failed to export partitions")
+	}
+
+	for i := range volumeCRs {
+		volumeCR := &volumeCRs[i]
+		if volumeCR.Status.NodeName == d.nodeID {
+			continue
+		}
+		state, ok := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
+		if !ok || state != partitionStateDeleting {
+			continue
+		}
+		logInfoS(ctx, "partition is deleting", "pvc", volumeCR.Name)
+
+		err := d.lockVolume(volumeCR.Name)
+		if err != nil {
+			continue
+		}
+
+		localPartition, err := removeLocalPartition(ctx, volumeCR.Name, d.nodeID, volumeCR)
+		d.unlockVolume(volumeCR.Name)
+		if err != nil {
+			logErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name)
+			continue
+		}
+
+		deleted, err := cleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR, localPartition)
+		if err != nil {
+			logErrorS(ctx, err, "failed to cleanup local volume", "pvc", volumeCR.Name)
+			continue
+		}
+		if !deleted {
+			logInfoS(ctx, "waiting for remote partitions deletion", "pvc", volumeCR.Name)
+		}
 	}
 
 	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, networkAddresses)

@@ -26,6 +26,8 @@ var (
 	ErrDiskNotGPT                = errors.New("disk is not GPT")
 	ErrPartitionNotFound         = errors.New("partition not found after 10 seconds")
 	ErrPartitionDevNodeNotFound  = errors.New("partition exists in sysfs but has no /dev node")
+	ErrMDDeviceNotFound          = errors.New("MD device not found")
+	ErrPartitionInUse            = errors.New("partition is in use by")
 )
 
 func alignUpSector(sector, alignmentSectors uint64) uint64 {
@@ -351,6 +353,20 @@ func zeroSuperblock(ctx context.Context, partitionName string, parentName string
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("wipefs failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	commandArgs = []string{"mdadm", "--zero-superblock", filepath.Join("/dev", partitionName)}
+	cmd = exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+	output, err = cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mdadm zero superblock failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	commandArgs = []string{"blockdev", "--flushbufs", filepath.Join("/dev", parentName)}
+	cmd = exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+	output, err = cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("blockdev flushbufs failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
 	return nil
