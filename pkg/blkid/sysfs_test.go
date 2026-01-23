@@ -1,0 +1,26 @@
+package blkid_test
+
+import (
+	"runtime"
+	"testing"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+)
+
+//nolint:paralleltest // no parallel test possible
+func TestProcessAllDevices(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("ProcessAllDevices is Linux-specific")
+	}
+
+	devices, err := blkid.ProcessAllDevices()
+	if err != nil {
+		t.Fatalf("ProcessAllDevices returned error: %v", err)
+	}
+
+	for i, device := range devices {
+		if device.Name == "" {
+			t.Fatalf("device %d has empty name", i)
+		}
+	}
+}
