@@ -116,12 +116,21 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 	// Cursor starts at first usable LBA
 	cursorSector := reflect.ValueOf(gptTable).Elem().FieldByName("firstDataSector").Uint()
 
+	var bestStart, bestEnd, bestGapSectors uint64
+
 	// Check gaps between partitions
 	for _, partition := range partitions {
 		if cursorSector < partition.Start {
-			startSector, endSector, bigEnough := checkGap(cursorSector, partition.Start-1, alignSectors, minSectors)
+			gapStart := cursorSector
+			gapEnd := partition.Start - 1
+			startSector, endSector, bigEnough := checkGap(gapStart, gapEnd, alignSectors, minSectors)
 			if bigEnough {
-				return startSector, endSector, nil
+				gapSectors := getGapSectors(gapStart, gapEnd, alignSectors)
+				if gapSectors != 0 && (bestGapSectors == 0 || gapSectors < bestGapSectors) {
+					bestStart = startSector
+					bestEnd = endSector
+					bestGapSectors = gapSectors
+				}
 			}
 		}
 		if partition.End+1 > cursorSector {
@@ -131,13 +140,24 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 
 	// Check final gap before last usable LBA
 	if cursorSector <= gptTable.LastDataSector() {
-		startSector, endSector, bigEnough := checkGap(cursorSector, gptTable.LastDataSector(), alignSectors, minSectors)
+		gapStart := cursorSector
+		gapEnd := gptTable.LastDataSector()
+		startSector, endSector, bigEnough := checkGap(gapStart, gapEnd, alignSectors, minSectors)
 		if bigEnough {
-			return startSector, endSector, nil
+			gapSectors := getGapSectors(gapStart, gapEnd, alignSectors)
+			if gapSectors != 0 && (bestGapSectors == 0 || gapSectors < bestGapSectors) {
+				bestStart = startSector
+				bestEnd = endSector
+				bestGapSectors = gapSectors
+			}
 		}
 	}
 
-	return 0, 0, ErrNoSuitableFreeRegionFound
+	if bestGapSectors == 0 {
+		return 0, 0, ErrNoSuitableFreeRegionFound
+	}
+
+	return bestStart, bestEnd, nil
 }
 
 func CreatePartition(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {

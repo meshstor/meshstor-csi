@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -34,10 +35,17 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-const testNodeID = "test-node-id"
+const (
+	testNodeID    = "test-node-id"
+	testDeviceEnv = "TEST_DEVICE"
+)
 
 //nolint:paralleltest // it is only 1sec
 func TestSanity(t *testing.T) {
+	deviceEnv := os.Getenv(testDeviceEnv)
+	if deviceEnv == "" {
+		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
+	}
 	patches := gomonkey.NewPatches()
 
 	// Allow only loop devices for sanity test

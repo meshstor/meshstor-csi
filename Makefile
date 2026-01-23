@@ -70,7 +70,7 @@ test: manifests generate fmt vet ## Run tests.
 	dd if=/dev/zero of=/tmp/disk.img bs=1M count=514
 	losetup -P /dev/loop777 /tmp/disk.img
 	parted /dev/loop777 mklabel gpt
-	go test -count=1 -gcflags="all=-l" $$(go list ./... | grep -v /spec) -coverprofile cover.out
+	TEST_DEVICE=/dev/loop777 go test -count=1 -gcflags="all=-l" $$(go list ./... | grep -v /spec) -coverprofile cover.out
 	mdadm --stop /dev/md777 || :
 	losetup -d /dev/loop777 || :
 	rm -rf /tmp/disk.img /tmp/csi-mount
