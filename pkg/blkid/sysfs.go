@@ -198,6 +198,11 @@ func getNVMEoFQualifiedName(deviceName string) string {
 }
 
 func isHidden(deviceName string) bool {
+	_, err := os.Stat(filepath.Join("/dev", deviceName))
+	if err != nil {
+		return true
+	}
+
 	hiddenBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "hidden"))
 	if err != nil {
 		return false

@@ -52,7 +52,7 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 	}
 
 	commandArgs := make([]string, 0, 12+len(allPartitionPaths)) //nolint:mnd // yes, magic numbers
-	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level=1", "--bitmap=internal", "--raid-devices=2", "--metadata=1.2", "--homehost=any")
+	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level=1", "--bitmap=internal", "--raid-devices=2", "--metadata=1.2", "--homehost=any", "--assume-clean")
 	commandArgs = append(commandArgs, "--uuid", mdDeviceUUID)
 	commandArgs = append(commandArgs, filepath.Join("/dev", mdDeviceName))
 	commandArgs = append(commandArgs, allPartitionPaths...)
