@@ -52,7 +52,8 @@ import (
 const (
 	selectedBlockDevicesLabelKey = "meshstor.io/selected-block-devices"
 	nodeLabelPrefix              = "meshstor.io/node-"
-	meshstorAddressLabelKey      = "meshstor.io/address"
+	meshstorAddressTCPLabelKey   = "meshstor.io/tcp-address"
+	meshstorAddressRDMALabelKey  = "meshstor.io/rdma-address"
 	calicoAddressLabelKey        = "projectcalico.org/IPv4Address"
 )
 
@@ -127,28 +128,40 @@ func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*me
 
 // getMeshStorNodes gets the meshstor nodes from the Kubernetes API.
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
-func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID string) (map[string][]string, map[string]string, error) {
+//
+//nolint:revive // I don't see other way except 4 returns
+func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID string) (
+	map[string][]string,
+	map[string]string,
+	map[string]string,
+	error,
+) {
+	nodeDevices := make(map[string][]string)
+	networkTCPAddresses := make(map[string]string)
+	networkRDMAAddresses := make(map[string]string)
+
 	nodeList := &corev1.NodeList{}
 	err := k8sClient.List(ctx, nodeList)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	networkAddresses := make(map[string]string, len(nodeList.Items))
-	nodeDevices := make(map[string][]string, len(nodeList.Items))
 	nodeDevices[nodeID] = []string{}
 	for _, node := range nodeList.Items {
 		devices, found := node.GetLabels()[selectedBlockDevicesLabelKey]
 		if found && devices != "" {
 			nodeDevices[node.GetName()] = parseSelectedBlockDevicesLabelValue(devices)
 		}
-		networkAddress, found := getNodeNetworkAddress(node)
-		if found {
-			networkAddresses[node.GetName()] = networkAddress
+		networkTCPAddress, networkRDMAAddress := getNodeNetworkAddress(node)
+		if networkTCPAddress != "" {
+			networkTCPAddresses[node.GetName()] = networkTCPAddress
+		}
+		if networkRDMAAddress != "" {
+			networkRDMAAddresses[node.GetName()] = networkRDMAAddress
 		}
 	}
 
-	return nodeDevices, networkAddresses, nil
+	return nodeDevices, networkTCPAddresses, networkRDMAAddresses, nil
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
@@ -338,7 +351,7 @@ func getVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID s
 //
 //nolint:gocognit,funlen // yes, it is complex, we need to simplify it
 func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) error {
-	nodeDevices, _, err := getMeshStorNodes(ctx, k8sClient, nodeID)
+	nodeDevices, _, _, err := getMeshStorNodes(ctx, k8sClient, nodeID)
 	if err != nil {
 		return err
 	}

@@ -74,34 +74,32 @@ func getHumanReadableSize(valueBytes uint64) string {
 	return fmt.Sprintf("%.1f%s", rounded, units[unitIndex])
 }
 
-func getNodeNetworkAddress(node corev1.Node) (string, bool) {
+func getNodeNetworkAddress(node corev1.Node) (string, string) {
 	annotations := node.GetAnnotations()
-	networkAddress, found := annotations[meshstorAddressLabelKey]
-	if found {
-		return strings.TrimSpace(networkAddress), true
+	networkTCPAddress, foundTCP := annotations[meshstorAddressTCPLabelKey]
+	networkRDMAAddress := strings.TrimSpace(annotations[meshstorAddressRDMALabelKey])
+	if foundTCP {
+		return strings.TrimSpace(networkTCPAddress), networkRDMAAddress
 	}
 
 	calicoAddress, found := annotations[calicoAddressLabelKey]
 	if found {
-		calicoAddress = strings.TrimSpace(calicoAddress)
-		calicoAddressParts := strings.Split(calicoAddress, "/")
-		if len(calicoAddressParts) == 0 {
-			return "", true
+		calicoAddressParts := strings.Split(strings.TrimSpace(calicoAddress), "/")
+		if calicoAddressParts[0] != "" {
+			return strings.TrimSpace(calicoAddressParts[0]), networkRDMAAddress
 		}
-
-		return strings.TrimSpace(calicoAddressParts[0]), true
 	}
 
 	for _, address := range node.Status.Addresses {
 		if address.Type == corev1.NodeInternalIP {
-			return strings.TrimSpace(address.Address), true
+			return strings.TrimSpace(address.Address), networkRDMAAddress
 		}
 		if address.Type == corev1.NodeHostName {
-			return strings.TrimSpace(address.Address), true
+			return strings.TrimSpace(address.Address), networkRDMAAddress
 		}
 	}
 
-	return "", false
+	return "", networkRDMAAddress
 }
 
 func parseSelectedBlockDevicesLabelValue(selectedBlockDevicesLabelValue string) []string {

@@ -50,12 +50,12 @@ func TestSanity(t *testing.T) {
 
 	// Allow only loop devices for sanity test
 	allowedDeviceTypes = []string{blkid.TypeLoop}
-	patches.ApplyFunc(getMeshStorNodes, func(context.Context, client.Client, string) (map[string][]string, map[string]string, error) {
+	patches.ApplyFunc(getMeshStorNodes, func(context.Context, client.Client, string) (map[string][]string, map[string]string, map[string]string, error) {
 		return map[string][]string{
 				testNodeID: {"loop777"},
 			}, map[string]string{
 				testNodeID: "127.0.0.1",
-			}, nil
+			}, map[string]string{}, nil
 	})
 	// force md777 device path
 	patches.ApplyFunc(calculateMDDeviceName, func() string { return "md777" })

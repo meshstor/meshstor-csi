@@ -68,7 +68,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		logErrorS(ctx, err, "failed to stop MD devices")
 	}
 
-	nodeDevices, networkAddresses, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
+	nodeDevices, networkAddresses, _, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get mesh stor nodes")
 		return &csi.ProbeResponse{}, nil
