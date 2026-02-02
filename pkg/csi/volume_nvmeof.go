@@ -329,7 +329,7 @@ func connectRemotePartitions(
 		}
 	}
 
-	mountedPartitions, err := blkid.ProcessAllDevices()
+	mountedPartitions, err := blkid.ProcessAllDevices(ctx)
 	if err != nil {
 		return emptyPartitionNames, connectedPartitionNames, err
 	}
@@ -411,7 +411,7 @@ func importPartitions(
 	}
 
 	// Get mounted partitions
-	mountedPartitions, err := blkid.ProcessAllDevices()
+	mountedPartitions, err := blkid.ProcessAllDevices(ctx)
 	if err != nil {
 		return err
 	}

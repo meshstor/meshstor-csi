@@ -247,7 +247,7 @@ func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUI
 			return nil, err
 		}
 
-		partition, err := findPartitionByPartitionUUID(parentName, partitionUUID)
+		partition, err := findPartitionByPartitionUUID(ctx, parentName, partitionUUID)
 		if err != nil {
 			lastErr = err
 			time.Sleep(retryInterval)
@@ -280,8 +280,8 @@ func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUI
 	return nil, lastErr
 }
 
-func findPartitionByPartitionUUID(parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
-	partitions := blkid.ProcessDependencies(parentName)
+func findPartitionByPartitionUUID(ctx context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
+	partitions := blkid.ProcessDependencies(ctx, parentName)
 	for _, partition := range partitions {
 		if partition.PartitionUUID != partitionUUID {
 			continue // UUID is not ready yet

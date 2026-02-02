@@ -361,7 +361,7 @@ func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID 
 		return err
 	}
 
-	localDevices, err := blkid.ProcessAllDevices()
+	localDevices, err := blkid.ProcessAllDevices(ctx)
 	if err != nil {
 		return err
 	}

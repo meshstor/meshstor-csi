@@ -1,6 +1,7 @@
 package csi
 
 import (
+	"context"
 	"path/filepath"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -45,14 +46,14 @@ func buildMountOptions(readonly bool, mountFlags []string) []string {
 	return options
 }
 
-func mountMDDevice(req *csi.NodePublishVolumeRequest) error {
+func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest) error {
 	volumeID := req.GetVolumeId()
 	targetPath := req.GetTargetPath()
 	fsType := req.GetVolumeCapability().GetMount().GetFsType()
 	readonly := req.GetReadonly()
 	mountFlags := req.GetVolumeCapability().GetMount().GetMountFlags()
 
-	mdDeviceName, err := getFilesystemDeviceByVolumeID(volumeID)
+	mdDeviceName, err := getFilesystemDeviceByVolumeID(ctx, volumeID)
 	if err != nil {
 		return status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}

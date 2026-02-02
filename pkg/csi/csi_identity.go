@@ -90,7 +90,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		}
 		logInfoS(ctx, "handling volume for node", "pvc", volumeCR.Name, "node", volumeCR.Status.NodeName)
 
-		localPartition, err := findPartitionByVolumeID(volumeCR.Name)
+		localPartition, err := findPartitionByVolumeID(ctx, volumeCR.Name) // TODO: REFACTOR we call ProcessAllDevices amount of VolumeCRs times
 		if err != nil {
 			logErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeCR.Name)
 

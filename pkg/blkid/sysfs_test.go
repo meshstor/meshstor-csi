@@ -1,6 +1,7 @@
 package blkid_test
 
 import (
+	"context"
 	"runtime"
 	"testing"
 
@@ -13,7 +14,7 @@ func TestProcessAllDevices(t *testing.T) {
 		t.Skip("ProcessAllDevices is Linux-specific")
 	}
 
-	devices, err := blkid.ProcessAllDevices()
+	devices, err := blkid.ProcessAllDevices(context.Background())
 	if err != nil {
 		t.Fatalf("ProcessAllDevices returned error: %v", err)
 	}

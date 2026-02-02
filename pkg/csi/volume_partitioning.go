@@ -23,7 +23,7 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 
 	selectedBlockDevices := make([]string, 0)
 	if len(preSelectedBlockDevices) == 1 && preSelectedBlockDevices[0] == "any" {
-		nvmeDevices, err := getNvmeDevices()
+		nvmeDevices, err := getNvmeDevices(ctx)
 		if err != nil {
 			return []string{}, err
 		}
@@ -44,7 +44,7 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 		}
 
 		// try to find the device in /dev directory
-		deviceName, found := resolveDeviceAlias(deviceAlias)
+		deviceName, found := resolveDeviceAlias(ctx, deviceAlias)
 		if !found {
 			logErrorS(ctx, nil, "failed to access device", "device", deviceAlias)
 			continue
@@ -159,7 +159,7 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 		localCRPartitionUUID, _ = getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID)
 	}
 
-	partition, err := findPartitionByVolumeID(volumeID)
+	partition, err := findPartitionByVolumeID(ctx, volumeID)
 	if err != nil {
 		return nil, err
 	}

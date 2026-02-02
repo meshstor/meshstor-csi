@@ -102,7 +102,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// find local partition
-	partition, err := findPartitionByVolumeID(req.GetVolumeId())
+	partition, err := findPartitionByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +235,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	// if volume CR is not found anymore, this controller was offline in the moment of deletion
 	// we will not have any other event for deletion of this volume
 	if volumeCRIndex == -1 {
-		partition, err := findPartitionByVolumeID(req.GetVolumeId())
+		partition, err := findPartitionByVolumeID(ctx, req.GetVolumeId())
 		if err != nil {
 			return nil, err
 		}
@@ -286,7 +286,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, status.Error(codes.Internal, "Failed to create target path")
 	}
 
-	err = mountMDDevice(req)
+	err = mountMDDevice(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +341,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
 	}
 
-	mdDeviceName, err := getFilesystemDeviceByVolumeID(req.GetVolumeId())
+	mdDeviceName, err := getFilesystemDeviceByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}

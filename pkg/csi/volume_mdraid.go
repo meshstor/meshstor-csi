@@ -121,7 +121,7 @@ func addPartitionsToMDDevice(ctx context.Context, mdDeviceUUID string, mdDeviceN
 
 func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
 	// stop MD device
-	mdDeviceName, err := findMDDeviceByUUID(volumeID)
+	mdDeviceName, err := findMDDeviceByVolumeID(ctx, volumeID)
 	if err == nil && mdDeviceName != "" {
 		err = stopMDDevice(ctx, mdDeviceName)
 		if err != nil {
@@ -182,7 +182,7 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 		mdDeviceUUIDs = append(mdDeviceUUIDs, getMDDeviceUUID(volumeCR.GetName()))
 	}
 
-	devices, err := blkid.ProcessAllDevices()
+	devices, err := blkid.ProcessAllDevices(ctx)
 	if err != nil {
 		return err
 	}
@@ -218,31 +218,6 @@ func stopMDDevice(ctx context.Context, mdDeviceName string) error {
 	}
 
 	return nil
-}
-
-func findMDDeviceByUUID(volumeID string) (string, error) {
-	mdDeviceUUID := getMDDeviceUUID(volumeID)
-	if mdDeviceUUID == "" {
-		return "", ErrGetMDUUIDFailed
-	}
-
-	devices, err := blkid.ProcessAllDevices()
-	if err != nil {
-		return "", err
-	}
-
-	for _, device := range devices {
-		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 {
-			continue
-		}
-		if device.MDUUID != mdDeviceUUID {
-			continue
-		}
-
-		return device.Name, nil
-	}
-
-	return "", ErrMDDeviceNotFound
 }
 
 // magic string "" means that partition is not examined yet.
@@ -297,7 +272,7 @@ func addImportedPartitions(
 		logInfoS(ctx, "non-empty remote partitions", "partitions", connectedPartitionNames)
 	}
 
-	devices, err := blkid.ProcessAllDevices()
+	devices, err := blkid.ProcessAllDevices(ctx)
 	if err != nil {
 		return err
 	}

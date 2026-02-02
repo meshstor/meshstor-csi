@@ -3,6 +3,7 @@
 package blkid
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -270,7 +271,7 @@ func getDeviceLogicalSectorSize(deviceName string) uint16 {
 // ProcessAllDevices probes all block devices in /sys/block and returns their information.
 // Similar to process_all_devices() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1934-L1990
-func ProcessAllDevices() ([]DeviceInfo, error) {
+func ProcessAllDevices(ctx context.Context) ([]DeviceInfo, error) {
 	entries, err := os.ReadDir(SysfsBlockPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read /sys/block: %w", err)
@@ -279,11 +280,11 @@ func ProcessAllDevices() ([]DeviceInfo, error) {
 	devices := make([]DeviceInfo, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		devices = append(devices, ProcessDependencies(name)...)
+		devices = append(devices, ProcessDependencies(ctx, name)...)
 		if isHidden(name) {
 			continue
 		}
-		devices = append(devices, getDeviceInfo(name, ""))
+		devices = append(devices, getDeviceInfo(ctx, name, ""))
 	}
 
 	return devices, nil
@@ -292,7 +293,7 @@ func ProcessAllDevices() ([]DeviceInfo, error) {
 // ProcessDependencies returns a list of dependent device names (partitions and holders).
 // Similar to process_dependencies() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1682-L1778
-func ProcessDependencies(parentName string) []DeviceInfo {
+func ProcessDependencies(ctx context.Context, parentName string) []DeviceInfo {
 	sysPath := filepath.Join(SysfsBlockPath, filepath.Base(parentName))
 	deps := make([]DeviceInfo, 0)
 
@@ -321,7 +322,7 @@ func ProcessDependencies(parentName string) []DeviceInfo {
 		}
 
 		// Collect device information.
-		deps = append(deps, getDeviceInfo(subName, parentName))
+		deps = append(deps, getDeviceInfo(ctx, subName, parentName))
 	}
 
 	// 2. Process holders
@@ -338,7 +339,7 @@ func ProcessDependencies(parentName string) []DeviceInfo {
 			continue
 		}
 
-		deps = append(deps, getDeviceInfo(holderName, parentName))
+		deps = append(deps, getDeviceInfo(ctx, holderName, parentName))
 	}
 
 	return deps
@@ -361,7 +362,7 @@ func getDeviceTransportAddress(deviceName string) string {
 	return ""
 }
 
-func getMDDeviceUUID(mdDeviceName string) string {
+func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 	mdUUIDBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", "uuid"))
 	if err != nil {
 		return ""
@@ -373,7 +374,7 @@ func getMDDeviceUUID(mdDeviceName string) string {
 	}
 
 	mdDevicePath := filepath.Join("/dev", filepath.Base(mdDeviceName))
-	cmd := exec.Command("mdadm", "--detail", "--export", mdDevicePath) //nolint:gosec // it should be safe with filepath.Base
+	cmd := exec.CommandContext(ctx, "mdadm", "--detail", "--export", mdDevicePath) //nolint:gosec // it should be safe with filepath.Base
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "" // we intentionally ignore errors here
@@ -430,13 +431,13 @@ func GetDeviceHolders(deviceName string) []string {
 // parses result into DeviceInfo.
 //
 //nolint:funlen // it is just long, not complex
-func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
+func getDeviceInfo(ctx context.Context, deviceName string, parentName string) DeviceInfo {
 	var fsUUID string
 	var mdUUID string
 	var partitionUUID string
 
 	devicePath := filepath.Join("/dev", filepath.Base(deviceName))
-	cmd := exec.Command("blkid", "-o", "export", "-p", devicePath) //nolint:gosec // it should be safe with filepath.Base
+	cmd := exec.CommandContext(ctx, "blkid", "-o", "export", "-p", devicePath) //nolint:gosec // it should be safe with filepath.Base
 	output, err := cmd.CombinedOutput()
 	if err == nil { // we intentionally ignore errors here
 		for line := range strings.SplitSeq(string(output), "\n") {
@@ -480,7 +481,7 @@ func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
 		// /dev/md101: UUID="77777772-3f1b-437d-a954-8235423f6c49"
 		// /sys/class/block/md101/md/uuid:77777771-3f1b-437d-a954-8235423f6c49
 		partitionUUID = ""
-		mdUUID = getMDDeviceUUID(deviceName)
+		mdUUID = getMDDeviceUUID(ctx, deviceName)
 		// fsUUID = fsUUID
 	} else {
 		// regular partition
