@@ -179,3 +179,30 @@ func TestGetTransportAndAddresses(t *testing.T) {
 		})
 	}
 }
+
+func TestGetAddressFamily(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		address  string
+		expected string
+	}{
+		{name: "ipv4", address: "10.0.0.1", expected: "ipv4"},
+		{name: "ipv6", address: "2001:db8::1", expected: "ipv6"},
+		{name: "invalid", address: "not-an-ip", expected: ""},
+		{name: "cidr_ipv4", address: "10.0.0.1/24", expected: "ipv4"},
+		{name: "cidr_ipv6", address: "2001:db8::1/64", expected: "ipv6"},
+		{name: "empty", address: "", expected: ""},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			actual := getAddressFamily(testCase.address)
+			if actual != testCase.expected {
+				t.Fatalf("getAddressFamily(%q)=%q, want %q", testCase.address, actual, testCase.expected)
+			}
+		})
+	}
+}

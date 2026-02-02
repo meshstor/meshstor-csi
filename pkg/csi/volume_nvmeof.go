@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -279,22 +278,6 @@ func writeConfigValue(path string, value string) error {
 	}
 
 	return nil
-}
-
-func getAddressFamily(address string) string {
-	parsedIP := net.ParseIP(address)
-	if parsedIP == nil {
-		return ""
-	}
-
-	if parsedIP.To4() != nil {
-		return "ipv4"
-	}
-	if parsedIP.To16() != nil {
-		return "ipv6"
-	}
-
-	return ""
 }
 
 func getHostQualifiedName(nodeID string) string {
