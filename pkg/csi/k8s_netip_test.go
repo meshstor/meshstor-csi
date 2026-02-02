@@ -71,3 +71,111 @@ func TestNormalizeNodeAddressList(t *testing.T) {
 		})
 	}
 }
+
+//nolint:funlen // there are just many test cases here
+func TestGetTransportAndAddresses(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		tcp            map[string]string
+		rdma           map[string]string
+		localNodeID    string
+		remoteNodeID   string
+		wantTransport  string
+		wantRemoteAddr string
+		wantLocalAddr  string
+		wantFound      bool
+	}{
+		{
+			name:           "rdma_preferred_no_cidr",
+			tcp:            map[string]string{"local": "192.168.0.1", "remote": "192.168.0.2"},
+			rdma:           map[string]string{"local": "10.0.0.1", "remote": "10.0.0.2"},
+			localNodeID:    "local",
+			remoteNodeID:   "remote",
+			wantTransport:  nvmeTransportRDMA,
+			wantLocalAddr:  "10.0.0.1",
+			wantRemoteAddr: "10.0.0.2",
+			wantFound:      true,
+		},
+		{
+			name:           "rdma_same_subnet",
+			tcp:            map[string]string{"local": "192.168.0.1/24", "remote": "192.168.0.2/24"},
+			rdma:           map[string]string{"local": "10.0.100.1/24,10.0.0.1/24", "remote": "10.0.202.2/24,10.0.0.2/24"},
+			localNodeID:    "local",
+			remoteNodeID:   "remote",
+			wantTransport:  nvmeTransportRDMA,
+			wantLocalAddr:  "10.0.0.1",
+			wantRemoteAddr: "10.0.0.2",
+			wantFound:      true,
+		},
+		{
+			name:           "rdma_mismatch_tcp_same_subnet",
+			tcp:            map[string]string{"local": "192.168.0.1/24", "remote": "192.168.0.2/24"},
+			rdma:           map[string]string{"local": "10.0.0.1/24", "remote": "10.0.1.2/24"},
+			localNodeID:    "local",
+			remoteNodeID:   "remote",
+			wantTransport:  nvmeTransportTCP,
+			wantLocalAddr:  "192.168.0.1",
+			wantRemoteAddr: "192.168.0.2",
+			wantFound:      true,
+		},
+		{
+			name:           "rdma_present_tcp_present_mismatch",
+			tcp:            map[string]string{"local": "192.168.0.1/24", "remote": "192.168.1.2/24"},
+			rdma:           map[string]string{"local": "10.0.0.1/24", "remote": "10.0.1.2/24"},
+			localNodeID:    "local",
+			remoteNodeID:   "remote",
+			wantTransport:  nvmeTransportTCP,
+			wantLocalAddr:  "192.168.0.1",
+			wantRemoteAddr: "192.168.1.2",
+			wantFound:      false,
+		},
+		{
+			name:           "rdma_missing_tcp_no_cidr",
+			tcp:            map[string]string{"local": "172.16.0.1", "remote": "172.16.0.2"},
+			rdma:           map[string]string{},
+			localNodeID:    "local",
+			remoteNodeID:   "remote",
+			wantTransport:  nvmeTransportTCP,
+			wantLocalAddr:  "172.16.0.1",
+			wantRemoteAddr: "172.16.0.2",
+			wantFound:      true,
+		},
+		{
+			name:           "not_found",
+			tcp:            map[string]string{},
+			rdma:           map[string]string{},
+			localNodeID:    "local",
+			remoteNodeID:   "remote",
+			wantTransport:  nvmeTransportTCP,
+			wantLocalAddr:  "",
+			wantRemoteAddr: "",
+			wantFound:      false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			transport, localAddr, remoteAddr, found := getTransportAndAddresses(
+				tt.tcp,
+				tt.rdma,
+				tt.localNodeID,
+				tt.remoteNodeID,
+			)
+			if transport != tt.wantTransport {
+				t.Fatalf("transport=%q, want %q", transport, tt.wantTransport)
+			}
+			if localAddr != tt.wantLocalAddr {
+				t.Fatalf("localAddr=%q, want %q", localAddr, tt.wantLocalAddr)
+			}
+			if remoteAddr != tt.wantRemoteAddr {
+				t.Fatalf("remoteAddr=%q, want %q", remoteAddr, tt.wantRemoteAddr)
+			}
+			if found != tt.wantFound {
+				t.Fatalf("found=%v, want %v", found, tt.wantFound)
+			}
+		})
+	}
+}

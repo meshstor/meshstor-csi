@@ -22,6 +22,8 @@ const (
 	nvmeTCPPort               = "4420"
 	configDirectoryPermission = 0o755
 	configFilePermission      = 0o644
+	nvmeTransportTCP          = "tcp"
+	nvmeTransportRDMA         = "rdma"
 )
 
 type NVMEoFPartition struct {
@@ -113,7 +115,7 @@ func ensurePortConfigured(portID string, localAddress string) error {
 		return err
 	}
 
-	err = writeConfigValue(filepath.Join(portPath, "addr_trtype"), "tcp")
+	err = writeConfigValue(filepath.Join(portPath, "addr_trtype"), nvmeTransportTCP)
 	if err != nil {
 		return err
 	}
