@@ -18,6 +18,9 @@ linters:
       block-size: 2
     lll:
       line-length: 200
+    varnamelen:
+      ignore-names:
+        - tt
     revive:
       enable-all-rules: true
       rules:

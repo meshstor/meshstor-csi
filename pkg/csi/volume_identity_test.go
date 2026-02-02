@@ -118,7 +118,7 @@ func TestGetPartitionUUID(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests { //nolint:varnamelen // it is just a test
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			got := getPartitionUUID(tt.in)

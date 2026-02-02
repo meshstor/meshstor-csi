@@ -1,8 +1,10 @@
 package csi
 
 import (
+	"context"
 	"fmt"
 	"math"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -74,32 +76,75 @@ func getHumanReadableSize(valueBytes uint64) string {
 	return fmt.Sprintf("%.1f%s", rounded, units[unitIndex])
 }
 
-func getNodeNetworkAddress(node corev1.Node) (string, string) {
+func getNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, string) {
 	annotations := node.GetAnnotations()
-	networkTCPAddress, foundTCP := annotations[meshstorAddressTCPLabelKey]
-	networkRDMAAddress := strings.TrimSpace(annotations[meshstorAddressRDMALabelKey])
+	networkTCPAddress, foundTCP := normalizeNodeAddressList(ctx, node.Name, annotations[meshstorAddressTCPLabelKey])
+	networkRDMAAddress, _ := normalizeNodeAddressList(ctx, node.Name, annotations[meshstorAddressRDMALabelKey])
 	if foundTCP {
-		return strings.TrimSpace(networkTCPAddress), networkRDMAAddress
+		return networkTCPAddress, networkRDMAAddress
 	}
 
-	calicoAddress, found := annotations[calicoAddressLabelKey]
-	if found {
-		calicoAddressParts := strings.Split(strings.TrimSpace(calicoAddress), "/")
-		if calicoAddressParts[0] != "" {
-			return strings.TrimSpace(calicoAddressParts[0]), networkRDMAAddress
-		}
+	calicoAddress, foundCalico := normalizeAddress(ctx, node.Name, annotations[calicoAddressLabelKey])
+	if foundCalico {
+		return calicoAddress, networkRDMAAddress
 	}
 
 	for _, address := range node.Status.Addresses {
 		if address.Type == corev1.NodeInternalIP {
 			return strings.TrimSpace(address.Address), networkRDMAAddress
 		}
-		if address.Type == corev1.NodeHostName {
-			return strings.TrimSpace(address.Address), networkRDMAAddress
-		}
 	}
 
 	return "", networkRDMAAddress
+}
+
+func normalizeNodeAddressList(ctx context.Context, nodeName string, addressList string) (string, bool) {
+	addressList = strings.TrimSpace(addressList)
+	if addressList == "" {
+		return "", false
+	}
+
+	parts := strings.Split(addressList, ",")
+	normalized := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		address, ok := normalizeAddress(ctx, nodeName, part)
+		if !ok {
+			continue
+		}
+		normalized = append(normalized, address)
+	}
+
+	return strings.Join(normalized, ","), true
+}
+
+func normalizeAddress(ctx context.Context, nodeName string, address string) (string, bool) {
+	if address == "" {
+		return "", false
+	}
+
+	if strings.Contains(address, "/") {
+		prefix, err := netip.ParsePrefix(address)
+		if err != nil {
+			logErrorS(ctx, err, "failed to parse address", "nodeName", nodeName, "address", address)
+			return "", false
+		}
+		if !prefix.IsValid() {
+			logErrorS(ctx, nil, "invalid address prefix", "nodeName", nodeName, "address", address)
+			return "", false
+		}
+
+		return prefix.Addr().String() + "/" + strconv.Itoa(prefix.Bits()), true
+	}
+
+	logWarningS(ctx, "address should be in CIDR format (e.g. 10.0.0.1/24)", "nodeName", nodeName, "address", address)
+	addr, err := netip.ParseAddr(address)
+	if err != nil {
+		logErrorS(ctx, err, "failed to parse address", "nodeName", nodeName, "address", address)
+		return "", false
+	}
+
+	return addr.String(), true
 }
 
 func parseSelectedBlockDevicesLabelValue(selectedBlockDevicesLabelValue string) []string {

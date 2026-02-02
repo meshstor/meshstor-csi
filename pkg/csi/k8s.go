@@ -131,9 +131,9 @@ func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*me
 //
 //nolint:revive // I don't see other way except 4 returns
 func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID string) (
-	map[string][]string,
-	map[string]string,
-	map[string]string,
+	map[string][]string, // list of block devices for partitioning
+	map[string]string, // list of IP/MASK addresses for NVMe over TCP
+	map[string]string, // list of IP/MASK addresses for NVMe over RDMA
 	error,
 ) {
 	nodeDevices := make(map[string][]string)
@@ -152,7 +152,7 @@ func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID strin
 		if found && devices != "" {
 			nodeDevices[node.GetName()] = parseSelectedBlockDevicesLabelValue(devices)
 		}
-		networkTCPAddress, networkRDMAAddress := getNodeNetworkAddress(node)
+		networkTCPAddress, networkRDMAAddress := getNodeNetworkAddress(ctx, node)
 		if networkTCPAddress != "" {
 			networkTCPAddresses[node.GetName()] = networkTCPAddress
 		}
