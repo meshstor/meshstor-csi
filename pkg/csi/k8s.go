@@ -52,8 +52,8 @@ import (
 const (
 	selectedBlockDevicesLabelKey = "meshstor.io/selected-block-devices"
 	nodeLabelPrefix              = "meshstor.io/node-"
-	meshstorAddressTCPLabelKey   = "meshstor.io/tcp-address"
-	meshstorAddressRDMALabelKey  = "meshstor.io/rdma-address"
+	meshstorAddressTCPLabelKey   = "meshstor.io/nvme-over-tcp-address"
+	meshstorAddressRDMALabelKey  = "meshstor.io/nvme-over-rdma-address"
 	calicoAddressLabelKey        = "projectcalico.org/IPv4Address"
 )
 

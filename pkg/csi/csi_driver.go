@@ -43,7 +43,7 @@ import (
 
 const (
 	// DriverName to be registered.
-	DriverName = "io.meshstor.csi.mesh-tcp"
+	DriverName = "io.meshstor.csi.mesh"
 )
 
 var ErrUnsupportedProtocol = errors.New("unsupported protocol")

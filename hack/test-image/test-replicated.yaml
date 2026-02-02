@@ -5,7 +5,7 @@ metadata:
 parameters:
   replicas: "2"
   write-behind: "0"
-provisioner: io.meshstor.csi.mesh-tcp
+provisioner: io.meshstor.csi.mesh
 reclaimPolicy: Delete
 ---
 apiVersion: v1

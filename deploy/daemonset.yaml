@@ -80,7 +80,7 @@ spec:
             - name: ADDRESS
               value: /csi/csi.sock
             - name: DRIVER_REG_SOCK_PATH
-              value: /var/lib/kubelet/plugins/io.meshstor.csi.mesh-tcp/csi.sock
+              value: /var/lib/kubelet/plugins/io.meshstor.csi.mesh/csi.sock
           image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.15.0
           name: node-driver-registrar
           volumeMounts:
@@ -107,7 +107,7 @@ spec:
             type: Directory
           name: kubelet-dir
         - hostPath:
-            path: /var/lib/kubelet/plugins/io.meshstor.csi.mesh-tcp/
+            path: /var/lib/kubelet/plugins/io.meshstor.csi.mesh/
             type: DirectoryOrCreate
           name: plugin-dir
         - hostPath:
