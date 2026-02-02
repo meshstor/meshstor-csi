@@ -276,8 +276,15 @@ func getMDPartitionEventsCounter(ctx context.Context, partition blkid.DeviceInfo
 	return "-1"
 }
 
-func addImportedPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) error {
-	emptyPartitions, connectedPartitions, err := connectRemotePartitions(ctx, volumeCRs, nodeID, networkAddresses)
+//nolint:funlen // TODO: refactor this function
+func addImportedPartitions(
+	ctx context.Context,
+	volumeCRs []meshstorv1.MeshStorVolume,
+	nodeID string,
+	networkTCPAddresses map[string]string,
+	networkRDMAAddresses map[string]string,
+) error {
+	emptyPartitions, connectedPartitions, err := connectRemotePartitions(ctx, volumeCRs, nodeID, networkTCPAddresses, networkRDMAAddresses)
 	if err != nil {
 		return err
 	}

@@ -68,7 +68,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		logErrorS(ctx, err, "failed to stop MD devices")
 	}
 
-	nodeDevices, networkAddresses, _, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
+	nodeDevices, networkTCPAddresses, networkRDMAAddresses, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get mesh stor nodes")
 		return &csi.ProbeResponse{}, nil
@@ -122,14 +122,29 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 			}
 			logInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", partitionStateCreated)
 		}
+
+		transport, localAddress, remoteAddress, found := getTransportAndAddresses(
+			networkTCPAddresses,
+			networkRDMAAddresses,
+			d.nodeID,
+			volumeCR.Status.NodeName,
+		)
+		if !found {
+			logErrorS(ctx, nil, "failed to find addresses which have connectivity", "pvc", volumeCR.Name)
+			continue
+		}
+
 		partitionsForExporting = append(partitionsForExporting, NVMEoFPartition{
 			RemoteNodeID:      volumeCR.Status.NodeName,
 			PartitionUUID:     localPartition.PartitionUUID,
 			NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
+			RemoteAddress:     remoteAddress,
+			LocalAddress:      localAddress,
+			NVMEoFTransport:   transport,
 		})
 	}
 
-	err = exportPartitions(ctx, partitionsForExporting, d.nodeID, networkAddresses)
+	err = exportPartitions(ctx, partitionsForExporting, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to export partitions")
 	}
@@ -167,7 +182,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		}
 	}
 
-	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, networkAddresses)
+	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, networkTCPAddresses, networkRDMAAddresses)
 	if err != nil {
 		logErrorS(ctx, err, "failed to add imported partitions")
 	}

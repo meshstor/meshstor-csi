@@ -96,7 +96,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, err
 	}
 
-	nodeDevices, networkAddresses, _, err := getMeshStorNodes(ctx, n.driver.k8sClient, n.nodeID)
+	nodeDevices, networkTCPAddresses, networkRDMAAddresses, err := getMeshStorNodes(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	var emptyPartitions []blkid.DeviceInfo
 	var connectedPartitions []blkid.DeviceInfo
 	if len(remoteCRPartitions) > 0 {
-		emptyPartitions, connectedPartitions, err = connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, networkAddresses)
+		emptyPartitions, connectedPartitions, err = connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, networkTCPAddresses, networkRDMAAddresses)
 		if err != nil {
 			return nil, err
 		}

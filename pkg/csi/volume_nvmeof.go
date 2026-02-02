@@ -30,6 +30,9 @@ type NVMEoFPartition struct {
 	NVMEoFNamespaceID uint16 `json:"nvmeofNamespaceID"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name
 	PartitionUUID     string `json:"partitionUUID"`     //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
 	RemoteNodeID      string `json:"remoteNodeID"`      //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
+	RemoteAddress     string `json:"remoteAddress"`
+	LocalAddress      string `json:"localAddress"`
+	NVMEoFTransport   string `json:"nvmeofTransport"`
 }
 
 var (
@@ -53,12 +56,8 @@ var (
 	ErrChangeWorkingDir         = errors.New("change working directory")
 )
 
-func exportPartitions(ctx context.Context, partitionsForExporting []NVMEoFPartition, nodeID string, networkAddresses map[string]string) error {
-	localAddresses, found := networkAddresses[nodeID]
-	if !found {
-		return fmt.Errorf("%w: %s", ErrNetworkAddressesNotFound, nodeID)
-	}
-
+func exportPartitions(ctx context.Context, partitionsForExporting []NVMEoFPartition, localNodeID string) error {
+	localAddresses := partitionsForExporting[0].LocalAddress
 	localAddressList := strings.Split(localAddresses, ",")
 	portIDs := make([]string, 0, len(localAddressList))
 	for i, localAddress := range localAddressList {
@@ -72,7 +71,7 @@ func exportPartitions(ctx context.Context, partitionsForExporting []NVMEoFPartit
 
 	namespacePaths := make([]string, 0, len(partitionsForExporting))
 	for _, partition := range partitionsForExporting {
-		namespacePath, err := configurePartitionExport(ctx, partition, portIDs, nodeID)
+		namespacePath, err := configurePartitionExport(ctx, partition, portIDs, localNodeID)
 		if err != nil {
 			return err
 		}
@@ -136,12 +135,12 @@ func ensurePortConfigured(portID string, localAddress string) error {
 func configurePartitionExport(ctx context.Context, partition NVMEoFPartition, portIDs []string, localNodeID string) (string, error) {
 	partitionUUID := partition.PartitionUUID
 	if partitionUUID == "" {
-		return "", fmt.Errorf("%w", ErrPartitionUUIDEmpty)
+		return "", ErrPartitionUUIDEmpty
 	}
 
 	remoteNodeID := partition.RemoteNodeID
 	if remoteNodeID == "" {
-		return "", fmt.Errorf("%w", ErrRemoteNodeIDEmpty)
+		return "", ErrRemoteNodeIDEmpty
 	}
 
 	subsystemQualifiedName := fmt.Sprintf("%s:%s:%s", blkid.NVMEoFSubsystemPrefix, localNodeID, remoteNodeID)
@@ -306,10 +305,16 @@ func getHostQualifiedName(nodeID string) string {
 	return fmt.Sprintf("%s:%s", blkid.NVMEoFSubsystemPrefix, nodeID)
 }
 
-func connectRemotePartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+func connectRemotePartitions(
+	ctx context.Context,
+	volumeCRs []meshstorv1.MeshStorVolume,
+	nodeID string,
+	networkTCPAddresses map[string]string,
+	networkRDMAAddresses map[string]string,
+) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 	var emptyPartitionNames []blkid.DeviceInfo
 	var connectedPartitionNames []blkid.DeviceInfo
-	err := importPartitions(ctx, volumeCRs, nodeID, networkAddresses)
+	err := importPartitions(ctx, volumeCRs, nodeID, networkTCPAddresses, networkRDMAAddresses)
 	if err != nil {
 		return emptyPartitionNames, connectedPartitionNames, err
 	}
@@ -364,7 +369,13 @@ func connectRemotePartitions(ctx context.Context, volumeCRs []meshstorv1.MeshSto
 }
 
 //nolint:funlen // it is long, but still readable
-func importPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string, networkAddresses map[string]string) error {
+func importPartitions(
+	ctx context.Context,
+	volumeCRs []meshstorv1.MeshStorVolume,
+	nodeID string,
+	networkTCPAddresses map[string]string,
+	networkRDMAAddresses map[string]string,
+) error {
 	// Get partitions for importing
 	partitionsForImporting := make([]NVMEoFPartition, 0)
 	for _, volumeCR := range volumeCRs {
@@ -378,10 +389,23 @@ func importPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume
 			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSynced && remotePartition.State != partitionStateSyncing {
 				continue
 			}
+			transport, localAddress, remoteAddress, found := getTransportAndAddresses(
+				networkTCPAddresses,
+				networkRDMAAddresses,
+				nodeID,
+				volumeCR.Status.NodeName,
+			)
+			if !found {
+				logErrorS(ctx, nil, "failed to find addresses which have connectivity", "pvc", volumeCR.Name)
+				continue
+			}
 			partitionsForImporting = append(partitionsForImporting, NVMEoFPartition{
 				RemoteNodeID:      remotePartition.NodeID,
 				PartitionUUID:     remotePartition.PartitionUUID,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
+				NVMEoFTransport:   transport,
+				RemoteAddress:     remoteAddress,
+				LocalAddress:      localAddress,
 			})
 		}
 	}
@@ -421,7 +445,7 @@ func importPartitions(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume
 
 	// Connect partitions
 	for _, partitionForImporting := range partitionsToConnect {
-		remoteAddress, found := networkAddresses[partitionForImporting.RemoteNodeID]
+		remoteAddress, found := networkTCPAddresses[partitionForImporting.RemoteNodeID]
 		if !found || remoteAddress == "" {
 			logErrorS(ctx, nil, "network address not found for node", "nodeID", partitionForImporting.RemoteNodeID)
 			continue
