@@ -19,6 +19,7 @@ package csi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"sync"
@@ -354,14 +355,20 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.NotFound, "Volume is not mounted")
 	}
 
-	volumeCondition, err := getVolumeConditionFromMDStat(ctx, mdDeviceName)
+	stat, err := getMDStat(mdDeviceName)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to get volume condition: %v", err)
 	}
+	volumeCondition := calculateVolumeCondition(ctx, stat)
 
 	usage, err := getVolumeUsage(req.GetVolumePath())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to get volume usage: %v", err)
+	}
+
+	err = updateVolumeCRWithVolumeStats(ctx, n.driver.k8sClient, req.GetVolumeId(), stat)
+	if err != nil {
+		logWarningS(ctx, fmt.Sprintf("failed to update volume CR with volume stats: %v", err))
 	}
 
 	return &csi.NodeGetVolumeStatsResponse{

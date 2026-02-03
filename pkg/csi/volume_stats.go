@@ -47,7 +47,7 @@ func getVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
 	}, nil
 }
 
-func getVolumeConditionFromMDStat(ctx context.Context, mdDeviceName string) (*csi.VolumeCondition, error) {
+func getMDStat(mdDeviceName string) (*procfs.MDStat, error) {
 	fs, err := procfs.NewFS("/proc")
 	if err != nil {
 		return nil, err
@@ -58,32 +58,38 @@ func getVolumeConditionFromMDStat(ctx context.Context, mdDeviceName string) (*cs
 		return nil, err
 	}
 
-	abnormal := true
-	message := "Volume is not found in mdstat"
-
 	for _, stat := range mdStats {
-		if stat.Name != mdDeviceName {
-			continue
+		if stat.Name == mdDeviceName {
+			return &stat, nil
 		}
-
-		abnormal = false
-		message = fmt.Sprintf("State: %s, Partitions: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
-		if stat.ActivityState != "active" && stat.ActivityState != "clean" {
-			abnormal = true
-		}
-		if stat.DisksFailed > 0 || stat.DisksDown > 0 {
-			abnormal = true
-			message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
-		}
-		logInfoS(ctx, "volume condition", "condition", message)
-
-		break
 	}
+
+	return nil, nil //nolint:nilnil // we return nil if the device is not found
+}
+
+func calculateVolumeCondition(ctx context.Context, stat *procfs.MDStat) *csi.VolumeCondition {
+	if stat == nil {
+		return &csi.VolumeCondition{
+			Abnormal: true,
+			Message:  "Volume is not found in mdstat",
+		}
+	}
+
+	abnormal := false
+	message := fmt.Sprintf("State: %s, Partitions: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
+	if stat.ActivityState != "active" && stat.ActivityState != "clean" {
+		abnormal = true
+	}
+	if stat.DisksFailed > 0 || stat.DisksDown > 0 {
+		abnormal = true
+		message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
+	}
+	logInfoS(ctx, "volume condition", "condition", message)
 
 	return &csi.VolumeCondition{
 		Abnormal: abnormal,
 		Message:  message,
-	}, nil
+	}
 }
 
 func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.MeshStorVolume) bool {

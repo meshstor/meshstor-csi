@@ -34,10 +34,10 @@ type MeshStorVolumeStatus struct {
 	Phase          string                          `json:"phase,omitempty"`
 	NodeName       string                          `json:"nodeName,omitempty"`
 	MDState        string                          `json:"mdState,omitempty"`
-	TotalDevices   uint16                          `json:"totalDevices,omitempty"`
-	ActiveDevices  uint16                          `json:"activeDevices,omitempty"`
-	FailedDevices  uint16                          `json:"failedDevices,omitempty"`
-	DownDevices    uint16                          `json:"downDevices,omitempty"`
+	TotalDevices   int64                           `json:"totalDevices,omitempty"`
+	ActiveDevices  int64                           `json:"activeDevices,omitempty"`
+	FailedDevices  int64                           `json:"failedDevices,omitempty"`
+	DownDevices    int64                           `json:"downDevices,omitempty"`
 	SyncPercentage string                          `json:"syncPercentage,omitempty"`
 	Partitions     []MeshStorVolumePartitionStatus `json:"partitions,omitempty"`
 }

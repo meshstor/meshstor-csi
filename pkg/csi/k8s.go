@@ -18,11 +18,13 @@ package csi
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/prometheus/procfs"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -245,6 +247,37 @@ func updateVolumeCRWithFormattedAt(
 	volumeCR.Spec.FormattedAt = &metav1.Time{Time: time.Now()}
 
 	err := k8sClient.Update(ctx, volumeCR)
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
+func updateVolumeCRWithVolumeStats(
+	ctx context.Context,
+	k8sClient client.Client,
+	name string,
+	mdStat *procfs.MDStat,
+) error {
+	if mdStat == nil {
+		return nil
+	}
+
+	volumeCR, err := getVolumeCR(ctx, k8sClient, name)
+	if err != nil {
+		return err
+	}
+
+	volumeCR.Status.MDState = mdStat.ActivityState
+	volumeCR.Status.TotalDevices = mdStat.DisksTotal
+	volumeCR.Status.ActiveDevices = mdStat.DisksActive
+	volumeCR.Status.FailedDevices = mdStat.DisksFailed
+	volumeCR.Status.DownDevices = mdStat.DisksDown
+	volumeCR.Status.SyncPercentage = fmt.Sprintf("%.0f%%", mdStat.BlocksSyncedPct)
+
+	err = k8sClient.Status().Update(ctx, volumeCR)
 	if err != nil {
 		return err
 	}

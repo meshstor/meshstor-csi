@@ -85,10 +85,13 @@ spec:
             description: MeshStorVolumeStatus defines the observed state of MeshStorVolume.
             properties:
               activeDevices:
+                format: int64
                 type: integer
               downDevices:
+                format: int64
                 type: integer
               failedDevices:
+                format: int64
                 type: integer
               mdState:
                 type: string
@@ -117,6 +120,7 @@ spec:
               syncPercentage:
                 type: string
               totalDevices:
+                format: int64
                 type: integer
             type: object
         type: object
