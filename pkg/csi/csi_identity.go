@@ -144,7 +144,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		})
 	}
 
-	err = exportPartitions(ctx, partitionsForExporting, d.nodeID)
+	err = exportPartitions(ctx, partitionsForExporting, d.nodeID, networkTCPAddresses, networkRDMAAddresses)
 	if err != nil {
 		logErrorS(ctx, err, "failed to export partitions")
 	}

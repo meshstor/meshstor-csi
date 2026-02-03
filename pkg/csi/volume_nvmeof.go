@@ -19,6 +19,7 @@ import (
 const (
 	nvmeTargetRootPath        = "/sys/kernel/config/nvmet"
 	nvmeTCPPort               = "4420"
+	nvmeRDMAPort              = "4421"
 	configDirectoryPermission = 0o755
 	configFilePermission      = 0o644
 	nvmeTransportTCP          = "tcp"
@@ -55,21 +56,24 @@ var (
 	ErrChangeWorkingDir         = errors.New("change working directory")
 )
 
-func exportPartitions(ctx context.Context, partitionsForExporting []NVMEoFPartition, localNodeID string) error {
-	localAddresses := partitionsForExporting[0].LocalAddress
-	localAddressList := strings.Split(localAddresses, ",")
-	portIDs := make([]string, 0, len(localAddressList))
-	for i, localAddress := range localAddressList {
-		portID := fmt.Sprintf("7%03d", i+1)
-		portIDs = append(portIDs, portID)
-		err := ensurePortConfigured(portID, localAddress)
-		if err != nil {
-			return err
-		}
+func exportPartitions(
+	ctx context.Context,
+	partitionsForExporting []NVMEoFPartition,
+	localNodeID string,
+	networkTCPAddresses map[string]string,
+	networkRDMAAddresses map[string]string,
+) error {
+	portTCPIDs, portRDMAIDs, err := configureExportPorts(ctx, localNodeID, networkTCPAddresses, networkRDMAAddresses)
+	if err != nil {
+		return err
 	}
 
 	namespacePaths := make([]string, 0, len(partitionsForExporting))
 	for _, partition := range partitionsForExporting {
+		portIDs := portTCPIDs
+		if partition.NVMEoFTransport == nvmeTransportRDMA {
+			portIDs = portRDMAIDs
+		}
 		namespacePath, err := configurePartitionExport(ctx, partition, portIDs, localNodeID)
 		if err != nil {
 			return err
@@ -91,7 +95,100 @@ func exportPartitions(ctx context.Context, partitionsForExporting []NVMEoFPartit
 	return nil
 }
 
-func ensurePortConfigured(portID string, localAddress string) error {
+func configureExportPorts(
+	ctx context.Context,
+	localNodeID string,
+	networkTCPAddresses map[string]string,
+	networkRDMAAddresses map[string]string,
+) ([]string, []string, error) {
+	localTCPAddresses := networkTCPAddresses[localNodeID]
+	localRDMAAddresses := networkRDMAAddresses[localNodeID]
+	existingPortIDsByAddress, maxPortID, err := getConfiguredPortsMap(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	maxPortID++
+
+	var portTCPIDs []string
+	for localAddress := range strings.SplitSeq(localTCPAddresses, ",") {
+		if strings.Contains(localAddress, "/") {
+			localAddress = strings.Split(localAddress, "/")[0]
+		}
+		if localAddress == "" || existingPortIDsByAddress[localAddress+":"+nvmeTCPPort] != "" { // in case if localTCPAddresses is empty or port is already configured
+			delete(existingPortIDsByAddress, localAddress+":"+nvmeTCPPort)
+			continue
+		}
+		err := ensurePortConfigured(strconv.Itoa(maxPortID), localAddress, nvmeTransportTCP)
+		if err != nil {
+			logErrorS(ctx, err, "failed to configure TCP address", "localAddress", localAddress, "localTCPAddresses", localTCPAddresses)
+			continue
+		}
+		portTCPIDs = append(portTCPIDs, strconv.Itoa(maxPortID))
+		maxPortID++
+	}
+
+	var portRDMAIDs []string
+	for localAddress := range strings.SplitSeq(localRDMAAddresses, ",") {
+		if strings.Contains(localAddress, "/") {
+			localAddress = strings.Split(localAddress, "/")[0]
+		}
+		if localAddress == "" || existingPortIDsByAddress[localAddress+":"+nvmeRDMAPort] != "" { // in case if localRDMAAddresses is empty or port is already configured
+			delete(existingPortIDsByAddress, localAddress+":"+nvmeRDMAPort)
+			continue
+		}
+		err := ensurePortConfigured(strconv.Itoa(maxPortID), localAddress, nvmeTransportRDMA)
+		if err != nil {
+			logErrorS(ctx, err, "failed to configure RDMA address", "localAddress", localAddress, "localRDMAAddresses", localRDMAAddresses)
+			continue
+		}
+		portRDMAIDs = append(portRDMAIDs, strconv.Itoa(maxPortID))
+		maxPortID++
+	}
+
+	for address := range existingPortIDsByAddress {
+		portID := existingPortIDsByAddress[address]
+		err := os.RemoveAll(filepath.Join(nvmeTargetRootPath, "ports", portID))
+		if err != nil {
+			return nil, nil, err
+		}
+		logInfoS(ctx, "deleted nvmeof port", "portID", portID)
+	}
+
+	return portTCPIDs, portRDMAIDs, nil
+}
+
+func getConfiguredPortsMap(ctx context.Context) (map[string]string, int, error) {
+	maxPortID := 7000
+	portsMap := make(map[string]string)
+	ports, err := os.ReadDir(filepath.Join(nvmeTargetRootPath, "ports"))
+	if err != nil {
+		return nil, maxPortID, err
+	}
+	for _, port := range ports {
+		portPath := filepath.Join(nvmeTargetRootPath, "ports", port.Name())
+		portNumber, err := readConfigValue(filepath.Join(portPath, "addr_trsvcid"))
+		if err != nil {
+			return nil, maxPortID, err
+		}
+		address, err := readConfigValue(filepath.Join(portPath, "addr_traddr"))
+		if err != nil {
+			return nil, maxPortID, err
+		}
+		_, exists := portsMap[address+":"+portNumber]
+		if exists {
+			logWarningS(ctx, "port duplicate found", "portDir", port.Name(), "address", address, "portNumber", portNumber)
+		}
+		portsMap[address+":"+portNumber] = port.Name()
+		maxPortID, err = strconv.Atoi(port.Name()) // ReadDir is sorted by filename
+		if err != nil {
+			return nil, maxPortID, err
+		}
+	}
+
+	return portsMap, maxPortID, nil
+}
+
+func ensurePortConfigured(portID string, localAddress string, nvmeTransport string) error {
 	portPath := filepath.Join(nvmeTargetRootPath, "ports", portID)
 	err := os.MkdirAll(portPath, configDirectoryPermission)
 	if err != nil {
@@ -113,12 +210,17 @@ func ensurePortConfigured(portID string, localAddress string) error {
 		return err
 	}
 
-	err = writeConfigValue(filepath.Join(portPath, "addr_trtype"), nvmeTransportTCP)
+	err = writeConfigValue(filepath.Join(portPath, "addr_trtype"), nvmeTransport)
 	if err != nil {
 		return err
 	}
 
-	err = writeConfigValue(filepath.Join(portPath, "addr_trsvcid"), nvmeTCPPort)
+	nvmePort := nvmeTCPPort
+	if nvmeTransport == nvmeTransportRDMA {
+		nvmePort = nvmeRDMAPort
+	}
+
+	err = writeConfigValue(filepath.Join(portPath, "addr_trsvcid"), nvmePort)
 	if err != nil {
 		return err
 	}
@@ -167,7 +269,7 @@ func configurePartitionExport(ctx context.Context, partition NVMEoFPartition, po
 		}
 	}
 
-	logInfoS(ctx, "exported partition", "partitionUUID", partitionUUID, "remoteNodeID", remoteNodeID)
+	logInfoS(ctx, "exported partition", "partitionUUID", partitionUUID, "remoteNodeID", remoteNodeID, "transport", partition.NVMEoFTransport)
 
 	return namespacePath, nil
 }
@@ -259,6 +361,15 @@ func ensureSymlink(sourcePath string, targetPath string) error {
 	}
 
 	return nil
+}
+
+func readConfigValue(path string) (string, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // it is ok to read file to compare the content
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimSpace(string(data)), nil
 }
 
 func writeConfigValue(path string, value string) error {
