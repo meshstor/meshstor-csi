@@ -359,7 +359,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to get volume condition: %v", err)
 	}
-	volumeCondition := calculateVolumeCondition(ctx, stat)
+	volumeCondition := getVolumeConditionFromMDStat(ctx, stat)
 
 	usage, err := getVolumeUsage(req.GetVolumePath())
 	if err != nil {

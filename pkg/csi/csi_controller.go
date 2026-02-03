@@ -44,6 +44,8 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 	// capabilities are static for this CSI.
 	controllerCaps := []csi.ControllerServiceCapability_RPC_Type{
 		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
+		csi.ControllerServiceCapability_RPC_LIST_VOLUMES,
+		csi.ControllerServiceCapability_RPC_GET_VOLUME,
 	}
 
 	caps := make([]*csi.ControllerServiceCapability, 0, len(controllerCaps))
@@ -196,7 +198,51 @@ func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *
 
 // ListVolumes list volumes.
 func (d *controllerServer) ListVolumes(ctx context.Context, req *csi.ListVolumesRequest) (*csi.ListVolumesResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "ListVolumes not supported")
+	volumeList, err := listVolumeCRs(ctx, d.driver.k8sClient)
+	if err != nil {
+		return nil, err
+	}
+
+	startIndex, err := getStartIndexFromStartingToken(volumeList, req.GetStartingToken())
+	if err != nil {
+		return nil, err
+	}
+
+	entries := []*csi.ListVolumesResponse_Entry{}
+	nextToken := ""
+	count := 0
+	maxEntries := int(req.GetMaxEntries())
+
+	for index := startIndex; index < len(volumeList); index++ {
+		if maxEntries > 0 && count >= maxEntries {
+			nextToken = volumeList[index-1].Name
+			break
+		}
+
+		entries = append(entries, &csi.ListVolumesResponse_Entry{
+			Volume: &csi.Volume{
+				VolumeId:      volumeList[index].Name,
+				CapacityBytes: volumeList[index].Spec.CapacityBytes,
+			},
+			Status: &csi.ListVolumesResponse_VolumeStatus{
+				PublishedNodeIds: []string{volumeList[index].Status.NodeName},
+				VolumeCondition:  getVolumeConditionFromVolumeCR(ctx, &volumeList[index]),
+			},
+		})
+		count++
+	}
+
+	// Determine next token if we have more items to return
+	if maxEntries > 0 && startIndex+count < len(volumeList) {
+		if len(entries) > 0 {
+			nextToken = entries[len(entries)-1].GetVolume().GetVolumeId()
+		}
+	}
+
+	return &csi.ListVolumesResponse{
+		Entries:   entries,
+		NextToken: nextToken,
+	}, nil
 }
 
 // GetCapacity get capacity.
@@ -226,7 +272,25 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 
 // ControllerGetVolume get a volume.
 func (d *controllerServer) ControllerGetVolume(ctx context.Context, req *csi.ControllerGetVolumeRequest) (*csi.ControllerGetVolumeResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "ControllerGetVolume not supported")
+	if req.GetVolumeId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
+	volumeCR, err := getVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+
+	return &csi.ControllerGetVolumeResponse{
+		Volume: &csi.Volume{
+			VolumeId:      volumeCR.Name,
+			CapacityBytes: volumeCR.Spec.CapacityBytes,
+		},
+		Status: &csi.ControllerGetVolumeResponse_VolumeStatus{
+			PublishedNodeIds: []string{volumeCR.Status.NodeName},
+			VolumeCondition:  getVolumeConditionFromVolumeCR(ctx, volumeCR),
+		},
+	}, nil
 }
 
 // ControllerModifyVolume modify a volume.

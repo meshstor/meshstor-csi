@@ -11,7 +11,7 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-func TestCalculateVolumeCondition(t *testing.T) {
+func TestGetVolumeConditionFromMDStat(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -57,7 +57,7 @@ func TestCalculateVolumeCondition(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			condition := calculateVolumeCondition(ctx, testCase.mdStatus)
+			condition := getVolumeConditionFromMDStat(ctx, testCase.mdStatus)
 			if condition.GetAbnormal() != testCase.expectedAbnormal {
 				t.Fatalf("Abnormal=%v, want %v", condition.GetAbnormal(), testCase.expectedAbnormal)
 			}

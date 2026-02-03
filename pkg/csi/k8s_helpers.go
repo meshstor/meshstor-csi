@@ -135,3 +135,17 @@ func parseRequestedReplicas(volumeContext map[string]string) (int, error) {
 
 	return replicas, nil
 }
+
+func getStartIndexFromStartingToken(volumeList []meshstorv1.MeshStorVolume, startingToken string) (int, error) {
+	if startingToken == "" {
+		return 0, nil
+	}
+
+	for index, volume := range volumeList {
+		if volume.Name == startingToken {
+			return index + 1, nil
+		}
+	}
+
+	return 0, status.Errorf(codes.Aborted, "Invalid starting_token: %s", startingToken)
+}

@@ -381,6 +381,23 @@ func getVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID s
 	return volumeCRs.Items, nil
 }
 
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
+func listVolumeCRs(ctx context.Context, k8sClient client.Client) ([]meshstorv1.MeshStorVolume, error) {
+	volumeList := &meshstorv1.MeshStorVolumeList{}
+	err := k8sClient.List(ctx, volumeList)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to list volumes: %v", err)
+	}
+	items := volumeList.Items
+
+	// Sort by name for stable pagination
+	slices.SortFunc(items, func(a, b meshstorv1.MeshStorVolume) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+
+	return items, nil
+}
+
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list;delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 //

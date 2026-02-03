@@ -67,7 +67,19 @@ func getMDStat(mdDeviceName string) (*procfs.MDStat, error) {
 	return nil, nil //nolint:nilnil // we return nil if the device is not found
 }
 
-func calculateVolumeCondition(ctx context.Context, stat *procfs.MDStat) *csi.VolumeCondition {
+func getVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) *csi.VolumeCondition {
+	mdStat := procfs.MDStat{
+		ActivityState: volumeCR.Status.MDState,
+		DisksActive:   volumeCR.Status.ActiveDevices,
+		DisksTotal:    volumeCR.Status.TotalDevices,
+		DisksFailed:   volumeCR.Status.FailedDevices,
+		DisksDown:     volumeCR.Status.DownDevices,
+	}
+
+	return getVolumeConditionFromMDStat(ctx, &mdStat)
+}
+
+func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat) *csi.VolumeCondition {
 	if stat == nil {
 		return &csi.VolumeCondition{
 			Abnormal: true,
