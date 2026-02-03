@@ -43,7 +43,17 @@ import (
 
 const (
 	// DriverName to be registered.
-	DriverName = "io.meshstor.csi.mesh"
+	DriverName        = "io.meshstor.csi.mesh"
+
+	numberOfCopiesContextKey   = "numberOfCopies"
+	numberOfCopiesDefaultValue = 2
+	numberOfCopiesMinimumValue = 1
+	drivesPerCopyContextKey    = "drivesPerCopy"
+	drivesPerCopyDefaultValue  = 1
+	drivesPerCopyMinimumValue  = 1
+	writeBehindContextKey      = "writeBehind"
+	writeBehindDefaultValue    = 0
+	writeBehindMinimumValue    = 0
 )
 
 var ErrUnsupportedProtocol = errors.New("unsupported protocol")

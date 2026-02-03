@@ -317,26 +317,26 @@ func TestParseRequestedReplicas(t *testing.T) {
 		{
 			name:          "missing_key",
 			volumeContext: map[string]string{},
-			expected:      2,
+			expected:      numberOfCopiesDefaultValue,
 			expectError:   false,
 		},
 		{
 			name:          "valid_value",
-			volumeContext: map[string]string{"replicas": "3"},
+			volumeContext: map[string]string{numberOfCopiesContextKey: "3"},
 			expected:      3,
 			expectError:   false,
 		},
 		{
 			name:          "invalid_value",
-			volumeContext: map[string]string{"replicas": "not-a-number"},
-			expected:      2,
+			volumeContext: map[string]string{numberOfCopiesContextKey: "not-a-number"},
+			expected:      numberOfCopiesDefaultValue,
 			expectError:   true,
 			expectedCode:  codes.InvalidArgument,
 		},
 		{
 			name:          "zero_value",
-			volumeContext: map[string]string{"replicas": "0"},
-			expected:      2,
+			volumeContext: map[string]string{numberOfCopiesContextKey: "0"},
+			expected:      numberOfCopiesDefaultValue,
 			expectError:   true,
 			expectedCode:  codes.InvalidArgument,
 		},
@@ -346,21 +346,21 @@ func TestParseRequestedReplicas(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			replicas, err := parseRequestedReplicas(testCase.volumeContext)
+			numberOfCopies, err := parseVolumeContextValue(testCase.volumeContext, numberOfCopiesContextKey)
 			if testCase.expectError {
 				if err == nil {
-					t.Fatal("parseRequestedReplicas expected error, got nil")
+					t.Fatal("parseVolumeContextValue expected error, got nil")
 				}
 				statusCode := status.Code(err)
 				if statusCode != testCase.expectedCode {
 					t.Fatalf("statusCode=%v, want %v", statusCode, testCase.expectedCode)
 				}
 			} else if err != nil {
-				t.Fatalf("parseRequestedReplicas returned error: %v", err)
+				t.Fatalf("parseVolumeContextValue returned error: %v", err)
 			}
 
-			if replicas != testCase.expected {
-				t.Fatalf("replicas=%d, want %d", replicas, testCase.expected)
+			if numberOfCopies != testCase.expected {
+				t.Fatalf("numberOfCopies=%d, want %d", numberOfCopies, testCase.expected)
 			}
 		})
 	}

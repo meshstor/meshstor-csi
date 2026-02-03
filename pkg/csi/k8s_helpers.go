@@ -117,23 +117,37 @@ func getNodesFromPartitionsStatus(partitionsStatus []meshstorv1.MeshStorVolumePa
 	return nodes
 }
 
-func parseRequestedReplicas(volumeContext map[string]string) (int, error) {
-	const defaultReplicas = 2
+func parseVolumeContextValue(volumeContext map[string]string, fieldName string) (int, error) {
+	var defaultValue, minimumValue int
 
-	replicasString, ok := volumeContext["replicas"]
+	switch fieldName {
+	case numberOfCopiesContextKey:
+		defaultValue = numberOfCopiesDefaultValue
+		minimumValue = numberOfCopiesMinimumValue
+	case drivesPerCopyContextKey:
+		defaultValue = drivesPerCopyDefaultValue
+		minimumValue = drivesPerCopyMinimumValue
+	case writeBehindContextKey:
+		defaultValue = writeBehindDefaultValue
+		minimumValue = writeBehindMinimumValue
+	default:
+		return 0, status.Errorf(codes.InvalidArgument, "Invalid field name: %s", fieldName)
+	}
+
+	valueString, ok := volumeContext[fieldName]
 	if !ok {
-		return defaultReplicas, nil
+		return defaultValue, nil
 	}
 
-	replicas, err := strconv.Atoi(replicasString)
+	value, err := strconv.Atoi(valueString)
 	if err != nil {
-		return defaultReplicas, status.Errorf(codes.InvalidArgument, "Failed to convert replicas to int: %v", err)
+		return defaultValue, status.Errorf(codes.InvalidArgument, "Failed to convert %s to int: %v", fieldName, err)
 	}
-	if replicas < 1 {
-		return defaultReplicas, status.Errorf(codes.InvalidArgument, "Invalid replicas: %d", replicas)
+	if value < minimumValue {
+		return defaultValue, status.Errorf(codes.InvalidArgument, "Invalid %s: %d", fieldName, value)
 	}
 
-	return replicas, nil
+	return value, nil
 }
 
 func getStartIndexFromStartingToken(volumeList []meshstorv1.MeshStorVolume, startingToken string) (int, error) {

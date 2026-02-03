@@ -3,8 +3,10 @@ kind: StorageClass
 metadata:
   name: mesh-tcp-replicated
 parameters:
-  replicas: "2"
-  write-behind: "0"
+  type: raid1
+  numberOfCopies: "2"
+  drivesPerCopy: "1"
+  writeBehind: "0"
 provisioner: io.meshstor.csi.mesh
 reclaimPolicy: Delete
 ---

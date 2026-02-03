@@ -181,7 +181,7 @@ func updateVolumeCRWithRequest(
 	partition *blkid.DeviceInfo,
 	volumeContext map[string]string,
 ) error {
-	requestedReplicas, err := parseRequestedReplicas(volumeContext)
+	numberOfCopies, err := parseVolumeContextValue(volumeContext, numberOfCopiesContextKey)
 	if err != nil {
 		return err
 	}
@@ -207,7 +207,7 @@ func updateVolumeCRWithRequest(
 	}
 
 	for _, node := range nodesToRequest {
-		if len(partitionsStatus) >= requestedReplicas {
+		if len(partitionsStatus) >= numberOfCopies {
 			break
 		}
 		partitionsStatus = append(partitionsStatus, meshstorv1.MeshStorVolumePartitionStatus{
@@ -215,11 +215,11 @@ func updateVolumeCRWithRequest(
 			State:     partitionStateRequested,
 			UpdatedAt: &metav1.Time{Time: time.Now()},
 		})
-		logInfoS(ctx, "requested partition on node", "node", node, "CRpartitionsCount", len(partitionsStatus), "requestedReplicas", requestedReplicas)
+		logInfoS(ctx, "requested partition on node", "node", node, "CRpartitionsCount", len(partitionsStatus), "numberOfCopies", numberOfCopies)
 	}
 
-	if len(partitionsStatus) < requestedReplicas {
-		logErrorS(ctx, nil, "not enough nodes to request partitions", "CRpartitionsCount", len(partitionsStatus), "requestedReplicas", requestedReplicas)
+	if len(partitionsStatus) < numberOfCopies {
+		logErrorS(ctx, nil, "not enough nodes to request partitions", "CRpartitionsCount", len(partitionsStatus), "numberOfCopies", numberOfCopies)
 	}
 
 	volumeCR.Status.NodeName = nodeID
