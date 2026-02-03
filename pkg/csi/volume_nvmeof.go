@@ -487,7 +487,7 @@ func importPartitions(
 				networkTCPAddresses,
 				networkRDMAAddresses,
 				nodeID,
-				volumeCR.Status.NodeName,
+				remotePartition.NodeID,
 			)
 			if !found {
 				logErrorS(
