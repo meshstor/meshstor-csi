@@ -148,9 +148,12 @@ func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID strin
 
 	nodeDevices[nodeID] = []string{}
 	for _, node := range nodeList.Items {
-		devices, found := node.GetLabels()[selectedBlockDevicesLabelKey]
-		if found && devices != "" {
-			nodeDevices[node.GetName()] = parseSelectedBlockDevicesLabelValue(devices)
+		devicesString, found := node.GetLabels()[selectedBlockDevicesLabelKey]
+		if found && strings.TrimSpace(devicesString) != "" {
+			devices := parseSelectedBlockDevicesLabelValue(devicesString)
+			if len(devices) > 0 {
+				nodeDevices[node.GetName()] = devices
+			}
 		}
 		networkTCPAddress, networkRDMAAddress := getNodeNetworkAddress(ctx, node)
 		if networkTCPAddress != "" {
