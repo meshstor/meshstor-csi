@@ -244,7 +244,7 @@ func configurePartitionExport(ctx context.Context, partition NVMEoFPartition, po
 		return "", ErrRemoteNodeIDEmpty
 	}
 
-	subsystemQualifiedName := fmt.Sprintf("%s:%s:%s", blkid.NVMEoFSubsystemPrefix, localNodeID, remoteNodeID)
+	subsystemQualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partition.NVMEoFTransport, localNodeID, remoteNodeID)
 	subsystemPath := filepath.Join(nvmeTargetRootPath, "subsystems", subsystemQualifiedName)
 	err := os.MkdirAll(subsystemPath, configDirectoryPermission)
 	if err != nil {
@@ -547,19 +547,17 @@ func importPartitions(
 
 	// Connect partitions
 	for _, partitionForImporting := range partitionsToConnect {
-		remoteAddress, found := networkTCPAddresses[partitionForImporting.RemoteNodeID]
-		if !found || remoteAddress == "" {
-			logErrorS(ctx, nil, "network address not found for node", "nodeID", partitionForImporting.RemoteNodeID)
-			continue
+		nvmePort := nvmeTCPPort
+		if partitionForImporting.NVMEoFTransport == nvmeTransportRDMA {
+			nvmePort = nvmeRDMAPort
 		}
-
 		commandArgs := []string{
 			"nvme", "connect",
-			"--transport=tcp",
-			"--traddr", remoteAddress,
-			"--trsvcid", nvmeTCPPort,
-			"--nqn", fmt.Sprintf("%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partitionForImporting.RemoteNodeID, nodeID),
+			"--trsvcid", nvmePort,
 			"--hostnqn", getHostQualifiedName(nodeID),
+			"--traddr", partitionForImporting.RemoteAddress,
+			"--transport", partitionForImporting.NVMEoFTransport,
+			"--nqn", fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partitionForImporting.NVMEoFTransport, partitionForImporting.RemoteNodeID, nodeID),
 		}
 		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 		output, err := cmd.CombinedOutput()
@@ -583,10 +581,10 @@ func importPartitions(
 
 func parseRemoteNodeIDFromNQN(nqn string) string {
 	parts := strings.Split(nqn, ":")
-	// nqn.2025-12.io.meshstor:source-node-id:target-node-id
-	if len(parts) != 3 { //nolint:mnd // yes, magic number
+	// nqn.2025-12.io.meshstor:tcp:source-node-id:target-node-id
+	if len(parts) != 4 { //nolint:mnd // yes, magic number
 		return ""
 	}
 
-	return parts[1] // source-node-id
+	return parts[2] // source-node-id
 }
