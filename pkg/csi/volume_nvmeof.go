@@ -490,7 +490,15 @@ func importPartitions(
 				volumeCR.Status.NodeName,
 			)
 			if !found {
-				logErrorS(ctx, nil, "failed to find addresses which have connectivity", "pvc", volumeCR.Name)
+				logErrorS(
+					ctx, nil, "failed to find addresses which have connectivity",
+					"pvc", volumeCR.Name,
+					"networkTCPAddresses", networkTCPAddresses,
+					"networkRDMAAddresses", networkRDMAAddresses,
+					"nodeID", nodeID,
+					"remoteNodeID", volumeCR.Status.NodeName,
+				)
+
 				continue
 			}
 			partitionsForImporting = append(partitionsForImporting, NVMEoFPartition{
@@ -556,7 +564,15 @@ func importPartitions(
 		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 		output, err := cmd.CombinedOutput()
 		if err != nil {
-			logErrorS(ctx, err, "failed to connect to node", "nodeID", partitionForImporting.RemoteNodeID, "output", strings.TrimSuffix(string(output), "\n"))
+			logErrorS(
+				ctx,
+				err,
+				"failed to connect to node",
+				"nodeID", partitionForImporting.RemoteNodeID,
+				"output", strings.TrimSuffix(string(output), "\n"),
+				"commandArgs", strings.Join(commandArgs, " "),
+			)
+
 			continue
 		}
 		logInfoS(ctx, "connected node", "nodeID", partitionForImporting.RemoteNodeID)

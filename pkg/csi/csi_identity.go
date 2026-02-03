@@ -130,7 +130,15 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 			volumeCR.Status.NodeName,
 		)
 		if !found {
-			logErrorS(ctx, nil, "failed to find addresses which have connectivity", "pvc", volumeCR.Name)
+			logErrorS(
+				ctx, nil, "failed to find addresses which have connectivity",
+				"pvc", volumeCR.Name,
+				"networkTCPAddresses", networkTCPAddresses,
+				"networkRDMAAddresses", networkRDMAAddresses,
+				"nodeID", d.nodeID,
+				"remoteNodeID", volumeCR.Status.NodeName,
+			)
+
 			continue
 		}
 
