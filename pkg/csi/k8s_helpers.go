@@ -83,11 +83,6 @@ func getNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, strin
 		return networkTCPAddress, networkRDMAAddress
 	}
 
-	calicoAddress, foundCalico := normalizeAddress(ctx, node.Name, annotations[calicoAddressLabelKey])
-	if foundCalico {
-		return calicoAddress, networkRDMAAddress
-	}
-
 	for _, address := range node.Status.Addresses {
 		if address.Type == corev1.NodeInternalIP {
 			return strings.TrimSpace(address.Address), networkRDMAAddress

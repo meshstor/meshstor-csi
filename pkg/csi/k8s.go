@@ -54,7 +54,6 @@ const (
 	nodeLabelPrefix              = "meshstor.io/node-"
 	meshstorAddressTCPLabelKey   = "meshstor.io/nvme-over-tcp-address"
 	meshstorAddressRDMALabelKey  = "meshstor.io/nvme-over-rdma-address"
-	calicoAddressLabelKey        = "projectcalico.org/IPv4Address"
 )
 
 const (
