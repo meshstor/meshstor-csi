@@ -177,9 +177,6 @@ func parseVolumeContextValue(volumeContext map[string]string, fieldName string) 
 	case drivesPerCopyContextKey:
 		defaultValue = drivesPerCopyDefaultValue
 		minimumValue = drivesPerCopyMinimumValue
-	case writeBehindContextKey:
-		defaultValue = writeBehindDefaultValue
-		minimumValue = writeBehindMinimumValue
 	default:
 		return 0, status.Errorf(codes.InvalidArgument, "Invalid field name: %s", fieldName)
 	}

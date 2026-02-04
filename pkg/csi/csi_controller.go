@@ -75,6 +75,16 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Error(codes.InvalidArgument, "Volume Capabilities cannot be empty")
 	}
 
+	numberOfCopies, err := parseVolumeContextValue(req.GetParameters(), numberOfCopiesContextKey)
+	if err != nil {
+		return nil, err
+	}
+
+	drivesPerCopy, err := parseVolumeContextValue(req.GetParameters(), drivesPerCopyContextKey)
+	if err != nil {
+		return nil, err
+	}
+
 	capacityRange := req.GetCapacityRange()
 	if capacityRange == nil {
 		return nil, status.Error(codes.InvalidArgument, "CapacityRange cannot be empty")
@@ -94,7 +104,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	if err != nil && status.Code(err) != codes.NotFound { //nolint:gocritic // prefer else-if here
 		return nil, err
 	} else if status.Code(err) == codes.NotFound {
-		err = createVolumeCR(ctx, d.driver.k8sClient, req.GetName(), alignedCapacityBytes)
+		err = createVolumeCR(ctx, d.driver.k8sClient, req.GetName(), alignedCapacityBytes, numberOfCopies, drivesPerCopy)
 		if err != nil {
 			return nil, err
 		}

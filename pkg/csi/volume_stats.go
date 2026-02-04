@@ -76,10 +76,10 @@ func getVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.Me
 		DisksDown:     volumeCR.Status.DownDevices,
 	}
 
-	return getVolumeConditionFromMDStat(ctx, &mdStat)
+	return getVolumeConditionFromMDStat(ctx, &mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy)
 }
 
-func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat) *csi.VolumeCondition {
+func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, numberOfCopies int, drivesPerCopy int) *csi.VolumeCondition {
 	if stat == nil {
 		return &csi.VolumeCondition{
 			Abnormal: true,
@@ -87,9 +87,14 @@ func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat) *csi
 		}
 	}
 
+	activityState := stat.ActivityState
+	if int64(numberOfCopies*drivesPerCopy) > stat.DisksTotal {
+		activityState = "unfulfilled"
+	}
+
 	abnormal := false
-	message := fmt.Sprintf("State: %s, Partitions: %d/%d", stat.ActivityState, stat.DisksActive, stat.DisksTotal)
-	if stat.ActivityState != "active" && stat.ActivityState != "clean" {
+	message := fmt.Sprintf("State: %s, Partitions: %d/%d", activityState, stat.DisksActive, stat.DisksTotal)
+	if activityState != "active" && activityState != "clean" {
 		abnormal = true
 	}
 	if stat.DisksFailed > 0 || stat.DisksDown > 0 {

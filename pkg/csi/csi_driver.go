@@ -52,9 +52,6 @@ const (
 	drivesPerCopyContextKey    = "drivesPerCopy"
 	drivesPerCopyDefaultValue  = 1
 	drivesPerCopyMinimumValue  = 1
-	writeBehindContextKey      = "writeBehind"
-	writeBehindDefaultValue    = 0
-	writeBehindMinimumValue    = 0
 )
 
 var ErrUnsupportedProtocol = errors.New("unsupported protocol")

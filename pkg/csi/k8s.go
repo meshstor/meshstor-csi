@@ -80,7 +80,7 @@ type Partition struct {
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
-func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID string, capacityBytes int64) error {
+func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int) error {
 	nvmeofNamespaceID, err := calculateNVMEoFNamespaceID(ctx, k8sClient, volumeID)
 	if err != nil {
 		return err
@@ -93,6 +93,8 @@ func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID strin
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes:     capacityBytes,
 			NVMEoFNamespaceID: nvmeofNamespaceID,
+			NumberOfCopies:    numberOfCopies,
+			DrivesPerCopy:     drivesPerCopy,
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			Phase:      crPhaseNew,
@@ -257,16 +259,11 @@ func updateVolumeCRWithFormattedAt(
 func updateVolumeCRWithVolumeStats(
 	ctx context.Context,
 	k8sClient client.Client,
-	name string,
+	volumeCR *meshstorv1.MeshStorVolume,
 	mdStat *procfs.MDStat,
 ) error {
 	if mdStat == nil {
 		return nil
-	}
-
-	volumeCR, err := getVolumeCR(ctx, k8sClient, name)
-	if err != nil {
-		return err
 	}
 
 	volumeCR.Status.MDState = mdStat.ActivityState
@@ -276,7 +273,7 @@ func updateVolumeCRWithVolumeStats(
 	volumeCR.Status.DownDevices = mdStat.DisksDown
 	volumeCR.Status.SyncPercentage = fmt.Sprintf("%.0f%%", mdStat.BlocksSyncedPct)
 
-	err = k8sClient.Status().Update(ctx, volumeCR)
+	err := k8sClient.Status().Update(ctx, volumeCR)
 	if err != nil {
 		return err
 	}

@@ -72,13 +72,19 @@ spec:
               capacityBytes:
                 format: int64
                 type: integer
+              drivesPerCopy:
+                type: integer
               formattedAt:
                 format: date-time
                 type: string
+              numberOfCopies:
+                type: integer
               nvmeofNamespaceID:
                 type: integer
             required:
             - capacityBytes
+            - drivesPerCopy
+            - numberOfCopies
             - nvmeofNamespaceID
             type: object
           status:

@@ -355,18 +355,23 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.NotFound, "Volume is not mounted")
 	}
 
-	stat, err := getMDStat(mdDeviceName)
+	volumeCR, err := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to get volume CR: %v", err)
+	}
+
+	mdStat, err := getMDStat(mdDeviceName)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to get volume condition: %v", err)
 	}
-	volumeCondition := getVolumeConditionFromMDStat(ctx, stat)
+	volumeCondition := getVolumeConditionFromMDStat(ctx, mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy)
 
 	usage, err := getVolumeUsage(req.GetVolumePath())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to get volume usage: %v", err)
 	}
 
-	err = updateVolumeCRWithVolumeStats(ctx, n.driver.k8sClient, req.GetVolumeId(), stat)
+	err = updateVolumeCRWithVolumeStats(ctx, n.driver.k8sClient, volumeCR, mdStat)
 	if err != nil {
 		logWarningS(ctx, fmt.Sprintf("failed to update volume CR with volume stats: %v", err))
 	}
