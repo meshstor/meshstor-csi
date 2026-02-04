@@ -42,9 +42,8 @@ import (
 // Regenerate with: grep kubebuilder pkg/csi/k8s.go | sort -u
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list;delete
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
@@ -169,7 +168,6 @@ func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID strin
 	return nodeDevices, networkTCPAddresses, networkRDMAAddresses, nil
 }
 
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 //
 //nolint:funlen // it is just long, not complex
@@ -255,7 +253,7 @@ func updateVolumeCRWithFormattedAt(
 	return nil
 }
 
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 func updateVolumeCRWithVolumeStats(
 	ctx context.Context,
 	k8sClient client.Client,
