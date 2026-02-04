@@ -208,6 +208,55 @@ func TestGetHumanReadableSize(t *testing.T) {
 	}
 }
 
+func TestParseHumanReadableSize(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name          string
+		value         string
+		expectedBytes int64
+	}{
+		{name: "nil", value: "", expectedBytes: 0},
+		{name: "bytes", value: "1B", expectedBytes: 1},
+		{name: "kilobytes_exact", value: "1Ki", expectedBytes: 1024},
+		{name: "kilobytes_fraction", value: "1.5Ki", expectedBytes: 1536},
+		{name: "mebibytes", value: "2Mi", expectedBytes: 2 * 1024 * 1024},
+		{name: "trim_spaces", value: " 1Gi ", expectedBytes: 1024 * 1024 * 1024},
+		{name: "zero_bytes", value: "0B", expectedBytes: 0},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			actualBytes, err := parseHumanReadableSize(testCase.value)
+			if err != nil {
+				t.Fatalf("parseHumanReadableSize(%q) returned error: %v", testCase.value, err)
+			}
+			if actualBytes != testCase.expectedBytes {
+				t.Fatalf("parseHumanReadableSize(%q)=%d, want %d", testCase.value, actualBytes, testCase.expectedBytes)
+			}
+		})
+	}
+
+	errorValues := []string{"1Zi", "-1Gi", "Gi"}
+	for _, value := range errorValues {
+		t.Run("invalid_"+value, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := parseHumanReadableSize(value)
+			if err == nil {
+				t.Fatalf("parseHumanReadableSize(%q) expected error, got nil", value)
+			}
+
+			statusCode := status.Code(err)
+			if statusCode != codes.InvalidArgument {
+				t.Fatalf("statusCode=%v, want %v", statusCode, codes.InvalidArgument)
+			}
+		})
+	}
+}
+
 //nolint:funlen // it is just long, not complex
 func TestGetNodeNetworkAddress(t *testing.T) {
 	t.Parallel()

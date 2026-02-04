@@ -23,6 +23,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 type controllerServer struct {
@@ -44,6 +45,7 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 	// capabilities are static for this CSI.
 	controllerCaps := []csi.ControllerServiceCapability_RPC_Type{
 		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
+		csi.ControllerServiceCapability_RPC_GET_CAPACITY,
 		csi.ControllerServiceCapability_RPC_LIST_VOLUMES,
 		csi.ControllerServiceCapability_RPC_GET_VOLUME,
 	}
@@ -247,7 +249,33 @@ func (d *controllerServer) ListVolumes(ctx context.Context, req *csi.ListVolumes
 
 // GetCapacity get capacity.
 func (d *controllerServer) GetCapacity(ctx context.Context, req *csi.GetCapacityRequest) (*csi.GetCapacityResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "GetCapacity not supported")
+	volumeCapabilities := req.GetVolumeCapabilities()
+	for _, volumeCapability := range volumeCapabilities {
+		err := d.driver.ValidateVolumeCapability(volumeCapability)
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
+
+	numberOfCopies, err := parseVolumeContextValue(req.GetParameters(), numberOfCopiesContextKey)
+	if err != nil {
+		return nil, err
+	}
+
+	drivesPerCopy, err := parseVolumeContextValue(req.GetParameters(), drivesPerCopyContextKey)
+	if err != nil {
+		return nil, err
+	}
+
+	availableBytes, maximumVolumeSize, err := getAvailableCapacityBytesFromNodeDevices(ctx, d.driver.k8sClient, numberOfCopies, drivesPerCopy)
+	if err != nil {
+		return nil, err
+	}
+
+	return &csi.GetCapacityResponse{
+		AvailableCapacity: availableBytes,
+		MaximumVolumeSize: &wrapperspb.Int64Value{Value: maximumVolumeSize},
+	}, nil
 }
 
 // CreateSnapshot create a snapshot.

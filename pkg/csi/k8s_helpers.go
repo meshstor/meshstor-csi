@@ -75,6 +75,56 @@ func getHumanReadableSize(valueBytes uint64) string {
 	return fmt.Sprintf("%.1f%s", rounded, units[unitIndex])
 }
 
+func parseHumanReadableSize(value string) (int64, error) {
+	trimmedValue := strings.TrimSpace(value)
+	if trimmedValue == "" {
+		return 0, nil
+	}
+
+	//nolint:mnd // yes, magic numbers here too
+	unitMultipliers := []struct {
+		suffix     string
+		multiplier float64
+	}{
+		{suffix: "Ei", multiplier: float64(1 << 60)},
+		{suffix: "Pi", multiplier: float64(1 << 50)},
+		{suffix: "Ti", multiplier: float64(1 << 40)},
+		{suffix: "Gi", multiplier: float64(1 << 30)},
+		{suffix: "Mi", multiplier: float64(1 << 20)},
+		{suffix: "Ki", multiplier: float64(1 << 10)},
+		{suffix: "B", multiplier: 1},
+	}
+
+	for _, unitMultiplier := range unitMultipliers {
+		if !strings.HasSuffix(trimmedValue, unitMultiplier.suffix) {
+			continue
+		}
+
+		numberText := strings.TrimSpace(strings.TrimSuffix(trimmedValue, unitMultiplier.suffix))
+		if numberText == "" {
+			return 0, status.Errorf(codes.InvalidArgument, "Size has no value: %q", value)
+		}
+
+		numberValue, err := strconv.ParseFloat(numberText, 64)
+		if err != nil {
+			return 0, status.Errorf(codes.InvalidArgument, "Invalid size value: %q", value)
+		}
+		if numberValue < 0 {
+			return 0, status.Errorf(codes.InvalidArgument, "Size cannot be negative: %q", value)
+		}
+
+		bytesValue := numberValue * unitMultiplier.multiplier
+		maximumSignedInteger64 := float64(math.MaxInt64)
+		if bytesValue > maximumSignedInteger64 {
+			return 0, status.Errorf(codes.InvalidArgument, "Size overflows signed integer range: %q", value)
+		}
+
+		return int64(math.Round(bytesValue)), nil
+	}
+
+	return 0, status.Errorf(codes.InvalidArgument, "Size has invalid unit: %q", value)
+}
+
 func getNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, string) {
 	annotations := node.GetAnnotations()
 	networkTCPAddress, foundTCP := normalizeNodeAddressList(ctx, node.Name, annotations[meshstorAddressTCPLabelKey])

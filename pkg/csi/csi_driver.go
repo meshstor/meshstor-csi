@@ -44,6 +44,7 @@ import (
 const (
 	// DriverName to be registered.
 	DriverName        = "io.meshstor.csi.mesh"
+	MinimalVolumeSize = 512 * 1024 * 1024 // 512 MiB
 
 	numberOfCopiesContextKey   = "numberOfCopies"
 	numberOfCopiesDefaultValue = 2
