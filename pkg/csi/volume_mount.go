@@ -58,9 +58,9 @@ func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest) error
 		return status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}
 
-	mounted, err := isMounted(mdDeviceName, targetPath)
-	if err != nil {
-		return err
+	mounted, wrappedErr := isMounted(mdDeviceName, targetPath)
+	if wrappedErr != nil {
+		return wrappedErr
 	}
 	if !mounted {
 		mdDevicePath := filepath.Join("/dev", mdDeviceName)

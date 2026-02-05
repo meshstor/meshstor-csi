@@ -2,11 +2,10 @@ package csi //nolint:testpackage // it tests internal functions
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -172,9 +171,8 @@ func TestGetVolumeCapacityBytes(t *testing.T) {
 	if err == nil {
 		t.Fatal("getVolumeCapacityBytes expected error, got nil")
 	}
-	statusCode := status.Code(err)
-	if statusCode != codes.InvalidArgument {
-		t.Fatalf("statusCode=%v, want %v", statusCode, codes.InvalidArgument)
+	if !errors.Is(err, ErrInvalidVolumeCapacityBytes) {
+		t.Fatalf("error=%v, want ErrInvalidVolumeCapacityBytes", err)
 	}
 	if capacityBytes != 0 {
 		t.Fatalf("capacityBytes=%d, want %d", capacityBytes, 0)
@@ -249,9 +247,8 @@ func TestParseHumanReadableSize(t *testing.T) {
 				t.Fatalf("parseHumanReadableSize(%q) expected error, got nil", value)
 			}
 
-			statusCode := status.Code(err)
-			if statusCode != codes.InvalidArgument {
-				t.Fatalf("statusCode=%v, want %v", statusCode, codes.InvalidArgument)
+			if !errors.Is(err, ErrInvalidVolumeValue) && !errors.Is(err, ErrInvalidVolumeUnit) {
+				t.Fatalf("error=%v, want ErrInvalidVolumeValue or ErrInvalidVolumeUnit", err)
 			}
 		})
 	}
@@ -361,7 +358,6 @@ func TestParseRequestedReplicas(t *testing.T) {
 		volumeContext map[string]string
 		expected      int
 		expectError   bool
-		expectedCode  codes.Code
 	}{
 		{
 			name:          "missing_key",
@@ -380,14 +376,12 @@ func TestParseRequestedReplicas(t *testing.T) {
 			volumeContext: map[string]string{numberOfCopiesContextKey: "not-a-number"},
 			expected:      numberOfCopiesDefaultValue,
 			expectError:   true,
-			expectedCode:  codes.InvalidArgument,
 		},
 		{
 			name:          "zero_value",
 			volumeContext: map[string]string{numberOfCopiesContextKey: "0"},
 			expected:      numberOfCopiesDefaultValue,
 			expectError:   true,
-			expectedCode:  codes.InvalidArgument,
 		},
 	}
 
@@ -400,9 +394,8 @@ func TestParseRequestedReplicas(t *testing.T) {
 				if err == nil {
 					t.Fatal("parseVolumeContextValue expected error, got nil")
 				}
-				statusCode := status.Code(err)
-				if statusCode != testCase.expectedCode {
-					t.Fatalf("statusCode=%v, want %v", statusCode, testCase.expectedCode)
+				if !errors.Is(err, ErrInvalidVolumeValue) {
+					t.Fatalf("error=%v, want ErrInvalidVolumeValue", err)
 				}
 			} else if err != nil {
 				t.Fatalf("parseVolumeContextValue returned error: %v", err)

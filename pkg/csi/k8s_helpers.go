@@ -2,6 +2,7 @@ package csi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -12,6 +13,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+)
+
+var (
+	ErrInvalidVolumeCapacityBytes = errors.New("invalid volume capacity bytes")
+	ErrInvalidVolumeValue         = errors.New("invalid volume value")
+	ErrInvalidVolumeOverflow      = errors.New("invalid volume overflow")
+	ErrInvalidVolumeUnit          = errors.New("invalid volume unit")
+	ErrInvalidFieldName           = errors.New("invalid field name")
 )
 
 func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string) (string, []NVMEoFPartition) {
@@ -45,7 +54,7 @@ func getPartitionState(partitions []meshstorv1.MeshStorVolumePartition, nodeID s
 // this function is needed for properly mocking volume size in tests.
 func getVolumeCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
 	if volumeCR.Spec.CapacityBytes < 0 {
-		return 0, status.Errorf(codes.InvalidArgument, "Invalid volume capacityBytes: %d", volumeCR.Spec.CapacityBytes)
+		return 0, fmt.Errorf("%w: %d", ErrInvalidVolumeCapacityBytes, volumeCR.Spec.CapacityBytes)
 	}
 
 	return uint64(volumeCR.Spec.CapacityBytes), nil //nolint:gosec // we checked value above
@@ -102,27 +111,27 @@ func parseHumanReadableSize(value string) (int64, error) {
 
 		numberText := strings.TrimSpace(strings.TrimSuffix(trimmedValue, unitMultiplier.suffix))
 		if numberText == "" {
-			return 0, status.Errorf(codes.InvalidArgument, "Size has no value: %q", value)
+			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeValue, value)
 		}
 
 		numberValue, err := strconv.ParseFloat(numberText, 64)
 		if err != nil {
-			return 0, status.Errorf(codes.InvalidArgument, "Invalid size value: %q", value)
+			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeValue, value)
 		}
 		if numberValue < 0 {
-			return 0, status.Errorf(codes.InvalidArgument, "Size cannot be negative: %q", value)
+			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeValue, value)
 		}
 
 		bytesValue := numberValue * unitMultiplier.multiplier
 		maximumSignedInteger64 := float64(math.MaxInt64)
 		if bytesValue > maximumSignedInteger64 {
-			return 0, status.Errorf(codes.InvalidArgument, "Size overflows signed integer range: %q", value)
+			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeOverflow, value)
 		}
 
 		return int64(math.Round(bytesValue)), nil
 	}
 
-	return 0, status.Errorf(codes.InvalidArgument, "Size has invalid unit: %q", value)
+	return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeUnit, value)
 }
 
 func getNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, string) {
@@ -178,7 +187,7 @@ func parseVolumeContextValue(volumeContext map[string]string, fieldName string) 
 		defaultValue = drivesPerCopyDefaultValue
 		minimumValue = drivesPerCopyMinimumValue
 	default:
-		return 0, status.Errorf(codes.InvalidArgument, "Invalid field name: %s", fieldName)
+		return 0, fmt.Errorf("%w: %s", ErrInvalidFieldName, fieldName)
 	}
 
 	valueString, ok := volumeContext[fieldName]
@@ -188,10 +197,10 @@ func parseVolumeContextValue(volumeContext map[string]string, fieldName string) 
 
 	value, err := strconv.Atoi(valueString)
 	if err != nil {
-		return defaultValue, status.Errorf(codes.InvalidArgument, "Failed to convert %s to int: %v", fieldName, err)
+		return defaultValue, fmt.Errorf("%w: %w", ErrInvalidVolumeValue, err)
 	}
 	if value < minimumValue {
-		return defaultValue, status.Errorf(codes.InvalidArgument, "Invalid %s: %d", fieldName, value)
+		return defaultValue, fmt.Errorf("%w: %d", ErrInvalidVolumeValue, value)
 	}
 
 	return value, nil

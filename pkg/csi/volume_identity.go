@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -25,6 +23,8 @@ var (
 	ErrDeviceNotFound          = errors.New("failed to find device by UUID")
 	ErrInvalidVolumeID         = errors.New("invalid volume ID")
 	ErrMultiplePartitionsFound = errors.New("multiple partitions found for volume ID")
+	ErrGetNodeLabelFromName    = errors.New("failed to get node label from name")
+	ErrHashVolumeID            = errors.New("failed to hash volume ID")
 )
 
 var (
@@ -296,7 +296,7 @@ func calculateNVMEoFNamespaceID(ctx context.Context, k8sClient client.Client, vo
 	hasher := fnv.New32a()
 	_, err := hasher.Write([]byte(volumeID))
 	if err != nil {
-		return 0, status.Errorf(codes.Unavailable, "Failed to hash volume ID: %v", err)
+		return 0, fmt.Errorf("%w: %w", ErrHashVolumeID, err)
 	}
 	namespaceID := (uint16(hasher.Sum32()) & 0x1FFF) + 1 //nolint:gosec,mnd // it is safe, result should be from 1 to 8192
 
@@ -318,7 +318,7 @@ func getNodeLabelFromName(name string) (string, error) {
 	hash := fnv.New64a()
 	_, err := hash.Write([]byte(name))
 	if err != nil {
-		return "", status.Errorf(codes.Unavailable, "Failed to get node label from name: %v", err)
+		return "", fmt.Errorf("%w: %w", ErrGetNodeLabelFromName, err)
 	}
 
 	return fmt.Sprintf("%s%x", nodeLabelPrefix, hash.Sum64()), nil

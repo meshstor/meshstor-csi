@@ -82,31 +82,36 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 //
 //nolint:funlen,gocognit,gocyclo // yes, it is complex, we need to simplify it
 func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
-	err := n.validateNodeStageVolumeRequest(req)
-	if err != nil {
-		return nil, err
+	wrappedErr := n.validateNodeStageVolumeRequest(req)
+	if wrappedErr != nil {
+		logErrorS(ctx, wrappedErr, "failed to validate node stage volume request")
+		return nil, wrappedErr
 	}
 
-	err = n.lockVolume(req.GetVolumeId())
-	if err != nil {
-		return nil, err
+	wrappedErr = n.lockVolume(req.GetVolumeId())
+	if wrappedErr != nil {
+		logErrorS(ctx, wrappedErr, "failed to lock volume")
+		return nil, wrappedErr
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	volumeCR, err := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
-	if err != nil {
-		return nil, err
+	volumeCR, wrappedErr := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
+	if wrappedErr != nil {
+		logErrorS(ctx, wrappedErr, "failed to get volume CR")
+		return nil, wrappedErr
 	}
 
 	nodeDevices, networkTCPAddresses, networkRDMAAddresses, err := listK8sNodes(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
-		return nil, err
+		logErrorS(ctx, err, "failed to list K8s nodes")
+		return nil, status.Errorf(codes.Unavailable, "Failed to list K8s nodes: %v", err)
 	}
 
 	// find local partition
 	partition, err := findPartitionByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
-		return nil, err
+		logErrorS(ctx, err, "failed to find partition by volume ID")
+		return nil, status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
 	}
 	if partition != nil {
 		logInfoS(ctx, "existing local partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID)
@@ -127,7 +132,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if len(remoteCRPartitions) > 0 {
 		emptyPartitions, connectedPartitions, err = connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, networkTCPAddresses, networkRDMAAddresses)
 		if err != nil {
-			return nil, err
+			logErrorS(ctx, err, "failed to connect remote partitions")
+			return nil, status.Errorf(codes.Unavailable, "Failed to connect remote partitions: %v", err)
 		}
 		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
 		if len(emptyPartitionNames) > 0 {
@@ -141,6 +147,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// if PV was formatted, but no ex-raid-members found, we are in trouble
 	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitions) == 0 && (partition == nil || partition.MDEventsCounter == "-1") {
+		logErrorS(ctx, nil, "no connected remote partitions and local partition found")
 		return nil, status.Errorf(codes.Unavailable, "No connected remote partitions and local partition found")
 	}
 
@@ -149,7 +156,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if len(connectedPartitions) > 0 || (partition != nil && partition.MDEventsCounter != "-1") {
 		mdDeviceName, err = assembleMDDevice(ctx, req.GetVolumeId(), partition, connectedPartitions)
 		if err != nil {
-			return nil, err
+			logErrorS(ctx, err, "failed to assemble MD device")
+			return nil, status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)
 		}
 	}
 
@@ -160,33 +168,38 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if partition == nil {
 		// we are in trouble here if we have formatted PV, but no ex-raid-members found
 		if !volumeCR.Spec.FormattedAt.IsZero() && mdDeviceName == "" {
+			logErrorS(ctx, nil, "no connected block devices and local partition found, retry")
 			return nil, status.Errorf(codes.Unavailable, "No connected block devices and local partition found, retry")
 		}
 
 		// create local partition if PV never was formatted or if there are remote partitions with data
 		partition, err = createLocalPartition(ctx, req.GetVolumeId(), volumeCR, nodeDevices[n.nodeID])
 		if err != nil {
-			return nil, err
+			logErrorS(ctx, err, "failed to create local partition")
+			return nil, status.Errorf(codes.Unavailable, "Failed to create local partition: %v", err)
 		}
 	}
 
 	// request remote block devices
 	err = requestVolumeCRPartitions(ctx, n.driver.k8sClient, volumeCR, nodeDevices, n.nodeID, partition, req.GetVolumeContext())
 	if err != nil {
-		return nil, err
+		logErrorS(ctx, err, "failed to request volume CR partitions")
+		return nil, status.Errorf(codes.Unavailable, "Failed to request volume CR partitions: %v", err)
 	}
 
 	// add empty partitions to MD device
 	if mdDeviceName == "" {
 		mdDeviceName, err = createMDDevice(ctx, req.GetVolumeId(), partition, emptyPartitions)
 		if err != nil {
-			return nil, err
+			logErrorS(ctx, err, "failed to create MD device")
+			return nil, status.Errorf(codes.Unavailable, "Failed to create MD device: %v", err)
 		}
 	} else {
 		mdDeviceUUID := getMDDeviceUUID(req.GetVolumeId())
 		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDeviceName, true, partition, emptyPartitions)
 		if err != nil {
-			return nil, err
+			logErrorS(ctx, err, "failed to add partitions to MD device")
+			return nil, status.Errorf(codes.Unavailable, "Failed to add partitions to MD device: %v", err)
 		}
 	}
 
@@ -194,13 +207,15 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		fsUUID := getFilesystemUUID(req.GetVolumeId())
 		err = goparted.FormatXFS(ctx, mdDeviceName, fsUUID)
 		if err != nil {
-			return nil, err
+			logErrorS(ctx, err, "failed to format MD device")
+			return nil, status.Errorf(codes.Unavailable, "Failed to format MD device: %v", err)
 		}
 		logInfoS(ctx, "formatted MD device", "mdDeviceName", mdDeviceName)
 
 		err = updateVolumeCRFormattedAt(ctx, n.driver.k8sClient, volumeCR)
 		if err != nil {
-			return nil, err
+			logErrorS(ctx, err, "failed to update volume CR formatted at")
+			return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR formatted at: %v", err)
 		}
 		logInfoS(ctx, "updated CR with formatted at", "formattedAt", volumeCR.Spec.FormattedAt.Time)
 	}
@@ -210,24 +225,30 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 // NodeUnstageVolume is called by the CO when a workload
 // that was using the specified volume is being moved to a different node.
+//
+//nolint:funlen // still readable
 func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
+		logErrorS(ctx, nil, "volume id not provided")
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
 	if req.GetStagingTargetPath() == "" {
+		logErrorS(ctx, nil, "staging target path not provided")
 		return nil, status.Error(codes.InvalidArgument, "Staging target path not provided")
 	}
 
-	err := n.lockVolume(req.GetVolumeId())
-	if err != nil {
-		return nil, err
+	wrappedErr := n.lockVolume(req.GetVolumeId())
+	if wrappedErr != nil {
+		logErrorS(ctx, wrappedErr, "failed to lock volume")
+		return nil, wrappedErr
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
 	volumeCRs, err := listVolumeCRsByNodeID(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to get volume CRs by node ID: %v", err)
+		logErrorS(ctx, err, "failed to get volume CRs by node ID")
+		return nil, status.Errorf(codes.Unavailable, "Failed to get volume CRs by node ID: %v", err)
 	}
 
 	volumeCRIndex := slices.IndexFunc(volumeCRs, func(volumeCR meshstorv1.MeshStorVolume) bool {
@@ -239,13 +260,15 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	if volumeCRIndex == -1 {
 		partition, err := findPartitionByVolumeID(ctx, req.GetVolumeId())
 		if err != nil {
-			return nil, err
+			logErrorS(ctx, err, "failed to find partition by volume ID")
+			return nil, status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
 		}
 		if partition != nil {
 			logInfoS(ctx, "found removed local partition", "partitionUUID", partition.PartitionUUID)
 			err = goparted.RemovePartition(ctx, partition)
 			if err != nil {
-				return nil, err
+				logErrorS(ctx, err, "failed to remove partition")
+				return nil, status.Errorf(codes.Unavailable, "Failed to remove partition: %v", err)
 			}
 			logInfoS(ctx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
 		}
@@ -257,14 +280,16 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	volumeCRs[volumeCRIndex].Status.NodeName = ""
 	err = n.driver.k8sClient.Status().Update(ctx, &volumeCRs[volumeCRIndex])
 	if err != nil {
-		return nil, err
+		logErrorS(ctx, err, "failed to update volume CR with empty node name")
+		return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR with empty node name: %v", err)
 	}
 	logInfoS(ctx, "updated CR with empty node name")
 
 	// stop MD device for the local partitions
 	err = stopMDDevices(ctx, volumeCRs, n.nodeID)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to stop MD devices: %v", err)
+		logErrorS(ctx, err, "failed to stop MD devices")
+		return nil, status.Errorf(codes.Unavailable, "Failed to stop MD devices: %v", err)
 	}
 
 	return &csi.NodeUnstageVolumeResponse{}, nil
@@ -272,25 +297,29 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 
 // NodePublishVolume mounts the volume on the node.
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
-	err := n.validateNodePublishVolumeRequest(req)
-	if err != nil {
-		return nil, err
+	wrappedErr := n.validateNodePublishVolumeRequest(req)
+	if wrappedErr != nil {
+		logErrorS(ctx, wrappedErr, "failed to validate node publish volume request")
+		return nil, wrappedErr
 	}
 
-	err = n.lockVolume(req.GetVolumeId())
-	if err != nil {
-		return nil, err
+	wrappedErr = n.lockVolume(req.GetVolumeId())
+	if wrappedErr != nil {
+		logErrorS(ctx, wrappedErr, "failed to lock volume")
+		return nil, wrappedErr
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	err = os.MkdirAll(req.GetTargetPath(), 0o750) //nolint:mnd // one time operation
+	err := os.MkdirAll(req.GetTargetPath(), 0o750) //nolint:mnd // one time operation
 	if err != nil {
-		return nil, status.Error(codes.Internal, "Failed to create target path")
+		logErrorS(ctx, err, "failed to create target path")
+		return nil, status.Errorf(codes.Unavailable, "Failed to create target path: %v", err)
 	}
 
-	err = mountMDDevice(ctx, req)
-	if err != nil {
-		return nil, err
+	wrappedErr = mountMDDevice(ctx, req)
+	if wrappedErr != nil {
+		logErrorS(ctx, wrappedErr, "failed to mount MD device")
+		return nil, wrappedErr
 	}
 
 	return &csi.NodePublishVolumeResponse{}, nil
@@ -299,16 +328,19 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 // NodeUnpublishVolume unmount the volume from the target path.
 func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
+		logErrorS(ctx, nil, "volume id not provided")
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
 	if req.GetTargetPath() == "" {
+		logErrorS(ctx, nil, "target path not provided")
 		return nil, status.Error(codes.InvalidArgument, "Target path not provided")
 	}
 
-	err := n.lockVolume(req.GetVolumeId())
-	if err != nil {
-		return nil, err
+	wrappedErr := n.lockVolume(req.GetVolumeId())
+	if wrappedErr != nil {
+		logErrorS(ctx, wrappedErr, "failed to lock volume")
+		return nil, wrappedErr
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
@@ -316,18 +348,21 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 	mounter := mountutils.New("")
 	mounted, err := mounter.IsMountPoint(req.GetTargetPath())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, status.Errorf(codes.Internal, "Failed to check if target path is mounted: %v", err)
+		logErrorS(ctx, err, "failed to check if target path is mounted")
+		return nil, status.Errorf(codes.Unavailable, "Failed to check if target path is mounted: %v", err)
 	}
 	if mounted {
 		err = mounter.Unmount(req.GetTargetPath())
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to unmount device %s: %v", req.GetTargetPath(), err)
+			logErrorS(ctx, err, "failed to unmount device")
+			return nil, status.Errorf(codes.Unavailable, "Failed to unmount device %s: %v", req.GetTargetPath(), err)
 		}
 	}
 
 	err = os.Remove(req.GetTargetPath())
 	if err != nil && !os.IsNotExist(err) {
-		return nil, status.Errorf(codes.Internal, "Failed to remove empty directory: %v", err)
+		logErrorS(ctx, err, "failed to remove empty directory")
+		return nil, status.Errorf(codes.Unavailable, "Failed to remove empty directory: %v", err)
 	}
 
 	return &csi.NodeUnpublishVolumeResponse{}, nil
@@ -336,40 +371,48 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 // NodeGetVolumeStats get the volume stats.
 func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
 	if req.GetVolumeId() == "" {
+		logErrorS(ctx, nil, "volume id not provided")
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
 	if req.GetVolumePath() == "" {
+		logErrorS(ctx, nil, "volume path not provided")
 		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
 	}
 
 	mdDeviceName, err := getFilesystemDeviceByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
+		logErrorS(ctx, err, "failed to get device by volume ID")
 		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}
 
 	mounted, err := isMounted(mdDeviceName, req.GetVolumePath())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to check if volume is mounted: %v", err)
+		logErrorS(ctx, err, "failed to check if volume is mounted")
+		return nil, status.Errorf(codes.Unavailable, "Failed to check if volume is mounted: %v", err)
 	}
 	if !mounted {
+		logErrorS(ctx, nil, "volume is not mounted")
 		return nil, status.Errorf(codes.NotFound, "Volume is not mounted")
 	}
 
-	volumeCR, err := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to get volume CR: %v", err)
+	volumeCR, wrappedErr := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
+	if wrappedErr != nil {
+		logErrorS(ctx, wrappedErr, "failed to get volume CR")
+		return nil, wrappedErr
 	}
 
 	mdStat, err := getMDStat(mdDeviceName)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to get volume condition: %v", err)
+		logErrorS(ctx, err, "failed to get volume condition")
+		return nil, status.Errorf(codes.Unavailable, "Failed to get volume condition: %v", err)
 	}
 	volumeCondition := getVolumeConditionFromMDStat(ctx, mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy)
 
 	usage, err := getVolumeUsage(req.GetVolumePath())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to get volume usage: %v", err)
+		logErrorS(ctx, err, "failed to get volume usage")
+		return nil, status.Errorf(codes.Unavailable, "Failed to get volume usage: %v", err)
 	}
 
 	err = updateVolumeCRMDStats(ctx, n.driver.k8sClient, volumeCR, mdStat)
@@ -397,6 +440,7 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
 	rdmaAddresses, err := getRDMAAddresses(ctx)
 	if err != nil {
+		logErrorS(ctx, err, "failed to get RDMA addresses")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get RDMA addresses: %v", err)
 	}
 
@@ -418,7 +462,7 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 func (n *nodeServer) lockVolume(volumeID string) error {
 	_, exists := n.volumeLockMap.LoadOrStore(volumeID, true)
 	if exists {
-		return status.Error(codes.Internal, "Volume is already locked")
+		return status.Error(codes.Unavailable, "Volume is already locked")
 	}
 
 	return nil
@@ -458,9 +502,9 @@ func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolume
 		return status.Error(codes.InvalidArgument, "Volume capability not provided")
 	}
 
-	err := n.driver.ValidateVolumeCapability(volumeCapability)
-	if err != nil {
-		return err
+	wrappedErr := n.driver.ValidateVolumeCapability(volumeCapability)
+	if wrappedErr != nil {
+		return wrappedErr
 	}
 
 	return nil

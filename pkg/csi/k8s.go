@@ -105,7 +105,7 @@ func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID strin
 
 	err = k8sClient.Create(ctx, meshStorVolume)
 	if err != nil {
-		return status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)
+		return err
 	}
 
 	return nil
@@ -434,7 +434,7 @@ func listVolumeCRs(ctx context.Context, k8sClient client.Client) ([]meshstorv1.M
 	volumeList := &meshstorv1.MeshStorVolumeList{}
 	err := k8sClient.List(ctx, volumeList)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to list volumes: %v", err)
+		return nil, err
 	}
 	items := volumeList.Items
 
