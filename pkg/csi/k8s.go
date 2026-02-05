@@ -98,7 +98,7 @@ func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID strin
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			Phase:      crPhaseNew,
-			Partitions: []meshstorv1.MeshStorVolumePartitionStatus{},
+			Partitions: []meshstorv1.MeshStorVolumePartition{},
 		},
 	}
 
@@ -129,11 +129,11 @@ func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*me
 	return volumeCR, nil
 }
 
-// getMeshStorNodes gets the meshstor nodes from the Kubernetes API.
+// listK8sNodes gets the Kubernetes nodes from the Kubernetes API.
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
 //
 //nolint:revive // I don't see other way except 4 returns
-func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID string) (
+func listK8sNodes(ctx context.Context, k8sClient client.Client, nodeID string) (
 	map[string][]string, // list of block devices for partitioning
 	map[string]string, // list of IP/MASK addresses for NVMe over TCP
 	map[string]string, // list of IP/MASK addresses for NVMe over RDMA
@@ -173,7 +173,7 @@ func getMeshStorNodes(ctx context.Context, k8sClient client.Client, nodeID strin
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 //
 //nolint:funlen // it is just long, not complex
-func updateVolumeCRWithRequest(
+func requestVolumeCRPartitions(
 	ctx context.Context,
 	k8sClient client.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -187,51 +187,51 @@ func updateVolumeCRWithRequest(
 		return err
 	}
 	delete(nodes, nodeID)
-	nodesFromPartitionsStatus := getNodesFromPartitionsStatus(volumeCR.Status.Partitions, nodeID)
+	nodesFromVolumeCR := getNodesFromVolumeCRPartitions(volumeCR.Status.Partitions, nodeID)
 	nodesToRequest := slices.Collect(maps.Keys(nodes))
 	nodesToRequest = slices.DeleteFunc(nodesToRequest, func(node string) bool {
-		return slices.Contains(nodesFromPartitionsStatus, node)
+		return slices.Contains(nodesFromVolumeCR, node)
 	})
-	partitionsStatus := slices.Clone(volumeCR.Status.Partitions)
+	partitions := slices.Clone(volumeCR.Status.Partitions)
 
 	if partition != nil {
-		partitionsStatus = slices.DeleteFunc(partitionsStatus, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
+		partitions = slices.DeleteFunc(partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
 			return partition.NodeID == nodeID
 		})
 
-		partitionsStatus = append([]meshstorv1.MeshStorVolumePartitionStatus{{
+		partitions = append([]meshstorv1.MeshStorVolumePartition{{
 			NodeID:        nodeID,
 			PartitionUUID: partition.PartitionUUID,
 			State:         partitionStateCreated,
 			UpdatedAt:     &metav1.Time{Time: time.Now()},
-		}}, partitionsStatus...)
+		}}, partitions...)
 	}
 
 	for _, node := range nodesToRequest {
-		if len(partitionsStatus) >= numberOfCopies {
+		if len(partitions) >= numberOfCopies {
 			break
 		}
-		partitionsStatus = append(partitionsStatus, meshstorv1.MeshStorVolumePartitionStatus{
+		partitions = append(partitions, meshstorv1.MeshStorVolumePartition{
 			NodeID:    node,
 			State:     partitionStateRequested,
 			UpdatedAt: &metav1.Time{Time: time.Now()},
 		})
-		logInfoS(ctx, "requested partition on node", "node", node, "CRpartitionsCount", len(partitionsStatus), "numberOfCopies", numberOfCopies)
+		logInfoS(ctx, "requested partition on node", "node", node, "CRpartitionsCount", len(partitions), "numberOfCopies", numberOfCopies)
 	}
 
-	if len(partitionsStatus) < numberOfCopies {
-		logErrorS(ctx, nil, "not enough nodes to request partitions", "CRpartitionsCount", len(partitionsStatus), "numberOfCopies", numberOfCopies)
+	if len(partitions) < numberOfCopies {
+		logErrorS(ctx, nil, "not enough nodes to request partitions", "CRpartitionsCount", len(partitions), "numberOfCopies", numberOfCopies)
 	}
 
 	volumeCR.Status.NodeName = nodeID
+	volumeCR.Status.Partitions = partitions
 	volumeCR.Status.Phase = crPhaseRequested
-	volumeCR.Status.Partitions = partitionsStatus
 	err = k8sClient.Status().Update(ctx, volumeCR)
 	if err != nil {
 		return err
 	}
 
-	err = updateVolumeCRWithCalculatedLabels(ctx, k8sClient, volumeCR)
+	err = updateVolumeCRNodeLabels(ctx, k8sClient, volumeCR)
 	if err != nil {
 		return err
 	}
@@ -240,7 +240,7 @@ func updateVolumeCRWithRequest(
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
-func updateVolumeCRWithFormattedAt(
+func updateVolumeCRFormattedAt(
 	ctx context.Context,
 	k8sClient client.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -256,7 +256,7 @@ func updateVolumeCRWithFormattedAt(
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
-func updateVolumeCRWithVolumeStats(
+func updateVolumeCRMDStats(
 	ctx context.Context,
 	k8sClient client.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -282,7 +282,7 @@ func updateVolumeCRWithVolumeStats(
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
-func updateVolumeCRWithCalculatedLabels(
+func updateVolumeCRNodeLabels(
 	ctx context.Context,
 	k8sClient client.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -315,7 +315,7 @@ func updateVolumeCRWithCalculatedLabels(
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
-func updateVolumeCRWithPartitionStatusDelete(
+func requestVolumeCRPartitionDeletion(
 	ctx context.Context,
 	k8sClient client.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -330,7 +330,7 @@ func updateVolumeCRWithPartitionStatusDelete(
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
-func updateVolumeCRWithLocalPartitionStatus(
+func updateVolumeCRLocalPartition(
 	ctx context.Context,
 	k8sClient client.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -338,10 +338,10 @@ func updateVolumeCRWithLocalPartitionStatus(
 	partitionUUID string,
 	state string,
 ) error {
-	volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
+	volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
 		return partition.NodeID == nodeID
 	})
-	volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartitionStatus{
+	volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
 		NodeID:        nodeID,
 		PartitionUUID: partitionUUID,
 		State:         state,
@@ -362,7 +362,7 @@ func deleteVolumeCR(ctx context.Context, k8sClient client.Client, name string) e
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
-func getVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID string) ([]meshstorv1.MeshStorVolume, error) {
+func listVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID string) ([]meshstorv1.MeshStorVolume, error) {
 	label, err := getNodeLabelFromName(nodeID)
 	if err != nil {
 		return nil, err
@@ -395,7 +395,7 @@ func listVolumeCRs(ctx context.Context, k8sClient client.Client) ([]meshstorv1.M
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
-func getAvailableCapacityBytesFromNodeDevices(ctx context.Context, k8sClient client.Client, numberOfCopies int, drivesPerCopy int) (int64, int64, error) {
+func getCapacityFromDeviceCRs(ctx context.Context, k8sClient client.Client, numberOfCopies int, drivesPerCopy int) (int64, int64, error) {
 	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
 	err := k8sClient.List(ctx, nodeDeviceList)
 	if err != nil {
@@ -450,8 +450,8 @@ func getAvailableCapacityBytesFromNodeDevices(ctx context.Context, k8sClient cli
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 //
 //nolint:gocognit,funlen // yes, it is complex, we need to simplify it
-func updateNodeDeviceStats(ctx context.Context, k8sClient client.Client, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) error {
-	nodeDevices, _, _, err := getMeshStorNodes(ctx, k8sClient, nodeID)
+func updateDeviceCRStats(ctx context.Context, k8sClient client.Client, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) error {
+	nodeDevices, _, _, err := listK8sNodes(ctx, k8sClient, nodeID)
 	if err != nil {
 		return err
 	}

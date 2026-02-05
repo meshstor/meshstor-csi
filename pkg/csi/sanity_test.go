@@ -50,13 +50,13 @@ func TestSanity(t *testing.T) {
 
 	// force only one copy of the volume
 	patches.ApplyFunc(parseVolumeContextValue, func(map[string]string, string) (int, error) { return 1, nil })
-	// run updateNodeDeviceStats to update node device stats before getAvailableCapacityBytesFromNodeDevices
-	patches.ApplyFunc(getAvailableCapacityBytesFromNodeDevices, func(ctx context.Context, k8sClient client.Client, numberOfCopies int, drivesPerCopy int) (int64, int64, error) {
+	// run updateDeviceCRStats to update node device stats before getCapacityFromDeviceCRs
+	patches.ApplyFunc(getCapacityFromDeviceCRs, func(ctx context.Context, k8sClient client.Client, numberOfCopies int, drivesPerCopy int) (int64, int64, error) {
 		volumeResources, err := listVolumeCRs(ctx, k8sClient)
 		if err != nil {
 			return 0, 0, err
 		}
-		err = updateNodeDeviceStats(ctx, k8sClient, testNodeID, volumeResources)
+		err = updateDeviceCRStats(ctx, k8sClient, testNodeID, volumeResources)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -65,14 +65,14 @@ func TestSanity(t *testing.T) {
 		var maximumVolumeSize int64
 		var capacityError error
 		patches.Origin(func() {
-			availableCapacity, maximumVolumeSize, capacityError = getAvailableCapacityBytesFromNodeDevices(ctx, k8sClient, numberOfCopies, drivesPerCopy)
+			availableCapacity, maximumVolumeSize, capacityError = getCapacityFromDeviceCRs(ctx, k8sClient, numberOfCopies, drivesPerCopy)
 		})
 
 		return availableCapacity, maximumVolumeSize, capacityError
 	})
 	// Allow only loop devices for sanity test
 	allowedDeviceTypes = []string{blkid.TypeLoop}
-	patches.ApplyFunc(getMeshStorNodes, func(context.Context, client.Client, string) (map[string][]string, map[string]string, map[string]string, error) {
+	patches.ApplyFunc(listK8sNodes, func(context.Context, client.Client, string) (map[string][]string, map[string]string, map[string]string, error) {
 		return map[string][]string{
 				testNodeID: {"loop777"},
 			}, map[string]string{

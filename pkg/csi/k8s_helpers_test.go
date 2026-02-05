@@ -68,7 +68,7 @@ func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
 func TestGetPartitionsFromVolumeCustomResource(t *testing.T) {
 	t.Parallel()
 
-	partitionStatuses := []meshstorv1.MeshStorVolumePartitionStatus{
+	partitions := []meshstorv1.MeshStorVolumePartition{
 		{
 			NodeID:        "local-node",
 			PartitionUUID: "local-partition-uuid",
@@ -92,7 +92,7 @@ func TestGetPartitionsFromVolumeCustomResource(t *testing.T) {
 	}
 
 	namespaceID := uint16(7)
-	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(partitionStatuses, namespaceID, "local-node")
+	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(partitions, namespaceID, "local-node")
 	if localPartitionUUID != "local-partition-uuid" {
 		t.Fatalf("localPartitionUUID=%q, want %q", localPartitionUUID, "local-partition-uuid")
 	}
@@ -117,7 +117,7 @@ func TestGetPartitionsFromVolumeCustomResource(t *testing.T) {
 func TestGetPartitionState(t *testing.T) {
 	t.Parallel()
 
-	partitionStatuses := []meshstorv1.MeshStorVolumePartitionStatus{
+	partitions := []meshstorv1.MeshStorVolumePartition{
 		{
 			NodeID:        "node-one",
 			PartitionUUID: "partition-one",
@@ -130,7 +130,7 @@ func TestGetPartitionState(t *testing.T) {
 		},
 	}
 
-	state, found := getPartitionState(partitionStatuses, "node-two")
+	state, found := getPartitionState(partitions, "node-two")
 	if !found {
 		t.Fatal("getPartitionState returned found=false, want true")
 	}
@@ -138,7 +138,7 @@ func TestGetPartitionState(t *testing.T) {
 		t.Fatalf("getPartitionState state=%q, want %q", state, partitionStateSyncing)
 	}
 
-	state, found = getPartitionState(partitionStatuses, "node-three")
+	state, found = getPartitionState(partitions, "node-three")
 	if found {
 		t.Fatal("getPartitionState returned found=true, want false")
 	}
@@ -325,10 +325,10 @@ func TestGetNodeNetworkAddress(t *testing.T) {
 	}
 }
 
-func TestGetNodesFromPartitionsStatus(t *testing.T) {
+func TestGetNodesFromVolumeCRPartitions(t *testing.T) {
 	t.Parallel()
 
-	partitionStatuses := []meshstorv1.MeshStorVolumePartitionStatus{
+	partitions := []meshstorv1.MeshStorVolumePartition{
 		{
 			NodeID:        "local-node",
 			PartitionUUID: "partition-local",
@@ -346,7 +346,7 @@ func TestGetNodesFromPartitionsStatus(t *testing.T) {
 		},
 	}
 
-	remoteNodeIDs := getNodesFromPartitionsStatus(partitionStatuses, "local-node")
+	remoteNodeIDs := getNodesFromVolumeCRPartitions(partitions, "local-node")
 	expectedNodeIDs := []string{"remote-node-one", "remote-node-two"}
 	if !reflect.DeepEqual(remoteNodeIDs, expectedNodeIDs) {
 		t.Fatalf("remoteNodeIDs=%v, want %v", remoteNodeIDs, expectedNodeIDs)

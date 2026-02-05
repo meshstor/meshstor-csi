@@ -97,7 +97,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, err
 	}
 
-	nodeDevices, networkTCPAddresses, networkRDMAAddresses, err := getMeshStorNodes(ctx, n.driver.k8sClient, n.nodeID)
+	nodeDevices, networkTCPAddresses, networkRDMAAddresses, err := listK8sNodes(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +170,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// request remote block devices
-	err = updateVolumeCRWithRequest(ctx, n.driver.k8sClient, volumeCR, nodeDevices, n.nodeID, partition, req.GetVolumeContext())
+	err = requestVolumeCRPartitions(ctx, n.driver.k8sClient, volumeCR, nodeDevices, n.nodeID, partition, req.GetVolumeContext())
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +197,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 		logInfoS(ctx, "formatted MD device", "mdDeviceName", mdDeviceName)
 
-		err = updateVolumeCRWithFormattedAt(ctx, n.driver.k8sClient, volumeCR)
+		err = updateVolumeCRFormattedAt(ctx, n.driver.k8sClient, volumeCR)
 		if err != nil {
 			return nil, err
 		}
@@ -224,7 +224,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	volumeCRs, err := getVolumeCRsByNodeID(ctx, n.driver.k8sClient, n.nodeID)
+	volumeCRs, err := listVolumeCRsByNodeID(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Failed to get volume CRs by node ID: %v", err)
 	}
@@ -371,9 +371,14 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.Internal, "Failed to get volume usage: %v", err)
 	}
 
-	err = updateVolumeCRWithVolumeStats(ctx, n.driver.k8sClient, volumeCR, mdStat)
+	err = updateVolumeCRMDStats(ctx, n.driver.k8sClient, volumeCR, mdStat)
 	if err != nil {
 		logWarningS(ctx, fmt.Sprintf("failed to update volume CR with volume stats: %v", err))
+	}
+
+	err = updateVolumeCRNodeLabels(ctx, n.driver.k8sClient, volumeCR)
+	if err != nil {
+		logWarningS(ctx, fmt.Sprintf("failed to update volume CR node labels: %v", err))
 	}
 
 	return &csi.NodeGetVolumeStatsResponse{

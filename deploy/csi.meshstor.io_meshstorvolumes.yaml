@@ -105,8 +105,8 @@ spec:
                 type: string
               partitions:
                 items:
-                  description: MeshStorVolumePartitionStatus defines the status of
-                    a particular partition of the volume.
+                  description: MeshStorVolumePartition defines the status of a particular
+                    partition of the volume.
                   properties:
                     nodeID:
                       type: string

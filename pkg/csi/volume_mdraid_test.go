@@ -23,7 +23,7 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			NodeName: "local-node",
-			Partitions: []meshstorv1.MeshStorVolumePartitionStatus{
+			Partitions: []meshstorv1.MeshStorVolumePartition{
 				{
 					NodeID:        "remote-node",
 					PartitionUUID: "partition-uuid",
@@ -40,12 +40,12 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 		NVMEoFQualifiedName: qualifiedName,
 	}
 
-	volumeResourceResult, err := getVolumeCRByPartitionUUID(devicePartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
+	volumeResourceResult, err := findVolumeCRByPartitionUUID(devicePartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
 	if err != nil {
-		t.Fatalf("getVolumeCRByPartitionUUID returned error: %v", err)
+		t.Fatalf("findVolumeCRByPartitionUUID returned error: %v", err)
 	}
 	if volumeResourceResult == nil {
-		t.Fatal("getVolumeCRByPartitionUUID returned nil volume resource")
+		t.Fatal("findVolumeCRByPartitionUUID returned nil volume resource")
 	}
 	if volumeResourceResult.GetName() != volumeResource.GetName() {
 		t.Fatalf("volume name=%q, want %q", volumeResourceResult.GetName(), volumeResource.GetName())
@@ -61,14 +61,14 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 		NVMEoFQualifiedName: nonMatchingQualifiedName,
 	}
 
-	volumeResourceResult, err = getVolumeCRByPartitionUUID(nonMatchingPartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
+	volumeResourceResult, err = findVolumeCRByPartitionUUID(nonMatchingPartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
 	if err == nil {
-		t.Fatal("getVolumeCRByPartitionUUID expected error, got nil")
+		t.Fatal("findVolumeCRByPartitionUUID expected error, got nil")
 	}
 	if !errors.Is(err, ErrVolumeCRNotFound) {
-		t.Fatalf("getVolumeCRByPartitionUUID error=%v, want ErrVolumeCRNotFound", err)
+		t.Fatalf("findVolumeCRByPartitionUUID error=%v, want ErrVolumeCRNotFound", err)
 	}
 	if volumeResourceResult != nil {
-		t.Fatal("getVolumeCRByPartitionUUID expected nil volume resource")
+		t.Fatal("findVolumeCRByPartitionUUID expected nil volume resource")
 	}
 }

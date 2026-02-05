@@ -33,19 +33,19 @@ type MeshStorVolumeSpec struct {
 
 // MeshStorVolumeStatus defines the observed state of MeshStorVolume.
 type MeshStorVolumeStatus struct {
-	Phase          string                          `json:"phase,omitempty"`
-	NodeName       string                          `json:"nodeName,omitempty"`
-	MDState        string                          `json:"mdState,omitempty"`
-	TotalDevices   int64                           `json:"totalDevices,omitempty"`
-	ActiveDevices  int64                           `json:"activeDevices,omitempty"`
-	FailedDevices  int64                           `json:"failedDevices,omitempty"`
-	DownDevices    int64                           `json:"downDevices,omitempty"`
-	SyncPercentage string                          `json:"syncPercentage,omitempty"`
-	Partitions     []MeshStorVolumePartitionStatus `json:"partitions,omitempty"`
+	Phase          string                    `json:"phase,omitempty"`
+	NodeName       string                    `json:"nodeName,omitempty"`
+	MDState        string                    `json:"mdState,omitempty"`
+	TotalDevices   int64                     `json:"totalDevices,omitempty"`
+	ActiveDevices  int64                     `json:"activeDevices,omitempty"`
+	FailedDevices  int64                     `json:"failedDevices,omitempty"`
+	DownDevices    int64                     `json:"downDevices,omitempty"`
+	SyncPercentage string                    `json:"syncPercentage,omitempty"`
+	Partitions     []MeshStorVolumePartition `json:"partitions,omitempty"`
 }
 
-// MeshStorVolumePartitionStatus defines the status of a particular partition of the volume.
-type MeshStorVolumePartitionStatus struct {
+// MeshStorVolumePartition defines the status of a particular partition of the volume.
+type MeshStorVolumePartition struct {
 	NodeID        string       `json:"nodeID"`                  //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
 	PartitionUUID string       `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
 	State         string       `json:"state,omitempty"`

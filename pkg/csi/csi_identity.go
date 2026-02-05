@@ -57,7 +57,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		return &csi.ProbeResponse{}, nil
 	}
 
-	volumeCRs, err := getVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
+	volumeCRs, err := listVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get volume CRs")
 		return &csi.ProbeResponse{}, nil
@@ -68,7 +68,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		logErrorS(ctx, err, "failed to stop MD devices")
 	}
 
-	nodeDevices, networkTCPAddresses, networkRDMAAddresses, err := getMeshStorNodes(ctx, d.k8sClient, d.nodeID)
+	nodeDevices, networkTCPAddresses, networkRDMAAddresses, err := listK8sNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get mesh stor nodes")
 		return &csi.ProbeResponse{}, nil
@@ -115,7 +115,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		if state == partitionStateRequested {
 			// Provider host can do transitions from Requested to Created.
 			// All other states are handled by consumer hosts.
-			err = updateVolumeCRWithLocalPartitionStatus(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, partitionStateCreated)
+			err = updateVolumeCRLocalPartition(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, partitionStateCreated)
 			if err != nil {
 				logErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name)
 				continue
@@ -195,7 +195,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		logErrorS(ctx, err, "failed to add imported partitions")
 	}
 
-	err = updateNodeDeviceStats(ctx, d.k8sClient, d.nodeID, volumeCRs)
+	err = updateDeviceCRStats(ctx, d.k8sClient, d.nodeID, volumeCRs)
 	if err != nil {
 		logErrorS(ctx, err, "failed to update node device stats")
 	}

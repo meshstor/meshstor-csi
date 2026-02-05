@@ -14,7 +14,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 )
 
-func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartitionStatus, nvmeofNamespaceID uint16, nodeID string) (string, []NVMEoFPartition) {
+func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string) (string, []NVMEoFPartition) {
 	var localPartitionUUID string
 	var remotePartitions []NVMEoFPartition
 	for _, partition := range partitions {
@@ -32,7 +32,7 @@ func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartitionSt
 	return localPartitionUUID, remotePartitions
 }
 
-func getPartitionState(partitions []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) (string, bool) {
+func getPartitionState(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) (string, bool) {
 	for _, partition := range partitions {
 		if partition.NodeID == nodeID {
 			return partition.State, true
@@ -155,9 +155,9 @@ func parseSelectedBlockDevicesLabelValue(selectedBlockDevicesLabelValue string) 
 	return deviceNames
 }
 
-func getNodesFromPartitionsStatus(partitionsStatus []meshstorv1.MeshStorVolumePartitionStatus, nodeID string) []string {
+func getNodesFromVolumeCRPartitions(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) []string {
 	nodes := make([]string, 0)
-	for _, partition := range partitionsStatus {
+	for _, partition := range partitions {
 		if partition.NodeID == nodeID {
 			continue
 		}

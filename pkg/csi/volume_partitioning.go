@@ -111,12 +111,12 @@ func cleanupLocalVolumeCR(
 	}
 
 	if partition != nil {
-		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartitionStatus) bool {
+		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartition) bool {
 			return partitionCR.PartitionUUID == partition.PartitionUUID
 		})
 	} else {
 		// partition is already deleted or never existed, remove it from the list
-		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartitionStatus) bool {
+		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartition) bool {
 			return partitionCR.NodeID == nodeID
 		})
 	}
@@ -131,14 +131,14 @@ func cleanupLocalVolumeCR(
 		return true, nil
 	}
 
-	remoteNodeNames := lo.Map(volumeCR.Status.Partitions, func(p meshstorv1.MeshStorVolumePartitionStatus, _ int) string { return p.NodeID })
+	remoteNodeNames := lo.Map(volumeCR.Status.Partitions, func(p meshstorv1.MeshStorVolumePartition, _ int) string { return p.NodeID })
 	logInfoS(ctx, "partitions to be deleted on remote nodes", "nodes", remoteNodeNames)
-	err := updateVolumeCRWithPartitionStatusDelete(ctx, k8sClient, volumeCR)
+	err := requestVolumeCRPartitionDeletion(ctx, k8sClient, volumeCR)
 	if err != nil {
 		return false, err
 	}
 
-	err = updateVolumeCRWithCalculatedLabels(ctx, k8sClient, volumeCR)
+	err = updateVolumeCRNodeLabels(ctx, k8sClient, volumeCR)
 	if err != nil {
 		return false, err
 	}

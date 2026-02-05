@@ -277,7 +277,7 @@ func (d *controllerServer) GetCapacity(ctx context.Context, req *csi.GetCapacity
 		return nil, err
 	}
 
-	availableBytes, maximumVolumeSize, err := getAvailableCapacityBytesFromNodeDevices(ctx, d.driver.k8sClient, numberOfCopies, drivesPerCopy)
+	availableBytes, maximumVolumeSize, err := getCapacityFromDeviceCRs(ctx, d.driver.k8sClient, numberOfCopies, drivesPerCopy)
 	if err != nil {
 		return nil, err
 	}

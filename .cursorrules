@@ -3,7 +3,7 @@ This is a Go project. These rules are strict.
 Style:
 - MUST use Go idiomatic Go naming.
 - MUST NOT use abbreviations or acronyms or shortened words (external imports are ok):
-  - allowed abbreviations ONLY: ctx, err, req, resp, md/MD, fs/FS, id/ID, uuid/UUID, csi/CSI, k8s/K8s, api/API
+  - allowed abbreviations ONLY: ctx, err, req, resp, md/MD, fs/FS, id/ID, uuid/UUID, csi/CSI, k8s/K8s, api/API, cr/CR, nvmeof/NVMeoF, stats/Stats
 - MUST use early returns; avoid `else` after a `return`.
   - GOOD: `if ok { return nil }` then `return err`
 - MUST avoid variable assignment/declaration inside an `if` initializer.

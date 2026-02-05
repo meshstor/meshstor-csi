@@ -42,7 +42,7 @@ func connectRemotePartitions(
 		return emptyPartitionNames, connectedPartitionNames, err
 	}
 
-	crPartitionsByNamespaceID := make(map[uint16][]meshstorv1.MeshStorVolumePartitionStatus, 0)
+	crPartitionsByNamespaceID := make(map[uint16][]meshstorv1.MeshStorVolumePartition, 0)
 	for _, volumeCR := range volumeCRs {
 		for _, remotePartition := range volumeCR.Status.Partitions {
 			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSyncing && remotePartition.State != partitionStateSynced {
@@ -72,7 +72,7 @@ func connectRemotePartitions(
 			continue
 		}
 
-		found = slices.ContainsFunc(crPartitions, func(partition meshstorv1.MeshStorVolumePartitionStatus) bool {
+		found = slices.ContainsFunc(crPartitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
 			return partition.NodeID == remoteNodeID && partition.PartitionUUID == mountedPartition.PartitionUUID
 		})
 		if !found {

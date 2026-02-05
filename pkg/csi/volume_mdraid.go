@@ -286,7 +286,7 @@ func addImportedPartitions(
 	}
 
 	for _, partition := range connectedPartitions {
-		volumeCR, err := getVolumeCRByPartitionUUID(partition, nodeID, volumeCRs)
+		volumeCR, err := findVolumeCRByPartitionUUID(partition, nodeID, volumeCRs)
 		if err != nil {
 			return err
 		}
@@ -302,7 +302,7 @@ func addImportedPartitions(
 	}
 
 	for _, partition := range emptyPartitions {
-		volumeCR, err := getVolumeCRByPartitionUUID(partition, nodeID, volumeCRs)
+		volumeCR, err := findVolumeCRByPartitionUUID(partition, nodeID, volumeCRs)
 		if err != nil {
 			return err
 		}
@@ -320,7 +320,7 @@ func addImportedPartitions(
 	return nil
 }
 
-func getVolumeCRByPartitionUUID(partition blkid.DeviceInfo, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) (*meshstorv1.MeshStorVolume, error) {
+func findVolumeCRByPartitionUUID(partition blkid.DeviceInfo, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) (*meshstorv1.MeshStorVolume, error) {
 	for _, volumeCR := range volumeCRs {
 		if volumeCR.Status.NodeName != nodeID || volumeCR.Spec.NVMEoFNamespaceID != partition.NVMEoFNamespaceID {
 			continue

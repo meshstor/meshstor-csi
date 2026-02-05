@@ -74,7 +74,7 @@ func TestIsPartitionKnown(t *testing.T) {
 	volumeResources := []meshstorv1.MeshStorVolume{
 		{
 			Status: meshstorv1.MeshStorVolumeStatus{
-				Partitions: []meshstorv1.MeshStorVolumePartitionStatus{
+				Partitions: []meshstorv1.MeshStorVolumePartition{
 					{
 						PartitionUUID: "partition-uuid-one",
 					},
@@ -106,7 +106,7 @@ func TestCountCSIPartitions(t *testing.T) {
 	volumeResources := []meshstorv1.MeshStorVolume{
 		{
 			Status: meshstorv1.MeshStorVolumeStatus{
-				Partitions: []meshstorv1.MeshStorVolumePartitionStatus{
+				Partitions: []meshstorv1.MeshStorVolumePartition{
 					{
 						PartitionUUID: partitionPrefix + "known-partition",
 					},
