@@ -40,6 +40,7 @@ import (
 )
 
 // Regenerate with: grep kubebuilder pkg/csi/k8s.go | sort -u
+// +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;patch
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list;delete
@@ -168,6 +169,57 @@ func listK8sNodes(ctx context.Context, k8sClient client.Client, nodeID string) (
 	}
 
 	return nodeDevices, networkTCPAddresses, networkRDMAAddresses, nil
+}
+
+// updateK8sNodeAnnotation updates the Kubernetes node RDMA address annotation.
+// +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;patch
+func updateK8sNodeAnnotation(ctx context.Context, k8sClient client.Client, nodeID string, rdmaAddresses []string) error {
+	node := &corev1.Node{}
+	err := k8sClient.Get(ctx, types.NamespacedName{Name: nodeID}, node)
+	if err != nil && !apierrors.IsNotFound(err) {
+		if apierrors.IsForbidden(err) {
+			logErrorS(ctx, err, "forbidden to get node, get and list permissions are mandatory", "node", nodeID)
+		}
+
+		return err
+	}
+	if apierrors.IsNotFound(err) {
+		logWarningS(ctx, "K8s node not found, please annotate node RDMA addresses manually", "node", nodeID)
+
+		return nil
+	}
+
+	if node.Annotations == nil {
+		node.Annotations = make(map[string]string)
+	}
+	foundAddresses, found := node.Annotations[meshstorAddressRDMALabelKey]
+	if found {
+		if foundAddresses != strings.Join(rdmaAddresses, ",") {
+			logWarningS(ctx, "node RDMA addresses found, but not matching expected addresses", "node", nodeID, meshstorAddressRDMALabelKey, foundAddresses)
+		}
+		logInfoS(ctx, "node RDMA addresses already annotated", "node", nodeID, meshstorAddressRDMALabelKey, foundAddresses)
+
+		return nil
+	}
+
+	patchNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: nodeID,
+			Annotations: map[string]string{
+				meshstorAddressRDMALabelKey: strings.Join(rdmaAddresses, ","),
+			},
+		},
+	}
+	patchNode.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
+	err = k8sClient.Patch(ctx, patchNode, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID))
+	if err != nil && !apierrors.IsForbidden(err) {
+		return err
+	}
+	if apierrors.IsForbidden(err) {
+		logWarningS(ctx, "forbidden to update node annotation, please annotate node RDMA addresses manually", "node", nodeID, meshstorAddressRDMALabelKey, strings.Join(rdmaAddresses, ","))
+	}
+
+	return nil
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update

@@ -9,7 +9,9 @@ rules:
   resources:
   - nodes
   verbs:
+  - get
   - list
+  - patch
 - apiGroups:
   - csi.meshstor.io
   resources:

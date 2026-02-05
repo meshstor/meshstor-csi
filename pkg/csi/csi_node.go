@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -394,6 +395,23 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 
 // NodeGetInfo get the node info.
 func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
+	rdmaAddresses, err := getRDMAAddresses(ctx)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "Failed to get RDMA addresses: %v", err)
+	}
+
+	if len(rdmaAddresses) == 0 {
+		logInfoS(ctx, "no up RDMA interfaces found")
+		return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
+	}
+	logInfoS(ctx, "RDMA addresses", "node", n.nodeID, meshstorAddressRDMALabelKey, strings.Join(rdmaAddresses, ","))
+
+	err = updateK8sNodeAnnotation(ctx, n.driver.k8sClient, n.nodeID, rdmaAddresses)
+	if err != nil {
+		logErrorS(ctx, err, "failed to update node annotation", "node", n.nodeID)
+		return nil, status.Errorf(codes.Unavailable, "Failed to update node annotation: %v", err)
+	}
+
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
 }
 

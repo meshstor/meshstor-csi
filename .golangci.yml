@@ -21,6 +21,7 @@ linters:
     varnamelen:
       ignore-names:
         - tt
+        - ip
     revive:
       enable-all-rules: true
       rules:
