@@ -171,6 +171,27 @@ func listK8sNodes(ctx context.Context, k8sClient client.Client, nodeID string) (
 	return nodeDevices, networkTCPAddresses, networkRDMAAddresses, nil
 }
 
+// getK8sNodeSelectedBlockDevices gets the selected block devices for the k8s node object.
+// +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
+func getK8sNodeSelectedBlockDevices(ctx context.Context, k8sClient client.Client, nodeID string) ([]string, error) {
+	node := &corev1.Node{}
+	err := k8sClient.Get(ctx, types.NamespacedName{Name: nodeID}, node)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	if apierrors.IsNotFound(err) {
+		logWarningS(ctx, "K8s node not found, please annotate node RDMA addresses manually", "node", nodeID)
+		return []string{}, nil
+	}
+
+	devicesString, found := node.GetLabels()[selectedBlockDevicesLabelKey]
+	if found && strings.TrimSpace(devicesString) != "" {
+		return parseSelectedBlockDevicesLabelValue(devicesString), nil
+	}
+
+	return []string{}, nil
+}
+
 // updateK8sNodeAnnotation updates the Kubernetes node RDMA address annotation.
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;patch
 func updateK8sNodeAnnotation(ctx context.Context, k8sClient client.Client, nodeID string, rdmaAddresses []string) error {

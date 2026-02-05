@@ -456,6 +456,30 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 		return nil, status.Errorf(codes.Unavailable, "Failed to update node annotation: %v", err)
 	}
 
+	localNodeDevices, err := getK8sNodeSelectedBlockDevices(ctx, n.driver.k8sClient, n.nodeID)
+	if err != nil {
+		logErrorS(ctx, err, "failed to get selected block devices from K8s node")
+		return nil, status.Errorf(codes.Unavailable, "Failed to get selected block devices: %v", err)
+	}
+
+	selectedBlockDevices, err := getSelectedBlockDevices(ctx, localNodeDevices, MinimalVolumeSize)
+	if err != nil {
+		logErrorS(ctx, err, "failed to get selected block devices")
+		return nil, status.Errorf(codes.Unavailable, "Failed to get selected block devices: %v", err)
+	}
+
+	if len(selectedBlockDevices) == 0 {
+		logInfoS(ctx, "no selected block devices found")
+		return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
+	}
+	logInfoS(ctx, "selected block devices", "devices", selectedBlockDevices)
+	for _, device := range selectedBlockDevices {
+		logicalSectorSize := blkid.GetDeviceLogicalSectorSize(device)
+		if logicalSectorSize != 4096 { //nolint:mnd // it is 4k logical sector size
+			logWarningS(ctx, "logical sector size is suboptimal", "device", device, "logicalSectorSize", logicalSectorSize)
+		}
+	}
+
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
 }
 

@@ -254,7 +254,7 @@ func getDeviceModel(deviceName string) string {
 	return strings.TrimSpace(string(modelBytes))
 }
 
-func getDeviceLogicalSectorSize(deviceName string) uint16 {
+func GetDeviceLogicalSectorSize(deviceName string) uint16 {
 	logicalSectorSizeBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "queue", "logical_block_size"))
 	if err != nil {
 		return 0
@@ -510,7 +510,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		NVMEoFNamespaceID:      getNVMEoFNamespaceID(deviceName),
 		NVMEoFQualifiedName:    getNVMEoFQualifiedName(deviceName),
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
-		LogicalSectorSize:      getDeviceLogicalSectorSize(deviceName),
+		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),
 		MDEventsCounter:        "",
 	}
 }
