@@ -407,3 +407,74 @@ func TestParseRequestedReplicas(t *testing.T) {
 		})
 	}
 }
+
+func TestGetStartIndexFromStartingToken(t *testing.T) {
+	t.Parallel()
+
+	volumes := []meshstorv1.MeshStorVolume{
+		{ObjectMeta: metav1.ObjectMeta{Name: "vol-a"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "vol-c"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "vol-e"}},
+	}
+
+	testCases := []struct {
+		name          string
+		startingToken string
+		expectedIndex int
+		expectError   bool
+	}{
+		{
+			name:          "empty_token",
+			startingToken: "",
+			expectedIndex: 0,
+		},
+		{
+			name:          "existing_token_first",
+			startingToken: "vol-a",
+			expectedIndex: 1, // Start after "vol-a"
+		},
+		{
+			name:          "existing_token_middle",
+			startingToken: "vol-c",
+			expectedIndex: 2, // Start after "vol-c"
+		},
+		{
+			name:          "missing_token_before_start",
+			startingToken: "vol-0", // Less than "vol-a"
+			expectedIndex: 0,       // Start at "vol-a"
+			expectError:   true,
+		},
+		{
+			name:          "missing_token_between",
+			startingToken: "vol-b", // Between "vol-a" and "vol-c"
+			expectedIndex: 1,       // Start at "vol-c"
+			expectError:   true,
+		},
+		{
+			name:          "missing_token_after_end",
+			startingToken: "vol-z", // After "vol-e"
+			expectedIndex: 3,       // Start after "vol-e" (empty)
+			expectError:   true,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			index, err := getStartIndexFromStartingToken(volumes, testCase.startingToken)
+			if testCase.expectError {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if index != testCase.expectedIndex {
+					t.Fatalf("index=%d, want %d", index, testCase.expectedIndex)
+				}
+			}
+		})
+	}
+}
