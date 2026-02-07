@@ -356,6 +356,8 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 }
 
 // NodeGetVolumeStats get the volume stats.
+//
+//nolint:funlen // still readable
 func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
 	if req.GetVolumeId() == "" {
 		logErrorS(ctx, nil, "volume id not provided")
@@ -394,12 +396,19 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		logErrorS(ctx, err, "failed to get volume condition")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume condition: %v", err)
 	}
-	volumeCondition := getVolumeConditionFromMDStat(ctx, mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy)
+	volumeCondition := getVolumeConditionFromMDStat(ctx, mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy))
 
 	usage, err := getVolumeUsage(req.GetVolumePath())
 	if err != nil {
 		logErrorS(ctx, err, "failed to get volume usage")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume usage: %v", err)
+	}
+
+	if isMDSyncInProgress(mdStat) {
+		volumeCR.Status.Phase = crPhaseSyncing
+	} else if areExpectedMDMembersSynced(mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy)) {
+		volumeCR.Status.Phase = crPhaseSynced
+		mdStat.BlocksSyncedPct = 100
 	}
 
 	err = updateVolumeCRMDStats(ctx, n.driver.k8sClient, volumeCR, mdStat)

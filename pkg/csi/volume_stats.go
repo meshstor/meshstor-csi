@@ -79,10 +79,10 @@ func getVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.Me
 		DisksDown:     volumeCR.Status.DownDevices,
 	}
 
-	return getVolumeConditionFromMDStat(ctx, &mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy)
+	return getVolumeConditionFromMDStat(ctx, &mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy))
 }
 
-func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, numberOfCopies int, drivesPerCopy int) *csi.VolumeCondition {
+func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expectedMembers int64) *csi.VolumeCondition {
 	if stat == nil {
 		return &csi.VolumeCondition{
 			Abnormal: true,
@@ -91,7 +91,7 @@ func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, numb
 	}
 
 	activityState := stat.ActivityState
-	if int64(numberOfCopies*drivesPerCopy) > stat.DisksTotal {
+	if stat.DisksTotal < expectedMembers {
 		activityState = "unfulfilled"
 	}
 
@@ -110,6 +110,42 @@ func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, numb
 		Abnormal: abnormal,
 		Message:  message,
 	}
+}
+
+func isMDSyncInProgress(mdStat *procfs.MDStat) bool {
+	if mdStat == nil {
+		return false
+	}
+
+	// valid states from procfs/mdstat.go:parseMDStat
+	switch mdStat.ActivityState {
+	case "recovering", "reshaping", "checking", "resyncing":
+		return true
+	default:
+		return false
+	}
+}
+
+func areExpectedMDMembersSynced(mdStat *procfs.MDStat, expectedMembers int64) bool {
+	if mdStat == nil || expectedMembers <= 0 {
+		return false
+	}
+	if isMDSyncInProgress(mdStat) {
+		return false
+	}
+	if mdStat.ActivityState != "active" && mdStat.ActivityState != "clean" {
+		return false
+	}
+
+	if mdStat.DisksActive < expectedMembers || mdStat.DisksTotal < expectedMembers {
+		return false
+	}
+
+	if mdStat.DisksFailed > 0 || mdStat.DisksDown > 0 {
+		return false
+	}
+
+	return true
 }
 
 func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.MeshStorVolume) bool {

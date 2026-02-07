@@ -60,12 +60,131 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			condition := getVolumeConditionFromMDStat(ctx, testCase.mdStatus, 2, 1)
+			condition := getVolumeConditionFromMDStat(ctx, testCase.mdStatus, int64(2*1))
 			if condition.GetAbnormal() != testCase.expectedAbnormal {
 				t.Fatalf("Abnormal=%v, want %v", condition.GetAbnormal(), testCase.expectedAbnormal)
 			}
 			if condition.GetMessage() != testCase.expectedMessage {
 				t.Fatalf("Message=%q, want %q", condition.GetMessage(), testCase.expectedMessage)
+			}
+		})
+	}
+}
+
+func TestIsMDSyncInProgress(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		mdStatus *procfs.MDStat
+		expected bool
+	}{
+		{
+			name: "nil_mdstat",
+		},
+		{
+			name: "resyncing",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "resyncing",
+			},
+			expected: true,
+		},
+		{
+			name: "recovering",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "recovering",
+			},
+			expected: true,
+		},
+		{
+			name: "active",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+			},
+			expected: false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if actual := isMDSyncInProgress(testCase.mdStatus); actual != testCase.expected {
+				t.Fatalf("isMDSyncInProgress()=%v, want %v", actual, testCase.expected)
+			}
+		})
+	}
+}
+
+//nolint:funlen // it is just many test cases here
+func TestAreExpectedMDMembersSynced(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name            string
+		mdStatus        *procfs.MDStat
+		expectedMembers int64
+		expected        bool
+	}{
+		{
+			name: "fully_synced_expected_members",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   2,
+				DisksTotal:    2,
+			},
+			expectedMembers: 2,
+			expected:        true,
+		},
+		{
+			name: "sync_in_progress",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "resyncing",
+				DisksActive:   2,
+				DisksTotal:    2,
+			},
+			expectedMembers: 2,
+			expected:        false,
+		},
+		{
+			name: "missing_expected_member",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   1,
+				DisksTotal:    2,
+			},
+			expectedMembers: 2,
+			expected:        false,
+		},
+		{
+			name: "failed_member",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   2,
+				DisksTotal:    2,
+				DisksFailed:   1,
+			},
+			expectedMembers: 2,
+			expected:        false,
+		},
+		{
+			name: "invalid_expected_members",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   2,
+				DisksTotal:    2,
+			},
+			expectedMembers: 0,
+			expected:        false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if actual := areExpectedMDMembersSynced(testCase.mdStatus, testCase.expectedMembers); actual != testCase.expected {
+				t.Fatalf("areExpectedMDMembersSynced()=%v, want %v", actual, testCase.expected)
 			}
 		})
 	}
