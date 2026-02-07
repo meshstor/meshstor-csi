@@ -1,3 +1,6 @@
+# Copyright 2025, 2026 Mykola Marzhan
+# SPDX-License-Identifier: Apache-2.0
+
 # Build the manager binary
 FROM golang:1.25-alpine AS builder
 ARG TARGETOS
