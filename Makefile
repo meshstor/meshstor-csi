@@ -1,3 +1,6 @@
+# Copyright 2025, 2026 Mykola Marzhan
+# SPDX-License-Identifier: Apache-2.0
+
 # Image URL to use all building/pushing image targets
 IMG ?= ghcr.io/meshstor/meshstor-csi:edge
 IMG_TEST ?= ghcr.io/meshstor/meshstor-test:edge
@@ -76,10 +79,11 @@ test: manifests generate fmt vet ## Run tests.
 	rm -rf /tmp/disk.img /tmp/csi-mount
 
 .PHONY: lint
-lint: go-licenses golangci-lint ## Run golangci-lint linter
+lint: go-licenses copywrite golangci-lint ## Run golangci-lint linter
 	$(GO_LICENSES) check --include_tests ./... \
 		--allowed_licenses Apache-2.0,MIT,BSD-3-Clause,BSD-2-Clause,ISC \
 		--ignore github.com/modern-go/reflect2,github.com/klauspost/compress,github.com/pierrec/lz4,golang.org/x/sys/unix
+	$(COPYWRITE) headers
 	$(GOLANGCI_LINT) run
 
 .PHONY: lint-fix
@@ -149,11 +153,13 @@ KUBECTL ?= kubectl
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 GO_LICENSES = $(LOCALBIN)/go-licenses
+COPYWRITE = $(LOCALBIN)/copywrite
 
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.20.0
 GOLANGCI_LINT_VERSION ?= v2.8.0
 GO_LICENSES_VERSION ?= v2.0.1
+COPYWRITE_VERSION ?= v0.24.2
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
@@ -165,6 +171,10 @@ go-licenses: $(GO_LICENSES) ## Download controller-gen locally if necessary.
 $(GO_LICENSES): $(LOCALBIN)
 	$(call go-install-tool,$(GO_LICENSES),github.com/google/go-licenses/v2,$(GO_LICENSES_VERSION))
 
+.PHONY: copywrite
+copywrite: $(COPYWRITE) ## Download controller-gen locally if necessary.
+$(COPYWRITE): $(LOCALBIN)
+	$(call go-install-tool,$(COPYWRITE),github.com/hashicorp/copywrite,$(COPYWRITE_VERSION))
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.

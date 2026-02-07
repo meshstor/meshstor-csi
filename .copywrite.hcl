@@ -1,0 +1,21 @@
+schema_version = 1
+
+project {
+  license          = "Apache-2.0"
+  copyright_holder = "Mykola Marzhan"
+
+  header_ignore = [
+    "bin/**",
+    "spec/**",
+    ".git/**",
+    "go.mod",
+    "go.sum",
+    "cover.out",
+    ".gitignore",
+    ".cursorrules",
+    ".golangci.yml",
+    "hack/test-image/Dockerfile",
+    "deploy/clusterrole-node.yaml",
+    "deploy/csi.meshstor.io_meshstor*.yaml"
+  ]
+}
