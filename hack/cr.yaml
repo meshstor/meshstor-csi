@@ -1,3 +1,4 @@
+---
 apiVersion: csi.meshstor.io/v1
 kind: MeshStorVolume
 metadata:
