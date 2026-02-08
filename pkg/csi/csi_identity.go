@@ -5,8 +5,11 @@ package csi
 
 import (
 	"context"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // GetPluginInfo returns the name and version of the plugin.
@@ -37,17 +40,28 @@ func (d *Driver) GetPluginCapabilities(ctx context.Context, req *csi.GetPluginCa
 }
 
 // Probe returns the health and readiness of the plugin.
-//
-//nolint:funlen,gocognit,gocyclo // yes, it is complex, we need to simplify it
 func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeResponse, error) {
-	if d.role == "controller" {
-		return &csi.ProbeResponse{}, nil
+	if d.role == "node" {
+		select {
+		case d.taskQueue <- func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second) //nolint:mnd // 30 seconds timeout
+			defer cancel()
+			d.reconcileNode(ctx)
+		}:
+		default:
+			return nil, status.Error(codes.ResourceExhausted, "task queue is full")
+		}
 	}
 
+	return &csi.ProbeResponse{}, nil
+}
+
+//nolint:funlen,gocognit,gocyclo // yes, it is complex, we need to simplify it
+func (d *Driver) reconcileNode(ctx context.Context) {
 	volumeCRs, err := listVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get volume CRs")
-		return &csi.ProbeResponse{}, nil
+		return
 	}
 
 	err = stopMDDevices(ctx, volumeCRs, d.nodeID)
@@ -58,7 +72,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	nodeDevices, networkTCPAddresses, networkRDMAAddresses, err := listK8sNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get mesh stor nodes")
-		return &csi.ProbeResponse{}, nil
+		return
 	}
 	localNodeDevices := nodeDevices[d.nodeID]
 
@@ -186,6 +200,4 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	if err != nil {
 		logErrorS(ctx, err, "failed to update node device stats")
 	}
-
-	return &csi.ProbeResponse{}, nil
 }

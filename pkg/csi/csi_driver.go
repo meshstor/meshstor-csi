@@ -53,6 +53,7 @@ type Driver struct {
 	endpoint   string
 	k8sClient  client.Client
 	role       string
+	taskQueue  chan func()
 }
 
 // NewDriver creates a new driver.
@@ -65,9 +66,15 @@ func NewDriver(endpoint string, nodeID string, role string) *Driver {
 		"buildDate", buildDate,
 	)
 
-	driver := &Driver{endpoint: endpoint, role: role}
+	driver := &Driver{
+		endpoint:  endpoint,
+		role:      role,
+		taskQueue: make(chan func(), 5), //nolint:mnd // queue size
+	}
 	driver.controllerServer = newControllerServer(driver)
 	driver.nodeServer = newNodeServer(nodeID, driver)
+
+	go driver.runWorker()
 
 	return driver
 }
@@ -144,6 +151,12 @@ func (d *Driver) ValidateVolumeCapability(volumeCapability *csi.VolumeCapability
 	}
 
 	return nil
+}
+
+func (d *Driver) runWorker() {
+	for task := range d.taskQueue {
+		task()
+	}
 }
 
 func parseEndpoint(endpoint string) (string, string, error) { //nolint:revive // named results is overkill here
