@@ -404,13 +404,33 @@ func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 	return ""
 }
 
-func getMDDeviceState(mdDeviceName string) string {
-	mdArrayStateBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", "array_state"))
+func getMDDeviceState(deviceName string, holders []string) string {
+	if strings.HasPrefix(deviceName, "md") {
+		mdArrayStateBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "md", "array_state"))
+		if err != nil {
+			return ""
+		}
+
+		return strings.ToLower(strings.TrimSpace(string(mdArrayStateBytes)))
+	}
+
+	mdDeviceName := ""
+	for _, holder := range holders {
+		if strings.HasPrefix(holder, "md") {
+			mdDeviceName = holder
+			break
+		}
+	}
+	if mdDeviceName == "" {
+		return ""
+	}
+
+	mdMemberStateBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, "md", "dev-"+mdDeviceName, "state"))
 	if err != nil {
 		return ""
 	}
 
-	return strings.ToLower(strings.TrimSpace(string(mdArrayStateBytes)))
+	return strings.ToLower(strings.TrimSpace(string(mdMemberStateBytes)))
 }
 
 func GetDeviceHolders(deviceName string) []string {
@@ -494,6 +514,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		mdUUID = fsUUID
 		fsUUID = ""
 	}
+	holders := GetDeviceHolders(deviceName)
 
 	return DeviceInfo{
 		Name:                   deviceName,
@@ -503,15 +524,15 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		PartitionUUID:          partitionUUID,
 		DeviceTransport:        deviceTransport,
 		DeviceType:             deviceType,
+		Holders:                holders,
 		Size:                   getDeviceSize(deviceName),
 		Model:                  getDeviceModel(deviceName),
 		Serial:                 getDeviceSerial(deviceName),
 		MajMin:                 getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
-		MDState:                getMDDeviceState(deviceName),
-		Holders:                GetDeviceHolders(deviceName),
 		MultiQueue:             getDeviceMultiQueue(deviceName),
 		NVMEoFNamespaceID:      getNVMEoFNamespaceID(deviceName),
 		NVMEoFQualifiedName:    getNVMEoFQualifiedName(deviceName),
+		MDState:                getMDDeviceState(deviceName, holders),
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
 		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),
 		MDEventsCounter:        "",

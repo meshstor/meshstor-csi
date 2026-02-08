@@ -51,13 +51,16 @@ const (
 	crPhaseRequested = "Requested"
 	crPhaseSyncing   = "Syncing"
 	crPhaseSynced    = "Synced"
+	crPhaseReplacing = "Replacing"
 	crPhaseDeleting  = "Deleting"
 
 	partitionStateRequested = "Requested"
 	partitionStateCreated   = "Created"
-	partitionStateSynced    = "Synced"
 	partitionStateSyncing   = "Syncing"
+	partitionStateSynced    = "Synced"
+	partitionStateFaulty    = "Faulty"
 	partitionStateDeleting  = "Deleting"
+	partitionStateUnknown   = "Unknown"
 )
 
 type Partition struct {
@@ -339,6 +342,54 @@ func updateVolumeCRMDStats(
 	}
 
 	return nil
+}
+
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+func updateVolumeCRPartitionStatesByMDName(ctx context.Context, k8sClient client.Client, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error {
+	devices := blkid.ProcessDependencies(ctx, mdDeviceName)
+	for index := range volumeCR.Status.Partitions {
+		for _, device := range devices {
+			if !slices.Contains(device.Holders, mdDeviceName) {
+				continue
+			}
+			if volumeCR.Status.Partitions[index].PartitionUUID != device.PartitionUUID {
+				continue
+			}
+
+			// valid states from https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L2984-L3024
+			var state string
+			switch {
+			case strings.Contains(device.MDState, "in_sync"):
+				state = partitionStateSynced
+			case strings.Contains(device.MDState, "spare"):
+				// While this seems counter-intuitive (as "spare" often implies an idle hot-spare),
+				// the kernel considers any device that is not yet fully consistent (In_sync)
+				// but also not failed (Faulty) to be in the spare state effectively.
+				// The In_sync flag is only set after the synchronization completes.
+				state = partitionStateSyncing
+			case strings.Contains(device.MDState, "faulty"):
+				state = partitionStateFaulty
+				if volumeCR.Status.Phase == crPhaseReplacing {
+					state = partitionStateDeleting
+				}
+			case strings.Contains(device.MDState, "blocked"), strings.Contains(device.MDState, "write_error"), strings.Contains(device.MDState, "external_bbl"):
+				// Technically we cannot enter these states because they are specific for fake BIOS RAIDs, but lets log
+				logErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
+				state = partitionStateFaulty
+			default:
+				logErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
+				state = partitionStateUnknown
+			}
+
+			if state == volumeCR.Status.Partitions[index].State {
+				continue
+			}
+			volumeCR.Status.Partitions[index].State = state
+			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
+		}
+	}
+
+	return k8sClient.Status().Update(ctx, volumeCR)
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update

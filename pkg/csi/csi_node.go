@@ -421,6 +421,11 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		logWarningS(ctx, fmt.Sprintf("failed to update volume CR node labels: %v", err))
 	}
 
+	err = updateVolumeCRPartitionStatesByMDName(ctx, n.driver.k8sClient, volumeCR, mdDeviceName)
+	if err != nil {
+		logWarningS(ctx, fmt.Sprintf("failed to update volume CR partition states by MD name: %v", err))
+	}
+
 	return &csi.NodeGetVolumeStatsResponse{
 		Usage:           usage,
 		VolumeCondition: volumeCondition,
