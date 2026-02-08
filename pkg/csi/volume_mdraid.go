@@ -309,6 +309,10 @@ func addImportedPartitions(
 		if err != nil {
 			return err
 		}
+		if volumeCR.Spec.FormattedAt.IsZero() {
+			logWarningS(ctx, "PVC is not formatted, formatted MD device should be created by NodeStageVolume event", "pvc", volumeCR.GetName())
+			continue
+		}
 		mdDeviceUUID := getMDDeviceUUID(volumeCR.GetName())
 		mdDeviceName, found := mdDeviceNameByMDUUID[mdDeviceUUID]
 		if !found {

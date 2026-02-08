@@ -174,6 +174,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.Unavailable, "Failed to request volume CR partitions: %v", err)
 	}
 
+	if len(emptyPartitions) == 0 && partition == nil {
+		logWarningS(ctx, "no partitions found, skipping MD device creation")
+		return nil, status.Errorf(codes.Unavailable, "No partitions found, skipping MD device creation")
+	}
+
 	// add empty partitions to MD device
 	if mdDeviceName == "" {
 		mdDeviceName, err = createMDDevice(ctx, req.GetVolumeId(), partition, emptyPartitions)

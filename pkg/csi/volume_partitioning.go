@@ -66,16 +66,10 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 		selectedBlockDevices = append(selectedBlockDevices, deviceName)
 	}
 
-	if len(selectedBlockDevices) == 0 {
-		logWarningS(ctx, "no selected block devices found, using remote block devices")
-	}
-
 	return selectedBlockDevices, nil
 }
 
 func createLocalPartition(ctx context.Context, volumeID string, volumeCR *meshstorv1.MeshStorVolume, localNodeDevices []string) (*blkid.DeviceInfo, error) {
-	logInfoS(ctx, "creating local partition")
-
 	capacityBytes, err := getVolumeCapacityBytes(volumeCR)
 	if err != nil {
 		return nil, err
@@ -87,7 +81,7 @@ func createLocalPartition(ctx context.Context, volumeID string, volumeCR *meshst
 	}
 
 	if len(selectedBlockDevices) == 0 {
-		logErrorS(ctx, nil, "no selected block devices found")
+		logWarningS(ctx, "no selected block devices found, using remote block devices")
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 	logInfoS(ctx, "selected block devices", "devices", selectedBlockDevices)
