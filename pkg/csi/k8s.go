@@ -358,6 +358,14 @@ func updateVolumeCRNodeLabels(
 		delete(volumeCR.Labels, label)
 	}
 
+	if volumeCR.Status.NodeName != "" {
+		label, err := getNodeLabelFromName(volumeCR.Status.NodeName)
+		if err != nil {
+			return err
+		}
+		volumeCR.Labels[label] = ""
+	}
+
 	for _, partition := range volumeCR.Status.Partitions {
 		label, err := getNodeLabelFromName(partition.NodeID)
 		if err != nil {
@@ -381,9 +389,9 @@ func requestVolumeCRPartitionDeletion(
 	volumeCR *meshstorv1.MeshStorVolume,
 ) error {
 	volumeCR.Status.Phase = crPhaseDeleting
-	for i := range volumeCR.Status.Partitions {
-		volumeCR.Status.Partitions[i].State = partitionStateDeleting
-		volumeCR.Status.Partitions[i].UpdatedAt = &metav1.Time{Time: time.Now()}
+	for index := range volumeCR.Status.Partitions {
+		volumeCR.Status.Partitions[index].State = partitionStateDeleting
+		volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
 	}
 
 	return k8sClient.Status().Update(ctx, volumeCR)

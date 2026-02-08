@@ -63,8 +63,8 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	localNodeDevices := nodeDevices[d.nodeID]
 
 	partitionsForExporting := make([]NVMEoFPartition, 0)
-	for i := range volumeCRs {
-		volumeCR := &volumeCRs[i]
+	for index := range volumeCRs {
+		volumeCR := &volumeCRs[index]
 		if volumeCR.Status.NodeName == d.nodeID || volumeCR.Status.NodeName == "" {
 			continue
 		}
@@ -144,8 +144,8 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		logErrorS(ctx, err, "failed to export partitions")
 	}
 
-	for i := range volumeCRs {
-		volumeCR := &volumeCRs[i]
+	for index := range volumeCRs {
+		volumeCR := &volumeCRs[index]
 		if volumeCR.Status.NodeName == d.nodeID {
 			continue
 		}
