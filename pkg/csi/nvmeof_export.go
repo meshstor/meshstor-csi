@@ -87,6 +87,7 @@ func exportPartitions(
 	return nil
 }
 
+//nolint:funlen // it is long, but still readable
 func configureExportPorts(
 	ctx context.Context,
 	localNodeID string,
@@ -106,8 +107,13 @@ func configureExportPorts(
 		if strings.Contains(localAddress, "/") {
 			localAddress = strings.Split(localAddress, "/")[0]
 		}
-		if localAddress == "" || existingPortIDsByAddress[localAddress+":"+nvmeTCPPort] != "" { // in case if localTCPAddresses is empty or port is already configured
+		if localAddress == "" {
+			continue
+		}
+		if existingPortIDsByAddress[localAddress+":"+nvmeTCPPort] != "" {
+			portTCPIDs = append(portTCPIDs, existingPortIDsByAddress[localAddress+":"+nvmeTCPPort])
 			delete(existingPortIDsByAddress, localAddress+":"+nvmeTCPPort)
+
 			continue
 		}
 		err := ensurePortConfigured(strconv.Itoa(maxPortID), localAddress, nvmeTransportTCP)
@@ -124,8 +130,13 @@ func configureExportPorts(
 		if strings.Contains(localAddress, "/") {
 			localAddress = strings.Split(localAddress, "/")[0]
 		}
-		if localAddress == "" || existingPortIDsByAddress[localAddress+":"+nvmeRDMAPort] != "" { // in case if localRDMAAddresses is empty or port is already configured
+		if localAddress == "" {
+			continue
+		}
+		if existingPortIDsByAddress[localAddress+":"+nvmeRDMAPort] != "" {
+			portRDMAIDs = append(portRDMAIDs, existingPortIDsByAddress[localAddress+":"+nvmeRDMAPort])
 			delete(existingPortIDsByAddress, localAddress+":"+nvmeRDMAPort)
+
 			continue
 		}
 		err := ensurePortConfigured(strconv.Itoa(maxPortID), localAddress, nvmeTransportRDMA)

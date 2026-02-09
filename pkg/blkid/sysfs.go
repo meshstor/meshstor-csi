@@ -433,6 +433,26 @@ func getMDDeviceState(deviceName string, holders []string) string {
 	return strings.ToLower(strings.TrimSpace(string(mdMemberStateBytes)))
 }
 
+func getMDDeviceMembers(mdDeviceName string) map[string]string {
+	mdMembers := make(map[string]string)
+	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md"))
+	if err != nil {
+		return mdMembers
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "dev-") {
+			continue
+		}
+		mdMemberStateBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", entry.Name(), "state"))
+		if err != nil {
+			continue
+		}
+		mdMembers[strings.TrimPrefix(entry.Name(), "dev-")] = strings.ToLower(strings.TrimSpace(string(mdMemberStateBytes)))
+	}
+
+	return mdMembers
+}
+
 func GetDeviceHolders(deviceName string) []string {
 	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders"))
 	if err != nil {
@@ -490,6 +510,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		}
 	}
 
+	mdMembers := make(map[string]string)
 	deviceType := GetDeviceType(deviceName)
 	deviceTransport := getDeviceTransport(deviceName)
 	if deviceTransport == TransportNVMEoF { //nolint:gocritic // it is intentionally if-else for readability
@@ -506,6 +527,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		partitionUUID = ""
 		mdUUID = getMDDeviceUUID(ctx, deviceName)
 		// fsUUID = fsUUID
+		mdMembers = getMDDeviceMembers(deviceName)
 	} else {
 		// regular partition
 		// /dev/nvme1n1p1: UUID="77777771-3f1b-437d-a954-8235423f6c49" PART_ENTRY_UUID="77777770-f9ea-437d-a954-8235423f6c49"
@@ -524,6 +546,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		PartitionUUID:          partitionUUID,
 		DeviceTransport:        deviceTransport,
 		DeviceType:             deviceType,
+		MDMembers:              mdMembers,
 		Holders:                holders,
 		Size:                   getDeviceSize(deviceName),
 		Model:                  getDeviceModel(deviceName),

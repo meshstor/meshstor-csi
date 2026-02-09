@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -176,6 +177,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	return mdDeviceName, nil
 }
 
+//nolint:gocognit // it is still readable
 func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
 	mdDeviceUUIDs := make([]string, 0, len(volumeCRs))
 	for _, volumeCR := range volumeCRs {
@@ -198,6 +200,24 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 			continue
 		}
 		if slices.Contains(mdDeviceUUIDs, device.MDUUID) {
+			for _, member := range device.MDMembers {
+				if member != "faulty" {
+					continue
+				}
+				_, err := os.Stat(filepath.Join("/dev", member))
+				if err == nil || !os.IsNotExist(err) {
+					logErrorS(ctx, err, "faulty MD device member exists", "mdDeviceName", device.Name, "member", member)
+					continue
+				}
+				// remove faulty MD device member only if it does not exist
+				err = removeMDDeviceMember(ctx, device.Name, member)
+				if err != nil {
+					logErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "member", member)
+					continue
+				}
+				logInfoS(ctx, "removed faulty MD device member", "mdDeviceName", device.Name, "member", member)
+			}
+
 			continue
 		}
 		err = stopMDDevice(ctx, device.Name)
@@ -206,6 +226,18 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 			continue
 		}
 		logInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
+	}
+
+	return nil
+}
+
+func removeMDDeviceMember(ctx context.Context, mdDeviceName string, member string) error {
+	mdDevicePath := filepath.Join("/dev", mdDeviceName)
+	commandArgs := []string{"mdadm", "--verbose", "--remove", mdDevicePath, member}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mdadm remove failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
 	return nil
