@@ -6,13 +6,17 @@ package csi
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
+
+var SysfsClassNVMEPath = "/sys/class/nvme" //nolint:gochecknoglobals // make path configurable for testing
 
 type NVMEoFPartition struct {
 	NVMEoFNamespaceID uint16 `json:"nvmeofNamespaceID"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name
@@ -94,7 +98,7 @@ func connectRemotePartitions(
 	return emptyPartitionNames, connectedPartitionNames, nil
 }
 
-//nolint:funlen // it is long, but still readable
+//nolint:funlen,gocognit // it is long, but still readable
 func importPartitions(
 	ctx context.Context,
 	volumeCRs []meshstorv1.MeshStorVolume,
@@ -177,8 +181,32 @@ func importPartitions(
 	}
 	logInfoS(ctx, "partitions to connect", "partitionsToConnect", partitionsToConnect)
 
+	// List connected subsystems
+	connectedSubsystems, err := listConnectedSubsystems()
+	if err != nil {
+		return err
+	}
+
 	// Connect partitions
 	for _, partitionForImporting := range partitionsToConnect {
+		subsystemQualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partitionForImporting.NVMEoFTransport, partitionForImporting.RemoteNodeID, nodeID)
+		deviceName, found := connectedSubsystems[subsystemQualifiedName]
+		if found {
+			err = rescanSubsystems(deviceName)
+			if err != nil {
+				logErrorS(
+					ctx,
+					err,
+					"failed to rescan subsystem",
+					"deviceName", deviceName,
+				)
+
+				continue
+			}
+			logInfoS(ctx, "rescanned subsystem", "deviceName", deviceName)
+
+			continue
+		}
 		nvmePort := nvmeTCPPort
 		if partitionForImporting.NVMEoFTransport == nvmeTransportRDMA {
 			nvmePort = nvmeRDMAPort
@@ -189,7 +217,7 @@ func importPartitions(
 			"--hostnqn", getHostQualifiedName(nodeID),
 			"--traddr", partitionForImporting.RemoteAddress,
 			"--transport", partitionForImporting.NVMEoFTransport,
-			"--nqn", fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partitionForImporting.NVMEoFTransport, partitionForImporting.RemoteNodeID, nodeID),
+			"--nqn", subsystemQualifiedName,
 		}
 		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 		output, err := cmd.CombinedOutput()
@@ -214,9 +242,43 @@ func importPartitions(
 func parseRemoteNodeIDFromNQN(nqn string) string {
 	parts := strings.Split(nqn, ":")
 	// nqn.2025-12.io.meshstor:tcp:source-node-id:target-node-id
-	if len(parts) != 4 { //nolint:mnd // yes, magic number
+	if len(parts) != 4 { //nolint:mnd // we have 4 parts divided by colon
 		return ""
 	}
 
 	return parts[2] // source-node-id
+}
+
+func listConnectedSubsystems() (map[string]string, error) {
+	files, err := os.ReadDir(SysfsClassNVMEPath)
+	if err != nil {
+		return nil, err
+	}
+
+	connectedSubsystems := make(map[string]string, 0)
+	for _, file := range files {
+		if !file.IsDir() {
+			continue
+		}
+		subsysnqn, err := os.ReadFile(filepath.Join(SysfsClassNVMEPath, file.Name(), "subsysnqn"))
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(strings.TrimSpace(string(subsysnqn)), blkid.NVMEoFSubsystemPrefix) {
+			continue
+		}
+		connectedSubsystems[strings.TrimSpace(string(subsysnqn))] = file.Name()
+	}
+
+	return connectedSubsystems, nil
+}
+
+func rescanSubsystems(deviceName string) error {
+	devicePath := filepath.Join(SysfsClassNVMEPath, deviceName, "rescan_controller")
+	err := os.WriteFile(devicePath, []byte("1"), 0o600) //nolint:mnd // default permission is --w-------
+	if err != nil {
+		return err
+	}
+
+	return nil
 }

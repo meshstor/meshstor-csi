@@ -3,7 +3,16 @@
 
 package csi //nolint:testpackage // it tests internal functions
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+)
 
 func TestParseRemoteNodeIDFromNQN(t *testing.T) {
 	t.Parallel()
@@ -45,4 +54,62 @@ func TestParseRemoteNodeIDFromNQN(t *testing.T) {
 			}
 		})
 	}
+}
+
+//nolint:gosec,paralleltest // paralleltest is flaky because of changing sysfs
+func TestListConnectedSubsystems(t *testing.T) {
+	// Create temporary directory for sysfs
+	tmpDir := t.TempDir()
+
+	// Override SysfsClassNVMEPath
+	originalPath := SysfsClassNVMEPath
+	SysfsClassNVMEPath = tmpDir
+	defer func() { SysfsClassNVMEPath = originalPath }()
+
+	// Create valid subsystem directory
+	nvme0Dir := filepath.Join(tmpDir, "nvme0")
+	err := os.Mkdir(nvme0Dir, 0o755)
+	require.NoError(t, err)
+	err = os.WriteFile(filepath.Join(nvme0Dir, "subsysnqn"), []byte(blkid.NVMEoFSubsystemPrefix+":test-subsystem\n"), 0o644)
+	require.NoError(t, err)
+
+	// Create unrelated subsystem directory
+	nvme1Dir := filepath.Join(tmpDir, "nvme1")
+	err = os.Mkdir(nvme1Dir, 0o755)
+	require.NoError(t, err)
+	err = os.WriteFile(filepath.Join(nvme1Dir, "subsysnqn"), []byte("nqn.2014-08.org.nvmexpress:uuid:ffffffff-ffff-ffff-ffff-ffffffffffff\n"), 0o644)
+	require.NoError(t, err)
+
+	// Test listing
+	connected, err := listConnectedSubsystems()
+	require.NoError(t, err)
+	assert.Len(t, connected, 1)
+	assert.Equal(t, "nvme0", connected[blkid.NVMEoFSubsystemPrefix+":test-subsystem"])
+}
+
+//nolint:gosec,paralleltest // paralleltest is flaky because of changing sysfs
+func TestRescanSubsystems(t *testing.T) {
+	// Create temporary directory for sysfs
+	tmpDir := t.TempDir()
+
+	// Override SysfsClassNVMEPath
+	originalPath := SysfsClassNVMEPath
+	SysfsClassNVMEPath = tmpDir
+	defer func() { SysfsClassNVMEPath = originalPath }()
+
+	// Create device directory
+	deviceName := "nvme0"
+	deviceDir := filepath.Join(tmpDir, deviceName)
+	err := os.Mkdir(deviceDir, 0o755)
+	require.NoError(t, err)
+
+	rescanPath := filepath.Join(deviceDir, "rescan_controller")
+
+	err = rescanSubsystems(deviceName)
+	require.NoError(t, err)
+
+	// Verify content
+	content, err := os.ReadFile(rescanPath)
+	require.NoError(t, err)
+	assert.Equal(t, "1", string(content))
 }
