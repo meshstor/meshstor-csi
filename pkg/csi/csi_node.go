@@ -302,7 +302,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	}
 	defer n.unlockVolume(req.GetVolumeId())
 
-	err := os.MkdirAll(req.GetTargetPath(), 0o750) //nolint:mnd // one time operation
+	err := os.MkdirAll(req.GetTargetPath(), 0o750) //nolint:mnd // expected directory permission
 	if err != nil {
 		logErrorS(ctx, err, "failed to create target path")
 		return nil, status.Errorf(codes.Unavailable, "Failed to create target path: %v", err)

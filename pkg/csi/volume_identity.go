@@ -81,6 +81,8 @@ func getPartitionLabel(volumeID string) string {
 		return ""
 	}
 
+	// "meshstor-" (9) + 22 bytes (volume ID prefix) = 31 bytes length
+	// not a 32, becase we don't want to add "-" (dash) at the end of the label
 	return "meshstor-" + getVolumeIDSuffix(volumeID, 0, 22) //nolint:mnd // yes, magic numbers
 }
 
@@ -108,6 +110,7 @@ func findPartitionByVolumeID(ctx context.Context, volumeID string) (*blkid.Devic
 		if !strings.HasPrefix(device.PartitionUUID, partitionPrefix) {
 			continue
 		}
+		// "pvc-" (4) + 8 hex chars of partitionPrefix + "-" (1) + 4 random hex chars + "-" (1) = 18 bytes to skip
 		if !strings.HasSuffix(device.PartitionUUID, getVolumeIDSuffix(volumeID, 18, 40)) { //nolint:mnd // yes, magic numbers
 			continue
 		}

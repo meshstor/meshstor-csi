@@ -12,6 +12,11 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+const (
+	probeTimeout   = 30 * time.Second
+	probeQueueSize = 5
+)
+
 // GetPluginInfo returns the name and version of the plugin.
 func (d *Driver) GetPluginInfo(ctx context.Context, req *csi.GetPluginInfoRequest) (*csi.GetPluginInfoResponse, error) {
 	resp := &csi.GetPluginInfoResponse{
@@ -44,7 +49,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	if d.role == "node" {
 		select {
 		case d.taskQueue <- func() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second) //nolint:mnd // 30 seconds timeout
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
 			defer cancel()
 			d.reconcileNode(ctx)
 		}:

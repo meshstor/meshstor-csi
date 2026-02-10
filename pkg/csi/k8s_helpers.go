@@ -79,7 +79,7 @@ func getHumanReadableSize(valueBytes uint64) string {
 	}
 
 	// Keep this stable and readable: 1 decimal, no trailing zeros.
-	rounded := math.Round(valueUnit*10) / 10 //nolint:mnd // yes, also magic number
+	rounded := math.Round(valueUnit*10) / 10 //nolint:mnd // yes, 1 decimal is still magic number
 	if rounded == math.Trunc(rounded) {
 		return fmt.Sprintf("%.0f%s", rounded, units[unitIndex])
 	}

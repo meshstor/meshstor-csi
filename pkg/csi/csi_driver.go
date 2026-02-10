@@ -69,7 +69,7 @@ func NewDriver(endpoint string, nodeID string, role string) *Driver {
 	driver := &Driver{
 		endpoint:  endpoint,
 		role:      role,
-		taskQueue: make(chan func(), 5), //nolint:mnd // queue size
+		taskQueue: make(chan func(), probeQueueSize),
 	}
 	driver.controllerServer = newControllerServer(driver)
 	driver.nodeServer = newNodeServer(nodeID, driver)
