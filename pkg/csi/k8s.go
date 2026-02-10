@@ -457,6 +457,14 @@ func updateVolumeCRLocalPartition(
 	partitionUUID string,
 	state string,
 ) error {
+	// updateVolumeCRLocalPartition is called after long-running operations like createLocalPartition which
+	// can be run in parallel on multiple nodes, so we need to fetch new volume CR to avoid race condition
+	volumeCR, err := getVolumeCR(ctx, k8sClient, volumeCR.Name)
+	if err != nil {
+		logErrorS(ctx, err, "failed to get latest volume CR", "pvc", volumeCR.Name)
+		return err
+	}
+
 	volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
 		return partition.NodeID == nodeID
 	})
