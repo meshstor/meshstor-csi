@@ -223,6 +223,11 @@ func importPartitions(
 			"--traddr", partitionForImporting.RemoteAddress,
 			"--transport", partitionForImporting.NVMEoFTransport,
 			"--nqn", subsystemQualifiedName,
+			// minimal connection timeouts which works for multipath
+			"--keep-alive-tmo=1",
+			"--fast_io_fail_tmo=1",
+			"--ctrl-loss-tmo=3",
+			"--reconnect-delay=1",
 		}
 		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 		output, err := cmd.CombinedOutput()
