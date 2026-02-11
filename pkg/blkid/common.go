@@ -79,6 +79,7 @@ func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
 				return di.mdEventsCounter, nil
 			}
 		}
+
 		return MDEventsCounterUnknown, err
 	}
 

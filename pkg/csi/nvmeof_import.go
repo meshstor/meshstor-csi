@@ -43,11 +43,9 @@ func connectRemotePartitions(
 	networkTCPAddresses map[string]string,
 	networkRDMAAddresses map[string]string,
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
-	var emptyPartitionNames []blkid.DeviceInfo
-	var connectedPartitionNames []blkid.DeviceInfo
 	err := importPartitions(ctx, volumeCRs, nodeID, networkTCPAddresses, networkRDMAAddresses)
 	if err != nil {
-		return emptyPartitionNames, connectedPartitionNames, err
+		return []blkid.DeviceInfo{}, []blkid.DeviceInfo{}, err
 	}
 
 	crPartitionsByNamespaceID := make(map[uint16][]meshstorv1.MeshStorVolumePartition, 0)
@@ -62,8 +60,10 @@ func connectRemotePartitions(
 
 	mountedPartitions, err := blkid.ProcessAllDevices(ctx)
 	if err != nil {
-		return emptyPartitionNames, connectedPartitionNames, err
+		return []blkid.DeviceInfo{}, []blkid.DeviceInfo{}, err
 	}
+	emptyPartitionNames := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
+	connectedPartitionNames := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
 	for _, mountedPartition := range mountedPartitions {
 		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
 			continue

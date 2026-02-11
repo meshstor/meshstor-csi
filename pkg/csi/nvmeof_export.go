@@ -102,7 +102,7 @@ func configureExportPorts(
 	}
 	maxPortID++
 
-	var portTCPIDs []string
+	portTCPIDs := make([]string, 0, strings.Count(localTCPAddresses, ","))
 	for localAddress := range strings.SplitSeq(localTCPAddresses, ",") {
 		if strings.Contains(localAddress, "/") {
 			localAddress = strings.Split(localAddress, "/")[0]
@@ -125,7 +125,7 @@ func configureExportPorts(
 		maxPortID++
 	}
 
-	var portRDMAIDs []string
+	portRDMAIDs := make([]string, 0, strings.Count(localRDMAAddresses, ","))
 	for localAddress := range strings.SplitSeq(localRDMAAddresses, ",") {
 		if strings.Contains(localAddress, "/") {
 			localAddress = strings.Split(localAddress, "/")[0]

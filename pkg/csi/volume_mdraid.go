@@ -79,7 +79,7 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 
 //nolint:revive // empty is not control flag
 func addPartitionsToMDDevice(ctx context.Context, mdDeviceUUID string, mdDeviceName string, empty bool, partition *blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
-	var allPartitionPaths []string
+	allPartitionPaths := make([]string, 0, len(partitions)+1)
 	if partition != nil {
 		holders := blkid.GetDeviceHolders(partition.Name, true)
 		switch {
