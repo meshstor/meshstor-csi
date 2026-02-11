@@ -59,7 +59,7 @@ func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			gotDeviceNames := parseSelectedBlockDevicesLabelValue(testCase.selectedBlockDevicesLabelValue)
+			gotDeviceNames := parseSelectedBlockDevicesLabelValue(map[string]string{selectedBlockDevicesLabelKey: testCase.selectedBlockDevicesLabelValue})
 			if !reflect.DeepEqual(gotDeviceNames, testCase.wantDeviceNames) {
 				t.Fatalf("parseSelectedBlockDevicesLabelValue(%q)=%v, want %v", testCase.selectedBlockDevicesLabelValue, gotDeviceNames, testCase.wantDeviceNames)
 			}

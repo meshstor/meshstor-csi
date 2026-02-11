@@ -154,7 +154,12 @@ func getNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, strin
 	return "", networkRDMAAddress
 }
 
-func parseSelectedBlockDevicesLabelValue(selectedBlockDevicesLabelValue string) []string {
+func parseSelectedBlockDevicesLabelValue(labels map[string]string) []string {
+	selectedBlockDevicesLabelValue, found := labels[selectedBlockDevicesLabelKey]
+	if !found || strings.TrimSpace(selectedBlockDevicesLabelValue) == "" {
+		return []string{}
+	}
+
 	deviceNames := make([]string, 0)
 	for deviceName := range strings.SplitSeq(selectedBlockDevicesLabelValue, ",") {
 		deviceName = strings.TrimSpace(deviceName)

@@ -141,12 +141,9 @@ func listK8sNodes(ctx context.Context, k8sClient client.Client, nodeID string) (
 
 	nodeDevices[nodeID] = []string{}
 	for _, node := range nodeList.Items {
-		devicesString, found := node.GetLabels()[selectedBlockDevicesLabelKey]
-		if found && strings.TrimSpace(devicesString) != "" {
-			devices := parseSelectedBlockDevicesLabelValue(devicesString)
-			if len(devices) > 0 {
-				nodeDevices[node.GetName()] = devices
-			}
+		devices := parseSelectedBlockDevicesLabelValue(node.GetLabels())
+		if len(devices) > 0 {
+			nodeDevices[node.GetName()] = devices
 		}
 		networkTCPAddress, networkRDMAAddress := getNodeNetworkAddress(ctx, node)
 		if networkTCPAddress != "" {
@@ -173,12 +170,7 @@ func getK8sNodeSelectedBlockDevices(ctx context.Context, k8sClient client.Client
 		return []string{}, nil
 	}
 
-	devicesString, found := node.GetLabels()[selectedBlockDevicesLabelKey]
-	if found && strings.TrimSpace(devicesString) != "" {
-		return parseSelectedBlockDevicesLabelValue(devicesString), nil
-	}
-
-	return []string{}, nil
+	return parseSelectedBlockDevicesLabelValue(node.GetLabels()), nil
 }
 
 // updateK8sNodeAnnotation updates the Kubernetes node RDMA address annotation.
