@@ -13,6 +13,8 @@ import (
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/kubernetes-csi/csi-test/v5/pkg/sanity"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,7 +31,7 @@ const (
 
 //nolint:paralleltest,funlen // I don't see a way to simplify this test
 func TestSanity(t *testing.T) {
-	deviceEnv := os.Getenv(testDeviceEnv)
+	deviceEnv := filepath.Base(os.Getenv(testDeviceEnv))
 	if deviceEnv == "" {
 		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
 	}
@@ -37,31 +39,11 @@ func TestSanity(t *testing.T) {
 
 	// force only one copy of the volume
 	patches.ApplyFunc(parseVolumeContextValue, func(map[string]string, string) (int, error) { return 1, nil })
-	// run updateDeviceCRStats to update node device stats before getCapacityFromDeviceCRs
-	patches.ApplyFunc(getCapacityFromDeviceCRs, func(ctx context.Context, k8sClient client.Client, numberOfCopies int, drivesPerCopy int) (int64, int64, error) {
-		volumeResources, err := listVolumeCRs(ctx, k8sClient)
-		if err != nil {
-			return 0, 0, err
-		}
-		err = updateDeviceCRStats(ctx, k8sClient, testNodeID, volumeResources)
-		if err != nil {
-			return 0, 0, err
-		}
-
-		var availableCapacity int64
-		var maximumVolumeSize int64
-		var capacityError error
-		patches.Origin(func() {
-			availableCapacity, maximumVolumeSize, capacityError = getCapacityFromDeviceCRs(ctx, k8sClient, numberOfCopies, drivesPerCopy)
-		})
-
-		return availableCapacity, maximumVolumeSize, capacityError
-	})
 	// Allow only loop devices for sanity test
 	allowedDeviceTypes = []string{blkid.TypeLoop}
 	patches.ApplyFunc(listK8sNodes, func(context.Context, client.Client, string) (map[string][]string, map[string]string, map[string]string, error) {
 		return map[string][]string{
-				testNodeID: {"loop777"},
+				testNodeID: {deviceEnv},
 			}, map[string]string{
 				testNodeID: "127.0.0.1",
 			}, map[string]string{}, nil
@@ -100,10 +82,35 @@ func TestSanity(t *testing.T) {
 	_ = k8sscheme.AddToScheme(scheme)
 	_ = meshstorv1.AddToScheme(scheme)
 
+	nodeDeviceCR := &meshstorv1.MeshStorNodeDevice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: testNodeID + "-" + deviceEnv,
+		},
+		Spec: meshstorv1.MeshStorNodeDeviceSpec{
+			Device: deviceEnv,
+			Node:   testNodeID,
+		},
+		Status: meshstorv1.MeshStorNodeDeviceStatus{
+			BiggestUsableFreeSpace: "10Gi",
+		},
+	}
+	nodeCR := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: testNodeID,
+			Labels: map[string]string{
+				selectedBlockDevicesLabelKey: deviceEnv,
+			},
+			Annotations: map[string]string{
+				meshstorAddressTCPLabelKey: "127.0.0.1",
+			},
+		},
+	}
+
 	driver.k8sClient = fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&meshstorv1.MeshStorVolume{}).
 		WithStatusSubresource(&meshstorv1.MeshStorNodeDevice{}).
+		WithObjects(nodeCR, nodeDeviceCR).
 		Build()
 	go func() {
 		err := driver.Run()

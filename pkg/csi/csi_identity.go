@@ -74,12 +74,16 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		logErrorS(ctx, err, "failed to stop MD devices")
 	}
 
-	nodeDevices, networkTCPAddresses, networkRDMAAddresses, err := listK8sNodes(ctx, d.k8sClient, d.nodeID)
+	nodeInfo, err := ListNodes(ctx, d.k8sClient, d.nodeID)
+	if err != nil {
+		logErrorS(ctx, err, "failed to get nodes info")
+		return
+	}
+	_, networkTCPAddresses, networkRDMAAddresses, err := listK8sNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get mesh stor nodes")
 		return
 	}
-	localNodeDevices := nodeDevices[d.nodeID]
 
 	partitionsForExporting := make([]NVMEoFPartition, 0)
 	for index := range volumeCRs {
@@ -108,7 +112,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 				continue
 			}
 
-			localPartition, err = createLocalPartition(ctx, volumeCR.Name, volumeCR, localNodeDevices)
+			localPartition, err = createLocalPartition(ctx, volumeCR, nodeInfo[d.nodeID])
 			d.unlockVolume(volumeCR.Name)
 			if err != nil || localPartition == nil {
 				// we are in trouble here: local partition creation failed.
@@ -201,7 +205,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		logErrorS(ctx, err, "failed to add imported partitions")
 	}
 
-	err = updateDeviceCRStats(ctx, d.k8sClient, d.nodeID, volumeCRs)
+	err = updateDeviceCRStats(ctx, d.k8sClient, nodeInfo[d.nodeID], volumeCRs)
 	if err != nil {
 		logErrorS(ctx, err, "failed to update node device stats")
 	}

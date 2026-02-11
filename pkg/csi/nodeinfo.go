@@ -1,0 +1,226 @@
+// Copyright 2025, 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package csi
+
+import (
+	"context"
+	"math"
+	"slices"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/samber/lo"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
+)
+
+type NodeInfo struct {
+	NodeID             string
+	RDMAAddresses      string
+	TCPAddresses       string
+	IsRDMAReachable    bool
+	IsTCPReachable     bool
+	isLocal            bool
+	preSelectedDevices []meshstorv1.MeshStorNodeDevice
+}
+
+//nolint:funlen // it is just long, not complex
+func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string) (map[string]NodeInfo, error) {
+	resultNodes := make(map[string]NodeInfo)
+	nodeList := &corev1.NodeList{}
+	err := k8sClient.List(ctx, nodeList)
+	if err != nil {
+		return nil, err
+	}
+
+	// get local node network addresses for future calculations
+	localNodeTCPAddresses := ""
+	localNodeRDMAAddresses := ""
+	for _, node := range nodeList.Items {
+		if node.GetName() == localNodeID {
+			localNodeTCPAddresses, localNodeRDMAAddresses = getNodeNetworkAddress(ctx, node)
+			break
+		}
+	}
+
+	nodeDevices, err := listNodeDeviceCRs(ctx, k8sClient)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, node := range nodeList.Items {
+		nodeInfo := NodeInfo{NodeID: node.GetName()}
+
+		// add pre-selected block devices
+		preSelectedBlockDevices := parseSelectedBlockDevicesLabelValue(node.GetLabels())
+		for _, device := range preSelectedBlockDevices {
+			nodeDevice, found := nodeDevices[node.GetName()+"-"+device]
+			if !found {
+				nodeDevice = meshstorv1.MeshStorNodeDevice{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: node.GetName() + "-" + device,
+					},
+					Spec: meshstorv1.MeshStorNodeDeviceSpec{
+						Device: device,
+						Node:   node.GetName(),
+					},
+				}
+			}
+			nodeInfo.preSelectedDevices = append(nodeInfo.preSelectedDevices, nodeDevice)
+		}
+
+		// add network addresses
+		nodeInfo.TCPAddresses, nodeInfo.RDMAAddresses = getNodeNetworkAddress(ctx, node)
+		if node.GetName() == localNodeID {
+			nodeInfo.IsTCPReachable = nodeInfo.TCPAddresses != ""
+			nodeInfo.IsRDMAReachable = nodeInfo.RDMAAddresses != ""
+			nodeInfo.isLocal = true
+			resultNodes[node.GetName()] = nodeInfo
+
+			continue
+		}
+		_, remoteTCPAddress, sameTCPSubnet := addressesInSameSubnet(localNodeTCPAddresses, nodeInfo.TCPAddresses)
+		if sameTCPSubnet {
+			nodeInfo.IsTCPReachable = true
+			nodeInfo.TCPAddresses = remoteTCPAddress
+		}
+		_, remoteRDMAAddress, sameRDMASubnet := addressesInSameSubnet(localNodeRDMAAddresses, nodeInfo.RDMAAddresses)
+		if sameRDMASubnet {
+			nodeInfo.IsRDMAReachable = true
+			nodeInfo.RDMAAddresses = remoteRDMAAddress
+		}
+
+		resultNodes[node.GetName()] = nodeInfo
+	}
+
+	return resultNodes, nil
+}
+
+func (n *NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64) ([]meshstorv1.MeshStorNodeDevice, error) {
+	if !n.isLocal {
+		return n.preSelectedDevices, nil
+	}
+
+	nodeLabel, err := getNodeLabelFromName(n.NodeID)
+	if err != nil {
+		return nil, err
+	}
+
+	localDevices, err := blkid.ProcessAllDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	preSelectedDeviceNames := lo.Map(n.preSelectedDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
+	selectedBlockDeviceNames, err := getSelectedBlockDevices(ctx, preSelectedDeviceNames, capacityBytes)
+	if err != nil {
+		return nil, err
+	}
+	selectedDevices := make([]meshstorv1.MeshStorNodeDevice, 0)
+	for _, deviceName := range selectedBlockDeviceNames {
+		deviceIndex := slices.IndexFunc(localDevices, func(device blkid.DeviceInfo) bool {
+			return device.Name == deviceName
+		})
+		if deviceIndex == -1 {
+			continue
+		}
+		device := localDevices[deviceIndex]
+		deviceCR := meshstorv1.MeshStorNodeDevice{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: n.NodeID + "-" + device.Name,
+				Labels: map[string]string{
+					nodeLabel: n.NodeID,
+				},
+			},
+			Spec: meshstorv1.MeshStorNodeDeviceSpec{
+				Node:       n.NodeID,
+				Device:     device.Name,
+				Model:      device.Model,
+				Serial:     device.Serial,
+				Size:       getHumanReadableSize(device.Size),
+				MultiQueue: device.MultiQueue,
+				SectorSize: device.LogicalSectorSize,
+			},
+		}
+		selectedDevices = append(selectedDevices, deviceCR)
+	}
+
+	return selectedDevices, nil
+}
+
+func (n *NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, capacityBytes uint64) ([]meshstorv1.MeshStorNodeDevice, error) {
+	selectedDevices, err := n.GetSelectedDevices(ctx, capacityBytes)
+	if err != nil {
+		return nil, err
+	}
+	localDevices, err := blkid.ProcessAllDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for index := range selectedDevices {
+		deviceCR := &selectedDevices[index]
+		deviceLocalIndex := slices.IndexFunc(localDevices, func(localDevice blkid.DeviceInfo) bool {
+			return localDevice.Name == deviceCR.Spec.Device
+		})
+		if deviceLocalIndex == -1 {
+			continue
+		}
+		localDevice := localDevices[deviceLocalIndex]
+		biggestUsableFreeSpace, err := goparted.GetBiggestGap(localDevice.Name)
+		if err != nil {
+			return nil, err
+		}
+		knownCount, unknownCount := countCSIPartitions(ctx, localDevices, localDevice.Name, volumeCRs)
+		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{
+			BiggestUsableFreeSpace: getHumanReadableSize(biggestUsableFreeSpace),
+			NumberOfVolumes:        knownCount,
+			NumberOfUnknownVolumes: unknownCount,
+			UpdatedAt:              &metav1.Time{Time: time.Now()},
+		}
+	}
+
+	return selectedDevices, nil
+}
+
+func (n *NodeInfo) GetMultiQueueRatio(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, capacityBytes uint64) (float64, error) {
+	selectedDevices, err := n.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, capacityBytes)
+	if err != nil {
+		return math.MaxFloat64, err
+	}
+	if len(selectedDevices) == 0 {
+		return math.MaxFloat64, nil
+	}
+	minMultiQueueRatio := slices.MinFunc(selectedDevices, func(a, b meshstorv1.MeshStorNodeDevice) int {
+		if a.Status.NumberOfVolumes == 0 {
+			return 1
+		}
+		aMultiQueueRatio := float64(a.Spec.MultiQueue) / float64(a.Status.NumberOfVolumes)
+		if b.Status.NumberOfVolumes == 0 {
+			return -1
+		}
+		bMultiQueueRatio := float64(b.Spec.MultiQueue) / float64(b.Status.NumberOfVolumes)
+		if aMultiQueueRatio > bMultiQueueRatio {
+			return 1
+		}
+		if aMultiQueueRatio < bMultiQueueRatio {
+			return -1
+		}
+
+		return 0
+	})
+	if minMultiQueueRatio.Status.NumberOfVolumes == 0 {
+		return math.MaxFloat64, nil
+	}
+
+	return float64(minMultiQueueRatio.Spec.MultiQueue) / float64(minMultiQueueRatio.Status.NumberOfVolumes), nil
+}
+
+func (n *NodeInfo) GetNetworkLatency() float64 {
+	return 0.0
+}

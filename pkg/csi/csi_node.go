@@ -88,7 +88,12 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, wrappedErr
 	}
 
-	nodeDevices, networkTCPAddresses, networkRDMAAddresses, err := listK8sNodes(ctx, n.driver.k8sClient, n.nodeID)
+	nodeInfo, err := ListNodes(ctx, n.driver.k8sClient, n.nodeID)
+	if err != nil {
+		logErrorS(ctx, err, "failed to get nodes info")
+		return nil, status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
+	}
+	_, networkTCPAddresses, networkRDMAAddresses, err := listK8sNodes(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to list K8s nodes")
 		return nil, status.Errorf(codes.Unavailable, "Failed to list K8s nodes: %v", err)
@@ -165,7 +170,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 
 		// create local partition if PV never was formatted or if there are remote partitions with data
-		partition, err = createLocalPartition(ctx, req.GetVolumeId(), volumeCR, nodeDevices[n.nodeID])
+		partition, err = createLocalPartition(ctx, volumeCR, nodeInfo[n.nodeID])
 		if err != nil {
 			logErrorS(ctx, err, "failed to create local partition")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create local partition: %v", err)
@@ -173,7 +178,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// request remote block devices
-	err = requestVolumeCRPartitions(ctx, n.driver.k8sClient, volumeCR, nodeDevices, n.nodeID, partition, req.GetVolumeContext())
+	err = requestVolumeCRPartitions(ctx, n.driver.k8sClient, volumeCR, nodeInfo, n.nodeID, partition, req.GetVolumeContext())
 	if err != nil {
 		logErrorS(ctx, err, "failed to request volume CR partitions")
 		return nil, status.Errorf(codes.Unavailable, "Failed to request volume CR partitions: %v", err)

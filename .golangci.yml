@@ -20,8 +20,10 @@ linters:
       line-length: 200
     varnamelen:
       ignore-names:
-        - tt
         - ip
+        - tt # typical name in golang tests
+        - a  # used for sorting function
+        - b  # used for sorting function
     revive:
       enable-all-rules: true
       rules:

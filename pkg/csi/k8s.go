@@ -23,7 +23,6 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
-	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 // Regenerate with: grep kubebuilder pkg/csi/k8s.go | sort -u
@@ -240,7 +239,7 @@ func requestVolumeCRPartitions(
 	ctx context.Context,
 	k8sClient client.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
-	nodes map[string][]string,
+	nodes map[string]NodeInfo,
 	nodeID string,
 	partition *blkid.DeviceInfo,
 	volumeContext map[string]string,
@@ -522,6 +521,21 @@ func listVolumeCRs(ctx context.Context, k8sClient client.Client) ([]meshstorv1.M
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
+func listNodeDeviceCRs(ctx context.Context, k8sClient client.Client) (map[string]meshstorv1.MeshStorNodeDevice, error) {
+	nodeDevices := make(map[string]meshstorv1.MeshStorNodeDevice)
+	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
+	err := k8sClient.List(ctx, nodeDeviceList)
+	if err != nil {
+		return nil, err
+	}
+	for _, nodeDevice := range nodeDeviceList.Items {
+		nodeDevices[nodeDevice.Spec.Node+"-"+nodeDevice.Spec.Device] = nodeDevice
+	}
+
+	return nodeDevices, nil
+}
+
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
 func getCapacityFromDeviceCRs(ctx context.Context, k8sClient client.Client, numberOfCopies int, drivesPerCopy int) (int64, int64, error) {
 	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
 	err := k8sClient.List(ctx, nodeDeviceList)
@@ -577,94 +591,46 @@ func getCapacityFromDeviceCRs(ctx context.Context, k8sClient client.Client, numb
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 //
 //nolint:gocognit,funlen // yes, it is complex, we need to simplify it
-func updateDeviceCRStats(ctx context.Context, k8sClient client.Client, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) error {
-	nodeDevices, _, _, err := listK8sNodes(ctx, k8sClient, nodeID)
+func updateDeviceCRStats(ctx context.Context, k8sClient client.Client, localNode NodeInfo, volumeCRs []meshstorv1.MeshStorVolume) error {
+	if localNode.NodeID == "" {
+		return nil
+	}
+	nodeID := localNode.NodeID
+
+	selectedDevices, err := localNode.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, 0)
 	if err != nil {
 		return err
-	}
-
-	nodeLabel, err := getNodeLabelFromName(nodeID)
-	if err != nil {
-		return err
-	}
-
-	localDevices, err := blkid.ProcessAllDevices(ctx)
-	if err != nil {
-		return err
-	}
-
-	preSelectedDevices := nodeDevices[nodeID]
-	if len(preSelectedDevices) == 1 && preSelectedDevices[0] == "any" {
-		preSelectedDevices = []string{}
-		for _, device := range localDevices {
-			if device.DeviceTransport != blkid.TransportNVME {
-				continue
-			}
-			if device.DeviceType != blkid.TypeDisk {
-				continue
-			}
-			if strings.HasPrefix(device.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
-				continue
-			}
-			preSelectedDevices = append(preSelectedDevices, device.Name)
-		}
 	}
 
 	processedDevices := make(map[string]bool)
-	for _, deviceName := range preSelectedDevices {
-		deviceIndex := slices.IndexFunc(localDevices, func(device blkid.DeviceInfo) bool {
-			return device.Name == deviceName
-		})
-		if deviceIndex == -1 {
-			continue
-		}
-		device := localDevices[deviceIndex]
-
-		deviceCR := &meshstorv1.MeshStorNodeDevice{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: nodeID + "-" + device.Name,
-				Labels: map[string]string{
-					nodeLabel: nodeID,
-				},
-			},
-			Spec: meshstorv1.MeshStorNodeDeviceSpec{
-				Node:       nodeID,
-				Device:     device.Name,
-				Model:      device.Model,
-				Serial:     device.Serial,
-				Size:       getHumanReadableSize(device.Size),
-				MultiQueue: device.MultiQueue,
-				SectorSize: device.LogicalSectorSize,
-			},
-		}
+	for _, deviceCR := range selectedDevices {
+		computedStatus := deviceCR.Status
+		deviceCR.ManagedFields = nil
+		deviceCR.ResourceVersion = ""
+		deviceCR.UID = ""
 		deviceCR.SetGroupVersionKind(meshstorv1.GroupVersion.WithKind("MeshStorNodeDevice"))
-		err = k8sClient.Patch(ctx, deviceCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID))
+		err = k8sClient.Patch(ctx, &deviceCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID))
 		if err != nil {
 			return err
 		}
-		processedDevices[deviceCR.Name] = true
 
-		biggestUsableFreeSpace, err := goparted.GetBiggestGap(device.Name)
-		if err != nil {
-			return err
-		}
-		knownCount, unknownCount := countCSIPartitions(ctx, localDevices, device.Name, volumeCRs)
 		deviceStatusCR := &meshstorv1.MeshStorNodeDevice{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: deviceCR.Name,
-			},
-			Status: meshstorv1.MeshStorNodeDeviceStatus{
-				BiggestUsableFreeSpace: getHumanReadableSize(biggestUsableFreeSpace),
-				NumberOfVolumes:        knownCount,
-				NumberOfUnknownVolumes: unknownCount,
-				UpdatedAt:              &metav1.Time{Time: time.Now()},
-			},
+			ObjectMeta: metav1.ObjectMeta{Name: deviceCR.Name},
+			Status:     computedStatus,
 		}
 		deviceStatusCR.SetGroupVersionKind(meshstorv1.GroupVersion.WithKind("MeshStorNodeDevice"))
 		err = k8sClient.Status().Patch(ctx, deviceStatusCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID))
 		if err != nil {
 			return err
 		}
+
+		processedDevices[deviceCR.Name] = true
+	}
+
+	// remove unused devices
+	nodeLabel, err := getNodeLabelFromName(nodeID)
+	if err != nil {
+		return err
 	}
 
 	existingDevices := &meshstorv1.MeshStorNodeDeviceList{}
@@ -675,6 +641,7 @@ func updateDeviceCRStats(ctx context.Context, k8sClient client.Client, nodeID st
 
 	for _, deviceCR := range existingDevices.Items {
 		if !processedDevices[deviceCR.Name] {
+			deviceCR.SetGroupVersionKind(meshstorv1.GroupVersion.WithKind("MeshStorNodeDevice"))
 			err = k8sClient.Delete(ctx, &deviceCR)
 			if err != nil {
 				return err

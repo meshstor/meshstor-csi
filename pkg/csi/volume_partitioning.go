@@ -5,6 +5,7 @@ package csi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
+
+var ErrInvalidNode = errors.New("local node is not found")
 
 // getSelectedBlockDevices gets the selected block devices for the node.
 // If no selected block devices are found, we should fallback to remote block devices.
@@ -70,13 +73,17 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 	return selectedBlockDevices, nil
 }
 
-func createLocalPartition(ctx context.Context, volumeID string, volumeCR *meshstorv1.MeshStorVolume, localNodeDevices []string) (*blkid.DeviceInfo, error) {
+func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode NodeInfo) (*blkid.DeviceInfo, error) {
+	if localNode.NodeID == "" {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
+	}
+
 	capacityBytes, err := getVolumeCapacityBytes(volumeCR)
 	if err != nil {
 		return nil, err
 	}
 
-	selectedBlockDevices, err := getSelectedBlockDevices(ctx, localNodeDevices, capacityBytes)
+	selectedBlockDevices, err := localNode.GetSelectedDevices(ctx, capacityBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -85,13 +92,14 @@ func createLocalPartition(ctx context.Context, volumeID string, volumeCR *meshst
 		logWarningS(ctx, "no selected block devices found, using remote block devices")
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
-	logInfoS(ctx, "selected block devices", "devices", selectedBlockDevices)
+	deviceNames := lo.Map(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
+	logInfoS(ctx, "selected block devices", "devices", deviceNames)
 
-	deviceName := selectedBlockDevices[0]
-	partitionUUID := getPartitionUUID(volumeID)
-	partitionLabel := getPartitionLabel(volumeID)
+	deviceName := selectedBlockDevices[0].Spec.Device
+	partitionUUID := getPartitionUUID(volumeCR.Name)
+	partitionLabel := getPartitionLabel(volumeCR.Name)
 	if partitionUUID == "" || partitionLabel == "" {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
+		return nil, fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeCR.Name)
 	}
 
 	partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionLabel, capacityBytes)
