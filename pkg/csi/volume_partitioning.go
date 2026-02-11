@@ -5,6 +5,7 @@ package csi
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/samber/lo"
@@ -86,7 +87,14 @@ func createLocalPartition(ctx context.Context, volumeID string, volumeCR *meshst
 	}
 	logInfoS(ctx, "selected block devices", "devices", selectedBlockDevices)
 
-	partition, err := createPartition(ctx, selectedBlockDevices, volumeID, capacityBytes)
+	deviceName := selectedBlockDevices[0]
+	partitionUUID := getPartitionUUID(volumeID)
+	partitionLabel := getPartitionLabel(volumeID)
+	if partitionUUID == "" || partitionLabel == "" {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
+	}
+
+	partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionLabel, capacityBytes)
 	if err != nil {
 		return nil, err
 	}

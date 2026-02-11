@@ -19,7 +19,6 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
-	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 var (
@@ -147,22 +146,6 @@ func findMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error
 	}
 
 	return "", ErrMDDeviceNotFound
-}
-
-func createPartition(ctx context.Context, selectedBlockDevices []string, volumeID string, capacityBytes uint64) (*blkid.DeviceInfo, error) {
-	deviceName := selectedBlockDevices[0]
-	partitionUUID := getPartitionUUID(volumeID)
-	partitionLabel := getPartitionLabel(volumeID)
-	if partitionUUID == "" || partitionLabel == "" {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
-	}
-
-	partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionLabel, capacityBytes)
-	if err != nil {
-		return nil, err
-	}
-
-	return partition, nil
 }
 
 // getDeviceByVolumeID finds a block device with the matching filesystem UUID.
