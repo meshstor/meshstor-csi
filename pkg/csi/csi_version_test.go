@@ -10,9 +10,8 @@ import (
 	"testing"
 )
 
+//nolint:paralleltest // paralleltest is flaky because of changing sysfs
 func TestGetVersion(t *testing.T) {
-	t.Parallel()
-
 	originalDriverVersion := driverVersion
 	originalGitCommit := gitCommit
 	originalBuildDate := buildDate
@@ -47,9 +46,8 @@ func TestGetVersion(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // paralleltest is flaky because of changing sysfs
 func TestGetVersionJSON(t *testing.T) {
-	t.Parallel()
-
 	originalDriverVersion := driverVersion
 	originalGitCommit := gitCommit
 	originalBuildDate := buildDate
