@@ -21,10 +21,11 @@ import (
 )
 
 var (
-	ErrGetMDUUIDFailed   = errors.New("failed to get MD UUID")
-	ErrMDDeviceNotFound  = errors.New("MD device not found")
-	ErrVolumeCRNotFound  = errors.New("volume CR not found")
-	ErrNoPartitionsFound = errors.New("no partitions found")
+	ErrGetMDUUIDFailed          = errors.New("failed to get MD UUID")
+	ErrMDDeviceNotFound         = errors.New("MD device not found")
+	ErrVolumeCRNotFound         = errors.New("volume CR not found")
+	ErrNoPartitionsFound        = errors.New("no partitions found")
+	ErrGetMDEventsCounterFailed = errors.New("failed to get partition MD events counter")
 )
 
 func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
@@ -79,7 +80,7 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 //nolint:revive // empty is not control flag
 func addPartitionsToMDDevice(ctx context.Context, mdDeviceUUID string, mdDeviceName string, empty bool, partition *blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
 	var allPartitionPaths []string
-	if partition != nil && partition.MDEventsCounter == "-1" {
+	if partition != nil {
 		holders := blkid.GetDeviceHolders(partition.Name)
 		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {
 			logErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
@@ -133,13 +134,14 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 		}
 	}
 
-	// add local partition to assemble
+	// add non-empty local partition to assemble previously formatted MD device
 	allPartitionPaths := make([]string, 0)
 	if partition != nil {
-		if partition.MDEventsCounter == "" {
-			partition.MDEventsCounter = getMDPartitionEventsCounter(ctx, *partition)
+		eventsCounter, err := partition.GetMDEventsCounter(ctx)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrGetMDEventsCounterFailed, err)
 		}
-		if partition.MDEventsCounter != "-1" {
+		if eventsCounter != blkid.MDEventsCounterEmpty {
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 		}
 	}
@@ -253,37 +255,6 @@ func stopMDDevice(ctx context.Context, mdDeviceName string) error {
 	}
 
 	return nil
-}
-
-// magic string "" means that partition is not examined yet.
-// magic number -1 means that partition is not a member of any MD device.
-func getMDPartitionEventsCounter(ctx context.Context, partition blkid.DeviceInfo) string {
-	devicePath := filepath.Join("/dev", filepath.Base(partition.Name))
-	cmd := exec.CommandContext(ctx, "mdadm", "--examine", "--export", devicePath) //nolint:gosec // it should be safe with filepath.Base
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return "-1"
-	}
-
-	for line := range strings.SplitSeq(string(output), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		key, value, found := strings.Cut(line, "=")
-		if !found {
-			continue
-		}
-
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		if key == "MD_EVENTS" {
-			return value
-		}
-	}
-
-	return "-1"
 }
 
 //nolint:funlen // TODO: refactor this function

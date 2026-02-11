@@ -35,6 +35,7 @@ func getHostQualifiedName(nodeID string) string {
 	return fmt.Sprintf("%s:%s", blkid.NVMEoFSubsystemPrefix, nodeID)
 }
 
+//nolint:funlen // it is long, but still readable
 func connectRemotePartitions(
 	ctx context.Context,
 	volumeCRs []meshstorv1.MeshStorVolume,
@@ -86,8 +87,12 @@ func connectRemotePartitions(
 			continue
 		}
 
-		eventsCounter := getMDPartitionEventsCounter(ctx, mountedPartition)
-		if eventsCounter == "-1" {
+		eventsCounter, err := mountedPartition.GetMDEventsCounter(ctx)
+		if err != nil {
+			logErrorS(ctx, err, "failed to get NVMEoF partition events counter", "partition", mountedPartition.Name)
+			continue
+		}
+		if eventsCounter == blkid.MDEventsCounterEmpty {
 			emptyPartitionNames = append(emptyPartitionNames, mountedPartition)
 			continue
 		}

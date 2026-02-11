@@ -100,9 +100,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		logErrorS(ctx, err, "failed to find partition by volume ID")
 		return nil, status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
 	}
+	partitionMDEventsCounter := blkid.MDEventsCounterUnknown
 	if partition != nil {
 		logInfoS(ctx, "existing local partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID)
-		partition.MDEventsCounter = getMDPartitionEventsCounter(ctx, *partition)
+		partitionMDEventsCounter, err = partition.GetMDEventsCounter(ctx)
+		if err != nil {
+			logErrorS(ctx, err, "failed to get partition MD events counter")
+			return nil, status.Errorf(codes.Unavailable, "Failed to get partition MD events counter: %v", err)
+		}
 	}
 
 	// get expected partitions from volume CR
@@ -133,14 +138,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// if PV was formatted, but no ex-raid-members found, we are in trouble
-	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitions) == 0 && (partition == nil || partition.MDEventsCounter == "-1") {
-		logErrorS(ctx, nil, "no connected remote partitions and local partition found")
-		return nil, status.Errorf(codes.Unavailable, "No connected remote partitions and local partition found")
+	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitions) == 0 && (partition == nil || partitionMDEventsCounter == blkid.MDEventsCounterEmpty) {
+		logErrorS(ctx, nil, "no connected remote partitions or non-empty local partition found")
+		return nil, status.Errorf(codes.Unavailable, "No connected remote partitions or non-empty local partition found")
 	}
 
 	// assemble MD device if there are ex-raid-members to assemble
 	var mdDeviceName string
-	if len(connectedPartitions) > 0 || (partition != nil && partition.MDEventsCounter != "-1") {
+	if len(connectedPartitions) > 0 || (partition != nil && partitionMDEventsCounter != blkid.MDEventsCounterEmpty) {
 		mdDeviceName, err = assembleMDDevice(ctx, req.GetVolumeId(), partition, connectedPartitions)
 		if err != nil {
 			logErrorS(ctx, err, "failed to assemble MD device")
@@ -175,8 +180,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	if len(emptyPartitions) == 0 && partition == nil {
-		logWarningS(ctx, "no partitions found, skipping MD device creation")
-		return nil, status.Errorf(codes.Unavailable, "No partitions found, skipping MD device creation")
+		logWarningS(ctx, "no partitions ready, skipping MD device creation")
+		return nil, status.Errorf(codes.Unavailable, "No partitions ready, skipping MD device creation")
 	}
 
 	// add empty partitions to MD device

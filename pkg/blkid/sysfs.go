@@ -558,6 +558,6 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		MDState:                getMDDeviceState(deviceName, holders),
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
 		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),
-		MDEventsCounter:        "",
+		mdEventsCounter:        MDEventsCounterUnknown,
 	}
 }

@@ -3,7 +3,14 @@
 
 package blkid
 
-import "errors"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
 
 var (
 	ErrUnsupported          = errors.New("blkid unsupported on this platform/build")
@@ -32,7 +39,7 @@ type DeviceInfo struct {
 	MajMin                 string
 	NVMEoFNamespaceID      uint16
 	NVMEoFQualifiedName    string
-	MDEventsCounter        string
+	mdEventsCounter        string
 	MDState                string
 	MDMembers              map[string]string
 	LogicalSectorSize      uint16
@@ -40,14 +47,68 @@ type DeviceInfo struct {
 }
 
 const (
-	FSUUID                = "UUID"
-	PARTUUID              = "PART_ENTRY_UUID"
-	TypeDisk              = "disk"
-	TypeMD                = "md"
-	TypeMD1               = "raid1"
-	TypeLoop              = "loop"
-	TypePartition         = "part"
-	TransportNVME         = "nvme"
-	TransportNVMEoF       = "nvmeof"
-	NVMEoFSubsystemPrefix = "nqn.2025-12.io.meshstor"
+	FSUUID                 = "UUID"
+	PARTUUID               = "PART_ENTRY_UUID"
+	TypeDisk               = "disk"
+	TypeMD                 = "md"
+	TypeMD1                = "raid1"
+	TypeLoop               = "loop"
+	TypePartition          = "part"
+	TransportNVME          = "nvme"
+	TransportNVMEoF        = "nvmeof"
+	NVMEoFSubsystemPrefix  = "nqn.2025-12.io.meshstor"
+	MDEventsCounterUnknown = "unknown"
+	MDEventsCounterEmpty   = "empty"
 )
+
+func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
+	if di.mdEventsCounter != MDEventsCounterUnknown {
+		return di.mdEventsCounter, nil
+	}
+
+	devicePath := filepath.Join("/dev", filepath.Base(di.Name))
+	cmd := exec.CommandContext(ctx, "mdadm", "--examine", "--export", devicePath) //nolint:gosec // it should be safe with filepath.Base
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			expectedMsg := fmt.Sprintf("mdadm: No md superblock detected on %s.", devicePath)
+			if strings.Contains(string(output), expectedMsg) {
+				// device is not an MD device, treat as empty
+				di.mdEventsCounter = MDEventsCounterEmpty
+				return di.mdEventsCounter, nil
+			}
+		}
+		return MDEventsCounterUnknown, err
+	}
+
+	for line := range strings.SplitSeq(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		key, value, found := strings.Cut(line, "=")
+		if !found {
+			continue
+		}
+
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "MD_EVENTS" {
+			if value == "" || value == "0" {
+				// if MD_EVENTS is 0, superblock is valid, but data is never written to it
+				di.mdEventsCounter = MDEventsCounterEmpty
+				return di.mdEventsCounter, nil //nolint:nlreturn
+			}
+
+			// real value found
+			di.mdEventsCounter = value
+			return di.mdEventsCounter, nil //nolint:nlreturn
+		}
+	}
+
+	// if MD_EVENTS is not found, device does not contain a valid md superblock
+	di.mdEventsCounter = MDEventsCounterEmpty
+	return di.mdEventsCounter, nil //nolint:nlreturn
+}
