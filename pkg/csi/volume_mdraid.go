@@ -81,16 +81,20 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 func addPartitionsToMDDevice(ctx context.Context, mdDeviceUUID string, mdDeviceName string, empty bool, partition *blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
 	var allPartitionPaths []string
 	if partition != nil {
-		holders := blkid.GetDeviceHolders(partition.Name)
-		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {
+		holders := blkid.GetDeviceHolders(partition.Name, true)
+		switch {
+		case strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID:
 			logErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
-		} else if len(holders) == 0 {
+		case len(holders) > 0:
+			logErrorS(ctx, nil, "local partition has holders, skipping", "partitionName", partition.Name, "holders", holders)
+		default:
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 		}
 	}
 	for _, partition := range partitions {
-		holders := blkid.GetDeviceHolders(partition.Name)
+		holders := blkid.GetDeviceHolders(partition.Name, true)
 		if len(holders) > 0 {
+			logErrorS(ctx, nil, "remote partition has holders, skipping", "partitionName", partition.Name, "holders", holders)
 			continue
 		}
 		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {

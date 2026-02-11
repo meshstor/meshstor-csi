@@ -329,20 +329,9 @@ func ProcessDependencies(ctx context.Context, parentName string) []DeviceInfo {
 	}
 
 	// 2. Process holders
-	holdersPath := filepath.Join(sysPath, "holders")
-	holderEntries, err := os.ReadDir(holdersPath)
-	if err != nil {
-		// It is ok if there are no holders - just return the already collected dependencies.
-		return deps
-	}
-
-	for _, holder := range holderEntries {
-		holderName := holder.Name()
-		if isHidden(holderName) {
-			continue
-		}
-
-		deps = append(deps, getDeviceInfo(ctx, holderName, parentName))
+	holders := GetDeviceHolders(parentName, false)
+	for _, holder := range holders {
+		deps = append(deps, getDeviceInfo(ctx, holder, parentName))
 	}
 
 	return deps
@@ -453,7 +442,8 @@ func getMDDeviceMembers(mdDeviceName string) map[string]string {
 	return mdMembers
 }
 
-func GetDeviceHolders(deviceName string) []string {
+//nolint:revive // yes, includeHidden is control flag
+func GetDeviceHolders(deviceName string, includeHidden bool) []string {
 	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders"))
 	if err != nil {
 		return []string{}
@@ -462,6 +452,9 @@ func GetDeviceHolders(deviceName string) []string {
 	holders := make([]string, 0)
 	for _, entry := range entries {
 		if entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		if !includeHidden && isHidden(entry.Name()) {
 			continue
 		}
 		holders = append(holders, entry.Name())
@@ -536,7 +529,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		mdUUID = fsUUID
 		fsUUID = ""
 	}
-	holders := GetDeviceHolders(deviceName)
+	holders := GetDeviceHolders(deviceName, false)
 
 	return DeviceInfo{
 		Name:                   deviceName,

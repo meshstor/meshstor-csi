@@ -297,7 +297,7 @@ func findPartitionByPartitionUUID(ctx context.Context, parentName string, partit
 }
 
 func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
-	holders := blkid.GetDeviceHolders(partition.Name)
+	holders := blkid.GetDeviceHolders(partition.Name, true)
 	if len(holders) > 0 {
 		return fmt.Errorf("%w: %s", ErrPartitionInUse, strings.Join(holders, ", "))
 	}
