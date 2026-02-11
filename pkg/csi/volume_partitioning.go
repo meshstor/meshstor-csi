@@ -152,11 +152,13 @@ func cleanupLocalVolumeCR(
 }
 
 func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
+	// get correct local partition UUID from volume CR
 	var localCRPartitionUUID string
 	if nodeID != "" && volumeCR != nil {
 		localCRPartitionUUID, _ = getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID)
 	}
 
+	// find local partition by volume ID
 	partition, err := findPartitionByVolumeID(ctx, volumeID)
 	if err != nil {
 		return nil, err
@@ -171,12 +173,14 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 		return nil, nil //nolint:nilnil // it is ok if nothing to remove
 	}
 
+	// check if local partition UUID matches the one from volume CR
 	if localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
 		logErrorS(ctx, nil, "local partition does not match CR partition", "localPartitionUUID", partition.PartitionUUID, "localCRPartitionUUID", localCRPartitionUUID)
 
 		return nil, nil //nolint:nilnil // it is ok if nothing to remove
 	}
 
+	// remove local partition only if it matches the one from volume CR
 	err = goparted.RemovePartition(ctx, partition)
 	if err != nil {
 		return nil, err
