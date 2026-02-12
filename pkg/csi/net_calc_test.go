@@ -161,11 +161,26 @@ func TestGetTransportAndAddresses(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
+			localNode := NodeInfo{
+				NodeID:          tt.localNodeID,
+				TCPAddresses:    tt.tcp[tt.localNodeID],
+				RDMAAddresses:   tt.rdma[tt.localNodeID],
+				IsTCPReachable:  tt.tcp[tt.localNodeID] != "",
+				IsRDMAReachable: tt.rdma[tt.localNodeID] != "",
+				isLocal:         true,
+			}
+			remoteNode := NodeInfo{
+				NodeID:          tt.remoteNodeID,
+				TCPAddresses:    tt.tcp[tt.remoteNodeID],
+				RDMAAddresses:   tt.rdma[tt.remoteNodeID],
+				IsTCPReachable:  tt.tcp[tt.remoteNodeID] != "",
+				IsRDMAReachable: tt.rdma[tt.remoteNodeID] != "",
+			}
+
 			transport, localAddr, remoteAddr, found := getTransportAndAddresses(
-				tt.tcp,
-				tt.rdma,
-				tt.localNodeID,
-				tt.remoteNodeID,
+				localNode,
+				remoteNode,
 			)
 			if transport != tt.wantTransport {
 				t.Fatalf("transport=%q, want %q", transport, tt.wantTransport)

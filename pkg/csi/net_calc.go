@@ -86,42 +86,32 @@ func addressesInSameSubnet(addresses1, addresses2 string) (string, string, bool)
 
 //nolint:revive // I don't see a way to make less number of return results here
 func getTransportAndAddresses(
-	networkTCPAddresses map[string]string,
-	networkRDMAAddresses map[string]string,
-	localNodeID string,
-	remoteNodeID string,
+	localNode NodeInfo,
+	remoteNode NodeInfo,
 ) (
 	string, // transport
 	string, // local address
 	string, // remote address
 	bool, // connectivity found
 ) {
-	localAddress, localRDMAFound := networkRDMAAddresses[localNodeID]
-	remoteAddress, remoteRDMAFound := networkRDMAAddresses[remoteNodeID]
-	if localRDMAFound && remoteRDMAFound {
-		if !strings.Contains(remoteAddress, "/") || !strings.Contains(localAddress, "/") {
-			return nvmeTransportRDMA, localAddress, remoteAddress, true
+	if len(localNode.RDMAAddresses) > 0 && len(remoteNode.RDMAAddresses) > 0 {
+		if !strings.Contains(localNode.RDMAAddresses, "/") && !strings.Contains(remoteNode.RDMAAddresses, "/") {
+			return nvmeTransportRDMA, localNode.RDMAAddresses, remoteNode.RDMAAddresses, true
 		}
-		localRDMAAddress, remoteRDMAAddress, sameRDMASubnet := addressesInSameSubnet(localAddress, remoteAddress)
+		localRDMAAddress, remoteRDMAAddress, sameRDMASubnet := addressesInSameSubnet(localNode.RDMAAddresses, remoteNode.RDMAAddresses)
 		if sameRDMASubnet {
 			return nvmeTransportRDMA, localRDMAAddress, remoteRDMAAddress, true
 		}
 	}
 
-	localAddress, localTCPFound := networkTCPAddresses[localNodeID]
-	remoteAddress, remoteTCPFound := networkTCPAddresses[remoteNodeID]
-	if localTCPFound && remoteTCPFound {
-		if !strings.Contains(remoteAddress, "/") || !strings.Contains(localAddress, "/") {
-			return nvmeTransportTCP, localAddress, remoteAddress, true
-		}
-		var sameTCPSubnet bool
-		localAddress, remoteAddress, sameTCPSubnet = addressesInSameSubnet(localAddress, remoteAddress)
-		if sameTCPSubnet {
-			return nvmeTransportTCP, localAddress, remoteAddress, true
+	if len(localNode.TCPAddresses) > 0 && len(remoteNode.TCPAddresses) > 0 {
+		if !strings.Contains(localNode.TCPAddresses, "/") && !strings.Contains(remoteNode.TCPAddresses, "/") {
+			return nvmeTransportTCP, localNode.TCPAddresses, remoteNode.TCPAddresses, true
 		}
 	}
+	localTCPAddress, remoteTCPAddress, sameTCPSubnet := addressesInSameSubnet(localNode.TCPAddresses, remoteNode.TCPAddresses)
 
-	return nvmeTransportTCP, localAddress, remoteAddress, false
+	return nvmeTransportTCP, localTCPAddress, remoteTCPAddress, sameTCPSubnet
 }
 
 func getAddressFamily(address string) string {

@@ -119,44 +119,6 @@ func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*me
 	return volumeCR, nil
 }
 
-// listK8sNodes gets the Kubernetes nodes from the Kubernetes API.
-// +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
-//
-//nolint:revive // I don't see other way except 4 returns
-func listK8sNodes(ctx context.Context, k8sClient client.Client, nodeID string) (
-	map[string][]string, // list of block devices for partitioning
-	map[string]string, // list of IP/MASK addresses for NVMe over TCP
-	map[string]string, // list of IP/MASK addresses for NVMe over RDMA
-	error,
-) {
-	nodeDevices := make(map[string][]string)
-	networkTCPAddresses := make(map[string]string)
-	networkRDMAAddresses := make(map[string]string)
-
-	nodeList := &corev1.NodeList{}
-	err := k8sClient.List(ctx, nodeList)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	nodeDevices[nodeID] = []string{}
-	for _, node := range nodeList.Items {
-		devices := parseSelectedBlockDevicesLabelValue(node.GetLabels())
-		if len(devices) > 0 {
-			nodeDevices[node.GetName()] = devices
-		}
-		networkTCPAddress, networkRDMAAddress := getNodeNetworkAddress(ctx, node)
-		if networkTCPAddress != "" {
-			networkTCPAddresses[node.GetName()] = networkTCPAddress
-		}
-		if networkRDMAAddress != "" {
-			networkRDMAAddresses[node.GetName()] = networkRDMAAddress
-		}
-	}
-
-	return nodeDevices, networkTCPAddresses, networkRDMAAddresses, nil
-}
-
 // getK8sNodeSelectedBlockDevices gets the selected block devices for the k8s node object.
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
 func getK8sNodeSelectedBlockDevices(ctx context.Context, k8sClient client.Client, nodeID string) ([]string, error) {
@@ -199,7 +161,6 @@ func updateK8sNodeAnnotation(ctx context.Context, k8sClient client.Client, nodeI
 		if foundAddresses != strings.Join(rdmaAddresses, ",") {
 			logWarningS(ctx, "node RDMA addresses found, but not matching expected addresses", "node", nodeID, meshstorAddressRDMALabelKey, foundAddresses)
 		}
-		logInfoS(ctx, "node RDMA addresses already annotated", "node", nodeID, meshstorAddressRDMALabelKey, foundAddresses)
 
 		return nil
 	}
@@ -231,8 +192,8 @@ func requestVolumeCRPartitions(
 	ctx context.Context,
 	k8sClient client.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
-	nodes map[string]NodeInfo,
 	nodeID string,
+	nodes map[string]NodeInfo,
 	partition *blkid.DeviceInfo,
 	volumeContext map[string]string,
 ) error {

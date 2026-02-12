@@ -4,7 +4,6 @@
 package csi //nolint:testpackage // it patch internal functions
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -17,7 +16,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -41,13 +39,6 @@ func TestSanity(t *testing.T) {
 	patches.ApplyFunc(parseVolumeContextValue, func(map[string]string, string) (int, error) { return 1, nil })
 	// Allow only loop devices for sanity test
 	allowedDeviceTypes = []string{blkid.TypeLoop}
-	patches.ApplyFunc(listK8sNodes, func(context.Context, client.Client, string) (map[string][]string, map[string]string, map[string]string, error) {
-		return map[string][]string{
-				testNodeID: {deviceEnv},
-			}, map[string]string{
-				testNodeID: "127.0.0.1",
-			}, map[string]string{}, nil
-	})
 	// force md777 device path
 	patches.ApplyFunc(calculateMDDeviceName, func() string { return "md777" })
 	// force valid volume ID

@@ -265,11 +265,10 @@ func stopMDDevice(ctx context.Context, mdDeviceName string) error {
 func addImportedPartitions(
 	ctx context.Context,
 	volumeCRs []meshstorv1.MeshStorVolume,
-	nodeID string,
-	networkTCPAddresses map[string]string,
-	networkRDMAAddresses map[string]string,
+	localNodeID string,
+	nodes map[string]NodeInfo,
 ) error {
-	emptyPartitions, connectedPartitions, err := connectRemotePartitions(ctx, volumeCRs, nodeID, networkTCPAddresses, networkRDMAAddresses)
+	emptyPartitions, connectedPartitions, err := connectRemotePartitions(ctx, volumeCRs, localNodeID, nodes)
 	if err != nil {
 		return err
 	}
@@ -296,7 +295,7 @@ func addImportedPartitions(
 	}
 
 	for _, partition := range connectedPartitions {
-		volumeCR, err := findVolumeCRByPartitionUUID(partition, nodeID, volumeCRs)
+		volumeCR, err := findVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
 		if err != nil {
 			return err
 		}
@@ -312,7 +311,7 @@ func addImportedPartitions(
 	}
 
 	for _, partition := range emptyPartitions {
-		volumeCR, err := findVolumeCRByPartitionUUID(partition, nodeID, volumeCRs)
+		volumeCR, err := findVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
 		if err != nil {
 			return err
 		}

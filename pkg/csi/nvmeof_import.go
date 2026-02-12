@@ -39,11 +39,10 @@ func getHostQualifiedName(nodeID string) string {
 func connectRemotePartitions(
 	ctx context.Context,
 	volumeCRs []meshstorv1.MeshStorVolume,
-	nodeID string,
-	networkTCPAddresses map[string]string,
-	networkRDMAAddresses map[string]string,
+	localNodeID string,
+	nodes map[string]NodeInfo,
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
-	err := importPartitions(ctx, volumeCRs, nodeID, networkTCPAddresses, networkRDMAAddresses)
+	err := importPartitions(ctx, volumeCRs, localNodeID, nodes)
 	if err != nil {
 		return []blkid.DeviceInfo{}, []blkid.DeviceInfo{}, err
 	}
@@ -107,37 +106,36 @@ func connectRemotePartitions(
 func importPartitions(
 	ctx context.Context,
 	volumeCRs []meshstorv1.MeshStorVolume,
-	nodeID string,
-	networkTCPAddresses map[string]string,
-	networkRDMAAddresses map[string]string,
+	localNodeID string,
+	nodes map[string]NodeInfo,
 ) error {
 	// Get partitions for importing
 	partitionsForImporting := make([]NVMEoFPartition, 0)
 	for _, volumeCR := range volumeCRs {
-		if volumeCR.Status.NodeName != nodeID {
+		if volumeCR.Status.NodeName != localNodeID {
 			continue
 		}
 		for _, remotePartition := range volumeCR.Status.Partitions {
-			if remotePartition.NodeID == nodeID {
+			if remotePartition.NodeID == localNodeID {
 				continue
 			}
 			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSynced && remotePartition.State != partitionStateSyncing {
 				continue
 			}
 			transport, localAddress, remoteAddress, found := getTransportAndAddresses(
-				networkTCPAddresses,
-				networkRDMAAddresses,
-				nodeID,
-				remotePartition.NodeID,
+				nodes[localNodeID],
+				nodes[remotePartition.NodeID],
 			)
 			if !found {
 				logErrorS(
 					ctx, nil, "failed to find addresses which have connectivity",
 					"pvc", volumeCR.Name,
-					"networkTCPAddresses", networkTCPAddresses,
-					"networkRDMAAddresses", networkRDMAAddresses,
-					"nodeID", nodeID,
-					"remoteNodeID", volumeCR.Status.NodeName,
+					"localNodeID", localNodeID,
+					"remoteNodeID", remotePartition.NodeID,
+					"localNodeRDMAAddresses", nodes[localNodeID].RDMAAddresses,
+					"remoteNodeRDMAAddresses", nodes[remotePartition.NodeID].RDMAAddresses,
+					"localNodeTCPAddresses", nodes[localNodeID].TCPAddresses,
+					"remoteNodeTCPAddresses", nodes[remotePartition.NodeID].TCPAddresses,
 				)
 
 				continue
@@ -194,7 +192,7 @@ func importPartitions(
 
 	// Connect partitions
 	for _, partitionForImporting := range partitionsToConnect {
-		subsystemQualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partitionForImporting.NVMEoFTransport, partitionForImporting.RemoteNodeID, nodeID)
+		subsystemQualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partitionForImporting.NVMEoFTransport, partitionForImporting.RemoteNodeID, localNodeID)
 		deviceName, found := connectedSubsystems[subsystemQualifiedName]
 		if found {
 			err = rescanSubsystems(deviceName)
@@ -219,7 +217,7 @@ func importPartitions(
 		commandArgs := []string{
 			"nvme", "connect",
 			"--trsvcid", nvmePort,
-			"--hostnqn", getHostQualifiedName(nodeID),
+			"--hostnqn", getHostQualifiedName(localNodeID),
 			"--traddr", partitionForImporting.RemoteAddress,
 			"--transport", partitionForImporting.NVMEoFTransport,
 			"--nqn", subsystemQualifiedName,

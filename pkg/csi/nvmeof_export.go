@@ -51,11 +51,9 @@ var (
 func exportPartitions(
 	ctx context.Context,
 	partitionsForExporting []NVMEoFPartition,
-	localNodeID string,
-	networkTCPAddresses map[string]string,
-	networkRDMAAddresses map[string]string,
+	localNode NodeInfo,
 ) error {
-	portTCPIDs, portRDMAIDs, err := configureExportPorts(ctx, localNodeID, networkTCPAddresses, networkRDMAAddresses)
+	portTCPIDs, portRDMAIDs, err := configureExportPorts(ctx, localNode)
 	if err != nil {
 		return err
 	}
@@ -66,7 +64,7 @@ func exportPartitions(
 		if partition.NVMEoFTransport == nvmeTransportRDMA {
 			portIDs = portRDMAIDs
 		}
-		namespacePath, err := configurePartitionExport(ctx, partition, portIDs, localNodeID)
+		namespacePath, err := configurePartitionExport(ctx, partition, portIDs, localNode.NodeID)
 		if err != nil {
 			return err
 		}
@@ -90,12 +88,10 @@ func exportPartitions(
 //nolint:funlen // it is long, but still readable
 func configureExportPorts(
 	ctx context.Context,
-	localNodeID string,
-	networkTCPAddresses map[string]string,
-	networkRDMAAddresses map[string]string,
+	localNode NodeInfo,
 ) ([]string, []string, error) {
-	localTCPAddresses := networkTCPAddresses[localNodeID]
-	localRDMAAddresses := networkRDMAAddresses[localNodeID]
+	localTCPAddresses := localNode.TCPAddresses
+	localRDMAAddresses := localNode.RDMAAddresses
 	existingPortIDsByAddress, maxPortID, err := getConfiguredPortsMap(ctx)
 	if err != nil {
 		return nil, nil, err

@@ -74,14 +74,9 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		logErrorS(ctx, err, "failed to stop MD devices")
 	}
 
-	nodeInfo, err := ListNodes(ctx, d.k8sClient, d.nodeID)
+	nodes, err := ListNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get nodes info")
-		return
-	}
-	_, networkTCPAddresses, networkRDMAAddresses, err := listK8sNodes(ctx, d.k8sClient, d.nodeID)
-	if err != nil {
-		logErrorS(ctx, err, "failed to get mesh stor nodes")
 		return
 	}
 
@@ -112,7 +107,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 				continue
 			}
 
-			localPartition, err = createLocalPartition(ctx, volumeCR, nodeInfo[d.nodeID])
+			localPartition, err = createLocalPartition(ctx, volumeCR, nodes[d.nodeID])
 			d.unlockVolume(volumeCR.Name)
 			if err != nil || localPartition == nil {
 				// we are in trouble here: local partition creation failed.
@@ -134,19 +129,19 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		}
 
 		transport, localAddress, remoteAddress, found := getTransportAndAddresses(
-			networkTCPAddresses,
-			networkRDMAAddresses,
-			d.nodeID,
-			volumeCR.Status.NodeName,
+			nodes[d.nodeID],
+			nodes[volumeCR.Status.NodeName],
 		)
 		if !found {
 			logErrorS(
 				ctx, nil, "failed to find addresses which have connectivity",
 				"pvc", volumeCR.Name,
-				"networkTCPAddresses", networkTCPAddresses,
-				"networkRDMAAddresses", networkRDMAAddresses,
-				"nodeID", d.nodeID,
+				"localNodeID", d.nodeID,
 				"remoteNodeID", volumeCR.Status.NodeName,
+				"localNodeRDMAAddresses", nodes[d.nodeID].RDMAAddresses,
+				"remoteNodeRDMAAddresses", nodes[volumeCR.Status.NodeName].RDMAAddresses,
+				"localNodeTCPAddresses", nodes[d.nodeID].TCPAddresses,
+				"remoteNodeTCPAddresses", nodes[volumeCR.Status.NodeName].TCPAddresses,
 			)
 
 			continue
@@ -162,7 +157,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		})
 	}
 
-	err = exportPartitions(ctx, partitionsForExporting, d.nodeID, networkTCPAddresses, networkRDMAAddresses)
+	err = exportPartitions(ctx, partitionsForExporting, nodes[d.nodeID])
 	if err != nil {
 		logErrorS(ctx, err, "failed to export partitions")
 	}
@@ -200,12 +195,12 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		}
 	}
 
-	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, networkTCPAddresses, networkRDMAAddresses)
+	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, nodes)
 	if err != nil {
 		logErrorS(ctx, err, "failed to add imported partitions")
 	}
 
-	err = updateDeviceCRStats(ctx, d.k8sClient, nodeInfo[d.nodeID], volumeCRs)
+	err = updateDeviceCRStats(ctx, d.k8sClient, nodes[d.nodeID], volumeCRs)
 	if err != nil {
 		logErrorS(ctx, err, "failed to update node device stats")
 	}
