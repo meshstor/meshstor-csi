@@ -45,6 +45,15 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 	for _, node := range nodeList.Items {
 		if node.GetName() == localNodeID {
 			localNodeTCPAddresses, localNodeRDMAAddresses = getNodeNetworkAddress(ctx, node)
+			localNodeTCPAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeTCPAddresses)
+			if err != nil {
+				return nil, err
+			}
+			localNodeRDMAAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeRDMAAddresses)
+			if err != nil {
+				return nil, err
+			}
+
 			break
 		}
 	}
@@ -78,6 +87,8 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 		// add network addresses
 		nodeInfo.TCPAddresses, nodeInfo.RDMAAddresses = getNodeNetworkAddress(ctx, node)
 		if node.GetName() == localNodeID {
+			nodeInfo.TCPAddresses = localNodeTCPAddresses
+			nodeInfo.RDMAAddresses = localNodeRDMAAddresses
 			nodeInfo.IsTCPReachable = nodeInfo.TCPAddresses != ""
 			nodeInfo.IsRDMAReachable = nodeInfo.RDMAAddresses != ""
 			nodeInfo.isLocal = true

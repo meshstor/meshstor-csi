@@ -76,6 +76,77 @@ func TestNormalizeNodeAddressList(t *testing.T) {
 }
 
 //nolint:funlen // there are just many test cases here
+func TestAddressesInSameSubnet(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name             string
+		addresses1       string
+		addresses2       string
+		expectedAddress1 string
+		expectedAddress2 string
+		expectedResult   bool
+	}{
+		{
+			name:             "cidr_and_plain_ip_same_subnet",
+			addresses1:       "192.168.1.5/24",
+			addresses2:       "192.168.1.100",
+			expectedAddress1: "192.168.1.5",
+			expectedAddress2: "192.168.1.100",
+			expectedResult:   true,
+		},
+		{
+			name:             "cidr_list_and_plain_ip_same_subnet",
+			addresses1:       "10.0.0.1/24,172.16.0.1/16",
+			addresses2:       "172.16.5.10",
+			expectedAddress1: "172.16.0.1",
+			expectedAddress2: "172.16.5.10",
+			expectedResult:   true,
+		},
+		{
+			name:             "plain_ip_and_cidr_same_subnet",
+			addresses1:       "10.20.30.40",
+			addresses2:       "10.20.30.1/24",
+			expectedAddress1: "10.20.30.40",
+			expectedAddress2: "10.20.30.1",
+			expectedResult:   true,
+		},
+		{
+			name:             "plain_ip_and_cidr_different_subnet",
+			addresses1:       "10.20.31.40",
+			addresses2:       "10.20.30.1/24",
+			expectedAddress1: "10.20.31.40",
+			expectedAddress2: "10.20.30.1",
+			expectedResult:   false,
+		},
+		{
+			name:             "invalid_entries_skipped",
+			addresses1:       "bad-value,192.168.10.5/24",
+			addresses2:       "also-bad,192.168.10.10",
+			expectedAddress1: "192.168.10.5",
+			expectedAddress2: "192.168.10.10",
+			expectedResult:   true,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			actualAddress1, actualAddress2, actualResult := addressesInSameSubnet(testCase.addresses1, testCase.addresses2)
+			if actualAddress1 != testCase.expectedAddress1 {
+				t.Fatalf("addressesInSameSubnet(%q, %q) localAddress=%q, want %q", testCase.addresses1, testCase.addresses2, actualAddress1, testCase.expectedAddress1)
+			}
+			if actualAddress2 != testCase.expectedAddress2 {
+				t.Fatalf("addressesInSameSubnet(%q, %q) remoteAddress=%q, want %q", testCase.addresses1, testCase.addresses2, actualAddress2, testCase.expectedAddress2)
+			}
+			if actualResult != testCase.expectedResult {
+				t.Fatalf("addressesInSameSubnet(%q, %q) result=%v, want %v", testCase.addresses1, testCase.addresses2, actualResult, testCase.expectedResult)
+			}
+		})
+	}
+}
+
+//nolint:funlen // there are just many test cases here
 func TestGetTransportAndAddresses(t *testing.T) {
 	t.Parallel()
 

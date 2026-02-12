@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"os/exec"
+	"strings"
 )
 
 func getRDMAAddresses(ctx context.Context) ([]string, error) {
@@ -93,4 +94,54 @@ func getInterfaceAddresses(ifaceName string) ([]string, error) {
 	}
 
 	return v6IPs, nil
+}
+
+// getInterfaceAddressesWithMask takes a comma-separated list of IP addresses,
+// finds the interfaces they are assigned to, and returns a comma-separated list
+// of those addresses with their network masks.
+func getInterfaceAddressesWithMask(ctx context.Context, addresses string) (string, error) {
+	// 1. Get all interface addresses into a map of ip -> full address string
+	allInterfaceAddrs := make(map[string]string)
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "", err
+	}
+	for _, i := range ifaces {
+		addrs, err := i.Addrs()
+		if err != nil {
+			logWarningS(ctx, "failed to get addresses for interface", "interface", i.Name, "error", err)
+			continue
+		}
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip != nil {
+				allInterfaceAddrs[ip.String()] = addr.String()
+			}
+		}
+	}
+
+	// 2. Iterate through input addresses and build result
+	inputAddrs := strings.Split(addresses, ",")
+	foundAddresses := make([]string, 0, len(inputAddrs))
+	for _, addrStr := range inputAddrs {
+		ipStr := strings.Split(addrStr, "/")[0]
+		ip := net.ParseIP(ipStr)
+		if ip == nil {
+			continue
+		}
+
+		fullAddr, found := allInterfaceAddrs[ip.String()]
+		if !found {
+			continue
+		}
+		foundAddresses = append(foundAddresses, fullAddr)
+	}
+
+	return strings.Join(foundAddresses, ","), nil
 }

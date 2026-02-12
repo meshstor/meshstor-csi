@@ -64,14 +64,14 @@ func addressesInSameSubnet(addresses1, addresses2 string) (string, string, bool)
 	var parsedAddress1 string
 	var parsedAddress2 string
 	for address1 := range strings.SplitSeq(addresses1, ",") {
-		prefix1, err := netip.ParsePrefix(address1)
-		if err != nil || !prefix1.IsValid() {
+		prefix1, valid := parseAddressPrefix(address1)
+		if !valid {
 			continue
 		}
 		parsedAddress1 = prefix1.Addr().String()
 		for address2 := range strings.SplitSeq(addresses2, ",") {
-			prefix2, err := netip.ParsePrefix(address2)
-			if err != nil || !prefix2.IsValid() {
+			prefix2, valid := parseAddressPrefix(address2)
+			if !valid {
 				continue
 			}
 			parsedAddress2 = prefix2.Addr().String()
@@ -82,6 +82,28 @@ func addressesInSameSubnet(addresses1, addresses2 string) (string, string, bool)
 	}
 
 	return parsedAddress1, parsedAddress2, false
+}
+
+func parseAddressPrefix(address string) (netip.Prefix, bool) {
+	if strings.Contains(address, "/") {
+		prefix, err := netip.ParsePrefix(address)
+		if err != nil || !prefix.IsValid() {
+			return netip.Prefix{}, false
+		}
+
+		return prefix, true
+	}
+
+	parsedAddress, err := netip.ParseAddr(address)
+	if err != nil {
+		return netip.Prefix{}, false
+	}
+	prefix := netip.PrefixFrom(parsedAddress, parsedAddress.BitLen())
+	if !prefix.IsValid() {
+		return netip.Prefix{}, false
+	}
+
+	return prefix, true
 }
 
 //nolint:revive // I don't see a way to make less number of return results here
