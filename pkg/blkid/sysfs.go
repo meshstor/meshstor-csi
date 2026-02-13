@@ -436,7 +436,12 @@ func getMDDeviceMembers(mdDeviceName string) map[string]string {
 		if err != nil {
 			continue
 		}
-		mdMembers[strings.TrimPrefix(entry.Name(), "dev-")] = strings.ToLower(strings.TrimSpace(string(mdMemberStateBytes)))
+		mdMemberState := strings.ToLower(strings.TrimSpace(string(mdMemberStateBytes)))
+		_, err = os.Stat(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", entry.Name(), "block"))
+		if err != nil {
+			mdMemberState = "missing"
+		}
+		mdMembers[strings.TrimPrefix(entry.Name(), "dev-")] = mdMemberState
 	}
 
 	return mdMembers

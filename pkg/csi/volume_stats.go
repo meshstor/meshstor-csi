@@ -6,6 +6,8 @@ package csi
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -104,7 +106,14 @@ func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expe
 		abnormal = true
 		message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
 	}
-	logInfoS(ctx, "volume condition", "condition", message)
+	for _, device := range stat.Devices {
+		_, err := os.Stat(filepath.Join(blkid.SysfsBlockPath, filepath.Base(device.Name), "md", "dev-"+device.Name, "block"))
+		if err != nil {
+			abnormal = true
+			message += fmt.Sprintf(", Device: %s is missing", device.Name)
+		}
+	}
+	logInfoS(ctx, "volume condition", "condition", message, "abnormal", abnormal)
 
 	return &csi.VolumeCondition{
 		Abnormal: abnormal,

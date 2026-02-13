@@ -206,25 +206,29 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 			continue
 		}
 		if slices.Contains(mdDeviceUUIDs, device.MDUUID) {
-			for _, member := range device.MDMembers {
-				if member != "faulty" {
+			hasActiveMembers := false
+			for memberName, memberState := range device.MDMembers {
+				if memberState != "faulty" && memberState != "missing" {
+					hasActiveMembers = true
 					continue
 				}
-				_, err := os.Stat(filepath.Join("/dev", member))
+				_, err := os.Stat(filepath.Join("/dev", memberName))
 				if err == nil || !os.IsNotExist(err) {
-					logErrorS(ctx, err, "faulty MD device member exists", "mdDeviceName", device.Name, "member", member)
+					logErrorS(ctx, err, "faulty MD device member exists", "mdDeviceName", device.Name, "memberName", memberName)
 					continue
 				}
 				// remove faulty MD device member only if it does not exist
-				err = removeMDDeviceMember(ctx, device.Name, member)
+				err = removeMDDeviceMember(ctx, device.Name, memberName)
 				if err != nil {
-					logErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "member", member)
+					logErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
 					continue
 				}
-				logInfoS(ctx, "removed faulty MD device member", "mdDeviceName", device.Name, "member", member)
+				logInfoS(ctx, "removed faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
 			}
 
-			continue
+			if hasActiveMembers {
+				continue
+			}
 		}
 		err = stopMDDevice(ctx, device.Name)
 		if err != nil {
