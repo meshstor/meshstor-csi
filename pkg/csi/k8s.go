@@ -19,6 +19,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -165,16 +166,13 @@ func updateK8sNodeAnnotation(ctx context.Context, k8sClient client.Client, nodeI
 		return nil
 	}
 
-	patchNode := &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: nodeID,
-			Annotations: map[string]string{
-				meshstorAddressRDMALabelKey: strings.Join(rdmaAddresses, ","),
-			},
-		},
-	}
-	patchNode.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
-	err = k8sClient.Patch(ctx, patchNode, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID))
+	patchNode := corev1ac.Node(nodeID).
+		WithAnnotations(map[string]string{
+			meshstorAddressRDMALabelKey: strings.Join(rdmaAddresses, ","),
+		}).
+		WithKind("Node").
+		WithAPIVersion("v1")
+	err = k8sClient.Apply(ctx, patchNode, client.ForceOwnership, client.FieldOwner(nodeID))
 	if err != nil && !apierrors.IsForbidden(err) {
 		return err
 	}
@@ -558,11 +556,12 @@ func updateDeviceCRStats(ctx context.Context, k8sClient client.Client, localNode
 	processedDevices := make(map[string]bool)
 	for _, deviceCR := range selectedDevices {
 		computedStatus := deviceCR.Status
+		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{}
 		deviceCR.ManagedFields = nil
 		deviceCR.ResourceVersion = ""
 		deviceCR.UID = ""
 		deviceCR.SetGroupVersionKind(meshstorv1.GroupVersion.WithKind("MeshStorNodeDevice"))
-		err = k8sClient.Patch(ctx, &deviceCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID))
+		err = k8sClient.Patch(ctx, &deviceCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID)) //nolint:staticcheck // skip for now
 		if err != nil {
 			return err
 		}
@@ -572,7 +571,7 @@ func updateDeviceCRStats(ctx context.Context, k8sClient client.Client, localNode
 			Status:     computedStatus,
 		}
 		deviceStatusCR.SetGroupVersionKind(meshstorv1.GroupVersion.WithKind("MeshStorNodeDevice"))
-		err = k8sClient.Status().Patch(ctx, deviceStatusCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID))
+		err = k8sClient.Status().Patch(ctx, deviceStatusCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID)) //nolint:staticcheck // skip for now
 		if err != nil {
 			return err
 		}
