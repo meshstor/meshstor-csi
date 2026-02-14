@@ -207,6 +207,7 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 		}
 		if slices.Contains(mdDeviceUUIDs, device.MDUUID) {
 			hasActiveMembers := false
+			faultyMembersToRemove := make([]string, 0)
 			for memberName, memberState := range device.MDMembers {
 				if memberState != "faulty" && memberState != "missing" {
 					hasActiveMembers = true
@@ -217,6 +218,14 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 					logErrorS(ctx, err, "faulty MD device member exists", "mdDeviceName", device.Name, "memberName", memberName)
 					continue
 				}
+				faultyMembersToRemove = append(faultyMembersToRemove, memberName)
+			}
+
+			if len(device.MDMembers) == len(faultyMembersToRemove) && len(faultyMembersToRemove) > 0 {
+				faultyMembersToRemove = faultyMembersToRemove[:len(faultyMembersToRemove)-1]
+			}
+
+			for _, memberName := range faultyMembersToRemove {
 				// remove faulty MD device member only if it does not exist
 				err = removeMDDeviceMember(ctx, device.Name, memberName)
 				if err != nil {
