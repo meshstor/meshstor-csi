@@ -280,13 +280,25 @@ func ProcessAllDevices(ctx context.Context) ([]DeviceInfo, error) {
 		return nil, fmt.Errorf("failed to read /sys/block: %w", err)
 	}
 
+	processed := make(map[string]struct{})
 	devices := make([]DeviceInfo, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		devices = append(devices, ProcessDependencies(ctx, name)...)
+		if _, ok := processed[name]; ok {
+			continue
+		}
+
+		devices = append(devices, processDependencies(ctx, name, processed)...)
 		if isHidden(name) {
 			continue
 		}
+
+		_, isProcessed := processed[name]
+		if isProcessed {
+			continue
+		}
+		processed[name] = struct{}{}
+
 		devices = append(devices, getDeviceInfo(ctx, name, ""))
 	}
 
@@ -297,6 +309,11 @@ func ProcessAllDevices(ctx context.Context) ([]DeviceInfo, error) {
 // Similar to process_dependencies() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1682-L1778
 func ProcessDependencies(ctx context.Context, parentName string) []DeviceInfo {
+	return processDependencies(ctx, parentName, make(map[string]struct{}))
+}
+
+//nolint:revive // false positive
+func processDependencies(ctx context.Context, parentName string, processed map[string]struct{}) []DeviceInfo {
 	sysPath := filepath.Join(SysfsBlockPath, filepath.Base(parentName))
 	deps := make([]DeviceInfo, 0)
 
@@ -324,6 +341,12 @@ func ProcessDependencies(ctx context.Context, parentName string) []DeviceInfo {
 			continue
 		}
 
+		_, isProcessed := processed[subName]
+		if isProcessed {
+			continue
+		}
+		processed[subName] = struct{}{}
+
 		// Collect device information.
 		deps = append(deps, getDeviceInfo(ctx, subName, parentName))
 	}
@@ -331,6 +354,11 @@ func ProcessDependencies(ctx context.Context, parentName string) []DeviceInfo {
 	// 2. Process holders
 	holders := GetDeviceHolders(parentName, false)
 	for _, holder := range holders {
+		_, isProcessed := processed[holder]
+		if isProcessed {
+			continue
+		}
+		processed[holder] = struct{}{}
 		deps = append(deps, getDeviceInfo(ctx, holder, parentName))
 	}
 
@@ -422,7 +450,7 @@ func getMDDeviceState(deviceName string, holders []string) string {
 	return strings.ToLower(strings.TrimSpace(string(mdMemberStateBytes)))
 }
 
-func getMDDeviceMembers(mdDeviceName string) map[string]string {
+func GetMDDeviceMembers(mdDeviceName string) map[string]string {
 	mdMembers := make(map[string]string)
 	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md"))
 	if err != nil {
@@ -525,7 +553,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		partitionUUID = ""
 		mdUUID = getMDDeviceUUID(ctx, deviceName)
 		// fsUUID = fsUUID
-		mdMembers = getMDDeviceMembers(deviceName)
+		mdMembers = GetMDDeviceMembers(deviceName)
 	} else {
 		// regular partition
 		// /dev/nvme1n1p1: UUID="77777771-3f1b-437d-a954-8235423f6c49" PART_ENTRY_UUID="77777770-f9ea-437d-a954-8235423f6c49"
