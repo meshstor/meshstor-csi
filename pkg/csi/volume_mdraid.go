@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -132,10 +131,17 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	// stop MD device
 	mdDeviceName, err := findMDDeviceByVolumeID(ctx, volumeID)
 	if err == nil && mdDeviceName != "" {
+		err = unmountMDDevice(ctx, mdDeviceName)
+		if err != nil {
+			logErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", mdDeviceName)
+			return "", err
+		}
+
 		err = stopMDDevice(ctx, mdDeviceName)
 		if err != nil {
 			return "", err
 		}
+		logInfoS(ctx, "stopped MD device", "mdDeviceName", mdDeviceName)
 	}
 
 	// add non-empty local partition to assemble previously formatted MD device
@@ -183,7 +189,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	return mdDeviceName, nil
 }
 
-//nolint:gocognit // it is still readable
+//nolint:gocognit,funlen // it is still readable
 func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
 	mdDeviceUUIDs := make([]string, 0, len(volumeCRs))
 	for _, volumeCR := range volumeCRs {
@@ -205,17 +211,13 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 		if device.MDState != "inactive" && !strings.HasPrefix(device.MDUUID, mdPrefix) {
 			continue
 		}
+
 		if slices.Contains(mdDeviceUUIDs, device.MDUUID) {
 			hasActiveMembers := false
 			faultyMembersToRemove := make([]string, 0)
 			for memberName, memberState := range device.MDMembers {
 				if memberState != "faulty" && memberState != "missing" {
 					hasActiveMembers = true
-					continue
-				}
-				_, err := os.Stat(filepath.Join("/dev", memberName))
-				if err == nil || !os.IsNotExist(err) {
-					logErrorS(ctx, err, "faulty MD device member exists", "mdDeviceName", device.Name, "memberName", memberName)
 					continue
 				}
 				faultyMembersToRemove = append(faultyMembersToRemove, memberName)
@@ -239,6 +241,13 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 				continue
 			}
 		}
+
+		mountPath, err := isMountedDevice(device.Name)
+		if err != nil || mountPath != "" {
+			logErrorS(ctx, err, "MD device is mounted, it shouldn't be, skipping stop", "mdDeviceName", device.Name, "mountPath", mountPath)
+			continue
+		}
+
 		err = stopMDDevice(ctx, device.Name)
 		if err != nil {
 			logErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)

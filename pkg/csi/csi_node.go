@@ -343,13 +343,19 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 
 	// Unmount the volume if needed.
 	mounter := mountutils.New("")
+	forceUnmounter, isForceUnmountSupported := mounter.(mountutils.MounterForceUnmounter)
+	if !isForceUnmountSupported {
+		logErrorS(ctx, nil, "force unmount is not supported")
+		return nil, status.Error(codes.Unavailable, "Force unmount is not supported")
+	}
+
 	mounted, err := mounter.IsMountPoint(req.GetTargetPath())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		logErrorS(ctx, err, "failed to check if target path is mounted")
 		return nil, status.Errorf(codes.Unavailable, "Failed to check if target path is mounted: %v", err)
 	}
 	if mounted {
-		err = mounter.Unmount(req.GetTargetPath())
+		err = forceUnmounter.UnmountWithForce(req.GetTargetPath(), unmountForceTimeout)
 		if err != nil {
 			logErrorS(ctx, err, "failed to unmount device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to unmount device %s: %v", req.GetTargetPath(), err)
@@ -385,10 +391,10 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}
 
-	mounted, err := isMounted(mdDeviceName, req.GetVolumePath())
-	if err != nil {
-		logErrorS(ctx, err, "failed to check if volume is mounted")
-		return nil, status.Errorf(codes.Unavailable, "Failed to check if volume is mounted: %v", err)
+	mounted, wrappedErr := isMountedDeviceAndPath(mdDeviceName, req.GetVolumePath())
+	if wrappedErr != nil {
+		logErrorS(ctx, wrappedErr, "failed to check if volume is mounted")
+		return nil, wrappedErr
 	}
 	if !mounted {
 		logErrorS(ctx, nil, "volume is not mounted")

@@ -5,7 +5,10 @@ package csi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -13,22 +16,43 @@ import (
 	mountutils "k8s.io/mount-utils"
 )
 
-func isMounted(mdDeviceName, target string) (bool, error) {
+const (
+	unmountForceTimeout = 10 * time.Second
+)
+
+var (
+	ErrForceUnmountNotSupported = errors.New("force unmount is not supported")
+	ErrUnmountMDDeviceFailed    = errors.New("failed to unmount MD device")
+)
+
+func isMountedDevice(mdDeviceName string) (string, error) {
+	mounter := mountutils.New("")
+	mountPoints, mountPointsErr := mounter.List()
+	if mountPointsErr != nil {
+		return "", mountPointsErr
+	}
+	for _, mp := range mountPoints {
+		if mp.Device == filepath.Join("/dev", mdDeviceName) {
+			return mp.Path, nil
+		}
+	}
+
+	return "", nil
+}
+
+func isMountedDeviceAndPath(mdDeviceName string, targetPath string) (bool, error) {
 	mountPoints, err := mountutils.New("").List()
 	if err != nil {
-		return false, status.Errorf(codes.Internal, "Failed to list mount points: %v", err)
+		return false, status.Errorf(codes.Unavailable, "Failed to list mount points: %v", err)
 	}
 
 	for _, mountPoint := range mountPoints { // short-circuit if already mounted
-		if mountPoint.Path != target {
-			continue
-		}
-
-		if mountPoint.Device == filepath.Join("/dev", mdDeviceName) {
+		if mountPoint.Path == targetPath && mountPoint.Device == filepath.Join("/dev", mdDeviceName) {
 			return true, nil
 		}
-
-		return false, status.Errorf(codes.FailedPrecondition, "Target path %s already mounted by %s", target, mountPoint.Device)
+		if mountPoint.Path == targetPath || mountPoint.Device == filepath.Join("/dev", mdDeviceName) {
+			return false, status.Errorf(codes.NotFound, "Target path %s already mounted by %s", targetPath, mountPoint.Device)
+		}
 	}
 
 	return false, nil
@@ -61,7 +85,7 @@ func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest) error
 		return status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}
 
-	mounted, wrappedErr := isMounted(mdDeviceName, targetPath)
+	mounted, wrappedErr := isMountedDeviceAndPath(mdDeviceName, targetPath)
 	if wrappedErr != nil {
 		return wrappedErr
 	}
@@ -74,6 +98,31 @@ func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest) error
 			return status.Errorf(codes.Internal, "Failed to mount device %s: %v", mdDeviceName, err)
 		}
 	}
+
+	return nil
+}
+
+func unmountMDDevice(ctx context.Context, mdDeviceName string) error {
+	mountPath, err := isMountedDevice(mdDeviceName)
+	if err != nil {
+		return err
+	}
+	if mountPath == "" {
+		return nil // not mounted, nothing to do
+	}
+
+	mounter := mountutils.New("")
+	forceUnmounter, isForceUnmountSupported := mounter.(mountutils.MounterForceUnmounter)
+	if !isForceUnmountSupported {
+		return ErrForceUnmountNotSupported
+	}
+
+	err = forceUnmounter.UnmountWithForce(mountPath, unmountForceTimeout)
+	if err != nil {
+		logErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", mdDeviceName, "mountPath", mountPath)
+		return fmt.Errorf("%w: %w", ErrUnmountMDDeviceFailed, err)
+	}
+	logInfoS(ctx, "unmounted MD device", "mdDeviceName", mdDeviceName)
 
 	return nil
 }
