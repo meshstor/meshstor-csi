@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -83,6 +84,12 @@ func connectRemotePartitions(
 			return partition.NodeID == remoteNodeID && partition.PartitionUUID == mountedPartition.PartitionUUID
 		})
 		if !found {
+			continue
+		}
+
+		_, err = measureControllerLatency(ctx, mountedPartition.Name)
+		if err != nil {
+			logErrorS(ctx, err, "failed to measure controller latency", "partition", mountedPartition.Name)
 			continue
 		}
 
@@ -289,4 +296,19 @@ func rescanSubsystems(deviceName string) error {
 	}
 
 	return nil
+}
+
+func measureControllerLatency(ctx context.Context, deviceName string) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, 1*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "nvme", "id-ctrl", filepath.Join("/dev", deviceName), "-o", "json") //nolint:gosec // no user input
+	start := time.Now()
+	_, err := cmd.CombinedOutput()
+	duration := time.Since(start)
+	if err != nil {
+		return duration, err
+	}
+
+	return duration, nil
 }
