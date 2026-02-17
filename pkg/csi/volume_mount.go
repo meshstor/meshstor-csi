@@ -97,6 +97,7 @@ func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest) error
 		if err != nil {
 			return status.Errorf(codes.Internal, "Failed to mount device %s: %v", mdDeviceName, err)
 		}
+		logInfoS(ctx, "mounted MD device", "mdDeviceName", mdDeviceName)
 	}
 
 	return nil

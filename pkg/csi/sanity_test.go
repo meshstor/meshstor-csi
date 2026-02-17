@@ -95,6 +95,14 @@ func TestSanity(t *testing.T) {
 				meshstorAddressTCPLabelKey: "127.0.0.1",
 			},
 		},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{
+				{
+					Type:   corev1.NodeReady,
+					Status: corev1.ConditionTrue,
+				},
+			},
+		},
 	}
 
 	driver.k8sClient = fake.NewClientBuilder().

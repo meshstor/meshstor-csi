@@ -66,6 +66,12 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 	for _, node := range nodeList.Items {
 		nodeInfo := NodeInfo{NodeID: node.GetName()}
 
+		// skip node if it is offline
+		if !isNodeReady(node) {
+			logInfoS(ctx, "skipping offline node", "node", node.GetName())
+			continue
+		}
+
 		// add pre-selected block devices
 		preSelectedBlockDevices := parseSelectedBlockDevicesLabelValue(node.GetLabels())
 		for _, device := range preSelectedBlockDevices {

@@ -141,7 +141,6 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 		if err != nil {
 			return "", err
 		}
-		logInfoS(ctx, "stopped MD device", "mdDeviceName", mdDeviceName)
 	}
 
 	// add non-empty local partition to assemble previously formatted MD device
@@ -184,7 +183,6 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	if err != nil {
 		return "", fmt.Errorf("mdadm assemble failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
-	logInfoS(ctx, "assembled MD device", "mdDeviceName", mdDeviceName)
 
 	return mdDeviceName, nil
 }
@@ -234,7 +232,6 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 					logErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
 					continue
 				}
-				logInfoS(ctx, "removed faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
 			}
 
 			if hasActiveMembers {
@@ -253,7 +250,6 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 			logErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)
 			continue
 		}
-		logInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
 	}
 
 	return nil
@@ -267,6 +263,7 @@ func removeMDDeviceMember(ctx context.Context, mdDeviceName string, member strin
 	if err != nil {
 		return fmt.Errorf("mdadm remove failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
+	logInfoS(ctx, "removed faulty MD device member", "mdDeviceName", mdDeviceName, "memberName", member)
 
 	return nil
 }
@@ -279,6 +276,7 @@ func stopMDDevice(ctx context.Context, mdDeviceName string) error {
 	if err != nil {
 		return fmt.Errorf("mdadm stop failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
+	logInfoS(ctx, "stopped MD device", "mdDeviceName", mdDeviceName)
 
 	return nil
 }

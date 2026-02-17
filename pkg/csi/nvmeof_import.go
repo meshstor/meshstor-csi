@@ -129,9 +129,14 @@ func importPartitions(
 			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSynced && remotePartition.State != partitionStateSyncing {
 				continue
 			}
+			remoteNode, found := nodes[remotePartition.NodeID]
+			if !found {
+				logWarningS(ctx, "remote node is not found, skipping partition import", "remoteNodeID", remotePartition.NodeID)
+				continue
+			}
 			transport, localAddress, remoteAddress, found := getTransportAndAddresses(
 				nodes[localNodeID],
-				nodes[remotePartition.NodeID],
+				remoteNode,
 			)
 			if !found {
 				logErrorS(

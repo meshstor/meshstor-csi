@@ -54,6 +54,17 @@ func getPartitionState(partitions []meshstorv1.MeshStorVolumePartition, nodeID s
 	return "", false
 }
 
+// isNodeReady checks if a node has a Ready condition with a status of True.
+func isNodeReady(node corev1.Node) bool {
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == corev1.NodeReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+
+	return false
+}
+
 // this function is needed for properly mocking volume size in tests.
 func getVolumeCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
 	if volumeCR.Spec.CapacityBytes < 0 {
