@@ -13,6 +13,18 @@ rules:
   - list
   - patch
 - apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
+  - pods/eviction
+  verbs:
+  - create
+- apiGroups:
   - csi.meshstor.io
   resources:
   - meshstornodedevices

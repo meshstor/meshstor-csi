@@ -69,7 +69,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		return
 	}
 
-	err = stopMDDevices(ctx, volumeCRs, d.nodeID)
+	err = stopMDDevices(ctx, d.k8sClient, volumeCRs, d.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to stop MD devices")
 	}

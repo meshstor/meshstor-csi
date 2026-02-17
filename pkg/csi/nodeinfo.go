@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -33,8 +32,7 @@ type NodeInfo struct {
 //nolint:funlen // it is just long, not complex
 func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string) (map[string]NodeInfo, error) {
 	resultNodes := make(map[string]NodeInfo)
-	nodeList := &corev1.NodeList{}
-	err := k8sClient.List(ctx, nodeList)
+	nodes, err := listK8sNodes(ctx, k8sClient)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +40,7 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 	// get local node network addresses for future calculations
 	localNodeTCPAddresses := ""
 	localNodeRDMAAddresses := ""
-	for _, node := range nodeList.Items {
+	for _, node := range nodes {
 		if node.GetName() == localNodeID {
 			localNodeTCPAddresses, localNodeRDMAAddresses = getNodeNetworkAddress(ctx, node)
 			localNodeTCPAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeTCPAddresses)
@@ -63,7 +61,7 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 		return nil, err
 	}
 
-	for _, node := range nodeList.Items {
+	for _, node := range nodes {
 		nodeInfo := NodeInfo{NodeID: node.GetName()}
 
 		// skip node if it is offline

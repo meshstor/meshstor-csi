@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/samber/lo"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -188,7 +189,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 }
 
 //nolint:gocognit,funlen // it is still readable
-func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
+func stopMDDevices(ctx context.Context, k8sClient client.Client, volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
 	mdDeviceUUIDs := make([]string, 0, len(volumeCRs))
 	for _, volumeCR := range volumeCRs {
 		if volumeCR.Status.NodeName != nodeID {
@@ -209,6 +210,11 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 		if device.MDState != "inactive" && !strings.HasPrefix(device.MDUUID, mdPrefix) {
 			continue
 		}
+		mountPath, err := isMountedDevice(device.Name)
+		if err != nil {
+			logErrorS(ctx, err, "failed to check if MD device is mounted", "mdDeviceName", device.Name)
+			continue
+		}
 
 		if slices.Contains(mdDeviceUUIDs, device.MDUUID) {
 			hasActiveMembers := false
@@ -226,6 +232,9 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 			}
 
 			for _, memberName := range faultyMembersToRemove {
+				if mountPath != "" {
+					writeFakeFile(ctx, mountPath)
+				}
 				// remove faulty MD device member only if it does not exist
 				err = removeMDDeviceMember(ctx, device.Name, memberName)
 				if err != nil {
@@ -239,9 +248,14 @@ func stopMDDevices(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, n
 			}
 		}
 
-		mountPath, err := isMountedDevice(device.Name)
-		if err != nil || mountPath != "" {
-			logErrorS(ctx, err, "MD device is mounted, it shouldn't be, skipping stop", "mdDeviceName", device.Name, "mountPath", mountPath)
+		if mountPath != "" {
+			podNameNamespace, err := evictPodByTargetPath(ctx, k8sClient, mountPath, nodeID)
+			if err != nil {
+				logErrorS(ctx, err, "failed to evict pod", "pod", podNameNamespace)
+				continue
+			}
+			logInfoS(ctx, "evicted pod", "pod", podNameNamespace)
+
 			continue
 		}
 

@@ -24,6 +24,7 @@ var (
 	ErrInvalidVolumeOverflow      = errors.New("invalid volume overflow")
 	ErrInvalidVolumeUnit          = errors.New("invalid volume unit")
 	ErrInvalidFieldName           = errors.New("invalid field name")
+	ErrFailedToExtractPodUUID     = errors.New("failed to extract pod UUID from target path")
 )
 
 func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string) (string, []NVMEoFPartition) {

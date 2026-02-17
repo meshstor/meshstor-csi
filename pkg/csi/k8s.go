@@ -5,6 +5,7 @@ package csi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -16,6 +17,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -27,8 +29,6 @@ import (
 )
 
 // Regenerate with: grep kubebuilder pkg/csi/k8s.go | sort -u
-// +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;patch
-// +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list;delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
@@ -38,6 +38,11 @@ import (
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;patch
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=list
+// +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
 
 const (
 	selectedBlockDevicesLabelKey = "meshstor.io/selected-block-devices"
@@ -69,6 +74,8 @@ type Partition struct {
 	PartitionUUID string `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
 	UpdatedAt     string `json:"updatedAt,omitempty"`
 }
+
+var ErrPodNotFoundOnNode = errors.New("pod not found")
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
 func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int) error {
@@ -121,7 +128,7 @@ func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*me
 }
 
 // getK8sNodeSelectedBlockDevices gets the selected block devices for the k8s node object.
-// +kubebuilder:rbac:groups=core,resources=nodes,verbs=list
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get
 func getK8sNodeSelectedBlockDevices(ctx context.Context, k8sClient client.Client, nodeID string) ([]string, error) {
 	node := &corev1.Node{}
 	err := k8sClient.Get(ctx, types.NamespacedName{Name: nodeID}, node)
@@ -137,7 +144,7 @@ func getK8sNodeSelectedBlockDevices(ctx context.Context, k8sClient client.Client
 }
 
 // updateK8sNodeAnnotation updates the Kubernetes node RDMA address annotation.
-// +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;patch
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;patch
 func updateK8sNodeAnnotation(ctx context.Context, k8sClient client.Client, nodeID string, rdmaAddresses []string) error {
 	node := &corev1.Node{}
 	err := k8sClient.Get(ctx, types.NamespacedName{Name: nodeID}, node)
@@ -602,4 +609,47 @@ func updateDeviceCRStats(ctx context.Context, k8sClient client.Client, localNode
 	}
 
 	return nil
+}
+
+// +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
+func evictPod(ctx context.Context, k8sClient client.Client, pod *corev1.Pod) error {
+	eviction := &policyv1.Eviction{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pod.Name,
+			Namespace: pod.Namespace,
+		},
+		DeleteOptions: &metav1.DeleteOptions{
+			GracePeriodSeconds: &[]int64{getGracePeriodSeconds(pod)}[0],
+		},
+	}
+
+	return k8sClient.SubResource("eviction").Create(ctx, pod, eviction)
+}
+
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
+func getPodByUID(ctx context.Context, k8sClient client.Client, podUID string, nodeID string) (*corev1.Pod, error) {
+	podList := &corev1.PodList{}
+	err := k8sClient.List(ctx, podList, client.MatchingFields{"spec.nodeName": nodeID})
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range podList.Items {
+		if string(podList.Items[i].UID) == podUID {
+			return &podList.Items[i], nil
+		}
+	}
+
+	return nil, fmt.Errorf("%w: %s %s", ErrPodNotFoundOnNode, podUID, nodeID)
+}
+
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=list
+func listK8sNodes(ctx context.Context, k8sClient client.Client) ([]corev1.Node, error) {
+	nodeList := &corev1.NodeList{}
+	err := k8sClient.List(ctx, nodeList)
+	if err != nil {
+		return []corev1.Node{}, err
+	}
+
+	return nodeList.Items, nil
 }

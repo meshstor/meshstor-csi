@@ -283,7 +283,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	logInfoS(ctx, "updated CR with empty node name")
 
 	// stop MD device for the local partitions
-	err = stopMDDevices(ctx, volumeCRs, n.nodeID)
+	err = stopMDDevices(ctx, n.driver.k8sClient, volumeCRs, n.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to stop MD devices")
 		return nil, status.Errorf(codes.Unavailable, "Failed to stop MD devices: %v", err)
