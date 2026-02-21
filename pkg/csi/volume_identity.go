@@ -32,6 +32,11 @@ var (
 var (
 	allowedDeviceTypes = []string{blkid.TypeDisk} //nolint:gochecknoglobals // it is constant, needed for mocking in tests
 	volumeIDRegex      = regexp.MustCompile(`^pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	devicePathPrefixes = []string{ //nolint:gochecknoglobals // make paths configurable for testing
+		"/dev",
+		"/dev/disk/by-id",
+		"/dev/disk/by-path",
+	}
 )
 
 const (
@@ -245,25 +250,20 @@ func calculateMDDeviceName() string {
 
 // resolveDeviceAlias resolves the device alias to the canonical kernel name (e.g. sda, nvme0n1).
 func resolveDeviceAlias(ctx context.Context, deviceAlias string) (string, bool) {
-	// try to resolve the device by name if it is in /dev/disk directory
-	if strings.HasPrefix(deviceAlias, "/dev/disk/") {
-		resolvedPath, err := filepath.EvalSymlinks(deviceAlias)
-		if err != nil {
-			return deviceAlias, false
-		}
-
-		return filepath.Base(resolvedPath), true
-	}
-
 	// try to resolve the device by name in the /dev directory
-	for _, prefix := range []string{"", "/dev"} {
+	for _, prefix := range devicePathPrefixes {
 		filePath := filepath.Join(prefix, deviceAlias)
 		_, err := os.Stat(filePath)
 		if err != nil {
 			continue
 		}
 
-		return filepath.Base(filePath), true
+		resolvedPath, err := filepath.EvalSymlinks(filePath)
+		if err != nil {
+			continue
+		}
+
+		return filepath.Base(resolvedPath), true
 	}
 
 	// we haven't found the device in the /dev directory, so we need to resolve it by serial
@@ -278,6 +278,7 @@ func resolveDeviceAlias(ctx context.Context, deviceAlias string) (string, bool) 
 		return deviceName, true
 	}
 
+	// no log entry here, because lack of device is should be logged on upper level
 	return deviceAlias, false
 }
 
