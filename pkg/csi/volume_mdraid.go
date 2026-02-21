@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,6 +29,8 @@ var (
 	ErrNoPartitionsFound        = errors.New("no partitions found")
 	ErrGetMDEventsCounterFailed = errors.New("failed to get partition MD events counter")
 )
+
+const keepAliveTimeout = 1 * time.Second
 
 func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
 	mdDeviceName := calculateMDDeviceName()
@@ -216,6 +220,7 @@ func stopMDDevices(ctx context.Context, k8sClient client.Client, volumeCRs []mes
 			continue
 		}
 
+		//nolint:nestif // yes, it needs refactoring
 		if slices.Contains(mdDeviceUUIDs, device.MDUUID) {
 			hasActiveMembers := false
 			faultyMembersToRemove := make([]string, 0)
@@ -249,6 +254,7 @@ func stopMDDevices(ctx context.Context, k8sClient client.Client, volumeCRs []mes
 		}
 
 		if mountPath != "" {
+			writeFakeFile(ctx, mountPath)
 			podNameNamespace, err := evictPodByTargetPath(ctx, k8sClient, mountPath, nodeID)
 			if err != nil {
 				logErrorS(ctx, err, "failed to evict pod", "pod", podNameNamespace)
@@ -267,6 +273,30 @@ func stopMDDevices(ctx context.Context, k8sClient client.Client, volumeCRs []mes
 	}
 
 	return nil
+}
+
+func writeFakeFile(ctx context.Context, mountPath string) {
+	ctx, cancel := context.WithTimeout(ctx, keepAliveTimeout)
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		filePath := filepath.Join(mountPath, ".meshstor_keep_alive")
+		file, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644) //nolint:gosec,mnd // ignore security risk, no user input
+		if err != nil {
+			return
+		}
+		defer file.Close() //nolint:errcheck // ignore errors here
+		_, _ = file.WriteString(time.Now().Format(time.RFC3339))
+	}()
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-done:
+		return
+	}
 }
 
 func removeMDDeviceMember(ctx context.Context, mdDeviceName string, member string) error {
