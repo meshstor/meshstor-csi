@@ -265,7 +265,7 @@ func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUI
 			return partition, nil
 		}
 
-		err = zeroSuperblock(ctx, partition.Name, partition.ParentName)
+		err = ZeroSuperblock(ctx, partition.Name, partition.ParentName)
 		if err != nil {
 			return nil, err
 		}
@@ -302,7 +302,7 @@ func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
 		return fmt.Errorf("%w: %s", ErrPartitionInUse, strings.Join(holders, ", "))
 	}
 
-	err := zeroSuperblock(ctx, partition.Name, partition.ParentName)
+	err := ZeroSuperblock(ctx, partition.Name, partition.ParentName)
 	if err != nil {
 		return err
 	}
@@ -370,7 +370,7 @@ func WaitForMDDevice(ctx context.Context, mdDeviceName string) error {
 	return fmt.Errorf("%w: %s", ErrMDDeviceNotFound, mdDeviceName)
 }
 
-func zeroSuperblock(ctx context.Context, partitionName string, parentName string) error {
+func ZeroSuperblock(ctx context.Context, partitionName string, parentName string) error {
 	commandArgs := []string{"wipefs", "--all", filepath.Join("/dev", partitionName)}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 	output, err := cmd.CombinedOutput()

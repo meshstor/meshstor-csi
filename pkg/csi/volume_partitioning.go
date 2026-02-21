@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/samber/lo"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -196,4 +199,28 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	logInfoS(ctx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
 
 	return partition, nil
+}
+
+func zeroSuperblocks(ctx context.Context, emptyPartitions, nonEmptyPartitions []blkid.DeviceInfo, volumeID string) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+	mdDeviceUUID := getMDDeviceUUID(volumeID)
+	zeroedPartitions := []blkid.DeviceInfo{}
+	for _, partition := range nonEmptyPartitions {
+		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {
+			err := goparted.ZeroSuperblock(ctx, partition.Name, partition.ParentName)
+			if err != nil {
+				logErrorS(ctx, err, "failed to zero superblock", "partitionName", partition.Name, "parentName", partition.ParentName)
+				return nil, nil, status.Errorf(codes.Unavailable, "Failed to zero superblock: %v", err)
+			}
+			zeroedPartitions = append(zeroedPartitions, partition)
+		}
+	}
+
+	emptyPartitions = append(emptyPartitions, zeroedPartitions...)
+	nonEmptyPartitions = slices.DeleteFunc(nonEmptyPartitions, func(nonEmptyPartition blkid.DeviceInfo) bool {
+		return slices.ContainsFunc(zeroedPartitions, func(zeroedPartition blkid.DeviceInfo) bool {
+			return zeroedPartition.Name == nonEmptyPartition.Name
+		})
+	})
+
+	return emptyPartitions, nonEmptyPartitions, nil
 }

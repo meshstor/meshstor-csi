@@ -67,7 +67,7 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 // NodeStageVolume is called by the CO when a workload
 // that wants to use the specified volume is placed (scheduled) on a node.
 //
-//nolint:funlen,gocognit,gocyclo // yes, it is complex, we need to simplify it
+//nolint:funlen,gocognit,gocyclo,maintidx // yes, it is complex, we need to simplify it
 func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
 	wrappedErr := n.validateNodeStageVolumeRequest(req)
 	if wrappedErr != nil {
@@ -120,25 +120,34 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// connect remote partitions from expected partitions
 	var emptyPartitions []blkid.DeviceInfo
-	var connectedPartitions []blkid.DeviceInfo
+	var nonEmptyPartitions []blkid.DeviceInfo
+	//nolint:nestif // yes, it needs refactoring
 	if len(remoteCRPartitions) > 0 {
-		emptyPartitions, connectedPartitions, err = connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, nodes)
+		emptyPartitions, nonEmptyPartitions, err = connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, nodes)
 		if err != nil {
 			logErrorS(ctx, err, "failed to connect remote partitions")
 			return nil, status.Errorf(codes.Unavailable, "Failed to connect remote partitions: %v", err)
 		}
+
+		if volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) > 0 {
+			emptyPartitions, nonEmptyPartitions, wrappedErr = zeroSuperblocks(ctx, emptyPartitions, nonEmptyPartitions, req.GetVolumeId())
+			if wrappedErr != nil {
+				return nil, wrappedErr
+			}
+		}
+
 		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
 		if len(emptyPartitionNames) > 0 {
 			logInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
 		}
-		connectedPartitionNames := lo.Map(connectedPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
-		if len(connectedPartitionNames) > 0 {
-			logInfoS(ctx, "non-empty remote partitions", "partitions", connectedPartitionNames)
+		nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
+		if len(nonEmptyPartitionNames) > 0 {
+			logInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyPartitionNames)
 		}
 	}
 
 	// if PV was formatted, but no ex-raid-members found, we are in trouble
-	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitions) == 0 && (partition == nil || partitionMDEventsCounter == blkid.MDEventsCounterEmpty) {
+	if !volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) == 0 && (partition == nil || partitionMDEventsCounter == blkid.MDEventsCounterEmpty) {
 		if volumeCR.Status.NodeName != n.nodeID {
 			volumeCR.Status.NodeName = n.nodeID
 			err = n.driver.k8sClient.Status().Update(ctx, volumeCR)
@@ -153,8 +162,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// assemble MD device if there are ex-raid-members to assemble
 	var mdDeviceName string
-	if len(connectedPartitions) > 0 || (partition != nil && partitionMDEventsCounter != blkid.MDEventsCounterEmpty) {
-		mdDeviceName, err = assembleMDDevice(ctx, req.GetVolumeId(), partition, connectedPartitions)
+	if len(nonEmptyPartitions) > 0 || (partition != nil && partitionMDEventsCounter != blkid.MDEventsCounterEmpty) {
+		mdDeviceName, err = assembleMDDevice(ctx, req.GetVolumeId(), partition, nonEmptyPartitions)
 		if err != nil {
 			logErrorS(ctx, err, "failed to assemble MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)
