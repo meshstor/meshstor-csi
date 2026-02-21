@@ -132,7 +132,7 @@ func addPartitionsToMDDevice(ctx context.Context, mdDeviceUUID string, mdDeviceN
 	return nil
 }
 
-func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
+func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, nonEmptyPartitions []blkid.DeviceInfo) (string, error) {
 	// stop MD device
 	mdDeviceName, err := findMDDeviceByVolumeID(ctx, volumeID)
 	if err == nil && mdDeviceName != "" {
@@ -162,7 +162,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 
 	// add remote partitions to assemble
 	mdDeviceUUID := getMDDeviceUUID(volumeID)
-	for _, partition := range connectedPartitions {
+	for _, partition := range nonEmptyPartitions {
 		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {
 			logErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
@@ -332,7 +332,7 @@ func addImportedPartitions(
 	localNodeID string,
 	nodes map[string]NodeInfo,
 ) error {
-	emptyPartitions, connectedPartitions, err := connectRemotePartitions(ctx, volumeCRs, localNodeID, nodes)
+	emptyPartitions, nonEmptyPartitions, err := connectRemotePartitions(ctx, volumeCRs, localNodeID, nodes)
 	if err != nil {
 		return err
 	}
@@ -340,9 +340,9 @@ func addImportedPartitions(
 	if len(emptyPartitionNames) > 0 {
 		logInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
 	}
-	connectedPartitionNames := lo.Map(connectedPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
-	if len(connectedPartitionNames) > 0 {
-		logInfoS(ctx, "non-empty remote partitions", "partitions", connectedPartitionNames)
+	nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
+	if len(nonEmptyPartitionNames) > 0 {
+		logInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyPartitionNames)
 	}
 
 	devices, err := blkid.ProcessAllDevices(ctx)
@@ -358,7 +358,7 @@ func addImportedPartitions(
 		mdDeviceNameByMDUUID[device.MDUUID] = device.Name
 	}
 
-	for _, partition := range connectedPartitions {
+	for _, partition := range nonEmptyPartitions {
 		volumeCR, err := findVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
 		if err != nil {
 			return err

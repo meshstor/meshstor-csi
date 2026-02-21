@@ -63,7 +63,7 @@ func connectRemotePartitions(
 		return []blkid.DeviceInfo{}, []blkid.DeviceInfo{}, err
 	}
 	emptyPartitionNames := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
-	connectedPartitionNames := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
+	nonEmptyPartitionNames := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
 	for _, mountedPartition := range mountedPartitions {
 		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
 			continue
@@ -103,10 +103,10 @@ func connectRemotePartitions(
 			continue
 		}
 
-		connectedPartitionNames = append(connectedPartitionNames, mountedPartition)
+		nonEmptyPartitionNames = append(nonEmptyPartitionNames, mountedPartition)
 	}
 
-	return emptyPartitionNames, connectedPartitionNames, nil
+	return emptyPartitionNames, nonEmptyPartitionNames, nil
 }
 
 //nolint:funlen,gocognit // it is long, but still readable
