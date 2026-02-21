@@ -131,7 +131,8 @@ func importPartitions(
 			}
 			remoteNode, found := nodes[remotePartition.NodeID]
 			if !found {
-				logWarningS(ctx, "remote node is not found, skipping partition import", "remoteNodeID", remotePartition.NodeID)
+				// TODO: request new remote partition to be created here
+				logWarningS(ctx, "remote node is not found, skipping partition import", "remoteNodeID", remotePartition.NodeID, "pvc", volumeCR.Name)
 				continue
 			}
 			transport, localAddress, remoteAddress, found := getTransportAndAddresses(
