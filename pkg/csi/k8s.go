@@ -127,20 +127,20 @@ func getVolumeCR(ctx context.Context, k8sClient client.Client, name string) (*me
 	return volumeCR, nil
 }
 
-// getK8sNodeSelectedBlockDevices gets the selected block devices for the k8s node object.
+// getK8sNode gets the k8s node object.
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get
-func getK8sNodeSelectedBlockDevices(ctx context.Context, k8sClient client.Client, nodeID string) ([]string, error) {
+func getK8sNode(ctx context.Context, k8sClient client.Client, nodeID string) (corev1.Node, error) {
 	node := &corev1.Node{}
 	err := k8sClient.Get(ctx, types.NamespacedName{Name: nodeID}, node)
 	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, err
+		return corev1.Node{}, err
 	}
 	if apierrors.IsNotFound(err) {
-		logWarningS(ctx, "K8s node not found, please annotate node RDMA addresses manually", "node", nodeID)
-		return []string{}, nil
+		logWarningS(ctx, "K8s node not found", "node", nodeID)
+		return corev1.Node{}, nil
 	}
 
-	return parseSelectedBlockDevicesLabelValue(node.GetLabels()), nil
+	return *node, nil
 }
 
 // updateK8sNodeAnnotation updates the Kubernetes node RDMA address annotation.

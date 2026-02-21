@@ -66,7 +66,7 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 
 		// skip node if it is offline
 		if !isNodeReady(node) {
-			logInfoS(ctx, "skipping offline node", "node", node.GetName())
+			// no log entry here, because lack of node is should be logged on upper level only if node is nessesary
 			continue
 		}
 
@@ -115,6 +115,42 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 	}
 
 	return resultNodes, nil
+}
+
+func GetLocalNode(ctx context.Context, k8sClient client.Client, localNodeID string) (NodeInfo, error) {
+	node, err := getK8sNode(ctx, k8sClient, localNodeID)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+
+	nodeInfo := NodeInfo{NodeID: node.GetName(), isLocal: true}
+	preSelectedBlockDevices := parseSelectedBlockDevicesLabelValue(node.GetLabels())
+	for _, device := range preSelectedBlockDevices {
+		nodeDevice := meshstorv1.MeshStorNodeDevice{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: node.GetName() + "-" + device,
+			},
+			Spec: meshstorv1.MeshStorNodeDeviceSpec{
+				Device: device,
+				Node:   node.GetName(),
+			},
+		}
+		nodeInfo.preSelectedDevices = append(nodeInfo.preSelectedDevices, nodeDevice)
+	}
+
+	localNodeTCPAddresses, localNodeRDMAAddresses := getNodeNetworkAddress(ctx, node)
+	nodeInfo.TCPAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeTCPAddresses)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	nodeInfo.RDMAAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeRDMAAddresses)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	nodeInfo.IsTCPReachable = nodeInfo.TCPAddresses != ""
+	nodeInfo.IsRDMAReachable = nodeInfo.RDMAAddresses != ""
+
+	return nodeInfo, nil
 }
 
 func (n *NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64) ([]meshstorv1.MeshStorNodeDevice, error) {

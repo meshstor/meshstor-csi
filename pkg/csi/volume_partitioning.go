@@ -23,7 +23,7 @@ var ErrInvalidNode = errors.New("local node is not found")
 // If no selected block devices are found, we should fallback to remote block devices.
 func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []string, capacityBytes uint64) ([]string, error) {
 	if len(preSelectedBlockDevices) == 0 {
-		logWarningS(ctx, "no selected block devices found, using remote block devices")
+		// no log entry here, because lack of devices is should be logged on upper level
 		return []string{}, nil
 	}
 
@@ -38,7 +38,7 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 	}
 
 	if len(preSelectedBlockDevices) == 0 {
-		logWarningS(ctx, "no selected block devices found, using remote block devices")
+		// no log entry here, because lack of devices is should be logged on upper level
 		return []string{}, nil
 	}
 
