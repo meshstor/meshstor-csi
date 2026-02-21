@@ -139,7 +139,15 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// if PV was formatted, but no ex-raid-members found, we are in trouble
 	if !volumeCR.Spec.FormattedAt.IsZero() && len(connectedPartitions) == 0 && (partition == nil || partitionMDEventsCounter == blkid.MDEventsCounterEmpty) {
+		if volumeCR.Status.NodeName != n.nodeID {
+			volumeCR.Status.NodeName = n.nodeID
+			err = n.driver.k8sClient.Status().Update(ctx, volumeCR)
+			if err != nil {
+				return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR with node name: %v", err)
+			}
+		}
 		logErrorS(ctx, nil, "no connected remote partitions or non-empty local partition found")
+
 		return nil, status.Errorf(codes.Unavailable, "No connected remote partitions or non-empty local partition found")
 	}
 
