@@ -120,11 +120,12 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		if state == partitionStateRequested {
 			// Provider host can do transitions from Requested to Created.
 			// All other states are handled by consumer hosts.
-			err = updateVolumeCRLocalPartition(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, partitionStateCreated)
+			updatedVolumeCR, err := updateVolumeCRLocalPartition(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, partitionStateCreated)
 			if err != nil {
 				logErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name)
 				continue
 			}
+			*volumeCR = *updatedVolumeCR
 			logInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", partitionStateCreated)
 		}
 

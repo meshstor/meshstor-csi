@@ -413,26 +413,31 @@ func updateVolumeCRLocalPartition(
 	nodeID string,
 	partitionUUID string,
 	state string,
-) error {
+) (*meshstorv1.MeshStorVolume, error) {
 	// updateVolumeCRLocalPartition is called after long-running operations like createLocalPartition which
 	// can be run in parallel on multiple nodes, so we need to fetch new volume CR to avoid race condition
-	volumeCR, err := getVolumeCR(ctx, k8sClient, volumeCR.Name)
+	latestVolumeCR, err := getVolumeCR(ctx, k8sClient, volumeCR.Name)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get latest volume CR", "pvc", volumeCR.Name)
-		return err
+		return nil, err
 	}
 
-	volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
+	latestVolumeCR.Status.Partitions = slices.DeleteFunc(latestVolumeCR.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
 		return partition.NodeID == nodeID
 	})
-	volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+	latestVolumeCR.Status.Partitions = append(latestVolumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
 		NodeID:        nodeID,
 		PartitionUUID: partitionUUID,
 		State:         state,
 		UpdatedAt:     &metav1.Time{Time: time.Now()},
 	})
 
-	return k8sClient.Status().Update(ctx, volumeCR)
+	err = k8sClient.Status().Update(ctx, latestVolumeCR)
+	if err != nil {
+		return nil, err
+	}
+
+	return latestVolumeCR, nil
 }
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
