@@ -201,17 +201,18 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	return partition, nil
 }
 
-func zeroSuperblocks(ctx context.Context, emptyPartitions, nonEmptyPartitions []blkid.DeviceInfo, volumeID string) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+func zeroSuperblocks(ctx context.Context, localNodeID string, emptyPartitions, nonEmptyPartitions []blkid.DeviceInfo, volumeID string) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 	mdDeviceUUID := getMDDeviceUUID(volumeID)
 	zeroedPartitions := []blkid.DeviceInfo{}
 	for _, partition := range nonEmptyPartitions {
 		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {
 			err := goparted.ZeroSuperblock(ctx, partition.Name, partition.ParentName)
 			if err != nil {
-				logErrorS(ctx, err, "failed to zero superblock", "partitionName", partition.Name, "parentName", partition.ParentName)
+				logErrorS(ctx, err, "failed to zero superblock", "partition", getNicePartitionName(partition, localNodeID))
 				return nil, nil, status.Errorf(codes.Unavailable, "Failed to zero superblock: %v", err)
 			}
 			zeroedPartitions = append(zeroedPartitions, partition)
+			logInfoS(ctx, "zeroed superblock", "partition", getNicePartitionName(partition, localNodeID))
 		}
 	}
 

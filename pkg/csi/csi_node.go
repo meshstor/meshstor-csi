@@ -130,17 +130,17 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 
 		if volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) > 0 {
-			emptyPartitions, nonEmptyPartitions, wrappedErr = zeroSuperblocks(ctx, emptyPartitions, nonEmptyPartitions, req.GetVolumeId())
+			emptyPartitions, nonEmptyPartitions, wrappedErr = zeroSuperblocks(ctx, n.nodeID, emptyPartitions, nonEmptyPartitions, req.GetVolumeId())
 			if wrappedErr != nil {
 				return nil, wrappedErr
 			}
 		}
 
-		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
+		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return getNicePartitionName(p, n.nodeID) })
 		if len(emptyPartitionNames) > 0 {
 			logInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
 		}
-		nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
+		nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return getNicePartitionName(p, n.nodeID) })
 		if len(nonEmptyPartitionNames) > 0 {
 			logInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyPartitionNames)
 		}
@@ -163,7 +163,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// assemble MD device if there are ex-raid-members to assemble
 	var mdDeviceName string
 	if len(nonEmptyPartitions) > 0 || (partition != nil && partitionMDEventsCounter != blkid.MDEventsCounterEmpty) {
-		mdDeviceName, err = assembleMDDevice(ctx, req.GetVolumeId(), partition, nonEmptyPartitions)
+		mdDeviceName, err = assembleMDDevice(ctx, n.nodeID, req.GetVolumeId(), partition, nonEmptyPartitions)
 		if err != nil {
 			logErrorS(ctx, err, "failed to assemble MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)
@@ -210,7 +210,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 	} else {
 		mdDeviceUUID := getMDDeviceUUID(req.GetVolumeId())
-		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDeviceName, true, partition, emptyPartitions)
+		err = addPartitionsToMDDevice(ctx, n.nodeID, mdDeviceUUID, mdDeviceName, true, partition, emptyPartitions)
 		if err != nil {
 			logErrorS(ctx, err, "failed to add partitions to MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to add partitions to MD device: %v", err)

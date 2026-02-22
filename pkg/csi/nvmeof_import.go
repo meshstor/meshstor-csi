@@ -62,8 +62,8 @@ func connectRemotePartitions(
 	if err != nil {
 		return []blkid.DeviceInfo{}, []blkid.DeviceInfo{}, err
 	}
-	emptyPartitionNames := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
-	nonEmptyPartitionNames := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
+	emptyPartitions := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
+	nonEmptyPartitions := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
 	for _, mountedPartition := range mountedPartitions {
 		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
 			continue
@@ -99,14 +99,14 @@ func connectRemotePartitions(
 			continue
 		}
 		if eventsCounter == blkid.MDEventsCounterEmpty {
-			emptyPartitionNames = append(emptyPartitionNames, mountedPartition)
+			emptyPartitions = append(emptyPartitions, mountedPartition)
 			continue
 		}
 
-		nonEmptyPartitionNames = append(nonEmptyPartitionNames, mountedPartition)
+		nonEmptyPartitions = append(nonEmptyPartitions, mountedPartition)
 	}
 
-	return emptyPartitionNames, nonEmptyPartitionNames, nil
+	return emptyPartitions, nonEmptyPartitions, nil
 }
 
 //nolint:funlen,gocognit // it is long, but still readable
@@ -186,16 +186,18 @@ func importPartitions(
 
 	// Get partitions to connect
 	partitionsToConnect := make([]NVMEoFPartition, 0, len(partitionsForImporting))
+	partitionsNamesToConnect := make([]string, 0, len(partitionsForImporting))
 	for _, partitionForImporting := range partitionsForImporting {
 		if slices.Contains(connectedNodeIDs, partitionForImporting.RemoteNodeID) {
 			continue
 		}
 		partitionsToConnect = append(partitionsToConnect, partitionForImporting)
+		partitionsNamesToConnect = append(partitionsNamesToConnect, getNiceNVMEoFPartitionName(partitionForImporting))
 	}
 	if len(partitionsToConnect) == 0 {
 		return nil
 	}
-	logInfoS(ctx, "partitions to connect", "partitionsToConnect", partitionsToConnect)
+	logInfoS(ctx, "partitions to connect", "partitionsToConnect", partitionsNamesToConnect)
 
 	// List connected subsystems
 	connectedSubsystems, err := listConnectedSubsystems()
@@ -268,6 +270,19 @@ func parseRemoteNodeIDFromNQN(nqn string) string {
 	}
 
 	return parts[2] // source-node-id
+}
+
+func getNiceNVMEoFPartitionName(partition NVMEoFPartition) string {
+	return partition.PartitionUUID + "@" + partition.RemoteNodeID
+}
+
+func getNicePartitionName(partition blkid.DeviceInfo, localNodeID string) string {
+	remoteNodeID := parseRemoteNodeIDFromNQN(partition.NVMEoFQualifiedName)
+	if remoteNodeID == "" {
+		return localNodeID
+	}
+
+	return partition.PartitionUUID + "@" + remoteNodeID
 }
 
 func listConnectedSubsystems() (map[string]string, error) {

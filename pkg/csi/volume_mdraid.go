@@ -80,8 +80,9 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 }
 
 //nolint:revive // empty is not control flag
-func addPartitionsToMDDevice(ctx context.Context, mdDeviceUUID string, mdDeviceName string, empty bool, partition *blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
+func addPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUUID string, mdDeviceName string, empty bool, partition *blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
 	allPartitionPaths := make([]string, 0, len(partitions)+1)
+	allPartitionUUIDs := make([]string, 0, len(partitions)+1)
 	if partition != nil {
 		holders := blkid.GetDeviceHolders(partition.Name, true)
 		switch {
@@ -91,6 +92,7 @@ func addPartitionsToMDDevice(ctx context.Context, mdDeviceUUID string, mdDeviceN
 			logErrorS(ctx, nil, "local partition has holders, skipping", "partitionName", partition.Name, "holders", holders)
 		default:
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+			allPartitionUUIDs = append(allPartitionUUIDs, getNicePartitionName(*partition, localNodeID))
 		}
 	}
 	for _, partition := range partitions {
@@ -104,6 +106,7 @@ func addPartitionsToMDDevice(ctx context.Context, mdDeviceUUID string, mdDeviceN
 			continue
 		}
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+		allPartitionUUIDs = append(allPartitionUUIDs, getNicePartitionName(partition, localNodeID))
 	}
 	if len(allPartitionPaths) == 0 {
 		return nil
@@ -125,12 +128,12 @@ func addPartitionsToMDDevice(ctx context.Context, mdDeviceUUID string, mdDeviceN
 			return fmt.Errorf("mdadm add failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 		}
 	}
-	logInfoS(ctx, "added partitions to MD device", "mdDeviceName", mdDeviceName, "partitions", allPartitionPaths)
+	logInfoS(ctx, "added partitions to MD device", "mdDeviceName", mdDeviceName, "partitions", allPartitionUUIDs)
 
 	return nil
 }
 
-func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, nonEmptyPartitions []blkid.DeviceInfo) (string, error) {
+func assembleMDDevice(ctx context.Context, localNodeID string, volumeID string, partition *blkid.DeviceInfo, nonEmptyPartitions []blkid.DeviceInfo) (string, error) {
 	// stop MD device
 	mdDeviceName, err := findMDDeviceByVolumeID(ctx, volumeID)
 	if err == nil && mdDeviceName != "" {
@@ -148,6 +151,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 
 	// add non-empty local partition to assemble previously formatted MD device
 	allPartitionPaths := make([]string, 0)
+	allPartitionUUIDs := make([]string, 0)
 	if partition != nil {
 		eventsCounter, err := partition.GetMDEventsCounter(ctx)
 		if err != nil {
@@ -155,6 +159,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 		}
 		if eventsCounter != blkid.MDEventsCounterEmpty {
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+			allPartitionUUIDs = append(allPartitionUUIDs, getNicePartitionName(*partition, localNodeID))
 		}
 	}
 
@@ -166,6 +171,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 			continue
 		}
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+		allPartitionUUIDs = append(allPartitionUUIDs, getNicePartitionName(partition, localNodeID))
 	}
 	if len(allPartitionPaths) == 0 {
 		return "", fmt.Errorf("%w: no partitions to assemble", ErrInvalidVolumeID)
@@ -185,7 +191,7 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 	if err != nil {
 		return "", fmt.Errorf("mdadm assemble failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
-	logInfoS(ctx, "assembled MD device", "mdDeviceName", mdDeviceName, "partitions", allPartitionPaths)
+	logInfoS(ctx, "assembled MD device", "mdDeviceName", mdDeviceName, "partitions", allPartitionUUIDs)
 
 	return mdDeviceName, nil
 }
@@ -328,7 +334,7 @@ func stopMDDevice(ctx context.Context, mdDeviceName string) error {
 	return nil
 }
 
-//nolint:funlen // TODO: refactor this function
+//nolint:funlen, gocognit // TODO: refactor this function
 func addImportedPartitions(
 	ctx context.Context,
 	volumeCRs []meshstorv1.MeshStorVolume,
@@ -339,11 +345,11 @@ func addImportedPartitions(
 	if err != nil {
 		return err
 	}
-	emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
+	emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return getNicePartitionName(p, localNodeID) })
 	if len(emptyPartitionNames) > 0 {
 		logInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
 	}
-	nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return p.Name })
+	nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return getNicePartitionName(p, localNodeID) })
 	if len(nonEmptyPartitionNames) > 0 {
 		logInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyPartitionNames)
 	}
@@ -399,7 +405,7 @@ func addImportedPartitions(
 
 			continue
 		}
-		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDevice.Name, false, nil, []blkid.DeviceInfo{partition})
+		err = addPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, false, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
 			logErrorS(ctx, err, "failed to add partitions to MD device", "pvc", volumeCR.GetName(), "mdDeviceName", mdDevice.Name, "partition", getNicePartitionName(partition, localNodeID))
 			continue
@@ -428,7 +434,7 @@ func addImportedPartitions(
 
 			continue
 		}
-		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})
+		err = addPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
 			logErrorS(ctx, err, "failed to add partitions to MD device", "pvc", volumeCR.GetName(), "mdDeviceName", mdDevice.Name, "partition", getNicePartitionName(partition, localNodeID))
 			continue
