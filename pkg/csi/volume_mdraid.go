@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/samber/lo"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -193,10 +192,10 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 }
 
 //nolint:gocognit,funlen // it is still readable
-func stopMDDevices(ctx context.Context, k8sClient client.Client, volumeCRs []meshstorv1.MeshStorVolume, nodeID string) error {
+func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.MeshStorVolume) error {
 	mdDeviceUUIDs := make([]string, 0, len(volumeCRs))
 	for _, volumeCR := range volumeCRs {
-		if volumeCR.Status.NodeName != nodeID {
+		if volumeCR.Status.NodeName != driver.nodeID {
 			continue
 		}
 		mdDeviceUUIDs = append(mdDeviceUUIDs, getMDDeviceUUID(volumeCR.GetName()))
@@ -255,7 +254,7 @@ func stopMDDevices(ctx context.Context, k8sClient client.Client, volumeCRs []mes
 
 		if mountPath != "" {
 			writeFakeFile(ctx, mountPath)
-			podNameNamespace, err := evictPodByTargetPath(ctx, k8sClient, mountPath, nodeID)
+			podNameNamespace, err := evictPodByTargetPath(ctx, driver.k8sClient, mountPath, driver.nodeID)
 			if err != nil {
 				logErrorS(ctx, err, "failed to evict pod", "pod", podNameNamespace)
 				continue
@@ -268,7 +267,6 @@ func stopMDDevices(ctx context.Context, k8sClient client.Client, volumeCRs []mes
 		err = stopMDDevice(ctx, device.Name)
 		if err != nil {
 			logErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)
-			continue
 		}
 	}
 
@@ -350,12 +348,12 @@ func addImportedPartitions(
 		return err
 	}
 
-	mdDeviceNameByMDUUID := make(map[string]string, 0)
+	mdDevicesByMDUUID := make(map[string]blkid.DeviceInfo, 0)
 	for _, device := range devices {
 		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 {
 			continue
 		}
-		mdDeviceNameByMDUUID[device.MDUUID] = device.Name
+		mdDevicesByMDUUID[device.MDUUID] = device
 	}
 
 	for _, partition := range nonEmptyPartitions {
@@ -364,11 +362,11 @@ func addImportedPartitions(
 			return err
 		}
 		mdDeviceUUID := getMDDeviceUUID(volumeCR.GetName())
-		mdDeviceName, found := mdDeviceNameByMDUUID[mdDeviceUUID]
+		mdDevice, found := mdDevicesByMDUUID[mdDeviceUUID]
 		if !found {
 			return ErrMDDeviceNotFound
 		}
-		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDeviceName, false, nil, []blkid.DeviceInfo{partition})
+		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDevice.Name, false, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
 			return err
 		}
@@ -384,11 +382,11 @@ func addImportedPartitions(
 			continue
 		}
 		mdDeviceUUID := getMDDeviceUUID(volumeCR.GetName())
-		mdDeviceName, found := mdDeviceNameByMDUUID[mdDeviceUUID]
+		mdDevice, found := mdDevicesByMDUUID[mdDeviceUUID]
 		if !found {
 			return ErrMDDeviceNotFound
 		}
-		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDeviceName, true, nil, []blkid.DeviceInfo{partition})
+		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
 			return err
 		}

@@ -300,7 +300,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	logInfoS(ctx, "updated CR with empty node name")
 
 	// stop MD device for the local partitions
-	err = stopMDDevices(ctx, n.driver.k8sClient, volumeCRs, n.nodeID)
+	err = stopMDDevices(ctx, n.driver, volumeCRs)
 	if err != nil {
 		logErrorS(ctx, err, "failed to stop MD devices")
 		return nil, status.Errorf(codes.Unavailable, "Failed to stop MD devices: %v", err)
@@ -472,6 +472,7 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 
 // NodeGetInfo get the node info.
 func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
+	// check RDMA addresses
 	rdmaAddresses, err := getRDMAAddresses(ctx)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get RDMA addresses")
@@ -480,16 +481,16 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 
 	if len(rdmaAddresses) == 0 {
 		logInfoS(ctx, "no up RDMA interfaces found")
-		return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
+	} else {
+		logInfoS(ctx, "RDMA addresses", "node", n.nodeID, meshstorAddressRDMALabelKey, strings.Join(rdmaAddresses, ","))
+		err = updateK8sNodeAnnotation(ctx, n.driver.k8sClient, n.nodeID, rdmaAddresses)
+		if err != nil {
+			logErrorS(ctx, err, "failed to update node annotation", "node", n.nodeID)
+			return nil, status.Errorf(codes.Unavailable, "Failed to update node annotation: %v", err)
+		}
 	}
-	logInfoS(ctx, "RDMA addresses", "node", n.nodeID, meshstorAddressRDMALabelKey, strings.Join(rdmaAddresses, ","))
 
-	err = updateK8sNodeAnnotation(ctx, n.driver.k8sClient, n.nodeID, rdmaAddresses)
-	if err != nil {
-		logErrorS(ctx, err, "failed to update node annotation", "node", n.nodeID)
-		return nil, status.Errorf(codes.Unavailable, "Failed to update node annotation: %v", err)
-	}
-
+	// check selected block devices
 	localNode, err := GetLocalNode(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get local node")
@@ -504,14 +505,13 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 
 	if len(selectedBlockDevices) == 0 {
 		logInfoS(ctx, "no selected block devices found")
-		return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
-	}
-	deviceNames := lo.Map(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
-	logInfoS(ctx, "selected block devices", "devices", deviceNames)
-
-	for _, device := range selectedBlockDevices {
-		if device.Spec.SectorSize != 4096 { //nolint:mnd // it is 4k logical sector size
-			logWarningS(ctx, "logical sector size is suboptimal", "device", device.Spec.Device, "logicalSectorSize", device.Spec.SectorSize)
+	} else {
+		deviceNames := lo.Map(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
+		logInfoS(ctx, "selected block devices", "devices", deviceNames)
+		for _, device := range selectedBlockDevices {
+			if device.Spec.SectorSize != 4096 { //nolint:mnd // it is 4k logical sector size
+				logWarningS(ctx, "logical sector size is suboptimal", "device", device.Spec.Device, "logicalSectorSize", device.Spec.SectorSize)
+			}
 		}
 	}
 
