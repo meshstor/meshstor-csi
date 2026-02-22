@@ -193,12 +193,12 @@ func assembleMDDevice(ctx context.Context, volumeID string, partition *blkid.Dev
 
 //nolint:gocognit,funlen // it is still readable
 func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.MeshStorVolume) error {
-	mdDeviceUUIDs := make([]string, 0, len(volumeCRs))
+	mdVolumeCR := make(map[string]string, 0)
 	for _, volumeCR := range volumeCRs {
 		if volumeCR.Status.NodeName != driver.nodeID {
 			continue
 		}
-		mdDeviceUUIDs = append(mdDeviceUUIDs, getMDDeviceUUID(volumeCR.GetName()))
+		mdVolumeCR[getMDDeviceUUID(volumeCR.GetName())] = volumeCR.GetName()
 	}
 
 	devices, err := blkid.ProcessAllDevices(ctx)
@@ -219,23 +219,22 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 			continue
 		}
 
-		//nolint:nestif // yes, it needs refactoring
-		if slices.Contains(mdDeviceUUIDs, device.MDUUID) {
-			hasActiveMembers := false
-			faultyMembersToRemove := make([]string, 0)
-			for memberName, memberState := range device.MDMembers {
-				if memberState != "faulty" && memberState != "missing" {
-					hasActiveMembers = true
-					continue
-				}
-				faultyMembersToRemove = append(faultyMembersToRemove, memberName)
+		volumeCRName, crAssociated := mdVolumeCR[device.MDUUID]
+		if crAssociated {
+			err = driver.lockVolume(volumeCRName)
+			if err != nil {
+				continue
 			}
+			defer driver.unlockVolume(volumeCRName) //nolint:revive // yes, defer here is nighmare
+		}
 
-			if len(device.MDMembers) == len(faultyMembersToRemove) && len(faultyMembersToRemove) > 0 {
-				faultyMembersToRemove = faultyMembersToRemove[:len(faultyMembersToRemove)-1]
-			}
-
-			for _, memberName := range faultyMembersToRemove {
+		faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
+			return memberState == "faulty" || memberState == "missing"
+		})
+		hasActiveMembers := len(faultyMembersToRemove) < len(device.MDMembers)
+		// remove faulty members only if there are healthy members left
+		if hasActiveMembers {
+			for memberName := range faultyMembersToRemove {
 				if mountPath != "" {
 					writeFakeFile(ctx, mountPath)
 				}
@@ -243,13 +242,16 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 				err = removeMDDeviceMember(ctx, device.Name, memberName)
 				if err != nil {
 					logErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
-					continue
 				}
 			}
+		}
 
-			if hasActiveMembers {
-				continue
-			}
+		// stop MD device only if any of the following conditions is true:
+		// - MD device have all members in "faulty" or "missing" state
+		// - Volume CR is not associated with the this node anymore
+		if hasActiveMembers && crAssociated {
+			driver.unlockVolume(volumeCRName)
+			continue
 		}
 
 		if mountPath != "" {
@@ -257,9 +259,12 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 			podNameNamespace, err := evictPodByTargetPath(ctx, driver.k8sClient, mountPath, driver.nodeID)
 			if err != nil {
 				logErrorS(ctx, err, "failed to evict pod", "pod", podNameNamespace)
+				driver.unlockVolume(volumeCRName)
+
 				continue
 			}
 			logInfoS(ctx, "evicted pod", "pod", podNameNamespace)
+			driver.unlockVolume(volumeCRName)
 
 			continue
 		}
@@ -268,6 +273,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 		if err != nil {
 			logErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)
 		}
+		driver.unlockVolume(volumeCRName)
 	}
 
 	return nil

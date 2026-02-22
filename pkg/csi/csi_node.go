@@ -298,6 +298,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR with empty node name: %v", err)
 	}
 	logInfoS(ctx, "updated CR with empty node name")
+	n.unlockVolume(req.GetVolumeId())
 
 	// stop MD device for the local partitions
 	err = stopMDDevices(ctx, n.driver, volumeCRs)
