@@ -23,6 +23,7 @@ import (
 
 var (
 	ErrDeviceNotFound          = errors.New("failed to find device by UUID")
+	ErrMDDeviceNotFound        = errors.New("no healthy MD device found")
 	ErrInvalidVolumeID         = errors.New("invalid volume ID")
 	ErrMultiplePartitionsFound = errors.New("multiple partitions found for volume ID")
 	ErrGetNodeLabelFromName    = errors.New("failed to get node label from name")
@@ -144,6 +145,9 @@ func findMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error
 			continue
 		}
 		if device.MDUUID != mdDeviceUUID {
+			continue
+		}
+		if !hasActiveMembers(device) {
 			continue
 		}
 

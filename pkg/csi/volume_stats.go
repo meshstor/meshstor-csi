@@ -106,7 +106,7 @@ func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expe
 	}
 	mdMembers := blkid.GetMDDeviceMembers(stat.Name)
 	for memberName, memberState := range mdMembers {
-		if memberState == "faulty" || memberState == "missing" {
+		if isMemberFaulty(memberState) {
 			abnormal = true
 			message += fmt.Sprintf(", Device: %s is %s", memberName, memberState) //nolint:perfsprint // it is not a performance critical code
 		}

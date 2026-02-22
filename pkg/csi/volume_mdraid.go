@@ -23,7 +23,6 @@ import (
 
 var (
 	ErrGetMDUUIDFailed          = errors.New("failed to get MD UUID")
-	ErrMDDeviceNotFound         = errors.New("MD device not found")
 	ErrVolumeCRNotFound         = errors.New("volume CR not found")
 	ErrNoPartitionsFound        = errors.New("no partitions found")
 	ErrGetMDEventsCounterFailed = errors.New("failed to get partition MD events counter")
@@ -229,7 +228,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 		}
 
 		faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
-			return memberState == "faulty" || memberState == "missing"
+			return isMemberFaulty(memberState)
 		})
 		hasActiveMembers := len(faultyMembersToRemove) < len(device.MDMembers)
 		// remove faulty members only if there are healthy members left
@@ -354,47 +353,85 @@ func addImportedPartitions(
 		return err
 	}
 
-	mdDevicesByMDUUID := make(map[string]blkid.DeviceInfo, 0)
+	healthyMDDevicesByMDUUID := make(map[string]blkid.DeviceInfo, 0)
+	unhealthyMDDevices := make(map[string][]blkid.DeviceInfo, 0)
 	for _, device := range devices {
 		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 {
 			continue
 		}
-		mdDevicesByMDUUID[device.MDUUID] = device
+		if hasActiveMembers(device) {
+			duplicateMD, duplicateFound := healthyMDDevicesByMDUUID[device.MDUUID]
+			if duplicateFound {
+				logErrorS(
+					ctx,
+					nil,
+					"multiple healthy MD devices found with the same MDUUID, manual MD device stop is necessary",
+					"mdDevices",
+					[]string{duplicateMD.Name, device.Name},
+					"mdDeviceUUID",
+					device.MDUUID,
+				)
+
+				continue
+			}
+			healthyMDDevicesByMDUUID[device.MDUUID] = device
+
+			continue
+		}
+		unhealthyMDDevices[device.MDUUID] = append(unhealthyMDDevices[device.MDUUID], device)
 	}
 
 	for _, partition := range nonEmptyPartitions {
 		volumeCR, err := findVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
 		if err != nil {
-			return err
+			logErrorS(ctx, err, "failed to find volume CR by partition UUID", "partition", getNicePartitionName(partition, localNodeID))
+			continue
 		}
 		mdDeviceUUID := getMDDeviceUUID(volumeCR.GetName())
-		mdDevice, found := mdDevicesByMDUUID[mdDeviceUUID]
+		mdDevice, found := healthyMDDevicesByMDUUID[mdDeviceUUID]
 		if !found {
-			return ErrMDDeviceNotFound
+			logErrorS(ctx, nil, "no healthy MD device found", "pvc", volumeCR.GetName(), "mdDeviceName", mdDeviceUUID, "partition", getNicePartitionName(partition, localNodeID))
+			continue
+		}
+		if hasAllMembers(mdDevice) && len(volumeCR.Status.Partitions) > int(mdDevice.MDMembersTotal) {
+			// TODO: implement partition migration
+			logInfoS(ctx, "partition migration detected, but not implemented yet", "pvc", volumeCR.GetName(), "mdDeviceName", mdDevice.Name, "partition", getNicePartitionName(partition, localNodeID))
+
+			continue
 		}
 		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDevice.Name, false, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
-			return err
+			logErrorS(ctx, err, "failed to add partitions to MD device", "pvc", volumeCR.GetName(), "mdDeviceName", mdDevice.Name, "partition", getNicePartitionName(partition, localNodeID))
+			continue
 		}
 	}
 
 	for _, partition := range emptyPartitions {
 		volumeCR, err := findVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
 		if err != nil {
-			return err
+			logErrorS(ctx, err, "failed to find volume CR by partition UUID", "partition", getNicePartitionName(partition, localNodeID))
+			continue
 		}
 		if volumeCR.Spec.FormattedAt.IsZero() {
 			logWarningS(ctx, "PVC is not formatted, formatted MD device should be created by NodeStageVolume event", "pvc", volumeCR.GetName())
 			continue
 		}
 		mdDeviceUUID := getMDDeviceUUID(volumeCR.GetName())
-		mdDevice, found := mdDevicesByMDUUID[mdDeviceUUID]
+		mdDevice, found := healthyMDDevicesByMDUUID[mdDeviceUUID]
 		if !found {
-			return ErrMDDeviceNotFound
+			logErrorS(ctx, nil, "no healthy MD device found", "pvc", volumeCR.GetName(), "mdDeviceName", mdDeviceUUID, "partition", getNicePartitionName(partition, localNodeID))
+			continue
+		}
+		if hasAllMembers(mdDevice) && len(volumeCR.Status.Partitions) > int(mdDevice.MDMembersTotal) {
+			// TODO: implement partition migration
+			logInfoS(ctx, "partition migration detected, but not implemented yet", "pvc", volumeCR.GetName(), "partitionUUID", partition.PartitionUUID)
+
+			continue
 		}
 		err = addPartitionsToMDDevice(ctx, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
-			return err
+			logErrorS(ctx, err, "failed to add partitions to MD device", "pvc", volumeCR.GetName(), "mdDeviceName", mdDevice.Name, "partition", getNicePartitionName(partition, localNodeID))
+			continue
 		}
 	}
 
@@ -423,4 +460,20 @@ func findVolumeCRByPartitionUUID(partition blkid.DeviceInfo, nodeID string, volu
 	}
 
 	return nil, ErrVolumeCRNotFound
+}
+
+func isMemberFaulty(memberState string) bool {
+	return memberState == "faulty" || memberState == "missing"
+}
+
+func hasActiveMembers(mdDevice blkid.DeviceInfo) bool {
+	faultyMembers := lo.PickBy(mdDevice.MDMembers, func(_ string, memberState string) bool {
+		return isMemberFaulty(memberState)
+	})
+
+	return len(faultyMembers) < len(mdDevice.MDMembers)
+}
+
+func hasAllMembers(mdDevice blkid.DeviceInfo) bool {
+	return len(mdDevice.MDMembers) == int(mdDevice.MDMembersTotal)
 }

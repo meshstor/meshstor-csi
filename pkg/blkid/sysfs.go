@@ -475,6 +475,20 @@ func GetMDDeviceMembers(mdDeviceName string) map[string]string {
 	return mdMembers
 }
 
+func getMDMembersTotal(mdDeviceName string) uint16 {
+	mdMembersTotalBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", "raid_disks"))
+	if err != nil {
+		return 0
+	}
+
+	mdMembersTotal, err := strconv.ParseUint(strings.TrimSpace(string(mdMembersTotalBytes)), 10, 16)
+	if err != nil {
+		return 0
+	}
+
+	return uint16(mdMembersTotal)
+}
+
 //nolint:revive // yes, includeHidden is control flag
 func GetDeviceHolders(deviceName string, includeHidden bool) []string {
 	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders"))
@@ -584,6 +598,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		MDState:                getMDDeviceState(deviceName, holders),
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
 		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),
+		MDMembersTotal:         getMDMembersTotal(deviceName),
 		mdEventsCounter:        MDEventsCounterUnknown,
 	}
 }
