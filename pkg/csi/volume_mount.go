@@ -26,13 +26,13 @@ var (
 )
 
 func isMountedDevice(mdDeviceName string) (string, error) {
-	mounter := mountutils.New("")
-	mountPoints, mountPointsErr := mounter.List()
+	mdDevicePath := filepath.Join("/dev", mdDeviceName)
+	mountPoints, mountPointsErr := mountutils.New("").List()
 	if mountPointsErr != nil {
 		return "", mountPointsErr
 	}
 	for _, mp := range mountPoints {
-		if mp.Device == filepath.Join("/dev", mdDeviceName) {
+		if mp.Device == mdDevicePath {
 			return mp.Path, nil
 		}
 	}
@@ -40,17 +40,35 @@ func isMountedDevice(mdDeviceName string) (string, error) {
 	return "", nil
 }
 
+func isMountedTargetPath(targetPath string) (string, error) {
+	cleanTargetPath := filepath.Clean(targetPath)
+	mountPoints, mountPointsErr := mountutils.New("").List()
+	if mountPointsErr != nil {
+		return "", mountPointsErr
+	}
+
+	for _, mountPoint := range mountPoints {
+		if filepath.Clean(mountPoint.Path) == cleanTargetPath {
+			return mountPoint.Device, nil
+		}
+	}
+
+	return "", nil
+}
+
 func isMountedDeviceAndPath(mdDeviceName string, targetPath string) (bool, error) {
+	mdDevicePath := filepath.Join("/dev", mdDeviceName)
+	cleanTargetPath := filepath.Clean(targetPath)
 	mountPoints, err := mountutils.New("").List()
 	if err != nil {
 		return false, status.Errorf(codes.Unavailable, "Failed to list mount points: %v", err)
 	}
 
 	for _, mountPoint := range mountPoints { // short-circuit if already mounted
-		if mountPoint.Path == targetPath && mountPoint.Device == filepath.Join("/dev", mdDeviceName) {
+		if filepath.Clean(mountPoint.Path) == cleanTargetPath && mountPoint.Device == mdDevicePath {
 			return true, nil
 		}
-		if mountPoint.Path == targetPath || mountPoint.Device == filepath.Join("/dev", mdDeviceName) {
+		if filepath.Clean(mountPoint.Path) == cleanTargetPath || mountPoint.Device == mdDevicePath {
 			return false, status.Errorf(codes.NotFound, "Target path %s already mounted by %s", targetPath, mountPoint.Device)
 		}
 	}

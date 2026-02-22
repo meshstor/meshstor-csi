@@ -5,7 +5,6 @@ package csi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -367,12 +366,11 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 		return nil, status.Error(codes.Unavailable, "Force unmount is not supported")
 	}
 
-	mounted, err := mounter.IsMountPoint(req.GetTargetPath())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	mountedDevicePath, err := isMountedTargetPath(req.GetTargetPath())
+	if err != nil {
 		logErrorS(ctx, err, "failed to check if target path is mounted")
-		return nil, status.Errorf(codes.Unavailable, "Failed to check if target path is mounted: %v", err)
 	}
-	if mounted {
+	if mountedDevicePath != "" || err != nil {
 		err = forceUnmounter.UnmountWithForce(req.GetTargetPath(), unmountForceTimeout)
 		if err != nil {
 			logErrorS(ctx, err, "failed to unmount device")
