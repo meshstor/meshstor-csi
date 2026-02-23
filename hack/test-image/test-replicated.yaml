@@ -34,8 +34,9 @@ metadata:
 spec:
   containers:
   - args:
-    - sleep
-    - "1000000"
+    - /bin/sh
+    - -c
+    - "while sleep 1; do date>/volume/date; done"
     image: ghcr.io/meshstor/meshstor-test:edge
     imagePullPolicy: Always
     name: meshstor-test
