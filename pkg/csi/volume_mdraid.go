@@ -268,7 +268,6 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 
 				continue
 			}
-			logInfoS(ctx, "evicted pod", "pod", podNameNamespace)
 			driver.unlockVolume(volumeCRName)
 
 			continue

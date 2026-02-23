@@ -50,6 +50,9 @@ func connectRemotePartitions(
 
 	crPartitionsByNamespaceID := make(map[uint16][]meshstorv1.MeshStorVolumePartition, 0)
 	for _, volumeCR := range volumeCRs {
+		if volumeCR.Status.NodeName != localNodeID {
+			continue
+		}
 		for _, remotePartition := range volumeCR.Status.Partitions {
 			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSyncing && remotePartition.State != partitionStateSynced {
 				continue
