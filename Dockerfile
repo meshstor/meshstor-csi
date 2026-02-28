@@ -31,7 +31,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o ma
 
 # Build mdadm
 RUN git clone --depth 1 https://github.com/meshstor/mdadm /workspace/mdadm
-RUN cd /workspace/mdadm && make CXFLAGS="-D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64"
+RUN cd /workspace/mdadm && git log -n 1 && make CXFLAGS="-D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64"
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details

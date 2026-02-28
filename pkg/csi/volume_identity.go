@@ -157,28 +157,6 @@ func findMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error
 	return "", ErrMDDeviceNotFound
 }
 
-// getDeviceByVolumeID finds a block device with the matching filesystem UUID.
-// It returns the full device path (e.g. /dev/sda1) or an error if not found.
-func getFilesystemDeviceByVolumeID(ctx context.Context, volumeID string) (string, error) {
-	fsUUID := getFilesystemUUID(volumeID)
-	if fsUUID == "" {
-		return "", ErrInvalidVolumeID
-	}
-
-	devices, err := blkid.ProcessAllDevices(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	for _, device := range devices {
-		if device.FSUUID == fsUUID {
-			return device.Name, nil
-		}
-	}
-
-	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, fsUUID)
-}
-
 func getNvmeDevices(ctx context.Context) ([]string, error) {
 	devices, err := blkid.ProcessAllDevices(ctx)
 	if err != nil {

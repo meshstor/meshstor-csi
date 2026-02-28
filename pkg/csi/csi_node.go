@@ -401,10 +401,10 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
 	}
 
-	mdDeviceName, err := getFilesystemDeviceByVolumeID(ctx, req.GetVolumeId())
+	mdDeviceName, err := findMDDeviceByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
-		logErrorS(ctx, err, "failed to get device by volume ID")
-		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
+		logErrorS(ctx, err, "failed to find MD device by volume ID")
+		return nil, status.Errorf(codes.NotFound, "Failed to find MD device by volume ID: %v", err)
 	}
 
 	mounted, wrappedErr := isMountedDeviceAndPath(mdDeviceName, req.GetVolumePath())

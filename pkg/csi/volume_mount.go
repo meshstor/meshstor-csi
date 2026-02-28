@@ -98,7 +98,7 @@ func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest) error
 	readonly := req.GetReadonly()
 	mountFlags := req.GetVolumeCapability().GetMount().GetMountFlags()
 
-	mdDeviceName, err := getFilesystemDeviceByVolumeID(ctx, volumeID)
+	mdDeviceName, err := findMDDeviceByVolumeID(ctx, volumeID)
 	if err != nil {
 		return status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}
