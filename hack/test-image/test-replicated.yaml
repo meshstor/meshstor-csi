@@ -27,25 +27,38 @@ spec:
   storageClassName: mesh-tcp-replicated
   volumeMode: Filesystem
 ---
-apiVersion: v1
-kind: Pod
+apiVersion: apps/v1
+kind: Deployment
 metadata:
   name: meshstor-test
+  labels:
+    app: meshstor-test
 spec:
-  containers:
-  - args:
-    - /bin/sh
-    - -c
-    - "while sleep 1; do date>/volume/date; done"
-    image: ghcr.io/meshstor/meshstor-test:edge
-    imagePullPolicy: Always
-    name: meshstor-test
-    volumeMounts:
-    - mountPath: /volume
-      name: meshstor-test
-  #imagePullSecrets:
-  #  - name: ghcr.io
-  volumes:
-  - name: meshstor-test
-    persistentVolumeClaim:
-      claimName: meshstor-test
+  replicas: 1
+  selector:
+    matchLabels:
+      app: meshstor-test
+  template:
+    metadata:
+      labels:
+        app: meshstor-test
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: ai-pc
+      containers:
+      - args:
+        - /bin/sh
+        - -c
+        - "while sleep 1; do date>/volume/date; done"
+        image: ghcr.io/meshstor/meshstor-test:edge
+        imagePullPolicy: Always
+        name: meshstor-test
+        volumeMounts:
+        - mountPath: /volume
+          name: meshstor-test
+      #imagePullSecrets:
+      #  - name: ghcr.io
+      volumes:
+      - name: meshstor-test
+        persistentVolumeClaim:
+          claimName: meshstor-test

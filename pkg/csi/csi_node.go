@@ -188,6 +188,39 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 	}
 
+	// Without a local partition, the driver cannot evict an unmanaged pod after a network connection loss.
+	// Managed pods (Deployment/StatefulSet/DaemonSet) can be rescheduled by their controller, so they are safe to proceed.
+	podManaged, err := isPodManagedByVolumeID(ctx, n.driver.k8sClient, req.GetVolumeId(), n.nodeID)
+	if err != nil {
+		logErrorS(ctx, err, "failed to check pod ownerReferences")
+		return nil, status.Errorf(codes.Unavailable, "Failed to check pod ownerReferences: %v", err)
+	}
+	if !podManaged {
+		if partition == nil {
+			logErrorS(
+				ctx, nil,
+				"no local partition created, and the pod has no managing controller; "+
+					"the driver cannot evict such a pod in case of network connection loss, "+
+					"pvc cannot be scheduled till the node has sufficient disk space, "+
+					"or the pod runs as part of StatefulSet/Deployment/DaemonSet",
+			)
+
+			return nil, status.Errorf(
+				codes.Unavailable,
+				"No local partition created, and the pod has no managing controller; "+
+					"the driver cannot evict such a pod in case of network connection loss, "+
+					"pvc cannot be scheduled till the node has sufficient disk space, "+
+					"or the pod runs as part of StatefulSet/Deployment/DaemonSet",
+			)
+		}
+		logWarningS(
+			ctx,
+			"pod has no managing controller; if pod is rescheduled to the node without enough local storage, "+
+				"the driver will not be able evict such pod in case of network connection loss, "+
+				"consider running pod as part of StatefulSet/Deployment/DaemonSet",
+		)
+	}
+
 	// request remote block devices
 	err = requestVolumeCRPartitions(ctx, n.driver.k8sClient, volumeCR, n.nodeID, nodes, partition, req.GetVolumeContext())
 	if err != nil {

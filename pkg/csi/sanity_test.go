@@ -4,6 +4,7 @@
 package csi //nolint:testpackage // it patch internal functions
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -57,6 +59,9 @@ func TestSanity(t *testing.T) {
 	})
 	// make loop777 device smaller
 	patches.ApplyFunc(getVolumeCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(512 * 1024 * 1024), nil })
+	// force pod to be managed
+	patches.ApplyFunc(isPodManaged, func(*corev1.Pod) bool { return true })
+	patches.ApplyFunc(isPodManagedByVolumeID, func(context.Context, client.Client, string, string) (bool, error) { return true, nil })
 	t.Cleanup(patches.Reset)
 
 	// Create a temporary directory for the socket

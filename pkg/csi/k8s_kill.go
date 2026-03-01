@@ -56,7 +56,13 @@ func evictPodByTargetPath(ctx context.Context, k8sClient client.Client, targetPa
 	if !isPodManaged(pod) {
 		// we are in trouble here, pod is not managed by a controller, so we need to kill it directly
 		// kill functionality is not implemented yet
-		logErrorS(ctx, nil, "pod is not managed by a controller, you need to delete the pod, make sure that PVC not mounted and recreate it manually", "pod", pod.Namespace+"/"+pod.Name)
+		logErrorS(
+			ctx, nil,
+			"the pod has no managing controller; the driver cannot evict it. you need to "+
+				"delete the pod, make sure that pvc is not mounted and recreate the pod manually",
+			"pod",
+			pod.Namespace+"/"+pod.Name,
+		)
 		err = execKillPod(ctx, k8sClient, pod)
 
 		return pod.Namespace + "/" + pod.Name, err
@@ -101,6 +107,15 @@ func isPodManaged(pod *corev1.Pod) bool {
 	}
 
 	return false
+}
+
+func isPodManagedByVolumeID(ctx context.Context, k8sClient client.Client, volumeID string, nodeID string) (bool, error) {
+	pod, err := getPodByVolumeID(ctx, k8sClient, volumeID, nodeID)
+	if err != nil {
+		return false, err
+	}
+
+	return isPodManaged(pod), nil
 }
 
 func runningContainers(pod *corev1.Pod) []string {

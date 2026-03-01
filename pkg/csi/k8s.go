@@ -41,6 +41,7 @@ import (
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;patch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=list
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 
@@ -648,6 +649,31 @@ func getPodByUID(ctx context.Context, k8sClient client.Client, podUID string, no
 	return nil, fmt.Errorf("%w: %s %s", ErrPodNotFoundOnNode, podUID, nodeID)
 }
 
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
+func getPodByVolumeID(ctx context.Context, k8sClient client.Client, volumeID string, nodeID string) (*corev1.Pod, error) {
+	podList := &corev1.PodList{}
+	err := k8sClient.List(ctx, podList, client.MatchingFields{"spec.nodeName": nodeID})
+	if err != nil {
+		return nil, err
+	}
+
+	for index := range podList.Items {
+		for _, vol := range podList.Items[index].Spec.Volumes {
+			if vol.PersistentVolumeClaim != nil && vol.PersistentVolumeClaim.ClaimName != "" {
+				pvc, err := getPersistentVolumeClaim(ctx, k8sClient, podList.Items[index].Namespace, vol.PersistentVolumeClaim.ClaimName)
+				if err != nil {
+					return nil, err
+				}
+				if pvc.Spec.VolumeName == volumeID {
+					return &podList.Items[index], nil
+				}
+			}
+		}
+	}
+
+	return nil, fmt.Errorf("%w: %s %s", ErrPodNotFoundOnNode, volumeID, nodeID)
+}
+
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=list
 func listK8sNodes(ctx context.Context, k8sClient client.Client) ([]corev1.Node, error) {
 	nodeList := &corev1.NodeList{}
@@ -657,4 +683,15 @@ func listK8sNodes(ctx context.Context, k8sClient client.Client) ([]corev1.Node, 
 	}
 
 	return nodeList.Items, nil
+}
+
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
+func getPersistentVolumeClaim(ctx context.Context, k8sClient client.Client, namespace string, name string) (*corev1.PersistentVolumeClaim, error) {
+	pvc := &corev1.PersistentVolumeClaim{}
+	err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, pvc)
+	if err != nil {
+		return nil, err
+	}
+
+	return pvc, nil
 }
