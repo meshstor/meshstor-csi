@@ -79,7 +79,7 @@ type Partition struct {
 var ErrPodNotFoundOnNode = errors.New("pod not found")
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
-func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int, nodeID string) error {
+func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int) error {
 	nvmeofNamespaceID, err := calculateNVMEoFNamespaceID(ctx, k8sClient, volumeID)
 	if err != nil {
 		return err
@@ -97,7 +97,6 @@ func createVolumeCR(ctx context.Context, k8sClient client.Client, volumeID strin
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			Phase:      crPhaseNew,
-			NodeName:   nodeID,
 			Partitions: []meshstorv1.MeshStorVolumePartition{},
 		},
 	}
