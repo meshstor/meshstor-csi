@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -42,12 +43,7 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 	localNodeRDMAAddresses := ""
 	for _, node := range nodes {
 		if node.GetName() == localNodeID {
-			localNodeTCPAddresses, localNodeRDMAAddresses = getNodeNetworkAddress(ctx, node)
-			localNodeTCPAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeTCPAddresses)
-			if err != nil {
-				return nil, err
-			}
-			localNodeRDMAAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeRDMAAddresses)
+			localNodeTCPAddresses, localNodeRDMAAddresses, err = getLocalNodeNetworkAddress(ctx, node)
 			if err != nil {
 				return nil, err
 			}
@@ -138,12 +134,7 @@ func GetLocalNode(ctx context.Context, k8sClient client.Client, localNodeID stri
 		nodeInfo.preSelectedDevices = append(nodeInfo.preSelectedDevices, nodeDevice)
 	}
 
-	localNodeTCPAddresses, localNodeRDMAAddresses := getNodeNetworkAddress(ctx, node)
-	nodeInfo.TCPAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeTCPAddresses)
-	if err != nil {
-		return NodeInfo{}, err
-	}
-	nodeInfo.RDMAAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeRDMAAddresses)
+	nodeInfo.TCPAddresses, nodeInfo.RDMAAddresses, err = getLocalNodeNetworkAddress(ctx, node)
 	if err != nil {
 		return NodeInfo{}, err
 	}
@@ -273,5 +264,20 @@ func (n *NodeInfo) GetMultiQueueRatio(ctx context.Context, volumeCRs []meshstorv
 }
 
 func (n *NodeInfo) GetNetworkLatency() float64 {
+	// TODO: implement network latency measurement
 	return 0.0
+}
+
+func getLocalNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, string, error) {
+	localNodeTCPAddresses, localNodeRDMAAddresses := getNodeNetworkAddress(ctx, node)
+	localNodeTCPAddresses, err := getInterfaceAddressesWithMask(ctx, localNodeTCPAddresses)
+	if err != nil {
+		return localNodeTCPAddresses, localNodeRDMAAddresses, err
+	}
+	localNodeRDMAAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeRDMAAddresses)
+	if err != nil {
+		return localNodeTCPAddresses, localNodeRDMAAddresses, err
+	}
+
+	return localNodeTCPAddresses, localNodeRDMAAddresses, nil
 }
