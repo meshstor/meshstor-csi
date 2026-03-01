@@ -53,6 +53,8 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 }
 
 // CreateVolume creates a volume.
+//
+//nolint:funlen // still readable
 func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
 	if req.GetName() == "" {
 		logErrorS(ctx, nil, "Volume Name cannot be empty")
@@ -92,13 +94,23 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Errorf(codes.OutOfRange, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)
 	}
 
+	var nodeID string
+	if req.GetAccessibilityRequirements() != nil {
+		for _, topology := range req.GetAccessibilityRequirements().GetRequisite() {
+			if v, ok := topology.GetSegments()["kubernetes.io/hostname"]; ok {
+				nodeID = v
+				break
+			}
+		}
+	}
+
 	// Create volume CR if needed.
 	volumeCR, wrappedErr := getVolumeCR(ctx, d.driver.k8sClient, req.GetName())
 	if wrappedErr != nil && status.Code(wrappedErr) != codes.NotFound { //nolint:gocritic // prefer else-if here
 		logErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
 	} else if status.Code(wrappedErr) == codes.NotFound {
-		err := createVolumeCR(ctx, d.driver.k8sClient, req.GetName(), alignedCapacityBytes, numberOfCopies, drivesPerCopy)
+		err := createVolumeCR(ctx, d.driver.k8sClient, req.GetName(), alignedCapacityBytes, numberOfCopies, drivesPerCopy, nodeID)
 		if err != nil {
 			logErrorS(ctx, err, "failed to create volume CR")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)

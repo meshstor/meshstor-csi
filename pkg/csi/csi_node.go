@@ -522,6 +522,18 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 		}
 	}
 
+	// prepare network topology info
+	node, err := getK8sNode(ctx, n.driver.k8sClient, n.nodeID)
+	if err != nil {
+		logErrorS(ctx, err, "failed to get node")
+		return nil, status.Errorf(codes.Unavailable, "Failed to get node: %v", err)
+	}
+	localNodeTCPAddresses, localNodeRDMAAddresses, err := getLocalNodeNetworkAddress(ctx, node)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "Failed to get interface addresses with mask: %v", err)
+	}
+	logInfoS(ctx, "local node network addresses", "node", n.nodeID, "tcpAddresses", localNodeTCPAddresses, "rdmaAddresses", localNodeRDMAAddresses)
+
 	// check selected block devices
 	localNode, err := GetLocalNode(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
@@ -547,7 +559,15 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 		}
 	}
 
-	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
+	return &csi.NodeGetInfoResponse{
+		NodeId: n.nodeID,
+		AccessibleTopology: &csi.Topology{
+			Segments: map[string]string{
+				meshstorAddressTCPLabelKey:  strings.ReplaceAll(localNodeTCPAddresses, "/", "_"),
+				meshstorAddressRDMALabelKey: strings.ReplaceAll(localNodeRDMAAddresses, "/", "_"),
+			},
+		},
+	}, nil
 }
 
 func (n *nodeServer) lockVolume(volumeID string) error {
