@@ -53,6 +53,7 @@ const (
 	TypeDisk               = "disk"
 	TypeMD                 = "md"
 	TypeMD1                = "raid1"
+	TypeMD10               = "raid10"
 	TypeLoop               = "loop"
 	TypePartition          = "part"
 	TransportNVME          = "nvme"

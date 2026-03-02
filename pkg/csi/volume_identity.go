@@ -141,7 +141,7 @@ func findMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error
 	}
 
 	for _, device := range devices {
-		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 {
+		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 && device.DeviceType != blkid.TypeMD10 {
 			continue
 		}
 		if device.MDUUID != mdDeviceUUID {
