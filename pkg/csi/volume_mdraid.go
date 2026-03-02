@@ -386,6 +386,7 @@ func addImportedPartitions(
 		unhealthyMDDevices[device.MDUUID] = append(unhealthyMDDevices[device.MDUUID], device)
 	}
 
+	assembleMDDevices := make(map[string][]blkid.DeviceInfo, 0)
 	for _, partition := range nonEmptyPartitions {
 		volumeCR, err := findVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
 		if err != nil {
@@ -393,9 +394,15 @@ func addImportedPartitions(
 			continue
 		}
 		mdDeviceUUID := getMDDeviceUUID(volumeCR.GetName())
-		mdDevice, found := healthyMDDevicesByMDUUID[mdDeviceUUID]
-		if !found {
-			logErrorS(ctx, nil, "no healthy MD device found", "pvc", volumeCR.GetName(), "mdDeviceName", mdDeviceUUID, "partition", getNicePartitionName(partition, localNodeID))
+		mdDevice, healthyFound := healthyMDDevicesByMDUUID[mdDeviceUUID]
+		if !healthyFound {
+			_, unhealthyFound := unhealthyMDDevices[mdDeviceUUID]
+			if unhealthyFound {
+				logErrorS(ctx, nil, "unhealthy MD device found", "pvc", volumeCR.GetName(), "mdDeviceName", mdDeviceUUID, "partition", getNicePartitionName(partition, localNodeID))
+				continue
+			}
+			assembleMDDevices[volumeCR.GetName()] = append(assembleMDDevices[volumeCR.GetName()], partition)
+
 			continue
 		}
 		if hasAllMembers(mdDevice) && len(volumeCR.Status.Partitions) > int(mdDevice.MDMembersTotal) {
@@ -436,6 +443,19 @@ func addImportedPartitions(
 		err = addPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
 			logErrorS(ctx, err, "failed to add partitions to MD device", "pvc", volumeCR.GetName(), "mdDeviceName", mdDevice.Name, "partition", getNicePartitionName(partition, localNodeID))
+			continue
+		}
+	}
+
+	for volumeID, partitions := range assembleMDDevices {
+		partition, err := findPartitionByVolumeID(ctx, volumeID)
+		if err != nil {
+			logErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeID)
+			continue
+		}
+		_, err = assembleMDDevice(ctx, localNodeID, volumeID, partition, partitions)
+		if err != nil {
+			logErrorS(ctx, err, "failed to assemble MD device", "pvc", volumeID)
 			continue
 		}
 	}
