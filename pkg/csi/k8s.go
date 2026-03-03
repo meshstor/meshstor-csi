@@ -339,11 +339,12 @@ func updateVolumeCRPartitionStatesByMDName(ctx context.Context, k8sClient client
 				state = partitionStateUnknown
 			}
 
-			if state == volumeCR.Status.Partitions[index].State {
+			if state == partitionStateUnknown || state == volumeCR.Status.Partitions[index].State {
 				continue
 			}
 			volumeCR.Status.Partitions[index].State = state
 			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
+			logInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", state)
 		}
 	}
 

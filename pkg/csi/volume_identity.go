@@ -30,17 +30,15 @@ var (
 	ErrHashVolumeID            = errors.New("failed to hash volume ID")
 )
 
+//nolint:gochecknoglobals // it is constant, needed for mocking in tests
 var (
-	allowedDeviceTypes = []string{blkid.TypeDisk} //nolint:gochecknoglobals // it is constant, needed for mocking in tests
 	volumeIDRegex      = regexp.MustCompile(`^pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	devicePathPrefixes = []string{ //nolint:gochecknoglobals // make paths configurable for testing
+	allowedDeviceTypes = []string{blkid.TypeDisk}
+	devicePathPrefixes = []string{
 		"/dev",
 		"/dev/disk/by-id",
 		"/dev/disk/by-path",
 	}
-)
-
-const (
 	partitionPrefix = "77777770-"
 	mdPrefix        = "77777771-"
 	fsPrefix        = "77777772-"

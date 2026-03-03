@@ -57,12 +57,12 @@ func TestGetFilesystemUUID(t *testing.T) {
 		{
 			name: "valid_example",
 			in:   "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			want: "77777772-6223-44a4-9b2a-07d927c803a7",
+			want: fsPrefix + "6223-44a4-9b2a-07d927c803a7",
 		},
 		{
 			name: "valid_another",
 			in:   "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
-			want: "77777772-7ec5-4f9d-a2b2-d0ce6d8497fb",
+			want: fsPrefix + "7ec5-4f9d-a2b2-d0ce6d8497fb",
 		},
 		{
 			name: "invalid_empty",
@@ -101,14 +101,14 @@ func TestGetPartitionUUID(t *testing.T) {
 		{
 			name:       "valid_example",
 			in:         "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			wantPrefix: "77777770-",
+			wantPrefix: partitionPrefix,
 			wantSuffix: "-44a4-9b2a-07d927c803a7",
 			wantValid:  true,
 		},
 		{
 			name:       "valid_another",
 			in:         "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
-			wantPrefix: "77777770-",
+			wantPrefix: partitionPrefix,
 			wantSuffix: "-4f9d-a2b2-d0ce6d8497fb",
 			wantValid:  true,
 		},
@@ -147,7 +147,7 @@ func TestGetPartitionUUID(t *testing.T) {
 			}
 
 			// Validate format with regex
-			match, err := regexp.MatchString(`^77777770-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, got)
+			match, err := regexp.MatchString(`^`+partitionPrefix+`[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, got)
 			if err != nil {
 				t.Fatalf("regex error: %v", err)
 			}
@@ -210,7 +210,7 @@ func TestGetMDDeviceUUID(t *testing.T) {
 		{
 			name: "valid_example",
 			in:   "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			want: "77777771-6223-44a4-9b2a-07d927c803a7",
+			want: mdPrefix + "6223-44a4-9b2a-07d927c803a7",
 		},
 		{
 			name: "invalid_empty",

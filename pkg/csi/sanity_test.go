@@ -33,6 +33,9 @@ const (
 func TestSanity(t *testing.T) {
 	// Prepare constants to avoid interference with real workload
 	allowedDeviceTypes = []string{blkid.TypeLoop}
+	partitionPrefix = "87777770-"
+	mdPrefix = "87777771-"
+	fsPrefix = "87777772-"
 
 	patches := gomonkey.NewPatches()
 	// force only one copy of the volume

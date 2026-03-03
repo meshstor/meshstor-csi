@@ -362,6 +362,17 @@ func processDependencies(ctx context.Context, parentName string, processed map[s
 		deps = append(deps, getDeviceInfo(ctx, holder, parentName))
 	}
 
+	// 3. Process dependencies
+	dependencies := getDeviceDependencies(parentName, false)
+	for _, dependency := range dependencies {
+		_, isProcessed := processed[dependency]
+		if isProcessed {
+			continue
+		}
+		processed[dependency] = struct{}{}
+		deps = append(deps, getDeviceInfo(ctx, dependency, parentName))
+	}
+
 	return deps
 }
 
@@ -442,7 +453,7 @@ func getMDDeviceState(deviceName string, holders []string) string {
 		return ""
 	}
 
-	mdMemberStateBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, "md", "dev-"+mdDeviceName, "state"))
+	mdMemberStateBytes, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, "md", "dev-"+filepath.Base(deviceName), "state"))
 	if err != nil {
 		return ""
 	}
@@ -492,6 +503,27 @@ func getMDMembersTotal(mdDeviceName string) uint16 {
 //nolint:revive // yes, includeHidden is control flag
 func GetDeviceHolders(deviceName string, includeHidden bool) []string {
 	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders"))
+	if err != nil {
+		return []string{}
+	}
+
+	holders := make([]string, 0)
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		if !includeHidden && isHidden(entry.Name()) {
+			continue
+		}
+		holders = append(holders, entry.Name())
+	}
+
+	return holders
+}
+
+//nolint:revive // yes, includeHidden is control flag
+func getDeviceDependencies(deviceName string, includeHidden bool) []string {
+	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "slaves"))
 	if err != nil {
 		return []string{}
 	}
