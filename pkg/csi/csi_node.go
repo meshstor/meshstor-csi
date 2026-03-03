@@ -111,8 +111,6 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// get expected partitions from volume CR
 	localCRPartitionUUID, remoteCRPartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID)
-	remoteCRPartitionsStrings := lo.Map(remoteCRPartitions, func(p NVMEoFPartition, _ int) string { return p.PartitionUUID + "@" + p.RemoteNodeID })
-	logInfoS(ctx, "CR partitions", "localCRPartitionUUID", localCRPartitionUUID, "remoteCRPartitions", remoteCRPartitionsStrings)
 	if partition != nil && localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
 		logErrorS(ctx, nil, "local partition does not match CR partition", "localCRPartitionUUID", localCRPartitionUUID, "localPartitionUUID", partition.PartitionUUID)
 	}

@@ -185,7 +185,6 @@ func importPartitions(
 		}
 		connectedNodeIDs = append(connectedNodeIDs, connectedNodeID)
 	}
-	logInfoS(ctx, "connected node IDs", "connectedNodeIDs", connectedNodeIDs)
 
 	// Get partitions to connect
 	partitionsToConnect := make([]NVMEoFPartition, 0, len(partitionsForImporting))

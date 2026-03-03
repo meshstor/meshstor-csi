@@ -93,7 +93,6 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		if state != partitionStateRequested && state != partitionStateCreated && state != partitionStateSyncing && state != partitionStateSynced {
 			continue
 		}
-		logInfoS(ctx, "handling volume for node", "pvc", volumeCR.Name, "node", volumeCR.Status.NodeName)
 
 		localPartition, err := findPartitionByVolumeID(ctx, volumeCR.Name) // TODO: REFACTOR we call ProcessAllDevices amount of VolumeCRs times
 		if err != nil {

@@ -112,7 +112,7 @@ func configureExportPorts(
 
 			continue
 		}
-		err := ensurePortConfigured(strconv.Itoa(maxPortID), localAddress, nvmeTransportTCP)
+		err := ensurePortConfigured(ctx, strconv.Itoa(maxPortID), localAddress, nvmeTransportTCP)
 		if err != nil {
 			logErrorS(ctx, err, "failed to configure TCP address", "localAddress", localAddress, "localTCPAddresses", localTCPAddresses)
 			continue
@@ -135,7 +135,7 @@ func configureExportPorts(
 
 			continue
 		}
-		err := ensurePortConfigured(strconv.Itoa(maxPortID), localAddress, nvmeTransportRDMA)
+		err := ensurePortConfigured(ctx, strconv.Itoa(maxPortID), localAddress, nvmeTransportRDMA)
 		if err != nil {
 			logErrorS(ctx, err, "failed to configure RDMA address", "localAddress", localAddress, "localRDMAAddresses", localRDMAAddresses)
 			continue
@@ -187,7 +187,7 @@ func getConfiguredPortsMap(ctx context.Context) (map[string]string, int, error) 
 	return portsMap, maxPortID, nil
 }
 
-func ensurePortConfigured(portID string, localAddress string, nvmeTransport string) error {
+func ensurePortConfigured(ctx context.Context, portID string, localAddress string, nvmeTransport string) error {
 	portPath := filepath.Join(nvmeTargetRootPath, "ports", portID)
 	err := os.MkdirAll(portPath, configDirectoryPermission)
 	if err != nil {
@@ -199,17 +199,17 @@ func ensurePortConfigured(portID string, localAddress string, nvmeTransport stri
 		return fmt.Errorf("%w: %s", ErrAddressFamilyNotFound, localAddress)
 	}
 
-	err = writeConfigValue(filepath.Join(portPath, "addr_adrfam"), addressFamily)
+	changedAddressFamily, err := writeConfigValue(filepath.Join(portPath, "addr_adrfam"), addressFamily)
 	if err != nil {
 		return err
 	}
 
-	err = writeConfigValue(filepath.Join(portPath, "addr_traddr"), localAddress)
+	changedTraddr, err := writeConfigValue(filepath.Join(portPath, "addr_traddr"), localAddress)
 	if err != nil {
 		return err
 	}
 
-	err = writeConfigValue(filepath.Join(portPath, "addr_trtype"), nvmeTransport)
+	changedTrtype, err := writeConfigValue(filepath.Join(portPath, "addr_trtype"), nvmeTransport)
 	if err != nil {
 		return err
 	}
@@ -219,14 +219,18 @@ func ensurePortConfigured(portID string, localAddress string, nvmeTransport stri
 		nvmePort = nvmeRDMAPort
 	}
 
-	err = writeConfigValue(filepath.Join(portPath, "addr_trsvcid"), nvmePort)
+	changedTrsvcid, err := writeConfigValue(filepath.Join(portPath, "addr_trsvcid"), nvmePort)
 	if err != nil {
 		return err
 	}
 
-	err = writeConfigValue(filepath.Join(portPath, "addr_treq"), "not required")
+	changedTreq, err := writeConfigValue(filepath.Join(portPath, "addr_treq"), "not required")
 	if err != nil {
 		return err
+	}
+
+	if changedAddressFamily || changedTraddr || changedTrtype || changedTrsvcid || changedTreq {
+		logInfoS(ctx, "configured port", "nvmeTransport", nvmeTransport, "localAddress", localAddress, "portID", portID)
 	}
 
 	return nil
@@ -250,116 +254,120 @@ func configurePartitionExport(ctx context.Context, partition NVMEoFPartition, po
 		return "", fmt.Errorf("%w: %w", ErrCreateSubsystemPath, err)
 	}
 
-	namespacePath, err := configureNamespace(subsystemPath, partitionUUID, partition.NVMEoFNamespaceID)
+	namespacePath, changedNamespace, err := configureNamespace(subsystemPath, partitionUUID, partition.NVMEoFNamespaceID)
 	if err != nil {
 		return "", err
 	}
 
-	err = configureHostAccess(subsystemPath, remoteNodeID)
+	changedHostAccess, err := configureHostAccess(subsystemPath, remoteNodeID)
 	if err != nil {
 		return "", err
 	}
 
+	changedPorts := false
 	for _, portID := range portIDs {
 		portSubsystemPath := filepath.Join(nvmeTargetRootPath, "ports", portID, "subsystems", subsystemQualifiedName)
-		err = ensureSymlink(subsystemPath, portSubsystemPath)
+		changedPort, err := ensureSymlink(subsystemPath, portSubsystemPath)
 		if err != nil {
 			return "", err
 		}
+		changedPorts = changedPorts || changedPort
 	}
 
-	logInfoS(ctx, "exported partition", "partitionUUID", partitionUUID, "remoteNodeID", remoteNodeID, "transport", partition.NVMEoFTransport)
+	if changedNamespace || changedHostAccess || changedPorts {
+		logInfoS(ctx, "exported partition", "partitionUUID", partitionUUID, "remoteNodeID", remoteNodeID, "transport", partition.NVMEoFTransport)
+	}
 
 	return namespacePath, nil
 }
 
-func configureNamespace(subsystemPath string, partitionUUID string, nvmeofNamespaceID uint16) (string, error) {
+func configureNamespace(subsystemPath string, partitionUUID string, nvmeofNamespaceID uint16) (string, bool, error) {
 	nvmeNamespaceID := strconv.FormatInt(int64(nvmeofNamespaceID), 10)
 	namespacePath := filepath.Join(subsystemPath, "namespaces", nvmeNamespaceID)
 	err := os.MkdirAll(namespacePath, configDirectoryPermission)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrCreateNamespacePath, err)
+		return "", false, fmt.Errorf("%w: %w", ErrCreateNamespacePath, err)
 	}
 
 	devicePath := filepath.Join("/dev/disk/by-partuuid", partitionUUID)
-	err = writeConfigValue(filepath.Join(namespacePath, "device_path"), devicePath)
+	changedDevicePath, err := writeConfigValue(filepath.Join(namespacePath, "device_path"), devicePath)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
-	err = writeConfigValue(filepath.Join(namespacePath, "device_nguid"), partitionUUID)
+	changedDeviceNGUID, err := writeConfigValue(filepath.Join(namespacePath, "device_nguid"), partitionUUID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
-	err = writeConfigValue(filepath.Join(namespacePath, "enable"), "1")
+	changedEnable, err := writeConfigValue(filepath.Join(namespacePath, "enable"), "1")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
-	return namespacePath, nil
+	return namespacePath, changedDevicePath || changedDeviceNGUID || changedEnable, nil
 }
 
-func configureHostAccess(subsystemPath string, hostIdentifier string) error {
+func configureHostAccess(subsystemPath string, hostIdentifier string) (bool, error) {
 	hostQualifiedName := getHostQualifiedName(hostIdentifier)
 	rootHostsPath := filepath.Join(nvmeTargetRootPath, "hosts", hostQualifiedName)
 	err := os.MkdirAll(rootHostsPath, configDirectoryPermission)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrCreateHostPath, err)
+		return false, fmt.Errorf("%w: %w", ErrCreateHostPath, err)
 	}
 
 	hostLinkPath := filepath.Join(subsystemPath, "allowed_hosts", hostQualifiedName)
-	err = ensureSymlink(rootHostsPath, hostLinkPath)
+	changedSymlink, err := ensureSymlink(rootHostsPath, hostLinkPath)
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	err = writeConfigValue(filepath.Join(subsystemPath, "attr_allow_any_host"), "0")
+	changedAllowAnyHost, err := writeConfigValue(filepath.Join(subsystemPath, "attr_allow_any_host"), "0")
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	return nil
+	return changedSymlink || changedAllowAnyHost, nil
 }
 
-func ensureSymlink(sourcePath string, targetPath string) error {
+func ensureSymlink(sourcePath string, targetPath string) (bool, error) {
 	linkInfo, err := os.Lstat(targetPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: %w", ErrStatSymlink, err)
+		return false, fmt.Errorf("%w: %w", ErrStatSymlink, err)
 	}
 
 	//nolint:nestif // it is readable code
 	if err == nil {
 		if linkInfo.Mode()&os.ModeSymlink == 0 {
-			return fmt.Errorf("%w: %s", ErrPathIsNotASymlink, targetPath)
+			return false, fmt.Errorf("%w: %s", ErrPathIsNotASymlink, targetPath)
 		}
 
 		existingTarget, err := os.Readlink(targetPath)
 		if err != nil {
-			return fmt.Errorf("%w: %w", ErrReadSymlink, err)
+			return false, fmt.Errorf("%w: %w", ErrReadSymlink, err)
 		}
 		if !filepath.IsAbs(existingTarget) {
 			existingTarget, err = filepath.Abs(filepath.Join(filepath.Dir(targetPath), existingTarget))
 			if err != nil {
-				return fmt.Errorf("%w: %w", ErrReadSymlink, err)
+				return false, fmt.Errorf("%w: %w", ErrReadSymlink, err)
 			}
 		}
 		if existingTarget == sourcePath {
-			return nil
+			return false, nil
 		}
 
 		err = os.Remove(targetPath)
 		if err != nil {
-			return fmt.Errorf("%w: %w", ErrRemoveExistingSymlink, err)
+			return false, fmt.Errorf("%w: %w", ErrRemoveExistingSymlink, err)
 		}
 	}
 
 	err = os.Symlink(sourcePath, targetPath)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrCreateSymlink, err)
+		return false, fmt.Errorf("%w: %w", ErrCreateSymlink, err)
 	}
 
-	return nil
+	return true, nil
 }
 
 func readConfigValue(path string) (string, error) {
@@ -371,21 +379,21 @@ func readConfigValue(path string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-func writeConfigValue(path string, value string) error {
+func writeConfigValue(path string, value string) (bool, error) {
 	newData := []byte(value + "\n")
 	existingData, err := os.ReadFile(path) //nolint:gosec // it is ok to read file to compare the content
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: %w", ErrWriteConfigValue, err)
+		return false, fmt.Errorf("%w: %w", ErrWriteConfigValue, err)
 	}
 
 	if err == nil && bytes.Equal(existingData, newData) {
-		return nil
+		return false, nil
 	}
 
 	err = os.WriteFile(path, newData, configFilePermission)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrWriteConfigValue, err)
+		return false, fmt.Errorf("%w: %w", ErrWriteConfigValue, err)
 	}
 
-	return nil
+	return true, nil
 }
