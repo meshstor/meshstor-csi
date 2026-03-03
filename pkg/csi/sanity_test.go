@@ -31,16 +31,12 @@ const (
 
 //nolint:paralleltest,funlen // I don't see a way to simplify this test
 func TestSanity(t *testing.T) {
-	deviceEnv := filepath.Base(os.Getenv(testDeviceEnv))
-	if deviceEnv == "" {
-		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
-	}
-	patches := gomonkey.NewPatches()
+	// Prepare constants to avoid interference with real workload
+	allowedDeviceTypes = []string{blkid.TypeLoop}
 
+	patches := gomonkey.NewPatches()
 	// force only one copy of the volume
 	patches.ApplyFunc(parseVolumeContextValue, func(map[string]string, string) (int, error) { return 1, nil })
-	// Allow only loop devices for sanity test
-	allowedDeviceTypes = []string{blkid.TypeLoop}
 	// force md777 device path
 	patches.ApplyFunc(calculateMDDeviceName, func() string { return "md777" })
 	// force valid volume ID
@@ -64,20 +60,11 @@ func TestSanity(t *testing.T) {
 	patches.ApplyFunc(isPodManagedByVolumeID, func(context.Context, client.Client, string, string) (bool, error) { return true, nil })
 	t.Cleanup(patches.Reset)
 
-	// Create a temporary directory for the socket
-	tempDirAbsolutePath, err := filepath.Abs(t.TempDir())
-	if err != nil {
-		t.Fatalf("failed to get absolute temp directory path: %v", err)
+	// Prepare K8s objects
+	deviceEnv := filepath.Base(os.Getenv(testDeviceEnv))
+	if deviceEnv == "" {
+		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
 	}
-	socketPath := filepath.Join(tempDirAbsolutePath, "csi.sock")
-	endpoint := "unix://" + socketPath
-
-	// Start the driver
-	driver := NewDriver(endpoint, testNodeID, "controller")
-	scheme := runtime.NewScheme()
-	_ = k8sscheme.AddToScheme(scheme)
-	_ = meshstorv1.AddToScheme(scheme)
-
 	nodeDeviceCR := &meshstorv1.MeshStorNodeDevice{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: testNodeID + "-" + deviceEnv,
@@ -110,6 +97,19 @@ func TestSanity(t *testing.T) {
 		},
 	}
 
+	// Create a temporary directory for the socket
+	tempDirAbsolutePath, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatalf("failed to get absolute temp directory path: %v", err)
+	}
+	socketPath := filepath.Join(tempDirAbsolutePath, "csi.sock")
+	endpoint := "unix://" + socketPath
+
+	// Start the driver
+	driver := NewDriver(endpoint, testNodeID, "controller")
+	scheme := runtime.NewScheme()
+	_ = k8sscheme.AddToScheme(scheme)
+	_ = meshstorv1.AddToScheme(scheme)
 	driver.k8sClient = fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&meshstorv1.MeshStorVolume{}).
