@@ -341,6 +341,8 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 }
 
 // NodePublishVolume mounts the volume on the node.
+//
+//nolint:funlen // still readable
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
 	wrappedErr := n.validateNodePublishVolumeRequest(req)
 	if wrappedErr != nil {
@@ -361,7 +363,48 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, status.Errorf(codes.Unavailable, "Failed to create target path: %v", err)
 	}
 
-	wrappedErr = mountMDDevice(ctx, req)
+	mdDeviceName, err := findMDDeviceByVolumeID(ctx, req.GetVolumeId())
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
+	}
+
+	//nolint:nestif // still readable
+	if mdDeviceName == "" {
+		volumeCR, wrappedErr := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
+		if wrappedErr != nil {
+			logErrorS(ctx, wrappedErr, "failed to get volume CR")
+			return nil, wrappedErr
+		}
+
+		nodes, err := ListNodes(ctx, n.driver.k8sClient, n.nodeID)
+		if err != nil {
+			logErrorS(ctx, err, "failed to get nodes info")
+			return nil, status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
+		}
+
+		// find local partition
+		partition, err := findPartitionByVolumeID(ctx, req.GetVolumeId())
+		if err != nil {
+			logErrorS(ctx, err, "failed to find partition by volume ID")
+			return nil, status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
+		}
+
+		// connect remote partitions from expected partitions
+		_, nonEmptyPartitions, err := connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, nodes)
+		if err != nil {
+			logErrorS(ctx, err, "failed to connect remote partitions")
+			return nil, status.Errorf(codes.Unavailable, "Failed to connect remote partitions: %v", err)
+		}
+
+		// assemble MD device
+		mdDeviceName, err = assembleMDDevice(ctx, n.nodeID, req.GetVolumeId(), partition, nonEmptyPartitions)
+		if err != nil {
+			logErrorS(ctx, err, "failed to assemble MD device")
+			return nil, status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)
+		}
+	}
+
+	wrappedErr = mountMDDevice(ctx, req, mdDeviceName)
 	if wrappedErr != nil {
 		logErrorS(ctx, wrappedErr, "failed to mount MD device")
 		return nil, wrappedErr
@@ -413,6 +456,12 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 	if err != nil && !os.IsNotExist(err) {
 		logErrorS(ctx, err, "failed to remove empty directory")
 		return nil, status.Errorf(codes.Unavailable, "Failed to remove empty directory: %v", err)
+	}
+
+	err = stopBrokenUnmountedMDDeviceByVolumeID(ctx, n.driver, req.GetVolumeId())
+	if err != nil {
+		logErrorS(ctx, err, "failed to stop broken unmounted MD device")
+		return nil, status.Errorf(codes.Unavailable, "Failed to stop broken unmounted MD device: %v", err)
 	}
 
 	return &csi.NodeUnpublishVolumeResponse{}, nil

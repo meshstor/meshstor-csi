@@ -91,17 +91,11 @@ func buildMountOptions(readonly bool, mountFlags []string) []string {
 	return options
 }
 
-func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest) error {
-	volumeID := req.GetVolumeId()
+func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest, mdDeviceName string) error {
 	targetPath := req.GetTargetPath()
 	fsType := req.GetVolumeCapability().GetMount().GetFsType()
 	readonly := req.GetReadonly()
 	mountFlags := req.GetVolumeCapability().GetMount().GetMountFlags()
-
-	mdDeviceName, err := findMDDeviceByVolumeID(ctx, volumeID)
-	if err != nil {
-		return status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
-	}
 
 	mounted, wrappedErr := isMountedDeviceAndPath(mdDeviceName, targetPath)
 	if wrappedErr != nil {
@@ -111,7 +105,7 @@ func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest) error
 		mdDevicePath := filepath.Join("/dev", mdDeviceName)
 		options := buildMountOptions(readonly, mountFlags)
 
-		err = mountutils.New("").Mount(mdDevicePath, targetPath, fsType, options)
+		err := mountutils.New("").Mount(mdDevicePath, targetPath, fsType, options)
 		if err != nil {
 			return status.Errorf(codes.Internal, "Failed to mount device %s: %v", mdDeviceName, err)
 		}

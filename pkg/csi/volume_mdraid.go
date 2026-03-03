@@ -26,6 +26,7 @@ var (
 	ErrVolumeCRNotFound         = errors.New("volume CR not found")
 	ErrNoPartitionsFound        = errors.New("no partitions found")
 	ErrGetMDEventsCounterFailed = errors.New("failed to get partition MD events counter")
+	ErrMDDeviceMounted          = errors.New("broken MD device is still mounted")
 )
 
 const keepAliveTimeout = 1 * time.Second
@@ -329,6 +330,51 @@ func stopMDDevice(ctx context.Context, mdDeviceName string) error {
 		return fmt.Errorf("mdadm stop failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 	logInfoS(ctx, "stopped MD device", "mdDeviceName", mdDeviceName)
+
+	return nil
+}
+
+func stopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, driver *Driver, volumeID string) error {
+	mdDeviceUUID := getMDDeviceUUID(volumeID)
+	if mdDeviceUUID == "" {
+		return ErrGetMDUUIDFailed
+	}
+
+	devices, err := blkid.ProcessAllDevices(ctx)
+	if err != nil {
+		return err
+	}
+
+	for _, device := range devices {
+		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 && device.DeviceType != blkid.TypeMD10 {
+			continue
+		}
+		if device.MDUUID != mdDeviceUUID {
+			continue
+		}
+		if hasActiveMembers(device) {
+			continue
+		}
+
+		mountPath, err := isMountedDevice(device.Name)
+		if err != nil {
+			return err
+		}
+		if mountPath != "" {
+			return ErrMDDeviceMounted
+		}
+
+		err = driver.lockVolume(volumeID)
+		if err != nil {
+			return err
+		}
+
+		err = stopMDDevice(ctx, device.Name)
+		driver.unlockVolume(volumeID)
+		if err != nil {
+			return err
+		}
+	}
 
 	return nil
 }
