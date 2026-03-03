@@ -313,6 +313,7 @@ func updateVolumeCRMDStats(
 func updateVolumeCRPartitionStatesByMDName(ctx context.Context, k8sClient client.Client, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error {
 	devices := blkid.ProcessDependencies(ctx, mdDeviceName)
 	for index := range volumeCR.Status.Partitions {
+		partitionIsFound := false
 		for _, device := range devices {
 			if !slices.Contains(device.Holders, mdDeviceName) {
 				continue
@@ -345,6 +346,7 @@ func updateVolumeCRPartitionStatesByMDName(ctx context.Context, k8sClient client
 				logErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
 				state = partitionStateUnknown
 			}
+			partitionIsFound = true
 
 			if state == partitionStateUnknown || state == volumeCR.Status.Partitions[index].State {
 				continue
@@ -352,6 +354,11 @@ func updateVolumeCRPartitionStatesByMDName(ctx context.Context, k8sClient client
 			volumeCR.Status.Partitions[index].State = state
 			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
 			logInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", state)
+		}
+		if !partitionIsFound && slices.Contains(mountedPartitionStates, volumeCR.Status.Partitions[index].State) {
+			volumeCR.Status.Partitions[index].State = partitionStateMissing
+			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
+			logInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", partitionStateMissing)
 		}
 	}
 
