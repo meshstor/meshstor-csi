@@ -476,7 +476,7 @@ func findVolumeCRByPartitionUUID(partition blkid.DeviceInfo, nodeID string, volu
 			if remotePartition.PartitionUUID != partition.PartitionUUID {
 				continue
 			}
-			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSyncing && remotePartition.State != partitionStateSynced {
+			if !slices.Contains(mountablePartitionStates, remotePartition.State) {
 				continue
 			}
 

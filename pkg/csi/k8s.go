@@ -60,13 +60,20 @@ const (
 	crPhaseReplacing = "Replacing"
 	crPhaseDeleting  = "Deleting"
 
-	partitionStateRequested = "Requested"
-	partitionStateCreated   = "Created"
-	partitionStateSyncing   = "Syncing"
-	partitionStateSynced    = "Synced"
-	partitionStateFaulty    = "Faulty"
-	partitionStateDeleting  = "Deleting"
-	partitionStateUnknown   = "Unknown"
+	partitionStateRequested = "Requested" // partition doesn't exist yet, but is requested to be created
+	partitionStateCreated   = "Created"   // partition exists and not mounted yet
+	partitionStateSyncing   = "Syncing"   // partition is mounted and syncing
+	partitionStateSynced    = "Synced"    // partition is mounted and synced
+	partitionStateFaulty    = "Faulty"    // partition is mounted and faulty
+	partitionStateMissing   = "Missing"   // partition exsists, was mounted but is not mounted anymore
+	partitionStateDeleting  = "Deleting"  // partition is going to be deleted
+	partitionStateUnknown   = "Unknown"   // partition state is unknown
+)
+
+//nolint:gochecknoglobals // it is constant...
+var (
+	mountedPartitionStates   = []string{partitionStateSyncing, partitionStateSynced, partitionStateFaulty}
+	mountablePartitionStates = []string{partitionStateCreated, partitionStateMissing, partitionStateSyncing, partitionStateSynced, partitionStateFaulty}
 )
 
 type Partition struct {

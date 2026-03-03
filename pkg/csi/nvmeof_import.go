@@ -54,7 +54,7 @@ func connectRemotePartitions(
 			continue
 		}
 		for _, remotePartition := range volumeCR.Status.Partitions {
-			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSyncing && remotePartition.State != partitionStateSynced {
+			if !slices.Contains(mountablePartitionStates, remotePartition.State) {
 				continue
 			}
 			crPartitionsByNamespaceID[volumeCR.Spec.NVMEoFNamespaceID] = append(crPartitionsByNamespaceID[volumeCR.Spec.NVMEoFNamespaceID], remotePartition)
@@ -129,7 +129,7 @@ func importPartitions(
 			if remotePartition.NodeID == localNodeID {
 				continue
 			}
-			if remotePartition.State != partitionStateCreated && remotePartition.State != partitionStateSynced && remotePartition.State != partitionStateSyncing {
+			if !slices.Contains(mountablePartitionStates, remotePartition.State) {
 				continue
 			}
 			remoteNode, found := nodes[remotePartition.NodeID]

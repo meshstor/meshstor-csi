@@ -5,6 +5,7 @@ package csi
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -90,7 +91,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		if state != partitionStateRequested && state != partitionStateCreated && state != partitionStateSyncing && state != partitionStateSynced {
+		if state != partitionStateRequested && !slices.Contains(mountablePartitionStates, state) {
 			continue
 		}
 

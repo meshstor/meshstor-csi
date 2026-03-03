@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -33,7 +34,7 @@ func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, 
 	for _, partition := range partitions {
 		if partition.NodeID == nodeID {
 			localPartitionUUID = partition.PartitionUUID
-		} else if partition.State == partitionStateCreated || partition.State == partitionStateSyncing || partition.State == partitionStateSynced {
+		} else if slices.Contains(mountablePartitionStates, partition.State) {
 			remotePartitions = append(remotePartitions, NVMEoFPartition{
 				RemoteNodeID:      partition.NodeID,
 				PartitionUUID:     partition.PartitionUUID,
