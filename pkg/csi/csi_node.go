@@ -534,7 +534,7 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	}
 
 	if len(selectedBlockDevices) == 0 {
-		logInfoS(ctx, "no selected block devices found")
+		logWarningS(ctx, "no selected block devices found")
 	} else {
 		deviceNames := lo.Map(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
 		logInfoS(ctx, "selected block devices", "devices", deviceNames)
