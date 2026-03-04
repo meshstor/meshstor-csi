@@ -17,6 +17,7 @@ import (
 	mountutils "k8s.io/mount-utils"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
@@ -314,6 +315,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 				logErrorS(ctx, err, "failed to remove partition")
 				return nil, status.Errorf(codes.Unavailable, "Failed to remove partition: %v", err)
 			}
+			devicecache.Invalidate(ctx)
 			logInfoS(ctx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
 		}
 

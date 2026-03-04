@@ -5,13 +5,10 @@ package csi
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
-	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 	"k8s.io/klog/v2"
 )
 
@@ -26,25 +23,6 @@ type (
 		VolumeID string
 	}
 )
-
-func logUnaryServerCall(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-	startTime := time.Now()
-	methodName := methodNameFromUnaryInfo(info)
-	volumeID := volumeIDFromRequest(request)
-	if volumeID == "" {
-		volumeID = volumeIDFromIncomingMetadata(ctx)
-	}
-	ctx = contextWithVolumeID(ctx, methodName, volumeID)
-	logInfoS(ctx, methodName+": call started")
-
-	response, err := handler(ctx, request)
-
-	duration := time.Since(startTime)
-	statusCode := status.Code(err).String()
-	logInfoS(ctx, methodName+": call finished", "status", statusCode, "duration", fmt.Sprintf("%.3fs", duration.Seconds()))
-
-	return response, err
-}
 
 func methodNameFromUnaryInfo(info *grpc.UnaryServerInfo) string {
 	methodName := "unknown"

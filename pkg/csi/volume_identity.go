@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -100,7 +101,7 @@ func getMDDeviceUUID(volumeID string) string {
 }
 
 func findPartitionByVolumeID(ctx context.Context, volumeID string) (*blkid.DeviceInfo, error) {
-	devices, err := blkid.ProcessAllDevices(ctx)
+	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +134,7 @@ func findMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error
 		return "", ErrGetMDUUIDFailed
 	}
 
-	devices, err := blkid.ProcessAllDevices(ctx)
+	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -156,7 +157,7 @@ func findMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error
 }
 
 func getNvmeDevices(ctx context.Context) ([]string, error) {
-	devices, err := blkid.ProcessAllDevices(ctx)
+	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +180,7 @@ func getNvmeDevices(ctx context.Context) ([]string, error) {
 }
 
 func getDeviceBySerial(ctx context.Context, serial string) (string, error) {
-	devices, err := blkid.ProcessAllDevices(ctx)
+	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -193,7 +194,7 @@ func getDeviceBySerial(ctx context.Context, serial string) (string, error) {
 }
 
 func getDeviceByMajMin(ctx context.Context, majMin string) (string, error) {
-	devices, err := blkid.ProcessAllDevices(ctx)
+	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return "", err
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/samber/lo"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
@@ -207,7 +208,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 		mdVolumeCR[getMDDeviceUUID(volumeCR.GetName())] = volumeCR.GetName()
 	}
 
-	devices, err := blkid.ProcessAllDevices(ctx)
+	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return err
 	}
@@ -340,7 +341,7 @@ func stopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, driver *Driver, 
 		return ErrGetMDUUIDFailed
 	}
 
-	devices, err := blkid.ProcessAllDevices(ctx)
+	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return err
 	}
@@ -399,7 +400,7 @@ func addImportedPartitions(
 		logInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyPartitionNames)
 	}
 
-	devices, err := blkid.ProcessAllDevices(ctx)
+	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/samber/lo"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
@@ -154,7 +155,7 @@ func (n *NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64)
 		return nil, err
 	}
 
-	localDevices, err := blkid.ProcessAllDevices(ctx)
+	localDevices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +202,7 @@ func (n *NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volume
 	if err != nil {
 		return nil, err
 	}
-	localDevices, err := blkid.ProcessAllDevices(ctx)
+	localDevices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return nil, err
 	}

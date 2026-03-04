@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
@@ -109,6 +110,7 @@ func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 	if err != nil {
 		return nil, err
 	}
+	devicecache.Invalidate(ctx)
 	logInfoS(ctx, "created new partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID)
 
 	return partition, nil
@@ -196,6 +198,7 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	if err != nil {
 		return nil, err
 	}
+	devicecache.Invalidate(ctx)
 	logInfoS(ctx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
 
 	return partition, nil
@@ -211,6 +214,7 @@ func zeroSuperblocks(ctx context.Context, localNodeID string, emptyPartitions, n
 				logErrorS(ctx, err, "failed to zero superblock", "partition", getNicePartitionName(partition, localNodeID))
 				return nil, nil, status.Errorf(codes.Unavailable, "Failed to zero superblock: %v", err)
 			}
+			devicecache.Invalidate(ctx)
 			zeroedPartitions = append(zeroedPartitions, partition)
 			logInfoS(ctx, "zeroed superblock", "partition", getNicePartitionName(partition, localNodeID))
 		}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -47,6 +48,7 @@ func connectRemotePartitions(
 	if err != nil {
 		return []blkid.DeviceInfo{}, []blkid.DeviceInfo{}, err
 	}
+	devicecache.Invalidate(ctx)
 
 	crPartitionsByNamespaceID := make(map[uint16][]meshstorv1.MeshStorVolumePartition, 0)
 	for _, volumeCR := range volumeCRs {
@@ -61,7 +63,7 @@ func connectRemotePartitions(
 		}
 	}
 
-	mountedPartitions, err := blkid.ProcessAllDevices(ctx)
+	mountedPartitions, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return []blkid.DeviceInfo{}, []blkid.DeviceInfo{}, err
 	}
@@ -168,7 +170,7 @@ func importPartitions(
 	}
 
 	// Get mounted partitions
-	mountedPartitions, err := blkid.ProcessAllDevices(ctx)
+	mountedPartitions, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return err
 	}

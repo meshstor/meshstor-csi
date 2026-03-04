@@ -95,7 +95,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 			continue
 		}
 
-		localPartition, err := findPartitionByVolumeID(ctx, volumeCR.Name) // TODO: REFACTOR we call ProcessAllDevices amount of VolumeCRs times
+		localPartition, err := findPartitionByVolumeID(ctx, volumeCR.Name)
 		if err != nil {
 			logErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeCR.Name)
 

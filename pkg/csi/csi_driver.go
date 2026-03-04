@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
@@ -26,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 )
 
 const (
@@ -96,7 +98,7 @@ func (d *Driver) Run() error {
 	}
 
 	d.grpcServer = grpc.NewServer(
-		grpc.UnaryInterceptor(logUnaryServerCall),
+		grpc.UnaryInterceptor(addCacheAndLogging),
 	)
 	csi.RegisterIdentityServer(d.grpcServer, d)
 	csi.RegisterControllerServer(d.grpcServer, d)
@@ -182,6 +184,26 @@ func parseEndpoint(endpoint string) (string, string, error) { //nolint:revive //
 	}
 
 	return scheme, addr, nil
+}
+
+func addCacheAndLogging(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	startTime := time.Now()
+	methodName := methodNameFromUnaryInfo(info)
+	volumeID := volumeIDFromRequest(request)
+	if volumeID == "" {
+		volumeID = volumeIDFromIncomingMetadata(ctx)
+	}
+	ctx = contextWithVolumeID(ctx, methodName, volumeID)
+	ctx = devicecache.NewContext(ctx)
+	logInfoS(ctx, methodName+": call started")
+
+	response, err := handler(ctx, request)
+
+	duration := time.Since(startTime)
+	statusCode := status.Code(err).String()
+	logInfoS(ctx, methodName+": call finished", "status", statusCode, "duration", fmt.Sprintf("%.3fs", duration.Seconds()))
+
+	return response, err
 }
 
 func (d *Driver) initKubeClient() error {
