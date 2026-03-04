@@ -227,11 +227,11 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 
 		volumeCRName, crAssociated := mdVolumeCR[device.MDUUID]
 		if crAssociated {
-			err = driver.lockVolume(volumeCRName)
+			err = driver.volumeLock.Lock(volumeCRName)
 			if err != nil {
 				continue
 			}
-			defer driver.unlockVolume(volumeCRName) //nolint:revive // yes, defer here is nighmare
+			defer driver.volumeLock.Unlock(volumeCRName) //nolint:revive // yes, defer here is nighmare
 		}
 
 		faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
@@ -256,7 +256,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 		// - MD device have all members in "faulty" or "missing" state
 		// - Volume CR is not associated with the this node anymore
 		if hasActiveMembers && crAssociated {
-			driver.unlockVolume(volumeCRName)
+			driver.volumeLock.Unlock(volumeCRName)
 			continue
 		}
 
@@ -265,11 +265,11 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 			podNameNamespace, err := evictPodByTargetPath(ctx, driver.k8sClient, mountPath, driver.nodeID)
 			if err != nil {
 				logErrorS(ctx, err, "failed to evict pod", "pod", podNameNamespace)
-				driver.unlockVolume(volumeCRName)
+				driver.volumeLock.Unlock(volumeCRName)
 
 				continue
 			}
-			driver.unlockVolume(volumeCRName)
+			driver.volumeLock.Unlock(volumeCRName)
 
 			continue
 		}
@@ -278,7 +278,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 		if err != nil {
 			logErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)
 		}
-		driver.unlockVolume(volumeCRName)
+		driver.volumeLock.Unlock(volumeCRName)
 	}
 
 	return nil
@@ -364,13 +364,13 @@ func stopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, driver *Driver, 
 			return ErrMDDeviceMounted
 		}
 
-		err = driver.lockVolume(volumeID)
+		err = driver.volumeLock.Lock(volumeID)
 		if err != nil {
 			return err
 		}
 
 		err = stopMDDevice(ctx, device.Name)
-		driver.unlockVolume(volumeID)
+		driver.volumeLock.Unlock(volumeID)
 		if err != nil {
 			return err
 		}

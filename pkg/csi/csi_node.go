@@ -9,7 +9,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/samber/lo"
@@ -18,6 +17,7 @@ import (
 	mountutils "k8s.io/mount-utils"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
@@ -25,9 +25,9 @@ import (
 type nodeServer struct {
 	csi.UnimplementedNodeServer
 
-	driver        *Driver
-	nodeID        string
-	volumeLockMap sync.Map
+	driver     *Driver
+	nodeID     string
+	volumeLock volumelock.Map
 }
 
 var _ csi.NodeServer = &nodeServer{}
@@ -74,12 +74,12 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, wrappedErr
 	}
 
-	wrappedErr = n.lockVolume(req.GetVolumeId())
+	wrappedErr = n.volumeLock.Lock(req.GetVolumeId())
 	if wrappedErr != nil {
 		logErrorS(ctx, wrappedErr, "failed to lock volume")
 		return nil, wrappedErr
 	}
-	defer n.unlockVolume(req.GetVolumeId())
+	defer n.volumeLock.Unlock(req.GetVolumeId())
 
 	volumeCR, wrappedErr := getVolumeCR(ctx, n.driver.k8sClient, req.GetVolumeId())
 	if wrappedErr != nil {
@@ -282,12 +282,12 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return nil, status.Error(codes.InvalidArgument, "Staging target path not provided")
 	}
 
-	wrappedErr := n.lockVolume(req.GetVolumeId())
+	wrappedErr := n.volumeLock.Lock(req.GetVolumeId())
 	if wrappedErr != nil {
 		logErrorS(ctx, wrappedErr, "failed to lock volume")
 		return nil, wrappedErr
 	}
-	defer n.unlockVolume(req.GetVolumeId())
+	defer n.volumeLock.Unlock(req.GetVolumeId())
 
 	volumeCRs, err := listVolumeCRsByNodeID(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
@@ -328,7 +328,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR with empty node name: %v", err)
 	}
 	logInfoS(ctx, "updated CR with empty node name")
-	n.unlockVolume(req.GetVolumeId())
+	n.volumeLock.Unlock(req.GetVolumeId())
 
 	// stop MD device for the local partitions
 	err = stopMDDevices(ctx, n.driver, volumeCRs)
@@ -350,12 +350,12 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, wrappedErr
 	}
 
-	wrappedErr = n.lockVolume(req.GetVolumeId())
+	wrappedErr = n.volumeLock.Lock(req.GetVolumeId())
 	if wrappedErr != nil {
 		logErrorS(ctx, wrappedErr, "failed to lock volume")
 		return nil, wrappedErr
 	}
-	defer n.unlockVolume(req.GetVolumeId())
+	defer n.volumeLock.Unlock(req.GetVolumeId())
 
 	err := os.MkdirAll(req.GetTargetPath(), 0o750) //nolint:mnd // expected directory permission
 	if err != nil {
@@ -425,12 +425,12 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 		return nil, status.Error(codes.InvalidArgument, "Target path not provided")
 	}
 
-	wrappedErr := n.lockVolume(req.GetVolumeId())
+	wrappedErr := n.volumeLock.Lock(req.GetVolumeId())
 	if wrappedErr != nil {
 		logErrorS(ctx, wrappedErr, "failed to lock volume")
 		return nil, wrappedErr
 	}
-	defer n.unlockVolume(req.GetVolumeId())
+	defer n.volumeLock.Unlock(req.GetVolumeId())
 
 	// Unmount the volume if needed.
 	mounter := mountutils.New("")
@@ -595,19 +595,6 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	}
 
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
-}
-
-func (n *nodeServer) lockVolume(volumeID string) error {
-	_, exists := n.volumeLockMap.LoadOrStore(volumeID, true)
-	if exists {
-		return status.Error(codes.Unavailable, "Volume is already locked")
-	}
-
-	return nil
-}
-
-func (n *nodeServer) unlockVolume(volumeID string) {
-	n.volumeLockMap.Delete(volumeID)
 }
 
 func (n *nodeServer) validateNodeStageVolumeRequest(req *csi.NodeStageVolumeRequest) error {

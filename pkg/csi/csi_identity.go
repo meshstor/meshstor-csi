@@ -102,13 +102,13 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 			continue
 		}
 		if localPartition == nil {
-			err := d.lockVolume(volumeCR.Name)
+			err := d.volumeLock.Lock(volumeCR.Name)
 			if err != nil {
 				continue
 			}
 
 			localPartition, err = createLocalPartition(ctx, volumeCR, nodes[d.nodeID])
-			d.unlockVolume(volumeCR.Name)
+			d.volumeLock.Unlock(volumeCR.Name)
 			if err != nil || localPartition == nil {
 				// we are in trouble here: local partition creation failed.
 				// TODO: need to increase failure count and retry
@@ -174,13 +174,13 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		}
 		logInfoS(ctx, "partition is deleting", "pvc", volumeCR.Name)
 
-		err := d.lockVolume(volumeCR.Name)
+		err := d.volumeLock.Lock(volumeCR.Name)
 		if err != nil {
 			continue
 		}
 
 		localPartition, err := removeLocalPartition(ctx, volumeCR.Name, d.nodeID, volumeCR)
-		d.unlockVolume(volumeCR.Name)
+		d.volumeLock.Unlock(volumeCR.Name)
 		if err != nil {
 			logErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name)
 			continue

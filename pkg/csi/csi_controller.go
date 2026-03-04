@@ -141,13 +141,13 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 	}
 
 	// lock volume and remove local partition
-	wrappedErr = d.driver.lockVolume(req.GetVolumeId())
+	wrappedErr = d.driver.volumeLock.Lock(req.GetVolumeId())
 	if wrappedErr != nil {
 		logErrorS(ctx, wrappedErr, "failed to lock volume")
 		return nil, wrappedErr
 	}
 	localPartition, err := removeLocalPartition(ctx, req.GetVolumeId(), nodeID, volumeCR)
-	d.driver.unlockVolume(req.GetVolumeId())
+	d.driver.volumeLock.Unlock(req.GetVolumeId())
 	if err != nil {
 		logErrorS(ctx, err, "failed to remove local partition")
 		return nil, status.Errorf(codes.Unavailable, "Failed to remove local partition: %v", err)
