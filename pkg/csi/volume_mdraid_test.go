@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -36,7 +37,7 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 		},
 	}
 
-	qualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, nvmeTransportTCP, "remote-node", "local-node")
+	qualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, network.TransportTCP, "remote-node", "local-node")
 	devicePartition := blkid.DeviceInfo{
 		PartitionUUID:       "partition-uuid",
 		NVMEoFNamespaceID:   7,
@@ -57,7 +58,7 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 		t.Fatalf("node name=%q, want %q", volumeResourceResult.Status.NodeName, volumeResource.Status.NodeName)
 	}
 
-	nonMatchingQualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, nvmeTransportTCP, "other-node", "local-node")
+	nonMatchingQualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, network.TransportTCP, "other-node", "local-node")
 	nonMatchingPartition := blkid.DeviceInfo{
 		PartitionUUID:       "partition-uuid",
 		NVMEoFNamespaceID:   7,

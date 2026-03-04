@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csi
+package network
 
 import (
 	"context"
@@ -9,17 +9,19 @@ import (
 	"net"
 	"os/exec"
 	"strings"
+
+	"k8s.io/klog/v2"
 )
 
-func getRDMAAddresses(ctx context.Context) ([]string, error) {
-	interfaces, err := getRDMAInterfaces(ctx)
+func GetRDMAAddresses(ctx context.Context) ([]string, error) {
+	interfaces, err := GetRDMAInterfaces(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	allIps := make([]string, 0, len(interfaces))
 	for _, iface := range interfaces {
-		ifaceIps, err := getInterfaceAddresses(iface)
+		ifaceIps, err := GetInterfaceAddresses(iface)
 		if err != nil {
 			return allIps, err
 		}
@@ -29,7 +31,7 @@ func getRDMAAddresses(ctx context.Context) ([]string, error) {
 	return allIps, nil
 }
 
-func getRDMAInterfaces(ctx context.Context) ([]string, error) {
+func GetRDMAInterfaces(ctx context.Context) ([]string, error) {
 	output, err := exec.CommandContext(ctx, "rdma", "--json", "link", "show").CombinedOutput()
 	if err != nil {
 		return nil, err
@@ -59,7 +61,7 @@ func getRDMAInterfaces(ctx context.Context) ([]string, error) {
 	return interfaces, nil
 }
 
-func getInterfaceAddresses(ifaceName string) ([]string, error) {
+func GetInterfaceAddresses(ifaceName string) ([]string, error) {
 	iface, err := net.InterfaceByName(ifaceName)
 	if err != nil {
 		return nil, err
@@ -96,10 +98,10 @@ func getInterfaceAddresses(ifaceName string) ([]string, error) {
 	return v6IPs, nil
 }
 
-// getInterfaceAddressesWithMask takes a comma-separated list of IP addresses,
+// GetInterfaceAddressesWithMask takes a comma-separated list of IP addresses,
 // finds the interfaces they are assigned to, and returns a comma-separated list
 // of those addresses with their network masks.
-func getInterfaceAddressesWithMask(ctx context.Context, addresses string) (string, error) {
+func GetInterfaceAddressesWithMask(ctx context.Context, addresses string) (string, error) {
 	// 1. Get all interface addresses into a map of ip -> full address string
 	allInterfaceAddrs := make(map[string]string)
 	ifaces, err := net.Interfaces()
@@ -109,7 +111,7 @@ func getInterfaceAddressesWithMask(ctx context.Context, addresses string) (strin
 	for _, i := range ifaces {
 		addrs, err := i.Addrs()
 		if err != nil {
-			logWarningS(ctx, "failed to get addresses for interface", "interface", i.Name, "error", err)
+			klog.InfoS("failed to get addresses for interface", "severity", "WARNING", "interface", i.Name, "error", err)
 			continue
 		}
 		for _, addr := range addrs {

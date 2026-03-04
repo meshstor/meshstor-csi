@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -23,8 +24,6 @@ const (
 	nvmeRDMAPort              = "4421"
 	configDirectoryPermission = 0o755
 	configFilePermission      = 0o644
-	nvmeTransportTCP          = "tcp"
-	nvmeTransportRDMA         = "rdma"
 )
 
 var (
@@ -61,7 +60,7 @@ func exportPartitions(
 	namespacePaths := make([]string, 0, len(partitionsForExporting))
 	for _, partition := range partitionsForExporting {
 		portIDs := portTCPIDs
-		if partition.NVMEoFTransport == nvmeTransportRDMA {
+		if partition.NVMEoFTransport == network.TransportRDMA {
 			portIDs = portRDMAIDs
 		}
 		namespacePath, err := configurePartitionExport(ctx, partition, portIDs, localNode.NodeID)
@@ -112,7 +111,7 @@ func configureExportPorts(
 
 			continue
 		}
-		err := ensurePortConfigured(ctx, strconv.Itoa(maxPortID), localAddress, nvmeTransportTCP)
+		err := ensurePortConfigured(ctx, strconv.Itoa(maxPortID), localAddress, network.TransportTCP)
 		if err != nil {
 			logErrorS(ctx, err, "failed to configure TCP address", "localAddress", localAddress, "localTCPAddresses", localTCPAddresses)
 			continue
@@ -135,7 +134,7 @@ func configureExportPorts(
 
 			continue
 		}
-		err := ensurePortConfigured(ctx, strconv.Itoa(maxPortID), localAddress, nvmeTransportRDMA)
+		err := ensurePortConfigured(ctx, strconv.Itoa(maxPortID), localAddress, network.TransportRDMA)
 		if err != nil {
 			logErrorS(ctx, err, "failed to configure RDMA address", "localAddress", localAddress, "localRDMAAddresses", localRDMAAddresses)
 			continue
@@ -194,7 +193,7 @@ func ensurePortConfigured(ctx context.Context, portID string, localAddress strin
 		return fmt.Errorf("%w: %w", ErrCreatePortPath, err)
 	}
 
-	addressFamily := getAddressFamily(localAddress)
+	addressFamily := network.GetAddressFamily(localAddress)
 	if addressFamily == "" {
 		return fmt.Errorf("%w: %s", ErrAddressFamilyNotFound, localAddress)
 	}
@@ -215,7 +214,7 @@ func ensurePortConfigured(ctx context.Context, portID string, localAddress strin
 	}
 
 	nvmePort := nvmeTCPPort
-	if nvmeTransport == nvmeTransportRDMA {
+	if nvmeTransport == network.TransportRDMA {
 		nvmePort = nvmeRDMAPort
 	}
 

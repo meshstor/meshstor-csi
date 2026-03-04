@@ -17,6 +17,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
@@ -97,12 +98,12 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 
 			continue
 		}
-		_, remoteTCPAddress, sameTCPSubnet := addressesInSameSubnet(localNodeTCPAddresses, nodeInfo.TCPAddresses)
+		_, remoteTCPAddress, sameTCPSubnet := network.AddressesInSameSubnet(localNodeTCPAddresses, nodeInfo.TCPAddresses)
 		if sameTCPSubnet {
 			nodeInfo.IsTCPReachable = true
 			nodeInfo.TCPAddresses = remoteTCPAddress
 		}
-		_, remoteRDMAAddress, sameRDMASubnet := addressesInSameSubnet(localNodeRDMAAddresses, nodeInfo.RDMAAddresses)
+		_, remoteRDMAAddress, sameRDMASubnet := network.AddressesInSameSubnet(localNodeRDMAAddresses, nodeInfo.RDMAAddresses)
 		if sameRDMASubnet {
 			nodeInfo.IsRDMAReachable = true
 			nodeInfo.RDMAAddresses = remoteRDMAAddress
@@ -271,11 +272,11 @@ func (n *NodeInfo) GetNetworkLatency() float64 {
 
 func getLocalNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, string, error) {
 	localNodeTCPAddresses, localNodeRDMAAddresses := getNodeNetworkAddress(ctx, node)
-	localNodeTCPAddresses, err := getInterfaceAddressesWithMask(ctx, localNodeTCPAddresses)
+	localNodeTCPAddresses, err := network.GetInterfaceAddressesWithMask(ctx, localNodeTCPAddresses)
 	if err != nil {
 		return localNodeTCPAddresses, localNodeRDMAAddresses, err
 	}
-	localNodeRDMAAddresses, err = getInterfaceAddressesWithMask(ctx, localNodeRDMAAddresses)
+	localNodeRDMAAddresses, err = network.GetInterfaceAddressesWithMask(ctx, localNodeRDMAAddresses)
 	if err != nil {
 		return localNodeTCPAddresses, localNodeRDMAAddresses, err
 	}

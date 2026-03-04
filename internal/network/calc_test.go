@@ -1,11 +1,13 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csi //nolint:testpackage // it tests internal helpers
+package network_test
 
 import (
 	"context"
 	"testing"
+
+	"github.com/meshstor/meshstor-csi/internal/network"
 )
 
 func TestNormalizeAddress(t *testing.T) {
@@ -30,12 +32,12 @@ func TestNormalizeAddress(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, ok := normalizeAddress(ctx, "test-node", tt.in)
+			got, ok := network.NormalizeAddress(ctx, "test-node", tt.in)
 			if ok != tt.ok {
-				t.Fatalf("normalizeAddress(%q) ok=%v, want %v", tt.in, ok, tt.ok)
+				t.Fatalf("NormalizeAddress(%q) ok=%v, want %v", tt.in, ok, tt.ok)
 			}
 			if got != tt.want {
-				t.Fatalf("normalizeAddress(%q)=%q, want %q", tt.in, got, tt.want)
+				t.Fatalf("NormalizeAddress(%q)=%q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}
@@ -64,12 +66,12 @@ func TestNormalizeNodeAddressList(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, ok := normalizeNodeAddressList(ctx, "test-node", tt.in)
+			got, ok := network.NormalizeNodeAddressList(ctx, "test-node", tt.in)
 			if ok != tt.ok {
-				t.Fatalf("normalizeNodeAddressList(%q) ok=%v, want %v", tt.in, ok, tt.ok)
+				t.Fatalf("NormalizeNodeAddressList(%q) ok=%v, want %v", tt.in, ok, tt.ok)
 			}
 			if got != tt.want {
-				t.Fatalf("normalizeNodeAddressList(%q)=%q, want %q", tt.in, got, tt.want)
+				t.Fatalf("NormalizeNodeAddressList(%q)=%q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}
@@ -132,15 +134,15 @@ func TestAddressesInSameSubnet(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			actualAddress1, actualAddress2, actualResult := addressesInSameSubnet(testCase.addresses1, testCase.addresses2)
+			actualAddress1, actualAddress2, actualResult := network.AddressesInSameSubnet(testCase.addresses1, testCase.addresses2)
 			if actualAddress1 != testCase.expectedAddress1 {
-				t.Fatalf("addressesInSameSubnet(%q, %q) localAddress=%q, want %q", testCase.addresses1, testCase.addresses2, actualAddress1, testCase.expectedAddress1)
+				t.Fatalf("AddressesInSameSubnet(%q, %q) localAddress=%q, want %q", testCase.addresses1, testCase.addresses2, actualAddress1, testCase.expectedAddress1)
 			}
 			if actualAddress2 != testCase.expectedAddress2 {
-				t.Fatalf("addressesInSameSubnet(%q, %q) remoteAddress=%q, want %q", testCase.addresses1, testCase.addresses2, actualAddress2, testCase.expectedAddress2)
+				t.Fatalf("AddressesInSameSubnet(%q, %q) remoteAddress=%q, want %q", testCase.addresses1, testCase.addresses2, actualAddress2, testCase.expectedAddress2)
 			}
 			if actualResult != testCase.expectedResult {
-				t.Fatalf("addressesInSameSubnet(%q, %q) result=%v, want %v", testCase.addresses1, testCase.addresses2, actualResult, testCase.expectedResult)
+				t.Fatalf("AddressesInSameSubnet(%q, %q) result=%v, want %v", testCase.addresses1, testCase.addresses2, actualResult, testCase.expectedResult)
 			}
 		})
 	}
@@ -152,77 +154,71 @@ func TestGetTransportAndAddresses(t *testing.T) {
 
 	tests := []struct {
 		name           string
-		tcp            map[string]string
-		rdma           map[string]string
-		localNodeID    string
-		remoteNodeID   string
+		localRDMA      string
+		remoteRDMA     string
+		localTCP       string
+		remoteTCP      string
 		wantTransport  string
-		wantRemoteAddr string
 		wantLocalAddr  string
+		wantRemoteAddr string
 		wantFound      bool
 	}{
 		{
 			name:           "rdma_preferred_no_cidr",
-			tcp:            map[string]string{"local": "192.168.0.1", "remote": "192.168.0.2"},
-			rdma:           map[string]string{"local": "10.0.0.1", "remote": "10.0.0.2"},
-			localNodeID:    "local",
-			remoteNodeID:   "remote",
-			wantTransport:  nvmeTransportRDMA,
+			localRDMA:      "10.0.0.1",
+			remoteRDMA:     "10.0.0.2",
+			localTCP:       "192.168.0.1",
+			remoteTCP:      "192.168.0.2",
+			wantTransport:  network.TransportRDMA,
 			wantLocalAddr:  "10.0.0.1",
 			wantRemoteAddr: "10.0.0.2",
 			wantFound:      true,
 		},
 		{
 			name:           "rdma_same_subnet",
-			tcp:            map[string]string{"local": "192.168.0.1/24", "remote": "192.168.0.2/24"},
-			rdma:           map[string]string{"local": "10.0.100.1/24,10.0.0.1/24", "remote": "10.0.202.2/24,10.0.0.2/24"},
-			localNodeID:    "local",
-			remoteNodeID:   "remote",
-			wantTransport:  nvmeTransportRDMA,
+			localRDMA:      "10.0.100.1/24,10.0.0.1/24",
+			remoteRDMA:     "10.0.202.2/24,10.0.0.2/24",
+			localTCP:       "192.168.0.1/24",
+			remoteTCP:      "192.168.0.2/24",
+			wantTransport:  network.TransportRDMA,
 			wantLocalAddr:  "10.0.0.1",
 			wantRemoteAddr: "10.0.0.2",
 			wantFound:      true,
 		},
 		{
 			name:           "rdma_mismatch_tcp_same_subnet",
-			tcp:            map[string]string{"local": "192.168.0.1/24", "remote": "192.168.0.2/24"},
-			rdma:           map[string]string{"local": "10.0.0.1/24", "remote": "10.0.1.2/24"},
-			localNodeID:    "local",
-			remoteNodeID:   "remote",
-			wantTransport:  nvmeTransportTCP,
+			localRDMA:      "10.0.0.1/24",
+			remoteRDMA:     "10.0.1.2/24",
+			localTCP:       "192.168.0.1/24",
+			remoteTCP:      "192.168.0.2/24",
+			wantTransport:  network.TransportTCP,
 			wantLocalAddr:  "192.168.0.1",
 			wantRemoteAddr: "192.168.0.2",
 			wantFound:      true,
 		},
 		{
 			name:           "rdma_present_tcp_present_mismatch",
-			tcp:            map[string]string{"local": "192.168.0.1/24", "remote": "192.168.1.2/24"},
-			rdma:           map[string]string{"local": "10.0.0.1/24", "remote": "10.0.1.2/24"},
-			localNodeID:    "local",
-			remoteNodeID:   "remote",
-			wantTransport:  nvmeTransportTCP,
+			localRDMA:      "10.0.0.1/24",
+			remoteRDMA:     "10.0.1.2/24",
+			localTCP:       "192.168.0.1/24",
+			remoteTCP:      "192.168.1.2/24",
+			wantTransport:  network.TransportTCP,
 			wantLocalAddr:  "192.168.0.1",
 			wantRemoteAddr: "192.168.1.2",
 			wantFound:      false,
 		},
 		{
 			name:           "rdma_missing_tcp_no_cidr",
-			tcp:            map[string]string{"local": "172.16.0.1", "remote": "172.16.0.2"},
-			rdma:           map[string]string{},
-			localNodeID:    "local",
-			remoteNodeID:   "remote",
-			wantTransport:  nvmeTransportTCP,
+			localTCP:       "172.16.0.1",
+			remoteTCP:      "172.16.0.2",
+			wantTransport:  network.TransportTCP,
 			wantLocalAddr:  "172.16.0.1",
 			wantRemoteAddr: "172.16.0.2",
 			wantFound:      true,
 		},
 		{
 			name:           "not_found",
-			tcp:            map[string]string{},
-			rdma:           map[string]string{},
-			localNodeID:    "local",
-			remoteNodeID:   "remote",
-			wantTransport:  nvmeTransportTCP,
+			wantTransport:  network.TransportTCP,
 			wantLocalAddr:  "",
 			wantRemoteAddr: "",
 			wantFound:      false,
@@ -233,25 +229,9 @@ func TestGetTransportAndAddresses(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			localNode := NodeInfo{
-				NodeID:          tt.localNodeID,
-				TCPAddresses:    tt.tcp[tt.localNodeID],
-				RDMAAddresses:   tt.rdma[tt.localNodeID],
-				IsTCPReachable:  tt.tcp[tt.localNodeID] != "",
-				IsRDMAReachable: tt.rdma[tt.localNodeID] != "",
-				isLocal:         true,
-			}
-			remoteNode := NodeInfo{
-				NodeID:          tt.remoteNodeID,
-				TCPAddresses:    tt.tcp[tt.remoteNodeID],
-				RDMAAddresses:   tt.rdma[tt.remoteNodeID],
-				IsTCPReachable:  tt.tcp[tt.remoteNodeID] != "",
-				IsRDMAReachable: tt.rdma[tt.remoteNodeID] != "",
-			}
-
-			transport, localAddr, remoteAddr, found := getTransportAndAddresses(
-				localNode,
-				remoteNode,
+			transport, localAddr, remoteAddr, found := network.GetTransportAndAddresses(
+				tt.localRDMA, tt.remoteRDMA,
+				tt.localTCP, tt.remoteTCP,
 			)
 			if transport != tt.wantTransport {
 				t.Fatalf("transport=%q, want %q", transport, tt.wantTransport)
@@ -288,9 +268,9 @@ func TestGetAddressFamily(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			actual := getAddressFamily(testCase.address)
+			actual := network.GetAddressFamily(testCase.address)
 			if actual != testCase.expected {
-				t.Fatalf("getAddressFamily(%q)=%q, want %q", testCase.address, actual, testCase.expected)
+				t.Fatalf("GetAddressFamily(%q)=%q, want %q", testCase.address, actual, testCase.expected)
 			}
 		})
 	}

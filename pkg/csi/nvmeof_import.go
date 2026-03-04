@@ -15,6 +15,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -140,9 +141,9 @@ func importPartitions(
 				logWarningS(ctx, "remote node is not found, skipping partition import", "remoteNodeID", remotePartition.NodeID, "pvc", volumeCR.Name)
 				continue
 			}
-			transport, localAddress, remoteAddress, found := getTransportAndAddresses(
-				nodes[localNodeID],
-				remoteNode,
+			transport, localAddress, remoteAddress, found := network.GetTransportAndAddresses(
+				nodes[localNodeID].RDMAAddresses, remoteNode.RDMAAddresses,
+				nodes[localNodeID].TCPAddresses, remoteNode.TCPAddresses,
 			)
 			if !found {
 				logErrorS(
@@ -230,7 +231,7 @@ func importPartitions(
 			continue
 		}
 		nvmePort := nvmeTCPPort
-		if partitionForImporting.NVMEoFTransport == nvmeTransportRDMA {
+		if partitionForImporting.NVMEoFTransport == network.TransportRDMA {
 			nvmePort = nvmeRDMAPort
 		}
 		commandArgs := []string{

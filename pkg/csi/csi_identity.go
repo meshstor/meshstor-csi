@@ -11,6 +11,8 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/meshstor/meshstor-csi/internal/network"
 )
 
 const (
@@ -129,9 +131,9 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 			logInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", partitionStateCreated)
 		}
 
-		transport, localAddress, remoteAddress, found := getTransportAndAddresses(
-			nodes[d.nodeID],
-			nodes[volumeCR.Status.NodeName],
+		transport, localAddress, remoteAddress, found := network.GetTransportAndAddresses(
+			nodes[d.nodeID].RDMAAddresses, nodes[volumeCR.Status.NodeName].RDMAAddresses,
+			nodes[d.nodeID].TCPAddresses, nodes[volumeCR.Status.NodeName].TCPAddresses,
 		)
 		if !found {
 			logErrorS(

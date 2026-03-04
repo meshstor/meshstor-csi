@@ -1,16 +1,23 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csi
+package network
 
 import (
 	"context"
 	"net/netip"
 	"strconv"
 	"strings"
+
+	"k8s.io/klog/v2"
 )
 
-func normalizeNodeAddressList(ctx context.Context, nodeName string, addressList string) (string, bool) {
+const (
+	TransportTCP  = "tcp"
+	TransportRDMA = "rdma"
+)
+
+func NormalizeNodeAddressList(ctx context.Context, nodeName string, addressList string) (string, bool) {
 	addressList = strings.TrimSpace(addressList)
 	if addressList == "" {
 		return "", false
@@ -20,7 +27,7 @@ func normalizeNodeAddressList(ctx context.Context, nodeName string, addressList 
 	normalized := make([]string, 0, len(parts))
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
-		address, ok := normalizeAddress(ctx, nodeName, part)
+		address, ok := NormalizeAddress(ctx, nodeName, part)
 		if !ok {
 			continue
 		}
@@ -30,7 +37,7 @@ func normalizeNodeAddressList(ctx context.Context, nodeName string, addressList 
 	return strings.Join(normalized, ","), true
 }
 
-func normalizeAddress(ctx context.Context, nodeName string, address string) (string, bool) {
+func NormalizeAddress(ctx context.Context, nodeName string, address string) (string, bool) {
 	if address == "" {
 		return "", false
 	}
@@ -38,39 +45,39 @@ func normalizeAddress(ctx context.Context, nodeName string, address string) (str
 	if strings.Contains(address, "/") {
 		prefix, err := netip.ParsePrefix(address)
 		if err != nil {
-			logErrorS(ctx, err, "failed to parse address", "nodeName", nodeName, "address", address)
+			klog.ErrorS(err, "failed to parse address", "nodeName", nodeName, "address", address)
 			return "", false
 		}
 		if !prefix.IsValid() {
-			logErrorS(ctx, nil, "invalid address prefix", "nodeName", nodeName, "address", address)
+			klog.ErrorS(nil, "invalid address prefix", "nodeName", nodeName, "address", address)
 			return "", false
 		}
 
 		return prefix.Addr().String() + "/" + strconv.Itoa(prefix.Bits()), true
 	}
 
-	logWarningS(ctx, "address should be in CIDR format (e.g. 10.0.0.1/24)", "nodeName", nodeName, "address", address)
+	klog.InfoS("address should be in CIDR format (e.g. 10.0.0.1/24)", "severity", "WARNING", "nodeName", nodeName, "address", address)
 	addr, err := netip.ParseAddr(address)
 	if err != nil {
-		logErrorS(ctx, err, "failed to parse address", "nodeName", nodeName, "address", address)
+		klog.ErrorS(err, "failed to parse address", "nodeName", nodeName, "address", address)
 		return "", false
 	}
 
 	return addr.String(), true
 }
 
-// addressesInSameSubnet mandates very clean input from normalizeNodeAddressList function.
-func addressesInSameSubnet(addresses1, addresses2 string) (string, string, bool) {
+// AddressesInSameSubnet mandates very clean input from NormalizeNodeAddressList function.
+func AddressesInSameSubnet(addresses1, addresses2 string) (string, string, bool) {
 	var parsedAddress1 string
 	var parsedAddress2 string
 	for address1 := range strings.SplitSeq(addresses1, ",") {
-		prefix1, valid := parseAddressPrefix(address1)
+		prefix1, valid := ParseAddressPrefix(address1)
 		if !valid {
 			continue
 		}
 		parsedAddress1 = prefix1.Addr().String()
 		for address2 := range strings.SplitSeq(addresses2, ",") {
-			prefix2, valid := parseAddressPrefix(address2)
+			prefix2, valid := ParseAddressPrefix(address2)
 			if !valid {
 				continue
 			}
@@ -84,7 +91,7 @@ func addressesInSameSubnet(addresses1, addresses2 string) (string, string, bool)
 	return parsedAddress1, parsedAddress2, false
 }
 
-func parseAddressPrefix(address string) (netip.Prefix, bool) {
+func ParseAddressPrefix(address string) (netip.Prefix, bool) {
 	if strings.Contains(address, "/") {
 		prefix, err := netip.ParsePrefix(address)
 		if err != nil || !prefix.IsValid() {
@@ -106,37 +113,42 @@ func parseAddressPrefix(address string) (netip.Prefix, bool) {
 	return prefix, true
 }
 
+// GetTransportAndAddresses selects the best transport (RDMA preferred over TCP)
+// and matching local/remote addresses for NVMe-oF connectivity.
+//
 //nolint:revive // I don't see a way to make less number of return results here
-func getTransportAndAddresses(
-	localNode NodeInfo,
-	remoteNode NodeInfo,
+func GetTransportAndAddresses(
+	localRDMAAddresses string,
+	remoteRDMAAddresses string,
+	localTCPAddresses string,
+	remoteTCPAddresses string,
 ) (
 	string, // transport
 	string, // local address
 	string, // remote address
 	bool, // connectivity found
 ) {
-	if len(localNode.RDMAAddresses) > 0 && len(remoteNode.RDMAAddresses) > 0 {
-		if !strings.Contains(localNode.RDMAAddresses, "/") && !strings.Contains(remoteNode.RDMAAddresses, "/") {
-			return nvmeTransportRDMA, localNode.RDMAAddresses, remoteNode.RDMAAddresses, true
+	if len(localRDMAAddresses) > 0 && len(remoteRDMAAddresses) > 0 {
+		if !strings.Contains(localRDMAAddresses, "/") && !strings.Contains(remoteRDMAAddresses, "/") {
+			return TransportRDMA, localRDMAAddresses, remoteRDMAAddresses, true
 		}
-		localRDMAAddress, remoteRDMAAddress, sameRDMASubnet := addressesInSameSubnet(localNode.RDMAAddresses, remoteNode.RDMAAddresses)
+		localRDMAAddress, remoteRDMAAddress, sameRDMASubnet := AddressesInSameSubnet(localRDMAAddresses, remoteRDMAAddresses)
 		if sameRDMASubnet {
-			return nvmeTransportRDMA, localRDMAAddress, remoteRDMAAddress, true
+			return TransportRDMA, localRDMAAddress, remoteRDMAAddress, true
 		}
 	}
 
-	if len(localNode.TCPAddresses) > 0 && len(remoteNode.TCPAddresses) > 0 {
-		if !strings.Contains(localNode.TCPAddresses, "/") && !strings.Contains(remoteNode.TCPAddresses, "/") {
-			return nvmeTransportTCP, localNode.TCPAddresses, remoteNode.TCPAddresses, true
+	if len(localTCPAddresses) > 0 && len(remoteTCPAddresses) > 0 {
+		if !strings.Contains(localTCPAddresses, "/") && !strings.Contains(remoteTCPAddresses, "/") {
+			return TransportTCP, localTCPAddresses, remoteTCPAddresses, true
 		}
 	}
-	localTCPAddress, remoteTCPAddress, sameTCPSubnet := addressesInSameSubnet(localNode.TCPAddresses, remoteNode.TCPAddresses)
+	localTCPAddress, remoteTCPAddress, sameTCPSubnet := AddressesInSameSubnet(localTCPAddresses, remoteTCPAddresses)
 
-	return nvmeTransportTCP, localTCPAddress, remoteTCPAddress, sameTCPSubnet
+	return TransportTCP, localTCPAddress, remoteTCPAddress, sameTCPSubnet
 }
 
-func getAddressFamily(address string) string {
+func GetAddressFamily(address string) string {
 	ipPart := strings.Split(address, "/")
 	parsedAddr, err := netip.ParseAddr(ipPart[0])
 	if err != nil {

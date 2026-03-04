@@ -16,6 +16,8 @@ import (
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/meshstor/meshstor-csi/internal/network"
+
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 )
 
@@ -152,8 +154,8 @@ func parseHumanReadableSize(value string) (int64, error) {
 
 func getNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, string) {
 	annotations := node.GetAnnotations()
-	networkTCPAddress, foundTCP := normalizeNodeAddressList(ctx, node.Name, annotations[meshstorAddressTCPLabelKey])
-	networkRDMAAddress, _ := normalizeNodeAddressList(ctx, node.Name, annotations[meshstorAddressRDMALabelKey])
+	networkTCPAddress, foundTCP := network.NormalizeNodeAddressList(ctx, node.Name, annotations[meshstorAddressTCPLabelKey])
+	networkRDMAAddress, _ := network.NormalizeNodeAddressList(ctx, node.Name, annotations[meshstorAddressRDMALabelKey])
 	if foundTCP {
 		return networkTCPAddress, networkRDMAAddress
 	}

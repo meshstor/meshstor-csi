@@ -18,6 +18,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
@@ -554,7 +555,7 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 // NodeGetInfo get the node info.
 func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
 	// check RDMA addresses
-	rdmaAddresses, err := getRDMAAddresses(ctx)
+	rdmaAddresses, err := network.GetRDMAAddresses(ctx)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get RDMA addresses")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get RDMA addresses: %v", err)
