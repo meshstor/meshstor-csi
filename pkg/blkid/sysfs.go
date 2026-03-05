@@ -359,25 +359,7 @@ func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 		return "" // we intentionally ignore errors here
 	}
 
-	for line := range strings.SplitSeq(string(output), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		key, value, found := strings.Cut(line, "=")
-		if !found {
-			continue
-		}
-
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		if key == "MD_UUID" {
-			return value
-		}
-	}
-
-	return ""
+	return findKeyValue(output, "MD_UUID")
 }
 
 func getMDDeviceState(deviceName string, holders []string) string {
@@ -479,31 +461,8 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 	cmd := exec.CommandContext(ctx, "blkid", "-o", "export", "-p", devicePath) //nolint:gosec // it should be safe with filepath.Base
 	output, err := cmd.CombinedOutput()
 	if err == nil { // we intentionally ignore errors here
-		for line := range strings.SplitSeq(string(output), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-
-			key, value, found := strings.Cut(line, "=")
-			if !found {
-				continue
-			}
-
-			key = strings.TrimSpace(key)
-			value = strings.TrimSpace(value)
-			switch key {
-			case FSUUID:
-				fsUUID = strings.ToLower(value)
-			case PARTUUID:
-				partitionUUID = strings.ToLower(value)
-			default:
-			}
-
-			if fsUUID != "" && partitionUUID != "" {
-				break
-			}
-		}
+		fsUUID = findKeyValue(output, FSUUID)
+		partitionUUID = findKeyValue(output, PARTUUID)
 	}
 
 	mdMembers := make(map[string]string)

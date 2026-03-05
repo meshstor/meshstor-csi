@@ -63,6 +63,28 @@ const (
 	MDEventsCounterEmpty   = "empty"
 )
 
+// findKeyValue searches "key=value" lines for the given key and returns its value.
+// Returns an empty string if the key is not found.
+func findKeyValue(output []byte, key string) string {
+	for line := range strings.SplitSeq(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		rawKey, rawValue, found := strings.Cut(line, "=")
+		if !found {
+			continue
+		}
+
+		if strings.TrimSpace(rawKey) == key {
+			return strings.ToLower(strings.TrimSpace(rawValue))
+		}
+	}
+
+	return ""
+}
+
 // IsMDDevice returns true if the device is an MD (software RAID) device of any level.
 func (di *DeviceInfo) IsMDDevice() bool {
 	return di.DeviceType == TypeMD || di.DeviceType == TypeMD1 || di.DeviceType == TypeMD10
@@ -90,33 +112,13 @@ func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
 		return MDEventsCounterUnknown, err
 	}
 
-	for line := range strings.SplitSeq(string(output), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		key, value, found := strings.Cut(line, "=")
-		if !found {
-			continue
-		}
-
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		if key == "MD_EVENTS" {
-			if value == "" || value == "0" {
-				// if MD_EVENTS is 0, superblock is valid, but data is never written to it
-				di.mdEventsCounter = MDEventsCounterEmpty
-				return di.mdEventsCounter, nil //nolint:nlreturn
-			}
-
-			// real value found
-			di.mdEventsCounter = value
-			return di.mdEventsCounter, nil //nolint:nlreturn
-		}
+	mdEvents := findKeyValue(output, "MD_EVENTS")
+	if mdEvents == "" || mdEvents == "0" {
+		// if MD_EVENTS is missing or 0, device has no valid data written
+		di.mdEventsCounter = MDEventsCounterEmpty
+		return di.mdEventsCounter, nil //nolint:nlreturn
 	}
 
-	// if MD_EVENTS is not found, device does not contain a valid md superblock
-	di.mdEventsCounter = MDEventsCounterEmpty
+	di.mdEventsCounter = mdEvents
 	return di.mdEventsCounter, nil //nolint:nlreturn
 }
