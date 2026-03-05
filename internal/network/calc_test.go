@@ -249,6 +249,77 @@ func TestGetTransportAndAddresses(t *testing.T) {
 	}
 }
 
+func TestParseAddressPrefix(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		address   string
+		wantValid bool
+		wantAddr  string
+		wantBits  int
+	}{
+		{name: "ipv4_cidr", address: "10.0.0.1/24", wantValid: true, wantAddr: "10.0.0.1", wantBits: 24},
+		{name: "ipv6_cidr", address: "2001:db8::1/64", wantValid: true, wantAddr: "2001:db8::1", wantBits: 64},
+		{name: "ipv4_no_cidr", address: "10.0.0.1", wantValid: true, wantAddr: "10.0.0.1", wantBits: 32},
+		{name: "ipv6_no_cidr", address: "2001:db8::1", wantValid: true, wantAddr: "2001:db8::1", wantBits: 128},
+		{name: "invalid_ip", address: "999.999.999.999", wantValid: false},
+		{name: "invalid_cidr", address: "10.0.0.1/33", wantValid: false},
+		{name: "empty", address: "", wantValid: false},
+		{name: "garbage", address: "not-an-ip", wantValid: false},
+		{name: "invalid_cidr_format", address: "10.0.0.1/abc", wantValid: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			prefix, valid := network.ParseAddressPrefix(tt.address)
+			if valid != tt.wantValid {
+				t.Fatalf("ParseAddressPrefix(%q) valid=%v, want %v", tt.address, valid, tt.wantValid)
+			}
+			if !valid {
+				return
+			}
+			if prefix.Addr().String() != tt.wantAddr {
+				t.Fatalf("ParseAddressPrefix(%q) addr=%q, want %q", tt.address, prefix.Addr().String(), tt.wantAddr)
+			}
+			if prefix.Bits() != tt.wantBits {
+				t.Fatalf("ParseAddressPrefix(%q) bits=%d, want %d", tt.address, prefix.Bits(), tt.wantBits)
+			}
+		})
+	}
+}
+
+func TestAddressesInSameSubnet_BothEmpty(t *testing.T) {
+	t.Parallel()
+
+	addr1, addr2, same := network.AddressesInSameSubnet("", "")
+	if same {
+		t.Fatalf("expected no match for empty inputs, got addr1=%q addr2=%q", addr1, addr2)
+	}
+}
+
+func TestAddressesInSameSubnet_IPv6(t *testing.T) {
+	t.Parallel()
+
+	addr1, addr2, same := network.AddressesInSameSubnet("2001:db8::1/64", "2001:db8::2/64")
+	if !same {
+		t.Fatal("expected same subnet for 2001:db8::1/64 and 2001:db8::2/64")
+	}
+	if addr1 != "2001:db8::1" || addr2 != "2001:db8::2" {
+		t.Fatalf("unexpected addresses: %q, %q", addr1, addr2)
+	}
+}
+
+func TestAddressesInSameSubnet_IPv6DifferentSubnets(t *testing.T) {
+	t.Parallel()
+
+	_, _, same := network.AddressesInSameSubnet("2001:db8:1::1/64", "2001:db8:2::1/64")
+	if same {
+		t.Fatal("expected different subnets for 2001:db8:1::/64 and 2001:db8:2::/64")
+	}
+}
+
 func TestGetAddressFamily(t *testing.T) {
 	t.Parallel()
 

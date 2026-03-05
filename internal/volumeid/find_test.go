@@ -1,0 +1,302 @@
+// Copyright 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package volumeid_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+)
+
+func preloadedContext(devices []blkid.DeviceInfo) context.Context {
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, devices)
+
+	return ctx
+}
+
+func TestIsMeshstorPartition(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		device blkid.DeviceInfo
+		want   bool
+	}{
+		{
+			name: "meshstor_partition",
+			device: blkid.DeviceInfo{
+				DeviceType:    blkid.TypePartition,
+				PartitionUUID: volumeid.PartitionPrefix + "abcd-44a4-9b2a-07d927c803a7",
+			},
+			want: true,
+		},
+		{
+			name: "disk_not_partition",
+			device: blkid.DeviceInfo{
+				DeviceType:    blkid.TypeDisk,
+				PartitionUUID: volumeid.PartitionPrefix + "abcd-44a4-9b2a-07d927c803a7",
+			},
+			want: false,
+		},
+		{
+			name: "partition_wrong_prefix",
+			device: blkid.DeviceInfo{
+				DeviceType:    blkid.TypePartition,
+				PartitionUUID: "12345678-abcd-44a4-9b2a-07d927c803a7",
+			},
+			want: false,
+		},
+		{
+			name: "partition_empty_uuid",
+			device: blkid.DeviceInfo{
+				DeviceType:    blkid.TypePartition,
+				PartitionUUID: "",
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := volumeid.IsMeshstorPartition(tt.device)
+			if got != tt.want {
+				t.Fatalf("IsMeshstorPartition()=%v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+//nolint:funlen // it is just many test cases here
+func TestFindPartitionByVolumeID(t *testing.T) {
+	t.Parallel()
+
+	// Volume ID: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7
+	// Suffix (from offset 18): 44a4-9b2a-07d927c803a7
+	// PartitionUUID: 77777770-XXXX-44a4-9b2a-07d927c803a7
+	theVolumeID := "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
+	matchingPartUUID := volumeid.PartitionPrefix + "ab73-44a4-9b2a-07d927c803a7"
+
+	t.Run("found", func(t *testing.T) {
+		t.Parallel()
+		ctx := preloadedContext([]blkid.DeviceInfo{
+			{Name: "nvme0n1", DeviceType: blkid.TypeDisk},
+			{
+				Name:          "nvme0n1p1",
+				DeviceType:    blkid.TypePartition,
+				PartitionUUID: matchingPartUUID,
+			},
+			{Name: "nvme1n1", DeviceType: blkid.TypeDisk},
+		})
+
+		partition, err := volumeid.FindPartitionByVolumeID(ctx, theVolumeID)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if partition == nil {
+			t.Fatal("expected partition, got nil")
+		}
+		if partition.Name != "nvme0n1p1" {
+			t.Fatalf("got partition %q, want nvme0n1p1", partition.Name)
+		}
+	})
+
+	t.Run("not_found", func(t *testing.T) {
+		t.Parallel()
+		ctx := preloadedContext([]blkid.DeviceInfo{
+			{Name: "nvme0n1", DeviceType: blkid.TypeDisk},
+			{
+				Name:          "nvme0n1p1",
+				DeviceType:    blkid.TypePartition,
+				PartitionUUID: "12345678-0000-0000-0000-000000000000",
+			},
+		})
+
+		partition, err := volumeid.FindPartitionByVolumeID(ctx, theVolumeID)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if partition != nil {
+			t.Fatalf("expected nil partition, got %v", partition)
+		}
+	})
+
+	t.Run("multiple_partitions_error", func(t *testing.T) {
+		t.Parallel()
+		ctx := preloadedContext([]blkid.DeviceInfo{
+			{
+				Name:          "nvme0n1p1",
+				DeviceType:    blkid.TypePartition,
+				PartitionUUID: matchingPartUUID,
+			},
+			{
+				Name:          "nvme1n1p1",
+				DeviceType:    blkid.TypePartition,
+				PartitionUUID: volumeid.PartitionPrefix + "ff99-44a4-9b2a-07d927c803a7",
+			},
+		})
+
+		_, err := volumeid.FindPartitionByVolumeID(ctx, theVolumeID)
+		if err == nil {
+			t.Fatal("expected error for duplicate partitions")
+		}
+		if !errors.Is(err, volumeid.ErrMultiplePartitionsFound) {
+			t.Fatalf("expected ErrMultiplePartitionsFound, got: %v", err)
+		}
+	})
+
+	t.Run("empty_device_list", func(t *testing.T) {
+		t.Parallel()
+		ctx := preloadedContext([]blkid.DeviceInfo{})
+
+		partition, err := volumeid.FindPartitionByVolumeID(ctx, theVolumeID)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if partition != nil {
+			t.Fatalf("expected nil, got %v", partition)
+		}
+	})
+}
+
+func TestGetNvmeDevices(t *testing.T) {
+	t.Parallel()
+
+	t.Run("filters_nvme_disks", func(t *testing.T) {
+		t.Parallel()
+		ctx := preloadedContext([]blkid.DeviceInfo{
+			{Name: "nvme0n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME},
+			{Name: "nvme0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME},
+			{Name: "nvme1n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME},
+			{Name: "sda", DeviceType: blkid.TypeDisk, DeviceTransport: ""},
+		})
+
+		devices, err := volumeid.GetNvmeDevices(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(devices) != 2 {
+			t.Fatalf("got %d devices, want 2", len(devices))
+		}
+		if devices[0] != "nvme0n1" || devices[1] != "nvme1n1" {
+			t.Fatalf("got %v, want [nvme0n1 nvme1n1]", devices)
+		}
+	})
+
+	t.Run("excludes_nvmeof_subsystem", func(t *testing.T) {
+		t.Parallel()
+		ctx := preloadedContext([]blkid.DeviceInfo{
+			{Name: "nvme0n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME},
+			{
+				Name:                "nvme2n1",
+				DeviceType:          blkid.TypeDisk,
+				DeviceTransport:     blkid.TransportNVME,
+				NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":vol-001",
+			},
+		})
+
+		devices, err := volumeid.GetNvmeDevices(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(devices) != 1 || devices[0] != "nvme0n1" {
+			t.Fatalf("got %v, want [nvme0n1]", devices)
+		}
+	})
+
+	t.Run("empty_list", func(t *testing.T) {
+		t.Parallel()
+		ctx := preloadedContext([]blkid.DeviceInfo{})
+
+		devices, err := volumeid.GetNvmeDevices(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(devices) != 0 {
+			t.Fatalf("got %d devices, want 0", len(devices))
+		}
+	})
+}
+
+//nolint:funlen // it is just many test cases here
+func TestFindDeviceByField(t *testing.T) {
+	t.Parallel()
+
+	type findFunc func(ctx context.Context, key string) (string, error)
+
+	tests := []struct {
+		name     string
+		devices  []blkid.DeviceInfo
+		fn       findFunc
+		queryKey string
+		wantName string
+		wantErr  error
+	}{
+		{
+			name: "serial_found",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1", Serial: "SERIAL-001"},
+				{Name: "nvme1n1", Serial: "SERIAL-002"},
+			},
+			fn:       volumeid.FindDeviceBySerial,
+			queryKey: "SERIAL-002",
+			wantName: "nvme1n1",
+		},
+		{
+			name: "serial_not_found",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1", Serial: "SERIAL-001"},
+			},
+			fn:       volumeid.FindDeviceBySerial,
+			queryKey: "NONEXISTENT",
+			wantErr:  volumeid.ErrDeviceNotFound,
+		},
+		{
+			name: "majmin_found",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1", MajMin: "259:0"},
+				{Name: "sda", MajMin: "8:0"},
+			},
+			fn:       volumeid.FindDeviceByMajMin,
+			queryKey: "8:0",
+			wantName: "sda",
+		},
+		{
+			name: "majmin_not_found",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1", MajMin: "259:0"},
+			},
+			fn:       volumeid.FindDeviceByMajMin,
+			queryKey: "999:999",
+			wantErr:  volumeid.ErrDeviceNotFound,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := preloadedContext(tt.devices)
+
+			name, err := tt.fn(ctx, tt.queryKey)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got err=%v, want %v", err, tt.wantErr)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if name != tt.wantName {
+				t.Fatalf("got %q, want %q", name, tt.wantName)
+			}
+		})
+	}
+}
