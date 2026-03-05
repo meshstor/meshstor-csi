@@ -500,14 +500,17 @@ func getMDMembersTotal(mdDeviceName string) uint16 {
 	return uint16(mdMembersTotal)
 }
 
+// readSymlinkDir reads a sysfs directory and returns the names of symlink entries,
+// optionally filtering out hidden devices.
+//
 //nolint:revive // yes, includeHidden is control flag
-func GetDeviceHolders(deviceName string, includeHidden bool) []string {
-	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders"))
+func readSymlinkDir(dirPath string, includeHidden bool) []string {
+	entries, err := os.ReadDir(dirPath)
 	if err != nil {
 		return []string{}
 	}
 
-	holders := make([]string, 0)
+	names := make([]string, 0)
 	for _, entry := range entries {
 		if entry.Type()&os.ModeSymlink == 0 {
 			continue
@@ -515,31 +518,20 @@ func GetDeviceHolders(deviceName string, includeHidden bool) []string {
 		if !includeHidden && isHidden(entry.Name()) {
 			continue
 		}
-		holders = append(holders, entry.Name())
+		names = append(names, entry.Name())
 	}
 
-	return holders
+	return names
+}
+
+//nolint:revive // yes, includeHidden is control flag
+func GetDeviceHolders(deviceName string, includeHidden bool) []string {
+	return readSymlinkDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders"), includeHidden)
 }
 
 //nolint:revive // yes, includeHidden is control flag
 func getDeviceDependencies(deviceName string, includeHidden bool) []string {
-	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "slaves"))
-	if err != nil {
-		return []string{}
-	}
-
-	holders := make([]string, 0)
-	for _, entry := range entries {
-		if entry.Type()&os.ModeSymlink == 0 {
-			continue
-		}
-		if !includeHidden && isHidden(entry.Name()) {
-			continue
-		}
-		holders = append(holders, entry.Name())
-	}
-
-	return holders
+	return readSymlinkDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "slaves"), includeHidden)
 }
 
 // Run blkid -o export -p <device> to get the device information.
