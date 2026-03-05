@@ -37,12 +37,16 @@ func GetRDMAInterfaces(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
+	return parseRDMALinksJSON(output)
+}
+
+func parseRDMALinksJSON(output []byte) ([]string, error) {
 	var links []struct {
 		State         string `json:"state"`
 		PhysicalState string `json:"physical_state"` //nolint:tagliatelle // rdma output is physical_state
 		NetDev        string `json:"netdev"`
 	}
-	err = json.Unmarshal(output, &links)
+	err := json.Unmarshal(output, &links)
 	if err != nil {
 		return nil, err
 	}
