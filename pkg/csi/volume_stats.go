@@ -6,13 +6,13 @@ package csi
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/prometheus/procfs"
 	"golang.org/x/sys/unix"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -168,24 +168,24 @@ func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.Me
 	return false
 }
 
-func countCSIPartitions(ctx context.Context, devices []blkid.DeviceInfo, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
+func countCSIPartitions(ctx context.Context, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		logErrorS(ctx, err, "failed to get devices for partition count")
+		return 0, 0
+	}
+
 	knownCount := uint16(0)
 	unknownCount := uint16(0)
-	for _, localPartition := range devices {
-		if localPartition.ParentName != deviceName {
+	for _, partition := range devices {
+		if partition.ParentName != deviceName || !volumeid.IsMeshstorPartition(partition) {
 			continue
 		}
-		if localPartition.DeviceType != blkid.TypePartition {
-			continue
-		}
-		if !strings.HasPrefix(localPartition.PartitionUUID, volumeid.PartitionPrefix) {
-			continue
-		}
-		if isPartitionKnown(localPartition, volumeCRs) {
+		if isPartitionKnown(partition, volumeCRs) {
 			knownCount++
 			continue
 		}
-		logInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", localPartition.Name, "partitionUUID", localPartition.PartitionUUID)
+		logInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partitionUUID", partition.PartitionUUID)
 		unknownCount++
 	}
 

@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/procfs"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -238,7 +239,11 @@ func TestCountCSIPartitions(t *testing.T) {
 		},
 	}
 
-	devices := []blkid.DeviceInfo{
+	// countCSIPartitions uses devicecache.GetDevices which falls through to
+	// blkid.ProcessAllDevices when no cache is present. On test environments
+	// without /sys/block this returns an empty list, so we use a cached context.
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
 		{
 			Name:          "device1p1",
 			ParentName:    "device1",
@@ -269,9 +274,9 @@ func TestCountCSIPartitions(t *testing.T) {
 			DeviceType:    blkid.TypePartition,
 			PartitionUUID: "non-matching-prefix",
 		},
-	}
+	})
 
-	knownCount, unknownCount := countCSIPartitions(context.Background(), devices, "device1", volumeResources)
+	knownCount, unknownCount := countCSIPartitions(ctx, "device1", volumeResources)
 	expectedCounts := []uint16{1, 1}
 	actualCounts := []uint16{knownCount, unknownCount}
 	if !reflect.DeepEqual(actualCounts, expectedCounts) {

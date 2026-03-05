@@ -12,25 +12,23 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
+// IsMeshstorPartition returns true if the device is a partition managed by meshstor.
+func IsMeshstorPartition(device blkid.DeviceInfo) bool {
+	return device.DeviceType == blkid.TypePartition && strings.HasPrefix(device.PartitionUUID, PartitionPrefix)
+}
+
 func FindPartitionByVolumeID(ctx context.Context, volumeID string) (*blkid.DeviceInfo, error) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	suffix := GetVolumeIDSuffix(volumeID, 18, 40) //nolint:mnd // "pvc-" (4) + 8 hex + "-" (1) + 4 random hex + "-" (1) = 18 bytes to skip
 	var partition *blkid.DeviceInfo
 	for _, device := range devices {
-		if device.DeviceType != blkid.TypePartition {
+		if !IsMeshstorPartition(device) || !strings.HasSuffix(device.PartitionUUID, suffix) {
 			continue
 		}
-		if !strings.HasPrefix(device.PartitionUUID, PartitionPrefix) {
-			continue
-		}
-		// "pvc-" (4) + 8 hex chars of partitionPrefix + "-" (1) + 4 random hex chars + "-" (1) = 18 bytes to skip
-		if !strings.HasSuffix(device.PartitionUUID, GetVolumeIDSuffix(volumeID, 18, 40)) { //nolint:mnd // yes, magic numbers
-			continue
-		}
-
 		if partition != nil {
 			return nil, fmt.Errorf("%w: %s", ErrMultiplePartitionsFound, volumeID)
 		}

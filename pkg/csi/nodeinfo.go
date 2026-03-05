@@ -203,24 +203,13 @@ func (n *NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volume
 	if err != nil {
 		return nil, err
 	}
-	localDevices, err := devicecache.GetDevices(ctx)
-	if err != nil {
-		return nil, err
-	}
 	for index := range selectedDevices {
 		deviceCR := &selectedDevices[index]
-		deviceLocalIndex := slices.IndexFunc(localDevices, func(localDevice blkid.DeviceInfo) bool {
-			return localDevice.Name == deviceCR.Spec.Device
-		})
-		if deviceLocalIndex == -1 {
-			continue
-		}
-		localDevice := localDevices[deviceLocalIndex]
-		biggestUsableFreeSpace, err := goparted.GetBiggestGap(localDevice.Name)
+		biggestUsableFreeSpace, err := goparted.GetBiggestGap(deviceCR.Spec.Device)
 		if err != nil {
 			return nil, err
 		}
-		knownCount, unknownCount := countCSIPartitions(ctx, localDevices, localDevice.Name, volumeCRs)
+		knownCount, unknownCount := countCSIPartitions(ctx, deviceCR.Spec.Device, volumeCRs)
 		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{
 			BiggestUsableFreeSpace: getHumanReadableSize(biggestUsableFreeSpace),
 			NumberOfVolumes:        knownCount,

@@ -63,6 +63,11 @@ const (
 	MDEventsCounterEmpty   = "empty"
 )
 
+// IsMDDevice returns true if the device is an MD (software RAID) device of any level.
+func (di *DeviceInfo) IsMDDevice() bool {
+	return di.DeviceType == TypeMD || di.DeviceType == TypeMD1 || di.DeviceType == TypeMD10
+}
+
 func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
 	if di.mdEventsCounter != MDEventsCounterUnknown {
 		return di.mdEventsCounter, nil

@@ -215,7 +215,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 	}
 
 	for _, device := range devices {
-		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 && device.DeviceType != blkid.TypeMD10 {
+		if !device.IsMDDevice() {
 			continue
 		}
 		if device.MDState != "inactive" && !strings.HasPrefix(device.MDUUID, volumeid.MDPrefix) {
@@ -348,7 +348,7 @@ func stopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, driver *Driver, 
 	}
 
 	for _, device := range devices {
-		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 && device.DeviceType != blkid.TypeMD10 {
+		if !device.IsMDDevice() {
 			continue
 		}
 		if device.MDUUID != mdDeviceUUID {
@@ -409,7 +409,7 @@ func addImportedPartitions(
 	healthyMDDevicesByMDUUID := make(map[string]blkid.DeviceInfo, 0)
 	unhealthyMDDevices := make(map[string][]blkid.DeviceInfo, 0)
 	for _, device := range devices {
-		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 && device.DeviceType != blkid.TypeMD10 {
+		if !device.IsMDDevice() {
 			continue
 		}
 		if hasActiveMembers(device) {

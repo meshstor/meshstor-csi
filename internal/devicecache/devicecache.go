@@ -50,6 +50,18 @@ func GetDevices(ctx context.Context) ([]blkid.DeviceInfo, error) {
 	return devices, nil
 }
 
+// Preload sets the cached device list directly. This is useful in tests
+// to avoid calling blkid.ProcessAllDevices.
+func Preload(ctx context.Context, devices []blkid.DeviceInfo) {
+	cache, ok := ctx.Value(contextKey{}).(*Cache)
+	if !ok || cache == nil {
+		return
+	}
+
+	cache.devices = devices
+	cache.loaded = true
+}
+
 // Invalidate clears the cached device list so the next GetDevices call
 // will perform a fresh scan. Use this after partition creation or removal.
 func Invalidate(ctx context.Context) {
