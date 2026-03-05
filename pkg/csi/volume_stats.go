@@ -52,26 +52,6 @@ func getVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
 	}, nil
 }
 
-func getMDStat(mdDeviceName string) (*procfs.MDStat, error) {
-	fs, err := procfs.NewFS("/proc")
-	if err != nil {
-		return nil, err
-	}
-
-	mdStats, err := fs.MDStat()
-	if err != nil {
-		return nil, err
-	}
-
-	for _, stat := range mdStats {
-		if stat.Name == mdDeviceName {
-			return &stat, nil
-		}
-	}
-
-	return nil, nil //nolint:nilnil // we return nil if the device is not found
-}
-
 func getVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) *csi.VolumeCondition {
 	mdStat := procfs.MDStat{
 		ActivityState: volumeCR.Status.MDState,
@@ -119,42 +99,6 @@ func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expe
 		Abnormal: abnormal,
 		Message:  message,
 	}
-}
-
-func isMDSyncInProgress(mdStat *procfs.MDStat) bool {
-	if mdStat == nil {
-		return false
-	}
-
-	// valid states from procfs/mdstat.go:parseMDStat
-	switch mdStat.ActivityState {
-	case "recovering", "reshaping", "checking", "resyncing":
-		return true
-	default:
-		return false
-	}
-}
-
-func areExpectedMDMembersSynced(mdStat *procfs.MDStat, expectedMembers int64) bool {
-	if mdStat == nil || expectedMembers <= 0 {
-		return false
-	}
-	if isMDSyncInProgress(mdStat) {
-		return false
-	}
-	if mdStat.ActivityState != "active" && mdStat.ActivityState != "clean" {
-		return false
-	}
-
-	if mdStat.DisksActive < expectedMembers || mdStat.DisksTotal < expectedMembers {
-		return false
-	}
-
-	if mdStat.DisksFailed > 0 || mdStat.DisksDown > 0 {
-		return false
-	}
-
-	return true
 }
 
 func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.MeshStorVolume) bool {

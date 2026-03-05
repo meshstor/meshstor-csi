@@ -6,6 +6,8 @@ package mdraid_test
 import (
 	"testing"
 
+	"github.com/prometheus/procfs"
+
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -180,6 +182,125 @@ func TestHasAllMembers(t *testing.T) {
 			got := mdraid.HasAllMembers(tt.mdDevice)
 			if got != tt.want {
 				t.Fatalf("HasAllMembers() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsSyncInProgress(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		mdStatus *procfs.MDStat
+		expected bool
+	}{
+		{
+			name: "nil_mdstat",
+		},
+		{
+			name: "resyncing",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "resyncing",
+			},
+			expected: true,
+		},
+		{
+			name: "recovering",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "recovering",
+			},
+			expected: true,
+		},
+		{
+			name: "active",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+			},
+			expected: false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if actual := mdraid.IsSyncInProgress(testCase.mdStatus); actual != testCase.expected {
+				t.Fatalf("IsSyncInProgress()=%v, want %v", actual, testCase.expected)
+			}
+		})
+	}
+}
+
+//nolint:funlen // it is just many test cases here
+func TestAreExpectedMembersSynced(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name            string
+		mdStatus        *procfs.MDStat
+		expectedMembers int64
+		expected        bool
+	}{
+		{
+			name: "fully_synced_expected_members",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   2,
+				DisksTotal:    2,
+			},
+			expectedMembers: 2,
+			expected:        true,
+		},
+		{
+			name: "sync_in_progress",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "resyncing",
+				DisksActive:   2,
+				DisksTotal:    2,
+			},
+			expectedMembers: 2,
+			expected:        false,
+		},
+		{
+			name: "missing_expected_member",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   1,
+				DisksTotal:    2,
+			},
+			expectedMembers: 2,
+			expected:        false,
+		},
+		{
+			name: "failed_member",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   2,
+				DisksTotal:    2,
+				DisksFailed:   1,
+			},
+			expectedMembers: 2,
+			expected:        false,
+		},
+		{
+			name: "invalid_expected_members",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   2,
+				DisksTotal:    2,
+			},
+			expectedMembers: 0,
+			expected:        false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if actual := mdraid.AreExpectedMembersSynced(testCase.mdStatus, testCase.expectedMembers); actual != testCase.expected {
+				t.Fatalf("AreExpectedMembersSynced()=%v, want %v", actual, testCase.expected)
 			}
 		})
 	}

@@ -18,6 +18,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
@@ -507,7 +508,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, wrappedErr
 	}
 
-	mdStat, err := getMDStat(mdDeviceName)
+	mdStat, err := mdraid.GetMDStat(mdDeviceName)
 	if err != nil {
 		logErrorS(ctx, err, "failed to get volume condition")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume condition: %v", err)
@@ -520,9 +521,9 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume usage: %v", err)
 	}
 
-	if isMDSyncInProgress(mdStat) {
+	if mdraid.IsSyncInProgress(mdStat) {
 		volumeCR.Status.Phase = crPhaseSyncing
-	} else if areExpectedMDMembersSynced(mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy)) {
+	} else if mdraid.AreExpectedMembersSynced(mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy)) {
 		volumeCR.Status.Phase = crPhaseSynced
 		mdStat.BlocksSyncedPct = 100
 	}
