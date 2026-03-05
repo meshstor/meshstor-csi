@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +17,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
@@ -34,7 +34,7 @@ var (
 const keepAliveTimeout = 1 * time.Second
 
 func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
-	mdDeviceName := calculateMDDeviceName()
+	mdDeviceName := mdraid.CalculateNextDeviceName()
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
@@ -61,16 +61,9 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 		allPartitionPaths = append(allPartitionPaths, "missing")
 	}
 
-	commandArgs := make([]string, 0, 12+len(allPartitionPaths)) //nolint:mnd // it is just 12 arguments cmd line arguments o_O plus partitions
-	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level=1", "--bitmap=internal", "--raid-devices=2", "--metadata=1.2", "--homehost=any", "--assume-clean")
-	commandArgs = append(commandArgs, "--uuid", mdDeviceUUID)
-	commandArgs = append(commandArgs, filepath.Join("/dev", mdDeviceName))
-	commandArgs = append(commandArgs, allPartitionPaths...)
-
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
-	output, err := cmd.CombinedOutput()
+	err := mdraid.Create(ctx, mdDeviceName, mdDeviceUUID, allPartitionPaths)
 	if err != nil {
-		return "", fmt.Errorf("mdadm create failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+		return "", err
 	}
 
 	err = goparted.WaitForMDDevice(ctx, mdDeviceName)
@@ -115,21 +108,10 @@ func addPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 		return nil
 	}
 
-	mdDevicePath := filepath.Join("/dev", mdDeviceName)
-	commandArgsTemplate := []string{"mdadm", "--verbose", "--manage"}
-	if empty {
-		commandArgsTemplate = append(commandArgsTemplate, "--add")
-	} else {
-		commandArgsTemplate = append(commandArgsTemplate, "--re-add")
-	}
-	commandArgsTemplate = append(commandArgsTemplate, mdDevicePath)
-	for _, partitionName := range allPartitionPaths {
-		commandArgs := append(slices.Clone(commandArgsTemplate), partitionName)
-		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("mdadm add failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
-		}
+	reAdd := !empty
+	err := mdraid.AddMembers(ctx, mdDeviceName, allPartitionPaths, reAdd)
+	if err != nil {
+		return err
 	}
 	logInfoS(ctx, "added partitions to MD device", "mdDeviceName", mdDeviceName, "partitions", allPartitionUUIDs)
 
@@ -146,10 +128,11 @@ func assembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 			return "", err
 		}
 
-		err = stopMDDevice(ctx, mdDeviceName)
+		err = mdraid.Stop(ctx, mdDeviceName)
 		if err != nil {
 			return "", err
 		}
+		logInfoS(ctx, "stopped MD device", "mdDeviceName", mdDeviceName)
 	}
 
 	// add non-empty local partition to assemble previously formatted MD device
@@ -180,19 +163,10 @@ func assembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 		return "", fmt.Errorf("%w: no partitions to assemble", volumeid.ErrInvalidVolumeID)
 	}
 
-	// add MD device path to the list of partition paths
-	mdDeviceName = calculateMDDeviceName()
-	mdDevicePath := filepath.Join("/dev", mdDeviceName)
-	allPartitionPaths = append([]string{mdDevicePath}, allPartitionPaths...)
-
-	// assemble MD device
-	commandArgs := make([]string, 0, 4+len(allPartitionPaths)) //nolint:mnd // it is just 4 arguments plus partitions
-	commandArgs = append(commandArgs, "mdadm", "--verbose", "--assemble", "--run")
-	commandArgs = append(commandArgs, allPartitionPaths...)
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
-	output, err := cmd.CombinedOutput()
+	mdDeviceName = mdraid.CalculateNextDeviceName()
+	err = mdraid.Assemble(ctx, mdDeviceName, allPartitionPaths)
 	if err != nil {
-		return "", fmt.Errorf("mdadm assemble failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+		return "", err
 	}
 	logInfoS(ctx, "assembled MD device", "mdDeviceName", mdDeviceName, "partitions", allPartitionUUIDs)
 
@@ -237,7 +211,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 		}
 
 		faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
-			return isMemberFaulty(memberState)
+			return mdraid.IsMemberFaulty(memberState)
 		})
 		hasActiveMembers := len(faultyMembersToRemove) < len(device.MDMembers)
 		// remove faulty members only if there are healthy members left
@@ -247,9 +221,11 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 					writeFakeFile(ctx, mountPath)
 				}
 				// remove faulty MD device member only if it does not exist
-				err = removeMDDeviceMember(ctx, device.Name, memberName)
+				err = mdraid.RemoveMember(ctx, device.Name, memberName)
 				if err != nil {
 					logErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
+				} else {
+					logInfoS(ctx, "removed faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
 				}
 			}
 		}
@@ -276,9 +252,11 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 			continue
 		}
 
-		err = stopMDDevice(ctx, device.Name)
+		err = mdraid.Stop(ctx, device.Name)
 		if err != nil {
 			logErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)
+		} else {
+			logInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
 		}
 		driver.volumeLock.Unlock(volumeCRName)
 	}
@@ -310,32 +288,6 @@ func writeFakeFile(ctx context.Context, mountPath string) {
 	}
 }
 
-func removeMDDeviceMember(ctx context.Context, mdDeviceName string, member string) error {
-	mdDevicePath := filepath.Join("/dev", mdDeviceName)
-	commandArgs := []string{"mdadm", "--verbose", "--remove", mdDevicePath, member}
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("mdadm remove failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
-	}
-	logInfoS(ctx, "removed faulty MD device member", "mdDeviceName", mdDeviceName, "memberName", member)
-
-	return nil
-}
-
-func stopMDDevice(ctx context.Context, mdDeviceName string) error {
-	devicePath := filepath.Join("/dev", mdDeviceName)
-	commandArgs := []string{"mdadm", "--verbose", "--stop", devicePath}
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("mdadm stop failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
-	}
-	logInfoS(ctx, "stopped MD device", "mdDeviceName", mdDeviceName)
-
-	return nil
-}
-
 func stopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, driver *Driver, volumeID string) error {
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
@@ -354,7 +306,7 @@ func stopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, driver *Driver, 
 		if device.MDUUID != mdDeviceUUID {
 			continue
 		}
-		if hasActiveMembers(device) {
+		if mdraid.HasActiveMembers(device) {
 			continue
 		}
 
@@ -371,7 +323,10 @@ func stopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, driver *Driver, 
 			return err
 		}
 
-		err = stopMDDevice(ctx, device.Name)
+		err = mdraid.Stop(ctx, device.Name)
+		if err == nil {
+			logInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
+		}
 		driver.volumeLock.Unlock(volumeID)
 		if err != nil {
 			return err
@@ -412,7 +367,7 @@ func addImportedPartitions(
 		if !device.IsMDDevice() {
 			continue
 		}
-		if hasActiveMembers(device) {
+		if mdraid.HasActiveMembers(device) {
 			duplicateMD, duplicateFound := healthyMDDevicesByMDUUID[device.MDUUID]
 			if duplicateFound {
 				logErrorS(
@@ -453,7 +408,7 @@ func addImportedPartitions(
 
 			continue
 		}
-		if hasAllMembers(mdDevice) && len(volumeCR.Status.Partitions) > int(mdDevice.MDMembersTotal) {
+		if mdraid.HasAllMembers(mdDevice) && len(volumeCR.Status.Partitions) > int(mdDevice.MDMembersTotal) {
 			// TODO: implement partition migration
 			logInfoS(ctx, "partition migration detected, but not implemented yet", "pvc", volumeCR.GetName(), "mdDeviceName", mdDevice.Name, "partition", getNicePartitionName(partition, localNodeID))
 
@@ -482,7 +437,7 @@ func addImportedPartitions(
 			logErrorS(ctx, nil, "no healthy MD device found", "pvc", volumeCR.GetName(), "mdDeviceName", mdDeviceUUID, "partition", getNicePartitionName(partition, localNodeID))
 			continue
 		}
-		if hasAllMembers(mdDevice) && len(volumeCR.Status.Partitions) > int(mdDevice.MDMembersTotal) {
+		if mdraid.HasAllMembers(mdDevice) && len(volumeCR.Status.Partitions) > int(mdDevice.MDMembersTotal) {
 			// TODO: implement partition migration
 			logInfoS(ctx, "partition migration detected, but not implemented yet", "pvc", volumeCR.GetName(), "partitionUUID", partition.PartitionUUID)
 
@@ -533,20 +488,4 @@ func findVolumeCRByPartitionUUID(partition blkid.DeviceInfo, nodeID string, volu
 	}
 
 	return nil, ErrVolumeCRNotFound
-}
-
-func isMemberFaulty(memberState string) bool {
-	return memberState == "faulty" || memberState == "missing"
-}
-
-func hasActiveMembers(mdDevice blkid.DeviceInfo) bool {
-	faultyMembers := lo.PickBy(mdDevice.MDMembers, func(_ string, memberState string) bool {
-		return isMemberFaulty(memberState)
-	})
-
-	return len(faultyMembers) < len(mdDevice.MDMembers)
-}
-
-func hasAllMembers(mdDevice blkid.DeviceInfo) bool {
-	return len(mdDevice.MDMembers) == int(mdDevice.MDMembersTotal)
 }

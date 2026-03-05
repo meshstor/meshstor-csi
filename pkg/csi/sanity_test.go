@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -42,7 +43,7 @@ func TestSanity(t *testing.T) {
 	// force only one copy of the volume
 	patches.ApplyFunc(parseVolumeContextValue, func(map[string]string, string) (int, error) { return 1, nil })
 	// force md777 device path
-	patches.ApplyFunc(calculateMDDeviceName, func() string { return "md777" })
+	patches.ApplyFunc(mdraid.CalculateNextDeviceName, func() string { return "md777" })
 	// force valid volume ID
 	patches.ApplyFunc(volumeid.IsValidVolumeID, func(volumeID string) bool { return true }) //nolint:revive // volumeID is not used, but we need to keep signature same
 	// force valid volume ID suffix

@@ -10,13 +10,12 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -55,7 +54,7 @@ func findMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error
 		if device.MDUUID != mdDeviceUUID {
 			continue
 		}
-		if !hasActiveMembers(device) {
+		if !mdraid.HasActiveMembers(device) {
 			continue
 		}
 
@@ -63,28 +62,6 @@ func findMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error
 	}
 
 	return "", ErrMDDeviceNotFound
-}
-
-func calculateMDDeviceName() string {
-	globPattern := "/dev/md[0-9][0-9][0-9]*"
-	files, err := filepath.Glob(globPattern)
-	if err != nil || len(files) == 0 {
-		return "md101"
-	}
-
-	highestNumber := 100
-	for _, file := range files {
-		number := strings.TrimPrefix(filepath.Base(file), "md")
-		numberInt, err := strconv.Atoi(number)
-		if err != nil {
-			continue
-		}
-		if numberInt > highestNumber {
-			highestNumber = numberInt
-		}
-	}
-
-	return fmt.Sprintf("md%d", highestNumber+1)
 }
 
 // resolveDeviceAlias resolves the device alias to the canonical kernel name (e.g. sda, nvme0n1).

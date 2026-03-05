@@ -13,6 +13,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -107,7 +108,7 @@ func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expe
 	}
 	mdMembers := blkid.GetMDDeviceMembers(stat.Name)
 	for memberName, memberState := range mdMembers {
-		if isMemberFaulty(memberState) {
+		if mdraid.IsMemberFaulty(memberState) {
 			abnormal = true
 			message += fmt.Sprintf(", Device: %s is %s", memberName, memberState) //nolint:perfsprint // it is not a performance critical code
 		}
