@@ -23,6 +23,15 @@ import (
 
 const alignBytes = uint64(1024 * 1024) // 1 MiB
 
+// partitionTableRereadMsg is the error substring returned by go-diskfs when
+// the kernel cannot re-read the partition table (e.g. because a partition is
+// mounted). The write itself succeeds, so we treat this as non-fatal.
+const partitionTableRereadMsg = "unable to re-read the partition table. Kernel still uses old partition table"
+
+func isPartitionTableRereadError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), partitionTableRereadMsg)
+}
+
 var (
 	ErrInvalidSectorSize         = errors.New("invalid sector size")
 	ErrNoSuitableFreeRegionFound = errors.New("no suitable free region found")
@@ -194,10 +203,8 @@ func CreatePartition(ctx context.Context, deviceName string, partitionUUID strin
 	})
 
 	err = disk.Partition(gptTable)
-	if err != nil {
-		if !strings.Contains(err.Error(), "unable to re-read the partition table. Kernel still uses old partition table") {
-			return nil, err
-		}
+	if err != nil && !isPartitionTableRereadError(err) {
+		return nil, err
 	}
 
 	closeErr := disk.Close()
@@ -328,10 +335,8 @@ func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
 	})
 
 	err = disk.Partition(gptTable)
-	if err != nil {
-		if !strings.Contains(err.Error(), "unable to re-read the partition table. Kernel still uses old partition table") {
-			return err
-		}
+	if err != nil && !isPartitionTableRereadError(err) {
+		return err
 	}
 
 	err = disk.Close()
