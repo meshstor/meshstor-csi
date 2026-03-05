@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 )
 
 const (
@@ -97,7 +98,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 			continue
 		}
 
-		localPartition, err := findPartitionByVolumeID(ctx, volumeCR.Name)
+		localPartition, err := volumeid.FindPartitionByVolumeID(ctx, volumeCR.Name)
 		if err != nil {
 			logErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeCR.Name)
 

@@ -17,6 +17,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
@@ -33,7 +34,7 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 
 	selectedBlockDevices := make([]string, 0)
 	if len(preSelectedBlockDevices) == 1 && preSelectedBlockDevices[0] == "any" {
-		nvmeDevices, err := getNvmeDevices(ctx)
+		nvmeDevices, err := volumeid.GetNvmeDevices(ctx)
 		if err != nil {
 			return []string{}, err
 		}
@@ -100,10 +101,10 @@ func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 	logInfoS(ctx, "selected block devices", "devices", deviceNames)
 
 	deviceName := selectedBlockDevices[0].Spec.Device
-	partitionUUID := getPartitionUUID(volumeCR.Name)
-	partitionLabel := getPartitionLabel(volumeCR.Name)
+	partitionUUID := volumeid.GetPartitionUUID(volumeCR.Name)
+	partitionLabel := volumeid.GetPartitionLabel(volumeCR.Name)
 	if partitionUUID == "" || partitionLabel == "" {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeCR.Name)
+		return nil, fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, volumeCR.Name)
 	}
 
 	partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionLabel, capacityBytes)
@@ -172,7 +173,7 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	}
 
 	// find local partition by volume ID
-	partition, err := findPartitionByVolumeID(ctx, volumeID)
+	partition, err := volumeid.FindPartitionByVolumeID(ctx, volumeID)
 	if err != nil {
 		return nil, err
 	}
@@ -205,10 +206,10 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 }
 
 func zeroSuperblocks(ctx context.Context, localNodeID string, emptyPartitions, nonEmptyPartitions []blkid.DeviceInfo, volumeID string) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
-	mdDeviceUUID := getMDDeviceUUID(volumeID)
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	zeroedPartitions := []blkid.DeviceInfo{}
 	for _, partition := range nonEmptyPartitions {
-		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {
+		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
 			err := goparted.ZeroSuperblock(ctx, partition.Name, partition.ParentName)
 			if err != nil {
 				logErrorS(ctx, err, "failed to zero superblock", "partition", getNicePartitionName(partition, localNodeID))

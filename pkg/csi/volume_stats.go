@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -177,7 +178,7 @@ func countCSIPartitions(ctx context.Context, devices []blkid.DeviceInfo, deviceN
 		if localPartition.DeviceType != blkid.TypePartition {
 			continue
 		}
-		if !strings.HasPrefix(localPartition.PartitionUUID, partitionPrefix) {
+		if !strings.HasPrefix(localPartition.PartitionUUID, volumeid.PartitionPrefix) {
 			continue
 		}
 		if isPartitionKnown(localPartition, volumeCRs) {

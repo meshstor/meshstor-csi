@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -33,9 +34,9 @@ const (
 func TestSanity(t *testing.T) {
 	// Prepare constants to avoid interference with real workload
 	allowedDeviceTypes = []string{blkid.TypeLoop}
-	partitionPrefix = "87777770-"
-	mdPrefix = "87777771-"
-	fsPrefix = "87777772-"
+	volumeid.PartitionPrefix = "87777770-"
+	volumeid.MDPrefix = "87777771-"
+	volumeid.FSPrefix = "87777772-"
 
 	patches := gomonkey.NewPatches()
 	// force only one copy of the volume
@@ -43,9 +44,9 @@ func TestSanity(t *testing.T) {
 	// force md777 device path
 	patches.ApplyFunc(calculateMDDeviceName, func() string { return "md777" })
 	// force valid volume ID
-	patches.ApplyFunc(isValidVolumeID, func(volumeID string) bool { return true }) //nolint:revive // volumeID is not used, but we need to keep signature same
+	patches.ApplyFunc(volumeid.IsValidVolumeID, func(volumeID string) bool { return true }) //nolint:revive // volumeID is not used, but we need to keep signature same
 	// force valid volume ID suffix
-	patches.ApplyFunc(getVolumeIDSuffix, func(volumeID string, offset int, end int) string {
+	patches.ApplyFunc(volumeid.GetVolumeIDSuffix, func(volumeID string, offset int, end int) string {
 		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(volumeID)))
 		newVolumeID := "pvc-" +
 			hash[0:8] + "-" +

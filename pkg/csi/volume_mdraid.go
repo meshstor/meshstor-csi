@@ -18,6 +18,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
@@ -34,21 +35,21 @@ const keepAliveTimeout = 1 * time.Second
 
 func createMDDevice(ctx context.Context, volumeID string, partition *blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
 	mdDeviceName := calculateMDDeviceName()
-	mdDeviceUUID := getMDDeviceUUID(volumeID)
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
 	}
 
 	allPartitionPaths := make([]string, 0, len(connectedPartitions)+1)
 	for _, partition := range connectedPartitions {
-		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {
+		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
 			logErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 	}
 	if partition != nil {
-		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {
+		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
 			logErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 		} else {
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
@@ -88,7 +89,7 @@ func addPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	if partition != nil {
 		holders := blkid.GetDeviceHolders(partition.Name, true)
 		switch {
-		case strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID:
+		case strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID:
 			logErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 		case len(holders) > 0:
 			logErrorS(ctx, nil, "local partition has holders, skipping", "partitionName", partition.Name, "holders", holders)
@@ -103,7 +104,7 @@ func addPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 			logErrorS(ctx, nil, "remote partition has holders, skipping", "partitionName", partition.Name, "holders", holders)
 			continue
 		}
-		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {
+		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
 			logErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}
@@ -166,9 +167,9 @@ func assembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 	}
 
 	// add remote partitions to assemble
-	mdDeviceUUID := getMDDeviceUUID(volumeID)
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	for _, partition := range nonEmptyPartitions {
-		if strings.HasPrefix(partition.MDUUID, mdPrefix) && partition.MDUUID != mdDeviceUUID {
+		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
 			logErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}
@@ -176,7 +177,7 @@ func assembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 		allPartitionUUIDs = append(allPartitionUUIDs, getNicePartitionName(partition, localNodeID))
 	}
 	if len(allPartitionPaths) == 0 {
-		return "", fmt.Errorf("%w: no partitions to assemble", ErrInvalidVolumeID)
+		return "", fmt.Errorf("%w: no partitions to assemble", volumeid.ErrInvalidVolumeID)
 	}
 
 	// add MD device path to the list of partition paths
@@ -205,7 +206,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 		if volumeCR.Status.NodeName != driver.nodeID {
 			continue
 		}
-		mdVolumeCR[getMDDeviceUUID(volumeCR.GetName())] = volumeCR.GetName()
+		mdVolumeCR[volumeid.GetMDDeviceUUID(volumeCR.GetName())] = volumeCR.GetName()
 	}
 
 	devices, err := devicecache.GetDevices(ctx)
@@ -217,7 +218,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 		if device.DeviceType != blkid.TypeMD && device.DeviceType != blkid.TypeMD1 && device.DeviceType != blkid.TypeMD10 {
 			continue
 		}
-		if device.MDState != "inactive" && !strings.HasPrefix(device.MDUUID, mdPrefix) {
+		if device.MDState != "inactive" && !strings.HasPrefix(device.MDUUID, volumeid.MDPrefix) {
 			continue
 		}
 		mountPath, err := isMountedDevice(device.Name)
@@ -336,7 +337,7 @@ func stopMDDevice(ctx context.Context, mdDeviceName string) error {
 }
 
 func stopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, driver *Driver, volumeID string) error {
-	mdDeviceUUID := getMDDeviceUUID(volumeID)
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return ErrGetMDUUIDFailed
 	}
@@ -440,7 +441,7 @@ func addImportedPartitions(
 			logErrorS(ctx, err, "failed to find volume CR by partition UUID", "partition", getNicePartitionName(partition, localNodeID))
 			continue
 		}
-		mdDeviceUUID := getMDDeviceUUID(volumeCR.GetName())
+		mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.GetName())
 		mdDevice, healthyFound := healthyMDDevicesByMDUUID[mdDeviceUUID]
 		if !healthyFound {
 			_, unhealthyFound := unhealthyMDDevices[mdDeviceUUID]
@@ -475,7 +476,7 @@ func addImportedPartitions(
 			logWarningS(ctx, "PVC is not formatted, formatted MD device should be created by NodeStageVolume event", "pvc", volumeCR.GetName())
 			continue
 		}
-		mdDeviceUUID := getMDDeviceUUID(volumeCR.GetName())
+		mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.GetName())
 		mdDevice, found := healthyMDDevicesByMDUUID[mdDeviceUUID]
 		if !found {
 			logErrorS(ctx, nil, "no healthy MD device found", "pvc", volumeCR.GetName(), "mdDeviceName", mdDeviceUUID, "partition", getNicePartitionName(partition, localNodeID))
@@ -495,7 +496,7 @@ func addImportedPartitions(
 	}
 
 	for volumeID, partitions := range assembleMDDevices {
-		partition, err := findPartitionByVolumeID(ctx, volumeID)
+		partition, err := volumeid.FindPartitionByVolumeID(ctx, volumeID)
 		if err != nil {
 			logErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeID)
 			continue

@@ -19,6 +19,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
@@ -96,7 +97,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// find local partition
-	partition, err := findPartitionByVolumeID(ctx, req.GetVolumeId())
+	partition, err := volumeid.FindPartitionByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
 		logErrorS(ctx, err, "failed to find partition by volume ID")
 		return nil, status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
@@ -241,7 +242,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, status.Errorf(codes.Unavailable, "Failed to create MD device: %v", err)
 		}
 	} else {
-		mdDeviceUUID := getMDDeviceUUID(req.GetVolumeId())
+		mdDeviceUUID := volumeid.GetMDDeviceUUID(req.GetVolumeId())
 		err = addPartitionsToMDDevice(ctx, n.nodeID, mdDeviceUUID, mdDeviceName, true, partition, emptyPartitions)
 		if err != nil {
 			logErrorS(ctx, err, "failed to add partitions to MD device")
@@ -250,7 +251,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	if volumeCR.Spec.FormattedAt.IsZero() {
-		fsUUID := getFilesystemUUID(req.GetVolumeId())
+		fsUUID := volumeid.GetFilesystemUUID(req.GetVolumeId())
 		err = goparted.FormatXFS(ctx, mdDeviceName, fsUUID)
 		if err != nil {
 			logErrorS(ctx, err, "failed to format MD device")
@@ -304,7 +305,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	// if volume CR is not found anymore, this controller was offline in the moment of deletion
 	// we will not have any other event for deletion of this volume
 	if volumeCRIndex == -1 {
-		partition, err := findPartitionByVolumeID(ctx, req.GetVolumeId())
+		partition, err := volumeid.FindPartitionByVolumeID(ctx, req.GetVolumeId())
 		if err != nil {
 			logErrorS(ctx, err, "failed to find partition by volume ID")
 			return nil, status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
@@ -386,7 +387,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		}
 
 		// find local partition
-		partition, err := findPartitionByVolumeID(ctx, req.GetVolumeId())
+		partition, err := volumeid.FindPartitionByVolumeID(ctx, req.GetVolumeId())
 		if err != nil {
 			logErrorS(ctx, err, "failed to find partition by volume ID")
 			return nil, status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)

@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/procfs"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -230,7 +231,7 @@ func TestCountCSIPartitions(t *testing.T) {
 			Status: meshstorv1.MeshStorVolumeStatus{
 				Partitions: []meshstorv1.MeshStorVolumePartition{
 					{
-						PartitionUUID: partitionPrefix + "known-partition",
+						PartitionUUID: volumeid.PartitionPrefix + "known-partition",
 					},
 				},
 			},
@@ -242,25 +243,25 @@ func TestCountCSIPartitions(t *testing.T) {
 			Name:          "device1p1",
 			ParentName:    "device1",
 			DeviceType:    blkid.TypePartition,
-			PartitionUUID: partitionPrefix + "known-partition",
+			PartitionUUID: volumeid.PartitionPrefix + "known-partition",
 		},
 		{
 			Name:          "device1p2",
 			ParentName:    "device1",
 			DeviceType:    blkid.TypePartition,
-			PartitionUUID: partitionPrefix + "unknown-partition",
+			PartitionUUID: volumeid.PartitionPrefix + "unknown-partition",
 		},
 		{
 			Name:          "device2p1",
 			ParentName:    "device2",
 			DeviceType:    blkid.TypePartition,
-			PartitionUUID: partitionPrefix + "other-device",
+			PartitionUUID: volumeid.PartitionPrefix + "other-device",
 		},
 		{
 			Name:          "device1",
 			ParentName:    "",
 			DeviceType:    blkid.TypeDisk,
-			PartitionUUID: partitionPrefix + "not-a-partition",
+			PartitionUUID: volumeid.PartitionPrefix + "not-a-partition",
 		},
 		{
 			Name:          "device1p3",
