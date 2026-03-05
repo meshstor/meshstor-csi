@@ -15,6 +15,129 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
+func TestHostQualifiedName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		nodeID   string
+		expected string
+	}{
+		{"normal_node", "worker-1", blkid.NVMEoFSubsystemPrefix + ":worker-1"},
+		{"empty_node", "", ""},
+		{"complex_name", "node-with.dots-and_underscores", blkid.NVMEoFSubsystemPrefix + ":node-with.dots-and_underscores"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := nvmeof.HostQualifiedName(tt.nodeID)
+			if got != tt.expected {
+				t.Fatalf("HostQualifiedName(%q) = %q, want %q", tt.nodeID, got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestSubsystemQualifiedName(t *testing.T) {
+	t.Parallel()
+
+	got := nvmeof.SubsystemQualifiedName("tcp", "source-node", "target-node")
+	expected := blkid.NVMEoFSubsystemPrefix + ":tcp:source-node:target-node"
+	if got != expected {
+		t.Fatalf("SubsystemQualifiedName() = %q, want %q", got, expected)
+	}
+}
+
+func TestNicePartitionName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		partition   blkid.DeviceInfo
+		localNodeID string
+		expected    string
+	}{
+		{
+			name: "valid_nvmeof_partition",
+			partition: blkid.DeviceInfo{
+				PartitionUUID:       "abcd-1234",
+				NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:remote-node:local-node",
+			},
+			localNodeID: "local-node",
+			expected:    "abcd-1234@remote-node",
+		},
+		{
+			name: "no_nqn_falls_back_to_local",
+			partition: blkid.DeviceInfo{
+				PartitionUUID: "abcd-1234",
+			},
+			localNodeID: "local-node",
+			expected:    "local-node",
+		},
+		{
+			name: "invalid_nqn_falls_back_to_local",
+			partition: blkid.DeviceInfo{
+				PartitionUUID:       "abcd-1234",
+				NVMEoFQualifiedName: "invalid:nqn",
+			},
+			localNodeID: "local-node",
+			expected:    "local-node",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := nvmeof.NicePartitionName(tt.partition, tt.localNodeID)
+			if got != tt.expected {
+				t.Fatalf("NicePartitionName() = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestNiceNVMEoFPartitionName(t *testing.T) {
+	t.Parallel()
+
+	partition := nvmeof.Partition{
+		PartitionUUID: "uuid-1234",
+		RemoteNodeID:  "remote-node",
+	}
+	got := nvmeof.NiceNVMEoFPartitionName(partition)
+	if got != "uuid-1234@remote-node" {
+		t.Fatalf("NiceNVMEoFPartitionName() = %q, want %q", got, "uuid-1234@remote-node")
+	}
+}
+
+func TestPortForTransport(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		transport string
+		expected  string
+	}{
+		{"rdma", "rdma", nvmeof.RDMAPort},
+		{"tcp", "tcp", nvmeof.TCPPort},
+		{"unknown_defaults_to_tcp", "ib", nvmeof.TCPPort},
+		{"empty_defaults_to_tcp", "", nvmeof.TCPPort},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := nvmeof.PortForTransport(tt.transport)
+			if got != tt.expected {
+				t.Fatalf("PortForTransport(%q) = %q, want %q", tt.transport, got, tt.expected)
+			}
+		})
+	}
+}
+
 func TestParseRemoteNodeIDFromNQN(t *testing.T) {
 	t.Parallel()
 

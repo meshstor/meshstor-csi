@@ -17,15 +17,17 @@ const (
 	// RDMAPort is the default NVMe-oF RDMA port.
 	RDMAPort = "4421"
 
-	// TargetRootPath is the sysfs path for NVMe target configuration.
-	TargetRootPath = "/sys/kernel/config/nvmet"
-
 	// ConfigDirectoryPermission is the permission for NVMe target config directories.
 	ConfigDirectoryPermission = 0o755
 
 	// ConfigFilePermission is the permission for NVMe target config files.
 	ConfigFilePermission = 0o644
 )
+
+// TargetRootPath is the sysfs path for NVMe target configuration.
+//
+//nolint:gochecknoglobals // make path configurable for testing
+var TargetRootPath = "/sys/kernel/config/nvmet"
 
 // SysfsClassNVMEPath is the sysfs path for NVMe devices.
 //
