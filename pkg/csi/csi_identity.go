@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 )
 
@@ -84,7 +85,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		return
 	}
 
-	partitionsForExporting := make([]NVMEoFPartition, 0)
+	partitionsForExporting := make([]nvmeof.Partition, 0)
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
 		if volumeCR.Status.NodeName == d.nodeID || volumeCR.Status.NodeName == "" {
@@ -151,7 +152,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 			continue
 		}
 
-		partitionsForExporting = append(partitionsForExporting, NVMEoFPartition{
+		partitionsForExporting = append(partitionsForExporting, nvmeof.Partition{
 			RemoteNodeID:      volumeCR.Status.NodeName,
 			PartitionUUID:     localPartition.PartitionUUID,
 			NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,

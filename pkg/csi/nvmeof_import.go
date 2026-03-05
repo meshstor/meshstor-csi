@@ -5,38 +5,15 @@ package csi
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
-
-var SysfsClassNVMEPath = "/sys/class/nvme" //nolint:gochecknoglobals // make path configurable for testing
-
-type NVMEoFPartition struct {
-	NVMEoFNamespaceID uint16 `json:"nvmeofNamespaceID"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name
-	PartitionUUID     string `json:"partitionUUID"`     //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
-	RemoteNodeID      string `json:"remoteNodeID"`      //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
-	RemoteAddress     string `json:"remoteAddress"`
-	LocalAddress      string `json:"localAddress"`
-	NVMEoFTransport   string `json:"nvmeofTransport"`
-}
-
-func getHostQualifiedName(nodeID string) string {
-	if nodeID == "" {
-		return ""
-	}
-
-	return fmt.Sprintf("%s:%s", blkid.NVMEoFSubsystemPrefix, nodeID)
-}
 
 //nolint:funlen // it is long, but still readable
 func connectRemotePartitions(
@@ -81,7 +58,7 @@ func connectRemotePartitions(
 		if len(mountedPartition.Holders) > 0 {
 			continue
 		}
-		remoteNodeID := parseRemoteNodeIDFromNQN(mountedPartition.NVMEoFQualifiedName)
+		remoteNodeID := nvmeof.ParseRemoteNodeIDFromNQN(mountedPartition.NVMEoFQualifiedName)
 		if remoteNodeID == "" {
 			continue
 		}
@@ -93,7 +70,7 @@ func connectRemotePartitions(
 			continue
 		}
 
-		_, err = measureControllerLatency(ctx, mountedPartition.Name)
+		_, err = nvmeof.MeasureControllerLatency(ctx, mountedPartition.Name)
 		if err != nil {
 			logErrorS(ctx, err, "failed to measure controller latency", "partition", mountedPartition.Name)
 			continue
@@ -123,7 +100,7 @@ func importPartitions(
 	nodes map[string]NodeInfo,
 ) error {
 	// Get partitions for importing
-	partitionsForImporting := make([]NVMEoFPartition, 0)
+	partitionsForImporting := make([]nvmeof.Partition, 0)
 	for _, volumeCR := range volumeCRs {
 		if volumeCR.Status.NodeName != localNodeID {
 			continue
@@ -159,7 +136,7 @@ func importPartitions(
 
 				continue
 			}
-			partitionsForImporting = append(partitionsForImporting, NVMEoFPartition{
+			partitionsForImporting = append(partitionsForImporting, nvmeof.Partition{
 				RemoteNodeID:      remotePartition.NodeID,
 				PartitionUUID:     remotePartition.PartitionUUID,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
@@ -182,7 +159,7 @@ func importPartitions(
 		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
 			continue
 		}
-		connectedNodeID := parseRemoteNodeIDFromNQN(mountedPartition.NVMEoFQualifiedName)
+		connectedNodeID := nvmeof.ParseRemoteNodeIDFromNQN(mountedPartition.NVMEoFQualifiedName)
 		if connectedNodeID == "" {
 			continue
 		}
@@ -190,14 +167,14 @@ func importPartitions(
 	}
 
 	// Get partitions to connect
-	partitionsToConnect := make([]NVMEoFPartition, 0, len(partitionsForImporting))
+	partitionsToConnect := make([]nvmeof.Partition, 0, len(partitionsForImporting))
 	partitionsNamesToConnect := make([]string, 0, len(partitionsForImporting))
 	for _, partitionForImporting := range partitionsForImporting {
 		if slices.Contains(connectedNodeIDs, partitionForImporting.RemoteNodeID) {
 			continue
 		}
 		partitionsToConnect = append(partitionsToConnect, partitionForImporting)
-		partitionsNamesToConnect = append(partitionsNamesToConnect, getNiceNVMEoFPartitionName(partitionForImporting))
+		partitionsNamesToConnect = append(partitionsNamesToConnect, nvmeof.NiceNVMEoFPartitionName(partitionForImporting))
 	}
 	if len(partitionsToConnect) == 0 {
 		return nil
@@ -205,136 +182,34 @@ func importPartitions(
 	logInfoS(ctx, "partitions to connect", "partitionsToConnect", partitionsNamesToConnect)
 
 	// List connected subsystems
-	connectedSubsystems, err := listConnectedSubsystems()
+	connectedSubsystems, err := nvmeof.ListConnectedSubsystems()
 	if err != nil {
 		return err
 	}
 
 	// Connect partitions
 	for _, partitionForImporting := range partitionsToConnect {
-		subsystemQualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partitionForImporting.NVMEoFTransport, partitionForImporting.RemoteNodeID, localNodeID)
+		subsystemQualifiedName := nvmeof.SubsystemQualifiedName(partitionForImporting.NVMEoFTransport, partitionForImporting.RemoteNodeID, localNodeID)
 		deviceName, found := connectedSubsystems[subsystemQualifiedName]
 		if found {
-			err = rescanSubsystems(deviceName)
+			err = nvmeof.RescanSubsystem(deviceName)
 			if err != nil {
-				logErrorS(
-					ctx,
-					err,
-					"failed to rescan subsystem",
-					"deviceName", deviceName,
-				)
-
+				logErrorS(ctx, err, "failed to rescan subsystem", "deviceName", deviceName)
 				continue
 			}
 			logInfoS(ctx, "rescanned subsystem", "deviceName", deviceName)
 
 			continue
 		}
-		nvmePort := nvmeTCPPort
-		if partitionForImporting.NVMEoFTransport == network.TransportRDMA {
-			nvmePort = nvmeRDMAPort
-		}
-		commandArgs := []string{
-			"nvme", "connect",
-			"--trsvcid", nvmePort,
-			"--hostnqn", getHostQualifiedName(localNodeID),
-			"--traddr", partitionForImporting.RemoteAddress,
-			"--transport", partitionForImporting.NVMEoFTransport,
-			"--nqn", subsystemQualifiedName,
-			// minimal connection timeouts which works for multipath
-			"--keep-alive-tmo=1",
-			"--fast_io_fail_tmo=1",
-			"--ctrl-loss-tmo=3",
-			"--reconnect-delay=1",
-		}
-		cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
-		output, err := cmd.CombinedOutput()
+		nvmePort := nvmeof.PortForTransport(partitionForImporting.NVMEoFTransport)
+		hostNQN := nvmeof.HostQualifiedName(localNodeID)
+		err = nvmeof.Connect(ctx, partitionForImporting.NVMEoFTransport, subsystemQualifiedName, hostNQN, partitionForImporting.RemoteAddress, nvmePort)
 		if err != nil {
-			logErrorS(
-				ctx,
-				err,
-				"failed to connect to node",
-				"nodeID", partitionForImporting.RemoteNodeID,
-				"output", strings.TrimSuffix(string(output), "\n"),
-				"commandArgs", strings.Join(commandArgs, " "),
-			)
-
+			logErrorS(ctx, err, "failed to connect to node", "nodeID", partitionForImporting.RemoteNodeID)
 			continue
 		}
 		logInfoS(ctx, "connected node", "nodeID", partitionForImporting.RemoteNodeID)
 	}
 
 	return nil
-}
-
-func parseRemoteNodeIDFromNQN(nqn string) string {
-	parts := strings.Split(nqn, ":")
-	// nqn.2025-12.io.meshstor:tcp:source-node-id:target-node-id
-	if len(parts) != 4 { //nolint:mnd // we have 4 parts divided by colon
-		return ""
-	}
-
-	return parts[2] // source-node-id
-}
-
-func getNiceNVMEoFPartitionName(partition NVMEoFPartition) string {
-	return partition.PartitionUUID + "@" + partition.RemoteNodeID
-}
-
-func getNicePartitionName(partition blkid.DeviceInfo, localNodeID string) string {
-	remoteNodeID := parseRemoteNodeIDFromNQN(partition.NVMEoFQualifiedName)
-	if remoteNodeID == "" {
-		return localNodeID
-	}
-
-	return partition.PartitionUUID + "@" + remoteNodeID
-}
-
-func listConnectedSubsystems() (map[string]string, error) {
-	files, err := os.ReadDir(SysfsClassNVMEPath)
-	if err != nil {
-		return nil, err
-	}
-
-	connectedSubsystems := make(map[string]string, 0)
-	for _, file := range files {
-		if !file.IsDir() {
-			continue
-		}
-		subsysnqn, err := os.ReadFile(filepath.Join(SysfsClassNVMEPath, file.Name(), "subsysnqn"))
-		if err != nil {
-			return nil, err
-		}
-		if !strings.HasPrefix(strings.TrimSpace(string(subsysnqn)), blkid.NVMEoFSubsystemPrefix) {
-			continue
-		}
-		connectedSubsystems[strings.TrimSpace(string(subsysnqn))] = file.Name()
-	}
-
-	return connectedSubsystems, nil
-}
-
-func rescanSubsystems(deviceName string) error {
-	devicePath := filepath.Join(SysfsClassNVMEPath, deviceName, "rescan_controller")
-	err := os.WriteFile(devicePath, []byte("1"), 0o600) //nolint:mnd // default permission is --w-------
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func measureControllerLatency(ctx context.Context, deviceName string) (time.Duration, error) {
-	ctx, cancel := context.WithTimeout(ctx, 1*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "nvme", "id-ctrl", filepath.Join("/dev", deviceName), "-o", "json") //nolint:gosec // no user input
-	start := time.Now()
-	_, err := cmd.CombinedOutput()
-	duration := time.Since(start)
-	if err != nil {
-		return duration, err
-	}
-
-	return duration, nil
 }

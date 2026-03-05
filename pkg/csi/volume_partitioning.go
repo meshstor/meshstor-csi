@@ -17,6 +17,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
@@ -212,12 +213,12 @@ func zeroSuperblocks(ctx context.Context, localNodeID string, emptyPartitions, n
 		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
 			err := goparted.ZeroSuperblock(ctx, partition.Name, partition.ParentName)
 			if err != nil {
-				logErrorS(ctx, err, "failed to zero superblock", "partition", getNicePartitionName(partition, localNodeID))
+				logErrorS(ctx, err, "failed to zero superblock", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 				return nil, nil, status.Errorf(codes.Unavailable, "Failed to zero superblock: %v", err)
 			}
 			devicecache.Invalidate(ctx)
 			zeroedPartitions = append(zeroedPartitions, partition)
-			logInfoS(ctx, "zeroed superblock", "partition", getNicePartitionName(partition, localNodeID))
+			logInfoS(ctx, "zeroed superblock", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 		}
 	}
 

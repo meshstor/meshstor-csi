@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csi //nolint:testpackage // it tests internal functions
+package nvmeof_test
 
 import (
 	"os"
@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -48,9 +49,9 @@ func TestParseRemoteNodeIDFromNQN(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			actual := parseRemoteNodeIDFromNQN(testCase.nqn)
+			actual := nvmeof.ParseRemoteNodeIDFromNQN(testCase.nqn)
 			if actual != testCase.expected {
-				t.Fatalf("parseRemoteNodeIDFromNQN=%q, want %q", actual, testCase.expected)
+				t.Fatalf("ParseRemoteNodeIDFromNQN=%q, want %q", actual, testCase.expected)
 			}
 		})
 	}
@@ -62,9 +63,9 @@ func TestListConnectedSubsystems(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	// Override SysfsClassNVMEPath
-	originalPath := SysfsClassNVMEPath
-	SysfsClassNVMEPath = tmpDir
-	defer func() { SysfsClassNVMEPath = originalPath }()
+	originalPath := nvmeof.SysfsClassNVMEPath
+	nvmeof.SysfsClassNVMEPath = tmpDir
+	defer func() { nvmeof.SysfsClassNVMEPath = originalPath }()
 
 	// Create valid subsystem directory
 	nvme0Dir := filepath.Join(tmpDir, "nvme0")
@@ -81,21 +82,21 @@ func TestListConnectedSubsystems(t *testing.T) {
 	require.NoError(t, err)
 
 	// Test listing
-	connected, err := listConnectedSubsystems()
+	connected, err := nvmeof.ListConnectedSubsystems()
 	require.NoError(t, err)
 	assert.Len(t, connected, 1)
 	assert.Equal(t, "nvme0", connected[blkid.NVMEoFSubsystemPrefix+":test-subsystem"])
 }
 
 //nolint:gosec,paralleltest // paralleltest is flaky because of changing sysfs
-func TestRescanSubsystems(t *testing.T) {
+func TestRescanSubsystem(t *testing.T) {
 	// Create temporary directory for sysfs
 	tmpDir := t.TempDir()
 
 	// Override SysfsClassNVMEPath
-	originalPath := SysfsClassNVMEPath
-	SysfsClassNVMEPath = tmpDir
-	defer func() { SysfsClassNVMEPath = originalPath }()
+	originalPath := nvmeof.SysfsClassNVMEPath
+	nvmeof.SysfsClassNVMEPath = tmpDir
+	defer func() { nvmeof.SysfsClassNVMEPath = originalPath }()
 
 	// Create device directory
 	deviceName := "nvme0"
@@ -105,7 +106,7 @@ func TestRescanSubsystems(t *testing.T) {
 
 	rescanPath := filepath.Join(deviceDir, "rescan_controller")
 
-	err = rescanSubsystems(deviceName)
+	err = nvmeof.RescanSubsystem(deviceName)
 	require.NoError(t, err)
 
 	// Verify content

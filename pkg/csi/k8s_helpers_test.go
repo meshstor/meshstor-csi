@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 )
 
 func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
@@ -99,7 +100,7 @@ func TestGetPartitionsFromVolumeCustomResource(t *testing.T) {
 		t.Fatalf("localPartitionUUID=%q, want %q", localPartitionUUID, "local-partition-uuid")
 	}
 
-	expectedRemotePartitions := []NVMEoFPartition{
+	expectedRemotePartitions := []nvmeof.Partition{
 		{
 			RemoteNodeID:      "remote-node-one",
 			PartitionUUID:     "remote-partition-uuid-one",

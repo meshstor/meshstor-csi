@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 )
@@ -30,14 +31,14 @@ var (
 	ErrFailedToExtractPodUUID     = errors.New("failed to extract pod UUID from target path")
 )
 
-func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string) (string, []NVMEoFPartition) {
+func getPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string) (string, []nvmeof.Partition) {
 	var localPartitionUUID string
-	var remotePartitions []NVMEoFPartition
+	var remotePartitions []nvmeof.Partition
 	for _, partition := range partitions {
 		if partition.NodeID == nodeID {
 			localPartitionUUID = partition.PartitionUUID
 		} else if slices.Contains(mountablePartitionStates, partition.State) {
-			remotePartitions = append(remotePartitions, NVMEoFPartition{
+			remotePartitions = append(remotePartitions, nvmeof.Partition{
 				RemoteNodeID:      partition.NodeID,
 				PartitionUUID:     partition.PartitionUUID,
 				NVMEoFNamespaceID: nvmeofNamespaceID,

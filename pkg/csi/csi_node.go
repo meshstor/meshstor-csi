@@ -20,6 +20,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -137,11 +138,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			}
 		}
 
-		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return getNicePartitionName(p, n.nodeID) })
+		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, n.nodeID) })
 		if len(emptyPartitionNames) > 0 {
 			logInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
 		}
-		nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return getNicePartitionName(p, n.nodeID) })
+		nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, n.nodeID) })
 		if len(nonEmptyPartitionNames) > 0 {
 			logInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyPartitionNames)
 		}
