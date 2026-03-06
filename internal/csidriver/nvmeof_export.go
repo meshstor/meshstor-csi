@@ -56,70 +56,18 @@ func exportPartitions(
 	return nil
 }
 
-//nolint:funlen // it is long, but still readable
 func configureExportPorts(
 	ctx context.Context,
 	localNode NodeInfo,
 ) ([]string, []string, error) {
-	localTCPAddresses := localNode.TCPAddresses
-	localRDMAAddresses := localNode.RDMAAddresses
 	existingPortIDsByAddress, maxPortID, err := nvmeof.GetConfiguredPortsMap()
 	if err != nil {
 		return nil, nil, err
 	}
 	maxPortID++
 
-	portTCPIDs := make([]string, 0, strings.Count(localTCPAddresses, ","))
-	for localAddress := range strings.SplitSeq(localTCPAddresses, ",") {
-		if strings.Contains(localAddress, "/") {
-			localAddress = strings.Split(localAddress, "/")[0]
-		}
-		if localAddress == "" {
-			continue
-		}
-		if existingPortIDsByAddress[localAddress+":"+nvmeof.TCPPort] != "" {
-			portTCPIDs = append(portTCPIDs, existingPortIDsByAddress[localAddress+":"+nvmeof.TCPPort])
-			delete(existingPortIDsByAddress, localAddress+":"+nvmeof.TCPPort)
-
-			continue
-		}
-		changed, err := nvmeof.EnsurePortConfigured(strconv.Itoa(maxPortID), localAddress, network.TransportTCP)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to configure TCP address", "localAddress", localAddress, "localTCPAddresses", localTCPAddresses)
-			continue
-		}
-		if changed {
-			csilog.LogInfoS(ctx, "configured port", "nvmeTransport", network.TransportTCP, "localAddress", localAddress, "portID", strconv.Itoa(maxPortID))
-		}
-		portTCPIDs = append(portTCPIDs, strconv.Itoa(maxPortID))
-		maxPortID++
-	}
-
-	portRDMAIDs := make([]string, 0, strings.Count(localRDMAAddresses, ","))
-	for localAddress := range strings.SplitSeq(localRDMAAddresses, ",") {
-		if strings.Contains(localAddress, "/") {
-			localAddress = strings.Split(localAddress, "/")[0]
-		}
-		if localAddress == "" {
-			continue
-		}
-		if existingPortIDsByAddress[localAddress+":"+nvmeof.RDMAPort] != "" {
-			portRDMAIDs = append(portRDMAIDs, existingPortIDsByAddress[localAddress+":"+nvmeof.RDMAPort])
-			delete(existingPortIDsByAddress, localAddress+":"+nvmeof.RDMAPort)
-
-			continue
-		}
-		changed, err := nvmeof.EnsurePortConfigured(strconv.Itoa(maxPortID), localAddress, network.TransportRDMA)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to configure RDMA address", "localAddress", localAddress, "localRDMAAddresses", localRDMAAddresses)
-			continue
-		}
-		if changed {
-			csilog.LogInfoS(ctx, "configured port", "nvmeTransport", network.TransportRDMA, "localAddress", localAddress, "portID", strconv.Itoa(maxPortID))
-		}
-		portRDMAIDs = append(portRDMAIDs, strconv.Itoa(maxPortID))
-		maxPortID++
-	}
+	portTCPIDs, maxPortID := configurePortsForTransport(ctx, localNode.TCPAddresses, network.TransportTCP, existingPortIDsByAddress, maxPortID)
+	portRDMAIDs, _ := configurePortsForTransport(ctx, localNode.RDMAAddresses, network.TransportRDMA, existingPortIDsByAddress, maxPortID)
 
 	for address := range existingPortIDsByAddress {
 		portID := existingPortIDsByAddress[address]
@@ -131,4 +79,42 @@ func configureExportPorts(
 	}
 
 	return portTCPIDs, portRDMAIDs, nil
+}
+
+func configurePortsForTransport(
+	ctx context.Context,
+	addresses string,
+	transport string,
+	existingPortIDsByAddress map[string]string,
+	nextPortID int,
+) ([]string, int) {
+	port := nvmeof.PortForTransport(transport)
+	portIDs := make([]string, 0, strings.Count(addresses, ","))
+	for localAddress := range strings.SplitSeq(addresses, ",") {
+		if strings.Contains(localAddress, "/") {
+			localAddress = strings.Split(localAddress, "/")[0]
+		}
+		if localAddress == "" {
+			continue
+		}
+		addressKey := localAddress + ":" + port
+		if existingPortIDsByAddress[addressKey] != "" {
+			portIDs = append(portIDs, existingPortIDsByAddress[addressKey])
+			delete(existingPortIDsByAddress, addressKey)
+
+			continue
+		}
+		changed, err := nvmeof.EnsurePortConfigured(strconv.Itoa(nextPortID), localAddress, transport)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to configure address", "transport", transport, "localAddress", localAddress, "addresses", addresses)
+			continue
+		}
+		if changed {
+			csilog.LogInfoS(ctx, "configured port", "nvmeTransport", transport, "localAddress", localAddress, "portID", strconv.Itoa(nextPortID))
+		}
+		portIDs = append(portIDs, strconv.Itoa(nextPortID))
+		nextPortID++
+	}
+
+	return portIDs, nextPortID
 }
