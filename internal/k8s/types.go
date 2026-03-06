@@ -45,6 +45,15 @@ var (
 	MountablePartitionStates = []string{StateCreated, StateMissing, StateSyncing, StateSynced, StateFaulty}
 )
 
+// RemotePartition holds the minimal info for a remote partition extracted from
+// a volume CR. This is intentionally transport-agnostic so the k8s package
+// does not depend on internal/nvmeof.
+type RemotePartition struct {
+	RemoteNodeID      string
+	PartitionUUID     string
+	NVMEoFNamespaceID uint16
+}
+
 // Partition represents a volume partition on a node.
 type Partition struct {
 	NodeID        string `json:"nodeID"` //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names

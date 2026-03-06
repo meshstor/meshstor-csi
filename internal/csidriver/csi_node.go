@@ -384,7 +384,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 	if mdDeviceName == "" {
 		var err error
-		mdDeviceName, err = n.findOrAssembleMDDevice(ctx, req.GetVolumeId())
+		mdDeviceName, err = findOrAssembleMDDevice(ctx, n.driver.k8sClient, n.nodeID, req.GetVolumeId())
 		if err != nil {
 			return nil, err
 		}
@@ -584,14 +584,14 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
 }
 
-func (n *nodeServer) findOrAssembleMDDevice(ctx context.Context, volumeID string) (string, error) {
-	volumeCR, wrappedErr := n.driver.k8sClient.GetVolume(ctx, volumeID)
+func findOrAssembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeID string) (string, error) {
+	volumeCR, wrappedErr := k8sClient.GetVolume(ctx, volumeID)
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return "", wrappedErr
 	}
 
-	nodes, err := ListNodes(ctx, n.driver.k8sClient, n.nodeID)
+	nodes, err := ListNodes(ctx, k8sClient, nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get nodes info")
 		return "", status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
@@ -603,13 +603,13 @@ func (n *nodeServer) findOrAssembleMDDevice(ctx context.Context, volumeID string
 		return "", status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
 	}
 
-	_, nonEmptyPartitions, err := connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, nodes)
+	_, nonEmptyPartitions, err := connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, nodeID, nodes)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to connect remote partitions")
 		return "", status.Errorf(codes.Unavailable, "Failed to connect remote partitions: %v", err)
 	}
 
-	mdDeviceName, err := assembleMDDevice(ctx, n.nodeID, volumeID, partition, nonEmptyPartitions)
+	mdDeviceName, err := assembleMDDevice(ctx, nodeID, volumeID, partition, nonEmptyPartitions)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to assemble MD device")
 		return "", status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)

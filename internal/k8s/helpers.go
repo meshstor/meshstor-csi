@@ -18,7 +18,6 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/network"
-	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 )
 
 // GetPartitionState returns the state of a partition for the given node.
@@ -307,14 +306,14 @@ func calculateNVMEoFNamespaceID(existingVolumes []meshstorv1.MeshStorVolume, vol
 }
 
 // GetPartitionsFromVolumeCR extracts local partition UUID and remote partitions from volume CR partitions.
-func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string) (string, []nvmeof.Partition) {
+func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string) (string, []RemotePartition) {
 	var localPartitionUUID string
-	var remotePartitions []nvmeof.Partition
+	var remotePartitions []RemotePartition
 	for _, partition := range partitions {
 		if partition.NodeID == nodeID {
 			localPartitionUUID = partition.PartitionUUID
 		} else if slices.Contains(MountablePartitionStates, partition.State) {
-			remotePartitions = append(remotePartitions, nvmeof.Partition{
+			remotePartitions = append(remotePartitions, RemotePartition{
 				RemoteNodeID:      partition.NodeID,
 				PartitionUUID:     partition.PartitionUUID,
 				NVMEoFNamespaceID: nvmeofNamespaceID,
