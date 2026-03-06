@@ -5,7 +5,6 @@ package csi
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 
@@ -14,8 +13,6 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
-
-var ErrMDDeviceNotFound = errors.New("no healthy MD device found")
 
 //nolint:gochecknoglobals // it is constant, needed for mocking in tests
 var (

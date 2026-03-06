@@ -5,7 +5,6 @@ package csi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,14 +22,6 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
-)
-
-var (
-	ErrGetMDUUIDFailed          = errors.New("failed to get MD UUID")
-	ErrVolumeCRNotFound         = errors.New("volume CR not found")
-	ErrNoPartitionsFound        = errors.New("no partitions found")
-	ErrGetMDEventsCounterFailed = errors.New("failed to get partition MD events counter")
-	ErrMDDeviceMounted          = errors.New("broken MD device is still mounted")
 )
 
 const keepAliveTimeout = 1 * time.Second

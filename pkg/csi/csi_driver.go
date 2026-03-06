@@ -5,7 +5,6 @@ package csi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -37,8 +36,6 @@ const (
 	DriverName        = "io.meshstor.csi.mesh"
 	MinimalVolumeSize = 512 * 1024 * 1024 // 512 MiB
 )
-
-var ErrUnsupportedProtocol = errors.New("unsupported protocol")
 
 type Driver struct {
 	csi.UnimplementedIdentityServer

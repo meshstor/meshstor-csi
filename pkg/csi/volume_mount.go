@@ -5,7 +5,6 @@ package csi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -20,11 +19,6 @@ import (
 
 const (
 	unmountForceTimeout = 10 * time.Second
-)
-
-var (
-	ErrForceUnmountNotSupported = errors.New("force unmount is not supported")
-	ErrUnmountMDDeviceFailed    = errors.New("failed to unmount MD device")
 )
 
 func isMountedDevice(mdDeviceName string) (string, error) {
