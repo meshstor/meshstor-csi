@@ -357,8 +357,6 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 }
 
 // NodePublishVolume mounts the volume on the node.
-//
-//nolint:funlen // still readable
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
 	wrappedErr := n.validateNodePublishVolumeRequest(req)
 	if wrappedErr != nil {
@@ -384,39 +382,11 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}
 
-	//nolint:nestif // still readable
 	if mdDeviceName == "" {
-		volumeCR, wrappedErr := n.driver.k8sClient.GetVolume(ctx, req.GetVolumeId())
-		if wrappedErr != nil {
-			csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
-			return nil, wrappedErr
-		}
-
-		nodes, err := ListNodes(ctx, n.driver.k8sClient, n.nodeID)
+		var err error
+		mdDeviceName, err = n.findOrAssembleMDDevice(ctx, req.GetVolumeId())
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to get nodes info")
-			return nil, status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
-		}
-
-		// find local partition
-		partition, err := volumeid.FindPartitionByVolumeID(ctx, req.GetVolumeId())
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to find partition by volume ID")
-			return nil, status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
-		}
-
-		// connect remote partitions from expected partitions
-		_, nonEmptyPartitions, err := connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, nodes)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to connect remote partitions")
-			return nil, status.Errorf(codes.Unavailable, "Failed to connect remote partitions: %v", err)
-		}
-
-		// assemble MD device
-		mdDeviceName, err = assembleMDDevice(ctx, n.nodeID, req.GetVolumeId(), partition, nonEmptyPartitions)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to assemble MD device")
-			return nil, status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)
+			return nil, err
 		}
 	}
 
@@ -612,6 +582,40 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	}
 
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
+}
+
+func (n *nodeServer) findOrAssembleMDDevice(ctx context.Context, volumeID string) (string, error) {
+	volumeCR, wrappedErr := n.driver.k8sClient.GetVolume(ctx, volumeID)
+	if wrappedErr != nil {
+		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
+		return "", wrappedErr
+	}
+
+	nodes, err := ListNodes(ctx, n.driver.k8sClient, n.nodeID)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to get nodes info")
+		return "", status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
+	}
+
+	partition, err := volumeid.FindPartitionByVolumeID(ctx, volumeID)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to find partition by volume ID")
+		return "", status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
+	}
+
+	_, nonEmptyPartitions, err := connectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, nodes)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to connect remote partitions")
+		return "", status.Errorf(codes.Unavailable, "Failed to connect remote partitions: %v", err)
+	}
+
+	mdDeviceName, err := assembleMDDevice(ctx, n.nodeID, volumeID, partition, nonEmptyPartitions)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to assemble MD device")
+		return "", status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)
+	}
+
+	return mdDeviceName, nil
 }
 
 func (n *nodeServer) validateNodeStageVolumeRequest(req *csi.NodeStageVolumeRequest) error {
