@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
@@ -222,7 +221,7 @@ func zeroSuperblocks(ctx context.Context, localNodeID string, emptyPartitions, n
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	zeroedPartitions := []blkid.DeviceInfo{}
 	for _, partition := range nonEmptyPartitions {
-		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
+		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
 			err := goparted.ZeroSuperblock(ctx, partition.Name, partition.ParentName)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to zero superblock", "partition", nvmeof.NicePartitionName(partition, localNodeID))

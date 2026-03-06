@@ -228,3 +228,59 @@ func TestGetMDDeviceUUID(t *testing.T) {
 		})
 	}
 }
+
+func TestIsMeshstorMDUUID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{name: "meshstor_md_uuid", in: volumeid.MDPrefix + "6223-44a4-9b2a-07d927c803a7", want: true},
+		{name: "empty", in: "", want: false},
+		{name: "non_meshstor_uuid", in: "12345678-1234-1234-1234-123456789abc", want: false},
+		{name: "partition_prefix", in: volumeid.PartitionPrefix + "abcd-44a4-9b2a-07d927c803a7", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := volumeid.IsMeshstorMDUUID(tt.in)
+			if got != tt.want {
+				t.Fatalf("IsMeshstorMDUUID(%q)=%v, want %v", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsMDUUIDMismatch(t *testing.T) {
+	t.Parallel()
+
+	meshstorUUID1 := volumeid.MDPrefix + "6223-44a4-9b2a-07d927c803a7"
+	meshstorUUID2 := volumeid.MDPrefix + "aaaa-bbbb-cccc-dddddddddddd"
+	foreignUUID := "12345678-1234-1234-1234-123456789abc"
+
+	tests := []struct {
+		name            string
+		partitionMDUUID string
+		expectedMDUUID  string
+		want            bool
+	}{
+		{name: "matching_meshstor", partitionMDUUID: meshstorUUID1, expectedMDUUID: meshstorUUID1, want: false},
+		{name: "mismatched_meshstor", partitionMDUUID: meshstorUUID1, expectedMDUUID: meshstorUUID2, want: true},
+		{name: "foreign_uuid_ignored", partitionMDUUID: foreignUUID, expectedMDUUID: meshstorUUID1, want: false},
+		{name: "empty_partition_uuid", partitionMDUUID: "", expectedMDUUID: meshstorUUID1, want: false},
+		{name: "both_empty", partitionMDUUID: "", expectedMDUUID: "", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := volumeid.IsMDUUIDMismatch(tt.partitionMDUUID, tt.expectedMDUUID)
+			if got != tt.want {
+				t.Fatalf("IsMDUUIDMismatch(%q, %q)=%v, want %v", tt.partitionMDUUID, tt.expectedMDUUID, got, tt.want)
+			}
+		})
+	}
+}

@@ -79,3 +79,14 @@ func GetMDDeviceUUID(volumeID string) string {
 	// "pvc-" (4) + 8 hex chars + "-" (1) = 13 bytes to skip
 	return MDPrefix + GetVolumeIDSuffix(volumeID, 13, 40) //nolint:mnd // yes, magic numbers
 }
+
+// IsMeshstorMDUUID returns true if the given MD UUID belongs to a meshstor-managed RAID device.
+func IsMeshstorMDUUID(mdUUID string) bool {
+	return strings.HasPrefix(mdUUID, MDPrefix)
+}
+
+// IsMDUUIDMismatch returns true if the partition's MD UUID belongs to meshstor but does not match
+// the expected UUID, indicating the partition was part of a different meshstor volume.
+func IsMDUUIDMismatch(partitionMDUUID string, expectedMDUUID string) bool {
+	return IsMeshstorMDUUID(partitionMDUUID) && partitionMDUUID != expectedMDUUID
+}

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/samber/lo"
@@ -45,14 +44,14 @@ func createMDDevice(ctx context.Context, volumeID string, partition *blkid.Devic
 
 	allPartitionPaths := make([]string, 0, len(connectedPartitions)+1)
 	for _, partition := range connectedPartitions {
-		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
+		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 	}
 	if partition != nil {
-		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
+		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 		} else {
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
@@ -84,7 +83,7 @@ func addPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	allPartitionUUIDs := make([]string, 0, len(partitions)+1)
 	if partition != nil {
 		switch {
-		case strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID:
+		case volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID):
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 		case len(partition.Holders) > 0:
 			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partitionName", partition.Name, "holders", partition.Holders)
@@ -98,7 +97,7 @@ func addPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 			csilog.LogErrorS(ctx, nil, "remote partition has holders, skipping", "partitionName", partition.Name, "holders", partition.Holders)
 			continue
 		}
-		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
+		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}
@@ -153,7 +152,7 @@ func assembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 	// add remote partitions to assemble
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	for _, partition := range nonEmptyPartitions {
-		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
+		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}
@@ -193,7 +192,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 		if !device.IsMDDevice() {
 			continue
 		}
-		if device.MDState != "inactive" && !strings.HasPrefix(device.MDUUID, volumeid.MDPrefix) {
+		if device.MDState != "inactive" && !volumeid.IsMeshstorMDUUID(device.MDUUID) {
 			continue
 		}
 		mountPath, err := isMountedDevice(device.Name)
