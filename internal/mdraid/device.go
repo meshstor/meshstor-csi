@@ -10,11 +10,15 @@ import (
 	"strings"
 )
 
+// mdDeviceGlob is the glob pattern used to find existing md devices.
+//
+//nolint:gochecknoglobals // make pattern configurable for testing
+var mdDeviceGlob = "/dev/md[0-9][0-9][0-9]*"
+
 // CalculateNextDeviceName finds the next available md device name by scanning
 // /dev/md[0-9][0-9][0-9]* and returning the next sequential number.
 func CalculateNextDeviceName() string {
-	globPattern := "/dev/md[0-9][0-9][0-9]*"
-	files, err := filepath.Glob(globPattern)
+	files, err := filepath.Glob(mdDeviceGlob)
 	if err != nil || len(files) == 0 {
 		return "md101"
 	}
