@@ -50,6 +50,7 @@ type Volumes interface {
 	UpdateVolumeStatus(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 }
 
+// CreateVolume creates a new MeshStorVolume CR with the given parameters.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
 func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int) error {
 	volumeCRList := &meshstorv1.MeshStorVolumeList{}
@@ -82,6 +83,7 @@ func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityByte
 	return c.inner.Create(ctx, meshStorVolume)
 }
 
+// GetVolume retrieves a MeshStorVolume CR by name.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
 func (c *Client) GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error) {
 	volumeCR := &meshstorv1.MeshStorVolume{}
@@ -101,11 +103,13 @@ func (c *Client) GetVolume(ctx context.Context, name string) (*meshstorv1.MeshSt
 	return volumeCR, nil
 }
 
+// DeleteVolume removes the MeshStorVolume CR with the given name.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
 func (c *Client) DeleteVolume(ctx context.Context, name string) error {
 	return c.inner.Delete(ctx, &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 
+// ListVolumes returns all MeshStorVolume CRs sorted by name.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
 func (c *Client) ListVolumes(ctx context.Context) ([]meshstorv1.MeshStorVolume, error) {
 	volumeList := &meshstorv1.MeshStorVolumeList{}
@@ -123,6 +127,7 @@ func (c *Client) ListVolumes(ctx context.Context) ([]meshstorv1.MeshStorVolume, 
 	return items, nil
 }
 
+// ListVolumesByNodeID returns all MeshStorVolume CRs that have a label for the given node.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
 func (c *Client) ListVolumesByNodeID(ctx context.Context, nodeID string) ([]meshstorv1.MeshStorVolume, error) {
 	label, err := GetNodeLabelFromName(nodeID)
@@ -139,6 +144,7 @@ func (c *Client) ListVolumesByNodeID(ctx context.Context, nodeID string) ([]mesh
 	return volumeCRs.Items, nil
 }
 
+// UpdateVolumeFormattedAt sets the FormattedAt timestamp on the volume spec.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 func (c *Client) UpdateVolumeFormattedAt(
 	ctx context.Context,
@@ -149,6 +155,7 @@ func (c *Client) UpdateVolumeFormattedAt(
 	return c.inner.Update(ctx, volumeCR)
 }
 
+// UpdateVolumeMDStats updates MD RAID statistics in the volume status.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 func (c *Client) UpdateVolumeMDStats(
 	ctx context.Context,
@@ -169,6 +176,7 @@ func (c *Client) UpdateVolumeMDStats(
 	return c.inner.Status().Update(ctx, volumeCR)
 }
 
+// UpdateVolumePartitionStatesByMDName updates partition states in the volume status based on the MD device.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error {
 	devices := blkid.ProcessDependencies(ctx, mdDeviceName)
@@ -225,6 +233,7 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 	return c.inner.Status().Update(ctx, volumeCR)
 }
 
+// UpdateVolumeNodeLabels updates the node labels on the volume CR based on its partitions.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 func (c *Client) UpdateVolumeNodeLabels(
 	ctx context.Context,
@@ -260,6 +269,7 @@ func (c *Client) UpdateVolumeNodeLabels(
 	return c.inner.Update(ctx, volumeCR)
 }
 
+// UpdateVolumeLocalPartition updates the local partition entry in the volume status for the given node.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 func (c *Client) UpdateVolumeLocalPartition(
 	ctx context.Context,
@@ -294,6 +304,7 @@ func (c *Client) UpdateVolumeLocalPartition(
 	return latestVolumeCR, nil
 }
 
+// RequestVolumePartitions requests partition allocation across available nodes for the volume.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 //
 //nolint:funlen // it is just long, not complex
@@ -352,6 +363,7 @@ func (c *Client) RequestVolumePartitions(
 	return c.UpdateVolumeNodeLabels(ctx, volumeCR)
 }
 
+// RequestVolumePartitionDeletion marks all partitions and the volume as deleting.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 func (c *Client) RequestVolumePartitionDeletion(
 	ctx context.Context,

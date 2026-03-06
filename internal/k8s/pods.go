@@ -57,6 +57,7 @@ type Pods interface {
 	IsPodManagedByVolumeID(ctx context.Context, volumeID string, nodeID string) (bool, error)
 }
 
+// EvictPod creates an eviction for the given pod.
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
 func (c *Client) EvictPod(ctx context.Context, pod *corev1.Pod) error {
 	eviction := &policyv1.Eviction{
@@ -72,6 +73,7 @@ func (c *Client) EvictPod(ctx context.Context, pod *corev1.Pod) error {
 	return c.inner.SubResource("eviction").Create(ctx, pod, eviction)
 }
 
+// GetPodByUID returns the pod with the given UID running on the specified node.
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 func (c *Client) GetPodByUID(ctx context.Context, podUID string, nodeID string) (*corev1.Pod, error) {
 	podList := &corev1.PodList{}
@@ -89,6 +91,7 @@ func (c *Client) GetPodByUID(ctx context.Context, podUID string, nodeID string) 
 	return nil, fmt.Errorf("%w: %s %s", ErrPodNotFoundOnNode, podUID, nodeID)
 }
 
+// GetPodByVolumeID returns the pod on the given node that mounts the specified volume.
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 func (c *Client) GetPodByVolumeID(ctx context.Context, volumeID string, nodeID string) (*corev1.Pod, error) {
 	podList := &corev1.PodList{}
@@ -114,6 +117,7 @@ func (c *Client) GetPodByVolumeID(ctx context.Context, volumeID string, nodeID s
 	return nil, fmt.Errorf("%w: %s %s", ErrPodNotFoundOnNode, volumeID, nodeID)
 }
 
+// GetPVC retrieves a PersistentVolumeClaim by namespace and name.
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 func (c *Client) GetPVC(ctx context.Context, namespace string, name string) (*corev1.PersistentVolumeClaim, error) {
 	pvc := &corev1.PersistentVolumeClaim{}

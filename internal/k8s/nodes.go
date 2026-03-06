@@ -27,6 +27,7 @@ type Nodes interface {
 	UpdateNodeAnnotation(ctx context.Context, nodeID string, rdmaAddresses []string) error
 }
 
+// GetNode retrieves a Kubernetes Node by its ID.
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get
 func (c *Client) GetNode(ctx context.Context, nodeID string) (corev1.Node, error) {
 	node := &corev1.Node{}
@@ -42,6 +43,7 @@ func (c *Client) GetNode(ctx context.Context, nodeID string) (corev1.Node, error
 	return *node, nil
 }
 
+// ListNodes returns all Kubernetes Node objects in the cluster.
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=list
 func (c *Client) ListNodes(ctx context.Context) ([]corev1.Node, error) {
 	nodeList := &corev1.NodeList{}
@@ -53,6 +55,7 @@ func (c *Client) ListNodes(ctx context.Context) ([]corev1.Node, error) {
 	return nodeList.Items, nil
 }
 
+// UpdateNodeAnnotation sets the RDMA address annotation on the specified node.
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;patch
 func (c *Client) UpdateNodeAnnotation(ctx context.Context, nodeID string, rdmaAddresses []string) error {
 	node := &corev1.Node{}

@@ -28,6 +28,7 @@ type NodeDevices interface {
 	UpdateDeviceStats(ctx context.Context, nodeID string, selectedDevices []meshstorv1.MeshStorNodeDevice) error
 }
 
+// ListNodeDevices lists all MeshStorNodeDevice CRs indexed by node-device key.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
 func (c *Client) ListNodeDevices(ctx context.Context) (map[string]meshstorv1.MeshStorNodeDevice, error) {
 	nodeDevices := make(map[string]meshstorv1.MeshStorNodeDevice)
@@ -43,6 +44,7 @@ func (c *Client) ListNodeDevices(ctx context.Context) (map[string]meshstorv1.Mes
 	return nodeDevices, nil
 }
 
+// GetDeviceCapacity returns available and maximum volume capacity across node devices.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
 func (c *Client) GetDeviceCapacity(ctx context.Context, numberOfCopies int, drivesPerCopy int, minVolumeSize int64) (int64, int64, error) {
 	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
@@ -95,6 +97,7 @@ func (c *Client) GetDeviceCapacity(ctx context.Context, numberOfCopies int, driv
 	return availableCapacity, allNodesMaxCapacity[numberOfCopies-1], nil
 }
 
+// UpdateDeviceStats reconciles MeshStorNodeDevice CRs for the given node.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list;delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 //
