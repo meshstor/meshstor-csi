@@ -327,7 +327,6 @@ func stopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, driver *Driver, 
 	return nil
 }
 
-//nolint:funlen, gocognit // TODO: refactor this function
 func addImportedPartitions(
 	ctx context.Context,
 	volumeCRs []meshstorv1.MeshStorVolume,
@@ -352,14 +351,37 @@ func addImportedPartitions(
 		return err
 	}
 
-	healthyMDDevicesByMDUUID := make(map[string]blkid.DeviceInfo, 0)
+	healthyMDDevices, unhealthyMDDevices := classifyMDDevices(ctx, devices)
+	assembleMDDevices := integrateNonEmptyPartitions(ctx, nonEmptyPartitions, localNodeID, volumeCRs, healthyMDDevices, unhealthyMDDevices)
+	integrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
+
+	for volumeID, partitions := range assembleMDDevices {
+		partition, err := volumeid.FindPartitionByVolumeID(ctx, volumeID)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeID)
+			continue
+		}
+		_, err = assembleMDDevice(ctx, localNodeID, volumeID, partition, partitions)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to assemble MD device", "pvc", volumeID)
+			continue
+		}
+	}
+
+	return nil
+}
+
+// classifyMDDevices separates MD devices into healthy (active members) and
+// unhealthy (no active members) maps, keyed by MDUUID.
+func classifyMDDevices(ctx context.Context, devices []blkid.DeviceInfo) (map[string]blkid.DeviceInfo, map[string][]blkid.DeviceInfo) {
+	healthyMDDevices := make(map[string]blkid.DeviceInfo, 0)
 	unhealthyMDDevices := make(map[string][]blkid.DeviceInfo, 0)
 	for _, device := range devices {
 		if !device.IsMDDevice() {
 			continue
 		}
 		if mdraid.HasActiveMembers(device) {
-			duplicateMD, duplicateFound := healthyMDDevicesByMDUUID[device.MDUUID]
+			duplicateMD, duplicateFound := healthyMDDevices[device.MDUUID]
 			if duplicateFound {
 				csilog.LogErrorS(
 					ctx,
@@ -373,13 +395,27 @@ func addImportedPartitions(
 
 				continue
 			}
-			healthyMDDevicesByMDUUID[device.MDUUID] = device
+			healthyMDDevices[device.MDUUID] = device
 
 			continue
 		}
 		unhealthyMDDevices[device.MDUUID] = append(unhealthyMDDevices[device.MDUUID], device)
 	}
 
+	return healthyMDDevices, unhealthyMDDevices
+}
+
+// integrateNonEmptyPartitions adds non-empty remote partitions to existing
+// healthy MD devices or queues them for assembly. Returns a map of volume IDs
+// to partitions that need new MD device assembly.
+func integrateNonEmptyPartitions(
+	ctx context.Context,
+	nonEmptyPartitions []blkid.DeviceInfo,
+	localNodeID string,
+	volumeCRs []meshstorv1.MeshStorVolume,
+	healthyMDDevices map[string]blkid.DeviceInfo,
+	unhealthyMDDevices map[string][]blkid.DeviceInfo,
+) map[string][]blkid.DeviceInfo {
 	assembleMDDevices := make(map[string][]blkid.DeviceInfo, 0)
 	for _, partition := range nonEmptyPartitions {
 		volumeCR, err := findVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
@@ -388,7 +424,7 @@ func addImportedPartitions(
 			continue
 		}
 		mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.GetName())
-		mdDevice, healthyFound := healthyMDDevicesByMDUUID[mdDeviceUUID]
+		mdDevice, healthyFound := healthyMDDevices[mdDeviceUUID]
 		if !healthyFound {
 			_, unhealthyFound := unhealthyMDDevices[mdDeviceUUID]
 			if unhealthyFound {
@@ -412,6 +448,18 @@ func addImportedPartitions(
 		}
 	}
 
+	return assembleMDDevices
+}
+
+// integrateEmptyPartitions adds empty (fresh) remote partitions to existing
+// healthy MD devices.
+func integrateEmptyPartitions(
+	ctx context.Context,
+	emptyPartitions []blkid.DeviceInfo,
+	localNodeID string,
+	volumeCRs []meshstorv1.MeshStorVolume,
+	healthyMDDevices map[string]blkid.DeviceInfo,
+) {
 	for _, partition := range emptyPartitions {
 		volumeCR, err := findVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
 		if err != nil {
@@ -423,7 +471,7 @@ func addImportedPartitions(
 			continue
 		}
 		mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.GetName())
-		mdDevice, found := healthyMDDevicesByMDUUID[mdDeviceUUID]
+		mdDevice, found := healthyMDDevices[mdDeviceUUID]
 		if !found {
 			csilog.LogErrorS(ctx, nil, "no healthy MD device found", "pvc", volumeCR.GetName(), "mdDeviceName", mdDeviceUUID, "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
@@ -440,21 +488,6 @@ func addImportedPartitions(
 			continue
 		}
 	}
-
-	for volumeID, partitions := range assembleMDDevices {
-		partition, err := volumeid.FindPartitionByVolumeID(ctx, volumeID)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeID)
-			continue
-		}
-		_, err = assembleMDDevice(ctx, localNodeID, volumeID, partition, partitions)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to assemble MD device", "pvc", volumeID)
-			continue
-		}
-	}
-
-	return nil
 }
 
 func findVolumeCRByPartitionUUID(partition blkid.DeviceInfo, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) (*meshstorv1.MeshStorVolume, error) {
