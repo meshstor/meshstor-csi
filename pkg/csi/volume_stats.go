@@ -12,9 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
-	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
-	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -99,40 +97,4 @@ func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expe
 		Abnormal: abnormal,
 		Message:  message,
 	}
-}
-
-func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.MeshStorVolume) bool {
-	for _, volumeCR := range volumeCRs {
-		for _, crPartition := range volumeCR.Status.Partitions {
-			if crPartition.PartitionUUID == localPartition.PartitionUUID {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-func countCSIPartitions(ctx context.Context, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
-	devices, err := devicecache.GetDevices(ctx)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to get devices for partition count")
-		return 0, 0
-	}
-
-	knownCount := uint16(0)
-	unknownCount := uint16(0)
-	for _, partition := range devices {
-		if partition.ParentName != deviceName || !volumeid.IsMeshstorPartition(partition) {
-			continue
-		}
-		if isPartitionKnown(partition, volumeCRs) {
-			knownCount++
-			continue
-		}
-		csilog.LogInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partitionUUID", partition.PartitionUUID)
-		unknownCount++
-	}
-
-	return knownCount, unknownCount
 }

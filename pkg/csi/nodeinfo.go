@@ -17,7 +17,9 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
@@ -270,4 +272,105 @@ func getLocalNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, 
 	}
 
 	return localNodeTCPAddresses, localNodeRDMAAddresses, nil
+}
+
+// getSelectedBlockDevices gets the selected block devices for the node.
+// If no selected block devices are found, we should fallback to remote block devices.
+func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []string, capacityBytes uint64) ([]string, error) {
+	if len(preSelectedBlockDevices) == 0 {
+		// no log entry here, because lack of devices is should be logged on upper level
+		return []string{}, nil
+	}
+
+	selectedBlockDevices := make([]string, 0)
+	if len(preSelectedBlockDevices) == 1 && preSelectedBlockDevices[0] == "any" {
+		nvmeDevices, err := volumeid.GetNvmeDevices(ctx)
+		if err != nil {
+			return []string{}, err
+		}
+		preSelectedBlockDevices = nvmeDevices
+		csilog.LogInfoS(ctx, "found NVME devices", "devices", preSelectedBlockDevices)
+	}
+
+	if len(preSelectedBlockDevices) == 0 {
+		// no log entry here, because lack of devices is should be logged on upper level
+		return []string{}, nil
+	}
+
+	cachedDevices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return []string{}, err
+	}
+
+	for _, deviceAlias := range preSelectedBlockDevices {
+		// try to find the device in /dev directory
+		deviceName, found := resolveDeviceAlias(ctx, deviceAlias)
+		if !found {
+			csilog.LogErrorS(ctx, nil, "failed to access device", "device", deviceAlias)
+			continue
+		}
+
+		// when found, check if the device type is allowed (use cached device info)
+		deviceIndex := slices.IndexFunc(cachedDevices, func(d blkid.DeviceInfo) bool {
+			return d.Name == deviceName
+		})
+		deviceType := ""
+		if deviceIndex != -1 {
+			deviceType = cachedDevices[deviceIndex].DeviceType
+		}
+		if !slices.Contains(allowedDeviceTypes, deviceType) {
+			csilog.LogErrorS(ctx, nil, "device type is not allowed", "deviceType", deviceType, "device", deviceAlias)
+			continue
+		}
+
+		// check if it has enough space
+		freeSpaceBytes, err := goparted.GetBiggestGap(deviceName)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to get free space on device", "devicePath", deviceName)
+			continue
+		}
+		if freeSpaceBytes < capacityBytes {
+			csilog.LogWarningS(ctx, "device has not enough space", "device", deviceName, "freeSpaceBytes", freeSpaceBytes, "capacityBytes", capacityBytes)
+			continue
+		}
+		selectedBlockDevices = append(selectedBlockDevices, deviceName)
+	}
+
+	return selectedBlockDevices, nil
+}
+
+func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.MeshStorVolume) bool {
+	for _, volumeCR := range volumeCRs {
+		for _, crPartition := range volumeCR.Status.Partitions {
+			if crPartition.PartitionUUID == localPartition.PartitionUUID {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func countCSIPartitions(ctx context.Context, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to get devices for partition count")
+		return 0, 0
+	}
+
+	knownCount := uint16(0)
+	unknownCount := uint16(0)
+	for _, partition := range devices {
+		if partition.ParentName != deviceName || !volumeid.IsMeshstorPartition(partition) {
+			continue
+		}
+		if isPartitionKnown(partition, volumeCRs) {
+			knownCount++
+			continue
+		}
+		csilog.LogInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partitionUUID", partition.PartitionUUID)
+		unknownCount++
+	}
+
+	return knownCount, unknownCount
 }
