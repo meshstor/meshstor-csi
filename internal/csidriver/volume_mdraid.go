@@ -164,7 +164,6 @@ func assembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 	return mdDeviceName, nil
 }
 
-//nolint:gocognit,funlen // it is still readable
 func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.MeshStorVolume) error {
 	mdVolumeCR := make(map[string]string, 0)
 	for _, volumeCR := range volumeCRs {
@@ -186,73 +185,73 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 		if device.MDState != "inactive" && !volumeid.IsMeshstorMDUUID(device.MDUUID) {
 			continue
 		}
-		mountPath, err := isMountedDevice(device.Name)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to check if MD device is mounted", "mdDeviceName", device.Name)
-			continue
-		}
-
-		volumeCRName, crAssociated := mdVolumeCR[device.MDUUID]
-		if crAssociated {
-			err = driver.volumeLock.Lock(volumeCRName)
-			if err != nil {
-				continue
-			}
-			defer driver.volumeLock.Unlock(volumeCRName) //nolint:revive // yes, defer here is nighmare
-		}
-
-		faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
-			return mdraid.IsMemberFaulty(memberState)
-		})
-		hasActiveMembers := len(faultyMembersToRemove) < len(device.MDMembers)
-		// remove faulty members only if there are healthy members left
-		if hasActiveMembers {
-			for memberName := range faultyMembersToRemove {
-				if mountPath != "" {
-					writeFakeFile(ctx, mountPath)
-				}
-				// remove faulty MD device member only if it does not exist
-				err = mdraid.RemoveMember(ctx, device.Name, memberName)
-				if err != nil {
-					csilog.LogErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
-				} else {
-					csilog.LogInfoS(ctx, "removed faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
-				}
-			}
-		}
-
-		// stop MD device only if any of the following conditions is true:
-		// - MD device have all members in "faulty" or "missing" state
-		// - Volume CR is not associated with the this node anymore
-		if hasActiveMembers && crAssociated {
-			driver.volumeLock.Unlock(volumeCRName)
-			continue
-		}
-
-		if mountPath != "" {
-			writeFakeFile(ctx, mountPath)
-			podNameNamespace, err := driver.k8sClient.EvictPodByTargetPath(ctx, mountPath, driver.nodeID)
-			if err != nil {
-				csilog.LogErrorS(ctx, err, "failed to evict pod", "pod", podNameNamespace)
-				driver.volumeLock.Unlock(volumeCRName)
-
-				continue
-			}
-			driver.volumeLock.Unlock(volumeCRName)
-
-			continue
-		}
-
-		err = mdraid.Stop(ctx, device.Name)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)
-		} else {
-			csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
-		}
-		driver.volumeLock.Unlock(volumeCRName)
+		processMDDevice(ctx, driver, device, mdVolumeCR)
 	}
 
 	return nil
+}
+
+// processMDDevice handles a single MD device: removes faulty members, stops
+// or evicts pods as needed. Extracted from the loop in stopMDDevices so that
+// defer correctly scopes the volume lock to one device iteration.
+func processMDDevice(ctx context.Context, driver *Driver, device blkid.DeviceInfo, mdVolumeCR map[string]string) {
+	mountPath, err := isMountedDevice(device.Name)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to check if MD device is mounted", "mdDeviceName", device.Name)
+		return
+	}
+
+	volumeCRName, crAssociated := mdVolumeCR[device.MDUUID]
+	if crAssociated {
+		err = driver.volumeLock.Lock(volumeCRName)
+		if err != nil {
+			return
+		}
+		defer driver.volumeLock.Unlock(volumeCRName)
+	}
+
+	faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
+		return mdraid.IsMemberFaulty(memberState)
+	})
+	hasActiveMembers := len(faultyMembersToRemove) < len(device.MDMembers)
+	// remove faulty members only if there are healthy members left
+	if hasActiveMembers {
+		for memberName := range faultyMembersToRemove {
+			if mountPath != "" {
+				writeFakeFile(ctx, mountPath)
+			}
+			err = mdraid.RemoveMember(ctx, device.Name, memberName)
+			if err != nil {
+				csilog.LogErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
+			} else {
+				csilog.LogInfoS(ctx, "removed faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
+			}
+		}
+	}
+
+	// stop MD device only if any of the following conditions is true:
+	// - MD device have all members in "faulty" or "missing" state
+	// - Volume CR is not associated with this node anymore
+	if hasActiveMembers && crAssociated {
+		return
+	}
+
+	if mountPath != "" {
+		writeFakeFile(ctx, mountPath)
+		podNameNamespace, err := driver.k8sClient.EvictPodByTargetPath(ctx, mountPath, driver.nodeID)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to evict pod", "pod", podNameNamespace)
+		}
+
+		return
+	}
+
+	err = mdraid.Stop(ctx, device.Name)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)
+	} else {
+		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
+	}
 }
 
 func writeFakeFile(ctx context.Context, mountPath string) {
