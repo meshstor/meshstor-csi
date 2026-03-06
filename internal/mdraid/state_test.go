@@ -267,6 +267,16 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 			expected:        true,
 		},
 		{
+			name: "fully_synced_clean_state",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "clean",
+				DisksActive:   2,
+				DisksTotal:    2,
+			},
+			expectedMembers: 2,
+			expected:        true,
+		},
+		{
 			name: "sync_in_progress",
 			mdStatus: &procfs.MDStat{
 				ActivityState: "resyncing",
