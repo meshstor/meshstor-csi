@@ -24,8 +24,8 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
-	"github.com/meshstor/meshstor-csi/pkg/goparted"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 type nodeServer struct {

@@ -213,6 +213,20 @@ func TestIsSyncInProgress(t *testing.T) {
 			expected: true,
 		},
 		{
+			name: "reshaping",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "reshaping",
+			},
+			expected: true,
+		},
+		{
+			name: "checking",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "checking",
+			},
+			expected: true,
+		},
+		{
 			name: "active",
 			mdStatus: &procfs.MDStat{
 				ActivityState: "active",
