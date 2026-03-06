@@ -70,7 +70,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 
 //nolint:funlen,gocognit,gocyclo // yes, it is complex, we need to simplify it
 func (d *Driver) reconcileNode(ctx context.Context) {
-	volumeCRs, err := listVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
+	volumeCRs, err := d.k8sClient.ListVolumesByNodeID(ctx, d.nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get volume CRs")
 		return
@@ -126,7 +126,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		if state == k8s.StateRequested {
 			// Provider host can do transitions from Requested to Created.
 			// All other states are handled by consumer hosts.
-			updatedVolumeCR, err := updateVolumeCRLocalPartition(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, k8s.StateCreated)
+			updatedVolumeCR, err := d.k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, d.nodeID, localPartition.PartitionUUID, k8s.StateCreated)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name)
 				continue
@@ -207,8 +207,14 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		csilog.LogErrorS(ctx, err, "failed to add imported partitions")
 	}
 
-	err = updateDeviceCRStats(ctx, d.k8sClient, nodes[d.nodeID], volumeCRs)
+	localNode := nodes[d.nodeID]
+	selectedDevices, err := localNode.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, 0)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to update node device stats")
+		csilog.LogErrorS(ctx, err, "failed to get selected block devices with status")
+	} else {
+		err = d.k8sClient.UpdateDeviceStats(ctx, localNode.NodeID, selectedDevices)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to update node device stats")
+		}
 	}
 }

@@ -243,7 +243,7 @@ func stopMDDevices(ctx context.Context, driver *Driver, volumeCRs []meshstorv1.M
 
 		if mountPath != "" {
 			writeFakeFile(ctx, mountPath)
-			podNameNamespace, err := evictPodByTargetPath(ctx, driver.k8sClient, mountPath, driver.nodeID)
+			podNameNamespace, err := driver.k8sClient.EvictPodByTargetPath(ctx, mountPath, driver.nodeID)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to evict pod", "pod", podNameNamespace)
 				driver.volumeLock.Unlock(volumeCRName)

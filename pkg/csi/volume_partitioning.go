@@ -13,7 +13,6 @@ import (
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -122,7 +121,7 @@ func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 
 func cleanupLocalVolumeCR(
 	ctx context.Context,
-	k8sClient client.Client,
+	k8sClient *k8s.Client,
 	volumeID string,
 	nodeID string,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -144,7 +143,7 @@ func cleanupLocalVolumeCR(
 	}
 
 	if len(volumeCR.Status.Partitions) == 0 {
-		err := deleteVolumeCR(ctx, k8sClient, volumeID)
+		err := k8sClient.DeleteVolume(ctx, volumeID)
 		if err != nil {
 			return false, err
 		}
@@ -155,12 +154,12 @@ func cleanupLocalVolumeCR(
 
 	remoteNodeNames := lo.Map(volumeCR.Status.Partitions, func(p meshstorv1.MeshStorVolumePartition, _ int) string { return p.NodeID })
 	csilog.LogInfoS(ctx, "partitions to be deleted on remote nodes", "nodes", remoteNodeNames)
-	err := requestVolumeCRPartitionDeletion(ctx, k8sClient, volumeCR)
+	err := k8sClient.RequestVolumePartitionDeletion(ctx, volumeCR)
 	if err != nil {
 		return false, err
 	}
 
-	err = updateVolumeCRNodeLabels(ctx, k8sClient, volumeCR)
+	err = k8sClient.UpdateVolumeNodeLabels(ctx, volumeCR)
 	if err != nil {
 		return false, err
 	}

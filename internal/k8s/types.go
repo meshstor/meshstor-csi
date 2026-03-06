@@ -56,7 +56,7 @@ type Partition struct {
 const DefaultGracePeriodSeconds = int64(10)
 
 var (
-	ErrPodNotFoundOnNode               = errors.New("pod not found")
+	ErrPodNotFoundOnNode                = errors.New("pod not found")
 	ErrFailedToKillProcessesInContainer = errors.New("failed to kill processes in container")
 	ErrFailedToExtractPodUUID           = errors.New("failed to extract pod UUID from target path")
 

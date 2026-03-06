@@ -28,6 +28,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -35,13 +36,6 @@ const (
 	// DriverName to be registered.
 	DriverName        = "io.meshstor.csi.mesh"
 	MinimalVolumeSize = 512 * 1024 * 1024 // 512 MiB
-
-	numberOfCopiesContextKey   = "numberOfCopies"
-	numberOfCopiesDefaultValue = 2
-	numberOfCopiesMinimumValue = 1
-	drivesPerCopyContextKey    = "drivesPerCopy"
-	drivesPerCopyDefaultValue  = 1
-	drivesPerCopyMinimumValue  = 1
 )
 
 var ErrUnsupportedProtocol = errors.New("unsupported protocol")
@@ -54,7 +48,7 @@ type Driver struct {
 
 	grpcServer *grpc.Server
 	endpoint   string
-	k8sClient  client.Client
+	k8sClient  *k8s.Client
 	role       string
 	taskQueue  chan func()
 }
@@ -231,10 +225,11 @@ func (d *Driver) initKubeClient() error {
 		return fmt.Errorf("failed to add meshstor scheme: %w", err)
 	}
 
-	d.k8sClient, err = client.New(clusterConfig, client.Options{Scheme: scheme})
+	rawClient, err := client.New(clusterConfig, client.Options{Scheme: scheme})
 	if err != nil {
 		return fmt.Errorf("failed to create k8s client: %w", err)
 	}
+	d.k8sClient = k8s.NewClient(rawClient)
 
 	return nil
 }

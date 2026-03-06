@@ -6,15 +6,9 @@ package csi
 import (
 	"context"
 	"errors"
-	"fmt"
-	"hash/fnv"
 	"os"
 	"path/filepath"
 
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
-	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
@@ -94,26 +88,3 @@ func resolveDeviceAlias(ctx context.Context, deviceAlias string) (string, bool) 
 	// no log entry here, because lack of device is should be logged on upper level
 	return deviceAlias, false
 }
-
-func calculateNVMEoFNamespaceID(ctx context.Context, k8sClient client.Client, volumeID string) (uint16, error) {
-	hasher := fnv.New32a()
-	_, err := hasher.Write([]byte(volumeID))
-	if err != nil {
-		return 0, fmt.Errorf("%w: %w", k8s.ErrHashVolumeID, err)
-	}
-	namespaceID := (uint16(hasher.Sum32()) & 0x1FFF) + 1 //nolint:gosec,mnd // it is safe, result should be from 1 to 8192
-
-	volumeCRList := &meshstorv1.MeshStorVolumeList{}
-	err = k8sClient.List(ctx, volumeCRList)
-	if err != nil {
-		return 0, err
-	}
-	for _, volumeCR := range volumeCRList.Items {
-		if volumeCR.Spec.NVMEoFNamespaceID == namespaceID {
-			return calculateNVMEoFNamespaceID(ctx, k8sClient, volumeID+"1")
-		}
-	}
-
-	return namespaceID, nil
-}
-

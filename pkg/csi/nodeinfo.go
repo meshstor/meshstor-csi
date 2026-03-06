@@ -9,11 +9,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/samber/lo"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -34,9 +32,9 @@ type NodeInfo struct {
 }
 
 //nolint:funlen // it is just long, not complex
-func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string) (map[string]NodeInfo, error) {
+func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (map[string]NodeInfo, error) {
 	resultNodes := make(map[string]NodeInfo)
-	nodes, err := listK8sNodes(ctx, k8sClient)
+	nodes, err := k8sClient.ListNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +53,7 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 		}
 	}
 
-	nodeDevices, err := listNodeDeviceCRs(ctx, k8sClient)
+	nodeDevices, err := k8sClient.ListNodeDevices(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -116,8 +114,8 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 	return resultNodes, nil
 }
 
-func GetLocalNode(ctx context.Context, k8sClient client.Client, localNodeID string) (NodeInfo, error) {
-	node, err := getK8sNode(ctx, k8sClient, localNodeID)
+func GetLocalNode(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (NodeInfo, error) {
+	node, err := k8sClient.GetNode(ctx, localNodeID)
 	if err != nil {
 		return NodeInfo{}, err
 	}
