@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
@@ -92,11 +93,11 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		if volumeCR.Status.NodeName == d.nodeID || volumeCR.Status.NodeName == "" {
 			continue
 		}
-		state, ok := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
+		state, ok := k8s.GetPartitionState(volumeCR.Status.Partitions, d.nodeID)
 		if !ok {
 			continue
 		}
-		if state != partitionStateRequested && !slices.Contains(mountablePartitionStates, state) {
+		if state != k8s.StateRequested && !slices.Contains(k8s.MountablePartitionStates, state) {
 			continue
 		}
 
@@ -122,16 +123,16 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 				continue
 			}
 		}
-		if state == partitionStateRequested {
+		if state == k8s.StateRequested {
 			// Provider host can do transitions from Requested to Created.
 			// All other states are handled by consumer hosts.
-			updatedVolumeCR, err := updateVolumeCRLocalPartition(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, partitionStateCreated)
+			updatedVolumeCR, err := updateVolumeCRLocalPartition(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, k8s.StateCreated)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name)
 				continue
 			}
 			*volumeCR = *updatedVolumeCR
-			csilog.LogInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", partitionStateCreated)
+			csilog.LogInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", k8s.StateCreated)
 		}
 
 		transport, localAddress, remoteAddress, found := network.GetTransportAndAddresses(
@@ -173,8 +174,8 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		if volumeCR.Status.NodeName == d.nodeID {
 			continue
 		}
-		state, ok := getPartitionState(volumeCR.Status.Partitions, d.nodeID)
-		if !ok || state != partitionStateDeleting {
+		state, ok := k8s.GetPartitionState(volumeCR.Status.Partitions, d.nodeID)
+		if !ok || state != k8s.StateDeleting {
 			continue
 		}
 		csilog.LogInfoS(ctx, "partition is deleting", "pvc", volumeCR.Name)

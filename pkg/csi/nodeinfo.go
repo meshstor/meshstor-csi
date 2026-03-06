@@ -17,6 +17,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
@@ -63,13 +64,13 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 		nodeInfo := NodeInfo{NodeID: node.GetName()}
 
 		// skip node if it is offline
-		if !isNodeReady(node) {
+		if !k8s.IsNodeReady(node) {
 			// no log entry here, because lack of node is should be logged on upper level only if node is nessesary
 			continue
 		}
 
 		// add pre-selected block devices
-		preSelectedBlockDevices := parseSelectedBlockDevicesLabelValue(node.GetLabels())
+		preSelectedBlockDevices := k8s.ParseSelectedBlockDevicesLabelValue(node.GetLabels())
 		for _, device := range preSelectedBlockDevices {
 			nodeDevice, found := nodeDevices[node.GetName()+"-"+device]
 			if !found {
@@ -87,7 +88,7 @@ func ListNodes(ctx context.Context, k8sClient client.Client, localNodeID string)
 		}
 
 		// add network addresses
-		nodeInfo.TCPAddresses, nodeInfo.RDMAAddresses = getNodeNetworkAddress(ctx, node)
+		nodeInfo.TCPAddresses, nodeInfo.RDMAAddresses = k8s.GetNodeNetworkAddress(ctx, node)
 		if node.GetName() == localNodeID {
 			nodeInfo.TCPAddresses = localNodeTCPAddresses
 			nodeInfo.RDMAAddresses = localNodeRDMAAddresses
@@ -122,7 +123,7 @@ func GetLocalNode(ctx context.Context, k8sClient client.Client, localNodeID stri
 	}
 
 	nodeInfo := NodeInfo{NodeID: node.GetName(), isLocal: true}
-	preSelectedBlockDevices := parseSelectedBlockDevicesLabelValue(node.GetLabels())
+	preSelectedBlockDevices := k8s.ParseSelectedBlockDevicesLabelValue(node.GetLabels())
 	for _, device := range preSelectedBlockDevices {
 		nodeDevice := meshstorv1.MeshStorNodeDevice{
 			ObjectMeta: metav1.ObjectMeta{
@@ -151,7 +152,7 @@ func (n *NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64)
 		return n.preSelectedDevices, nil
 	}
 
-	nodeLabel, err := getNodeLabelFromName(n.NodeID)
+	nodeLabel, err := k8s.GetNodeLabelFromName(n.NodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +188,7 @@ func (n *NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64)
 				Device:     device.Name,
 				Model:      device.Model,
 				Serial:     device.Serial,
-				Size:       getHumanReadableSize(device.Size),
+				Size:       k8s.GetHumanReadableSize(device.Size),
 				MultiQueue: device.MultiQueue,
 				SectorSize: device.LogicalSectorSize,
 			},
@@ -211,7 +212,7 @@ func (n *NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volume
 		}
 		knownCount, unknownCount := countCSIPartitions(ctx, deviceCR.Spec.Device, volumeCRs)
 		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{
-			BiggestUsableFreeSpace: getHumanReadableSize(biggestUsableFreeSpace),
+			BiggestUsableFreeSpace: k8s.GetHumanReadableSize(biggestUsableFreeSpace),
 			NumberOfVolumes:        knownCount,
 			NumberOfUnknownVolumes: unknownCount,
 			UpdatedAt:              &metav1.Time{Time: time.Now()},
@@ -260,7 +261,7 @@ func (n *NodeInfo) GetNetworkLatency() float64 {
 }
 
 func getLocalNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, string, error) {
-	localNodeTCPAddresses, localNodeRDMAAddresses := getNodeNetworkAddress(ctx, node)
+	localNodeTCPAddresses, localNodeRDMAAddresses := k8s.GetNodeNetworkAddress(ctx, node)
 	localNodeTCPAddresses, err := network.GetInterfaceAddressesWithMask(ctx, localNodeTCPAddresses)
 	if err != nil {
 		return localNodeTCPAddresses, localNodeRDMAAddresses, err

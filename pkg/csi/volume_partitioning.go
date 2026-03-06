@@ -17,6 +17,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -85,7 +86,7 @@ func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
 	}
 
-	capacityBytes, err := getVolumeCapacityBytes(volumeCR)
+	capacityBytes, err := k8s.GetVolumeCapacityBytes(volumeCR)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +172,7 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	// get correct local partition UUID from volume CR
 	var localCRPartitionUUID string
 	if nodeID != "" && volumeCR != nil {
-		localCRPartitionUUID, _ = getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID)
+		localCRPartitionUUID, _ = nvmeof.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID, k8s.MountablePartitionStates)
 	}
 
 	// find local partition by volume ID

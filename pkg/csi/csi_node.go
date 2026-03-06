@@ -18,6 +18,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
@@ -116,7 +117,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// get expected partitions from volume CR
-	localCRPartitionUUID, remoteCRPartitions := getPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID)
+	localCRPartitionUUID, remoteCRPartitions := nvmeof.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID, k8s.MountablePartitionStates)
 	if partition != nil && localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
 		csilog.LogErrorS(ctx, nil, "local partition does not match CR partition", "localCRPartitionUUID", localCRPartitionUUID, "localPartitionUUID", partition.PartitionUUID)
 	}
@@ -524,9 +525,9 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	}
 
 	if mdraid.IsSyncInProgress(mdStat) {
-		volumeCR.Status.Phase = crPhaseSyncing
+		volumeCR.Status.Phase = k8s.PhaseSyncing
 	} else if mdraid.AreExpectedMembersSynced(mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy)) {
-		volumeCR.Status.Phase = crPhaseSynced
+		volumeCR.Status.Phase = k8s.PhaseSynced
 		mdStat.BlocksSyncedPct = 100
 	}
 
@@ -568,7 +569,7 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	if len(rdmaAddresses) == 0 {
 		csilog.LogInfoS(ctx, "no up RDMA interfaces found")
 	} else {
-		csilog.LogInfoS(ctx, "RDMA addresses", "node", n.nodeID, meshstorAddressRDMALabelKey, strings.Join(rdmaAddresses, ","))
+		csilog.LogInfoS(ctx, "RDMA addresses", "node", n.nodeID, k8s.AddressRDMALabelKey, strings.Join(rdmaAddresses, ","))
 		err = updateK8sNodeAnnotation(ctx, n.driver.k8sClient, n.nodeID, rdmaAddresses)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to update node annotation", "node", n.nodeID)

@@ -1,0 +1,71 @@
+// Copyright 2025, 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package k8s
+
+import "errors"
+
+const (
+	SelectedBlockDevicesLabelKey = "meshstor.io/selected-block-devices"
+	NodeLabelPrefix              = "meshstor.io/node-"
+	AddressTCPLabelKey           = "meshstor.io/nvme-over-tcp-address"
+	AddressRDMALabelKey          = "meshstor.io/nvme-over-rdma-address"
+)
+
+const (
+	PhaseNew       = "New"
+	PhaseRequested = "Requested"
+	PhaseSyncing   = "Syncing"
+	PhaseSynced    = "Synced"
+	PhaseReplacing = "Replacing"
+	PhaseDeleting  = "Deleting"
+
+	StateRequested = "Requested" // partition doesn't exist yet, but is requested to be created
+	StateCreated   = "Created"   // partition exists and not mounted yet
+	StateSyncing   = "Syncing"   // partition is mounted and syncing
+	StateSynced    = "Synced"    // partition is mounted and synced
+	StateFaulty    = "Faulty"    // partition is mounted and faulty
+	StateMissing   = "Missing"   // partition exsists, was mounted but is not mounted anymore
+	StateDeleting  = "Deleting"  // partition is going to be deleted
+	StateUnknown   = "Unknown"   // partition state is unknown
+)
+
+const (
+	NumberOfCopiesContextKey   = "numberOfCopies"
+	NumberOfCopiesDefaultValue = 2
+	NumberOfCopiesMinimumValue = 1
+	DrivesPerCopyContextKey    = "drivesPerCopy"
+	DrivesPerCopyDefaultValue  = 1
+	DrivesPerCopyMinimumValue  = 1
+)
+
+//nolint:gochecknoglobals // it is constant...
+var (
+	MountedPartitionStates   = []string{StateSyncing, StateSynced, StateFaulty}
+	MountablePartitionStates = []string{StateCreated, StateMissing, StateSyncing, StateSynced, StateFaulty}
+)
+
+// Partition represents a volume partition on a node.
+type Partition struct {
+	NodeID        string `json:"nodeID"` //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
+	State         string `json:"state,omitempty"`
+	PartitionUUID string `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
+	UpdatedAt     string `json:"updatedAt,omitempty"`
+}
+
+const DefaultGracePeriodSeconds = int64(10)
+
+var (
+	ErrPodNotFoundOnNode               = errors.New("pod not found")
+	ErrFailedToKillProcessesInContainer = errors.New("failed to kill processes in container")
+	ErrFailedToExtractPodUUID           = errors.New("failed to extract pod UUID from target path")
+
+	ErrInvalidVolumeCapacityBytes = errors.New("invalid volume capacity bytes")
+	ErrInvalidVolumeValue         = errors.New("invalid volume value")
+	ErrInvalidVolumeOverflow      = errors.New("invalid volume overflow")
+	ErrInvalidVolumeUnit          = errors.New("invalid volume unit")
+	ErrInvalidFieldName           = errors.New("invalid field name")
+
+	ErrGetNodeLabelFromName = errors.New("failed to get node label from name")
+	ErrHashVolumeID         = errors.New("failed to hash volume ID")
+)

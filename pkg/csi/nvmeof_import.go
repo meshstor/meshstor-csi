@@ -10,6 +10,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -35,7 +36,7 @@ func connectRemotePartitions(
 			continue
 		}
 		for _, remotePartition := range volumeCR.Status.Partitions {
-			if !slices.Contains(mountablePartitionStates, remotePartition.State) {
+			if !slices.Contains(k8s.MountablePartitionStates, remotePartition.State) {
 				continue
 			}
 			crPartitionsByNamespaceID[volumeCR.Spec.NVMEoFNamespaceID] = append(crPartitionsByNamespaceID[volumeCR.Spec.NVMEoFNamespaceID], remotePartition)
@@ -110,7 +111,7 @@ func importPartitions(
 			if remotePartition.NodeID == localNodeID {
 				continue
 			}
-			if !slices.Contains(mountablePartitionStates, remotePartition.State) {
+			if !slices.Contains(k8s.MountablePartitionStates, remotePartition.State) {
 				continue
 			}
 			remoteNode, found := nodes[remotePartition.NodeID]

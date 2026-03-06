@@ -5,8 +5,10 @@ package nvmeof
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -42,6 +44,25 @@ type Partition struct {
 	RemoteAddress     string `json:"remoteAddress"`
 	LocalAddress      string `json:"localAddress"`
 	NVMEoFTransport   string `json:"nvmeofTransport"`
+}
+
+// GetPartitionsFromVolumeCR extracts local partition UUID and remote partitions from volume CR partitions.
+func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string, mountableStates []string) (string, []Partition) {
+	var localPartitionUUID string
+	var remotePartitions []Partition
+	for _, partition := range partitions {
+		if partition.NodeID == nodeID {
+			localPartitionUUID = partition.PartitionUUID
+		} else if slices.Contains(mountableStates, partition.State) {
+			remotePartitions = append(remotePartitions, Partition{
+				RemoteNodeID:      partition.NodeID,
+				PartitionUUID:     partition.PartitionUUID,
+				NVMEoFNamespaceID: nvmeofNamespaceID,
+			})
+		}
+	}
+
+	return localPartitionUUID, remotePartitions
 }
 
 // HostQualifiedName returns the NVMe host qualified name for a node.

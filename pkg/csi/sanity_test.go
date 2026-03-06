@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -41,7 +42,7 @@ func TestSanity(t *testing.T) {
 
 	patches := gomonkey.NewPatches()
 	// force only one copy of the volume
-	patches.ApplyFunc(parseVolumeContextValue, func(map[string]string, string) (int, error) { return 1, nil })
+	patches.ApplyFunc(k8s.ParseVolumeContextValue, func(map[string]string, string) (int, error) { return 1, nil })
 	// force md777 device path
 	patches.ApplyFunc(mdraid.CalculateNextDeviceName, func() string { return "md777" })
 	// force valid volume ID
@@ -59,9 +60,9 @@ func TestSanity(t *testing.T) {
 		return newVolumeID[offset:end]
 	})
 	// make loop777 device smaller
-	patches.ApplyFunc(getVolumeCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(512 * 1024 * 1024), nil })
+	patches.ApplyFunc(k8s.GetVolumeCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(512 * 1024 * 1024), nil })
 	// force pod to be managed
-	patches.ApplyFunc(isPodManaged, func(*corev1.Pod) bool { return true })
+	patches.ApplyFunc(k8s.IsPodManaged, func(*corev1.Pod) bool { return true })
 	patches.ApplyFunc(isPodManagedByVolumeID, func(context.Context, client.Client, string, string) (bool, error) { return true, nil })
 	t.Cleanup(patches.Reset)
 
@@ -86,10 +87,10 @@ func TestSanity(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name: testNodeID,
 			Labels: map[string]string{
-				selectedBlockDevicesLabelKey: deviceEnv,
+				k8s.SelectedBlockDevicesLabelKey: deviceEnv,
 			},
 			Annotations: map[string]string{
-				meshstorAddressTCPLabelKey: "127.0.0.1",
+				k8s.AddressTCPLabelKey: "127.0.0.1",
 			},
 		},
 		Status: corev1.NodeStatus{

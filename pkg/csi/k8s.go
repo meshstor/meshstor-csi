@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -211,12 +212,12 @@ func requestVolumeCRPartitions(
 	partition *blkid.DeviceInfo,
 	volumeContext map[string]string,
 ) error {
-	numberOfCopies, err := parseVolumeContextValue(volumeContext, numberOfCopiesContextKey)
+	numberOfCopies, err := k8s.ParseVolumeContextValue(volumeContext, numberOfCopiesContextKey)
 	if err != nil {
 		return err
 	}
 	delete(nodes, nodeID)
-	nodesFromVolumeCR := getNodesFromVolumeCRPartitions(volumeCR.Status.Partitions, nodeID)
+	nodesFromVolumeCR := k8s.GetNodesFromVolumeCRPartitions(volumeCR.Status.Partitions, nodeID)
 	nodesToRequest := slices.Collect(maps.Keys(nodes))
 	nodesToRequest = slices.DeleteFunc(nodesToRequest, func(node string) bool {
 		return slices.Contains(nodesFromVolumeCR, node)
@@ -384,7 +385,7 @@ func updateVolumeCRNodeLabels(
 	}
 
 	if volumeCR.Status.NodeName != "" {
-		label, err := getNodeLabelFromName(volumeCR.Status.NodeName)
+		label, err := k8s.GetNodeLabelFromName(volumeCR.Status.NodeName)
 		if err != nil {
 			return err
 		}
@@ -392,7 +393,7 @@ func updateVolumeCRNodeLabels(
 	}
 
 	for _, partition := range volumeCR.Status.Partitions {
-		label, err := getNodeLabelFromName(partition.NodeID)
+		label, err := k8s.GetNodeLabelFromName(partition.NodeID)
 		if err != nil {
 			return err
 		}
@@ -469,7 +470,7 @@ func deleteVolumeCR(ctx context.Context, k8sClient client.Client, name string) e
 
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
 func listVolumeCRsByNodeID(ctx context.Context, k8sClient client.Client, nodeID string) ([]meshstorv1.MeshStorVolume, error) {
-	label, err := getNodeLabelFromName(nodeID)
+	label, err := k8s.GetNodeLabelFromName(nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -525,7 +526,7 @@ func getCapacityFromDeviceCRs(ctx context.Context, k8sClient client.Client, numb
 
 	nodeAllCapacities := make(map[string][]int64)
 	for _, nodeDevice := range nodeDeviceList.Items {
-		freeSpaceBytes, err := parseHumanReadableSize(nodeDevice.Status.BiggestUsableFreeSpace)
+		freeSpaceBytes, err := k8s.ParseHumanReadableSize(nodeDevice.Status.BiggestUsableFreeSpace)
 		if err != nil {
 			csilog.LogWarningS(ctx, "failed to parse node device free space", "nodeDevice", nodeDevice.Name, "error", err)
 			continue
@@ -609,7 +610,7 @@ func updateDeviceCRStats(ctx context.Context, k8sClient client.Client, localNode
 	}
 
 	// remove unused devices
-	nodeLabel, err := getNodeLabelFromName(nodeID)
+	nodeLabel, err := k8s.GetNodeLabelFromName(nodeID)
 	if err != nil {
 		return err
 	}
@@ -641,7 +642,7 @@ func evictPod(ctx context.Context, k8sClient client.Client, pod *corev1.Pod) err
 			Namespace: pod.Namespace,
 		},
 		DeleteOptions: &metav1.DeleteOptions{
-			GracePeriodSeconds: &[]int64{getGracePeriodSeconds(pod)}[0],
+			GracePeriodSeconds: &[]int64{k8s.GetGracePeriodSeconds(pod)}[0],
 		},
 	}
 

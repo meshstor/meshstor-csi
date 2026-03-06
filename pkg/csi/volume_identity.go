@@ -14,17 +14,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-var (
-	ErrMDDeviceNotFound     = errors.New("no healthy MD device found")
-	ErrGetNodeLabelFromName = errors.New("failed to get node label from name")
-	ErrHashVolumeID         = errors.New("failed to hash volume ID")
-)
+var ErrMDDeviceNotFound = errors.New("no healthy MD device found")
 
 //nolint:gochecknoglobals // it is constant, needed for mocking in tests
 var (
@@ -102,7 +99,7 @@ func calculateNVMEoFNamespaceID(ctx context.Context, k8sClient client.Client, vo
 	hasher := fnv.New32a()
 	_, err := hasher.Write([]byte(volumeID))
 	if err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrHashVolumeID, err)
+		return 0, fmt.Errorf("%w: %w", k8s.ErrHashVolumeID, err)
 	}
 	namespaceID := (uint16(hasher.Sum32()) & 0x1FFF) + 1 //nolint:gosec,mnd // it is safe, result should be from 1 to 8192
 
@@ -120,12 +117,3 @@ func calculateNVMEoFNamespaceID(ctx context.Context, k8sClient client.Client, vo
 	return namespaceID, nil
 }
 
-func getNodeLabelFromName(name string) (string, error) {
-	hash := fnv.New64a()
-	_, err := hash.Write([]byte(name))
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrGetNodeLabelFromName, err)
-	}
-
-	return fmt.Sprintf("%s%x", nodeLabelPrefix, hash.Sum64()), nil
-}

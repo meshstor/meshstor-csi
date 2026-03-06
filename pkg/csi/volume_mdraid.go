@@ -17,6 +17,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
@@ -481,7 +482,7 @@ func findVolumeCRByPartitionUUID(partition blkid.DeviceInfo, nodeID string, volu
 			if remotePartition.PartitionUUID != partition.PartitionUUID {
 				continue
 			}
-			if !slices.Contains(mountablePartitionStates, remotePartition.State) {
+			if !slices.Contains(k8s.MountablePartitionStates, remotePartition.State) {
 				continue
 			}
 

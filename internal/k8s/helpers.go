@@ -1,0 +1,311 @@
+// Copyright 2025, 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package k8s
+
+import (
+	"context"
+	"fmt"
+	"hash/fnv"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/network"
+)
+
+// GetPartitionState returns the state of a partition for the given node.
+func GetPartitionState(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) (string, bool) {
+	for _, partition := range partitions {
+		if partition.NodeID == nodeID {
+			return partition.State, true
+		}
+	}
+
+	return "", false
+}
+
+// IsNodeReady checks if a node has a Ready condition with a status of True.
+func IsNodeReady(node corev1.Node) bool {
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == corev1.NodeReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+
+	return false
+}
+
+// GetVolumeCapacityBytes returns the capacity of a volume CR as uint64.
+func GetVolumeCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
+	if volumeCR.Spec.CapacityBytes < 0 {
+		return 0, fmt.Errorf("%w: %d", ErrInvalidVolumeCapacityBytes, volumeCR.Spec.CapacityBytes)
+	}
+
+	return uint64(volumeCR.Spec.CapacityBytes), nil //nolint:gosec // we checked value above
+}
+
+// GetHumanReadableSize converts a byte value to a human-readable string (e.g., "1.5Gi").
+func GetHumanReadableSize(valueBytes uint64) string {
+	if valueBytes < 1024 { //nolint:mnd // yes, magic number
+		return fmt.Sprintf("%dB", valueBytes)
+	}
+
+	value := float64(valueBytes)
+	units := []string{"Ki", "Mi", "Gi", "Ti", "Pi", "Ei"}
+
+	valueUnit := value / 1024 //nolint:mnd // yes, magic number here too
+	unitIndex := 0
+	for unitIndex < len(units)-1 && valueUnit >= 1024 {
+		valueUnit /= 1024
+		unitIndex++
+	}
+
+	// Keep this stable and readable: 1 decimal, no trailing zeros.
+	rounded := math.Round(valueUnit*10) / 10 //nolint:mnd // yes, 1 decimal is still magic number
+	if rounded == math.Trunc(rounded) {
+		return fmt.Sprintf("%.0f%s", rounded, units[unitIndex])
+	}
+
+	return fmt.Sprintf("%.1f%s", rounded, units[unitIndex])
+}
+
+// ParseHumanReadableSize parses a human-readable size string (e.g., "1.5Gi") to bytes.
+func ParseHumanReadableSize(value string) (int64, error) {
+	trimmedValue := strings.TrimSpace(value)
+	if trimmedValue == "" {
+		return 0, nil
+	}
+
+	//nolint:mnd // yes, magic numbers here too
+	unitMultipliers := []struct {
+		suffix     string
+		multiplier float64
+	}{
+		{suffix: "Ei", multiplier: float64(1 << 60)},
+		{suffix: "Pi", multiplier: float64(1 << 50)},
+		{suffix: "Ti", multiplier: float64(1 << 40)},
+		{suffix: "Gi", multiplier: float64(1 << 30)},
+		{suffix: "Mi", multiplier: float64(1 << 20)},
+		{suffix: "Ki", multiplier: float64(1 << 10)},
+		{suffix: "B", multiplier: 1},
+	}
+
+	for _, unitMultiplier := range unitMultipliers {
+		if !strings.HasSuffix(trimmedValue, unitMultiplier.suffix) {
+			continue
+		}
+
+		numberText := strings.TrimSpace(strings.TrimSuffix(trimmedValue, unitMultiplier.suffix))
+		if numberText == "" {
+			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeValue, value)
+		}
+
+		numberValue, err := strconv.ParseFloat(numberText, 64)
+		if err != nil {
+			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeValue, value)
+		}
+		if numberValue < 0 {
+			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeValue, value)
+		}
+
+		bytesValue := numberValue * unitMultiplier.multiplier
+		maximumSignedInteger64 := float64(math.MaxInt64)
+		if bytesValue > maximumSignedInteger64 {
+			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeOverflow, value)
+		}
+
+		return int64(math.Round(bytesValue)), nil
+	}
+
+	return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeUnit, value)
+}
+
+// GetNodeNetworkAddress returns the TCP and RDMA addresses for a node.
+func GetNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, string) {
+	annotations := node.GetAnnotations()
+	networkTCPAddress, foundTCP := network.NormalizeNodeAddressList(ctx, node.Name, annotations[AddressTCPLabelKey])
+	networkRDMAAddress, _ := network.NormalizeNodeAddressList(ctx, node.Name, annotations[AddressRDMALabelKey])
+	if foundTCP {
+		return networkTCPAddress, networkRDMAAddress
+	}
+
+	for _, address := range node.Status.Addresses {
+		if address.Type == corev1.NodeInternalIP {
+			return strings.TrimSpace(address.Address), networkRDMAAddress
+		}
+	}
+
+	return "", networkRDMAAddress
+}
+
+// ParseSelectedBlockDevicesLabelValue extracts device names from the selected-block-devices label.
+func ParseSelectedBlockDevicesLabelValue(labels map[string]string) []string {
+	selectedBlockDevicesLabelValue, found := labels[SelectedBlockDevicesLabelKey]
+	if !found || strings.TrimSpace(selectedBlockDevicesLabelValue) == "" {
+		return []string{}
+	}
+
+	deviceNames := make([]string, 0)
+	for deviceName := range strings.SplitSeq(selectedBlockDevicesLabelValue, ",") {
+		deviceName = strings.TrimSpace(deviceName)
+		if deviceName == "" {
+			continue
+		}
+		deviceNames = append(deviceNames, deviceName)
+	}
+
+	return deviceNames
+}
+
+// GetNodesFromVolumeCRPartitions returns remote node IDs from volume CR partitions.
+func GetNodesFromVolumeCRPartitions(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) []string {
+	nodes := make([]string, 0)
+	for _, partition := range partitions {
+		if partition.NodeID == nodeID {
+			continue
+		}
+		nodes = append(nodes, partition.NodeID)
+	}
+
+	return nodes
+}
+
+// ParseVolumeContextValue parses an integer value from the volume context with defaults.
+func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) (int, error) {
+	var defaultValue, minimumValue int
+
+	switch fieldName {
+	case NumberOfCopiesContextKey:
+		defaultValue = NumberOfCopiesDefaultValue
+		minimumValue = NumberOfCopiesMinimumValue
+	case DrivesPerCopyContextKey:
+		defaultValue = DrivesPerCopyDefaultValue
+		minimumValue = DrivesPerCopyMinimumValue
+	default:
+		return 0, fmt.Errorf("%w: %s", ErrInvalidFieldName, fieldName)
+	}
+
+	valueString, ok := volumeContext[fieldName]
+	if !ok {
+		return defaultValue, nil
+	}
+
+	value, err := strconv.Atoi(valueString)
+	if err != nil {
+		return defaultValue, fmt.Errorf("%w: %w", ErrInvalidVolumeValue, err)
+	}
+	if value < minimumValue {
+		return defaultValue, fmt.Errorf("%w: %d", ErrInvalidVolumeValue, value)
+	}
+
+	return value, nil
+}
+
+// GetStartIndexFromStartingToken returns the start index for pagination.
+func GetStartIndexFromStartingToken(volumeList []meshstorv1.MeshStorVolume, startingToken string) (int, error) {
+	if startingToken == "" {
+		return 0, nil
+	}
+
+	for index, volume := range volumeList {
+		if volume.Name == startingToken {
+			return index + 1, nil
+		}
+	}
+
+	return 0, status.Errorf(codes.Aborted, "Invalid starting_token: %s", startingToken)
+}
+
+// GetNodeLabelFromName generates a deterministic label key from a node name.
+func GetNodeLabelFromName(name string) (string, error) {
+	hash := fnv.New64a()
+	_, err := hash.Write([]byte(name))
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrGetNodeLabelFromName, err)
+	}
+
+	return fmt.Sprintf("%s%x", NodeLabelPrefix, hash.Sum64()), nil
+}
+
+// IsPodManaged checks if the pod is part of statefulset, daemonset, deployment, etc.
+func IsPodManaged(pod *corev1.Pod) bool {
+	for _, owner := range pod.OwnerReferences {
+		if owner.Kind == "StatefulSet" || owner.Kind == "DaemonSet" || owner.Kind == "ReplicaSet" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// GetGracePeriodSeconds returns the termination grace period for a pod.
+func GetGracePeriodSeconds(pod *corev1.Pod) int64 {
+	if pod.Spec.TerminationGracePeriodSeconds != nil {
+		return *pod.Spec.TerminationGracePeriodSeconds
+	}
+
+	return DefaultGracePeriodSeconds
+}
+
+// GetPodUIDFromTargetPath extracts the pod UID from a target path.
+func GetPodUIDFromTargetPath(targetPath string) (string, error) {
+	elements := strings.Split(targetPath, "/")
+	for i, element := range elements {
+		if element == "pods" {
+			if i+1 < len(elements) && elements[i+1] != "" {
+				return elements[i+1], nil
+			}
+		}
+	}
+
+	return targetPath, fmt.Errorf("%w: %s", ErrFailedToExtractPodUUID, targetPath)
+}
+
+// RunningContainers returns the names of all running containers in a pod.
+func RunningContainers(pod *corev1.Pod) []string {
+	runningContainerNames := make([]string, 0)
+
+	allContainerStatuses := make([]corev1.ContainerStatus, 0,
+		len(pod.Status.InitContainerStatuses)+len(pod.Status.ContainerStatuses)+len(pod.Status.EphemeralContainerStatuses))
+	allContainerStatuses = append(allContainerStatuses, pod.Status.InitContainerStatuses...)
+	allContainerStatuses = append(allContainerStatuses, pod.Status.ContainerStatuses...)
+	allContainerStatuses = append(allContainerStatuses, pod.Status.EphemeralContainerStatuses...)
+
+	for _, containerStatus := range allContainerStatuses {
+		if containerStatus.State.Running != nil {
+			runningContainerNames = append(runningContainerNames, containerStatus.Name)
+		}
+	}
+
+	return runningContainerNames
+}
+
+// calculateNVMEoFNamespaceID computes a unique NVMEoF namespace ID for a volume.
+func calculateNVMEoFNamespaceID(existingVolumes []meshstorv1.MeshStorVolume, volumeID string) (uint16, error) {
+	hasher := fnv.New32a()
+	_, err := hasher.Write([]byte(volumeID))
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrHashVolumeID, err)
+	}
+	namespaceID := (uint16(hasher.Sum32()) & 0x1FFF) + 1 //nolint:gosec,mnd // it is safe, result should be from 1 to 8192
+
+	for _, volumeCR := range existingVolumes {
+		if volumeCR.Spec.NVMEoFNamespaceID == namespaceID {
+			return calculateNVMEoFNamespaceID(existingVolumes, volumeID+"1")
+		}
+	}
+
+	return namespaceID, nil
+}
+
+// filterActivePartitionStates returns true if the state indicates the partition is mounted.
+func filterActivePartitionStates(state string) bool {
+	return slices.Contains(MountedPartitionStates, state)
+}

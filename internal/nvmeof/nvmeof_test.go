@@ -6,14 +6,67 @@ package nvmeof_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
+
+func TestGetPartitionsFromVolumeCustomResource(t *testing.T) {
+	t.Parallel()
+
+	mountableStates := []string{"Created", "Missing", "Syncing", "Synced", "Faulty"}
+
+	partitions := []meshstorv1.MeshStorVolumePartition{
+		{
+			NodeID:        "local-node",
+			PartitionUUID: "local-partition-uuid",
+			State:         "Created",
+		},
+		{
+			NodeID:        "remote-node-one",
+			PartitionUUID: "remote-partition-uuid-one",
+			State:         "Created",
+		},
+		{
+			NodeID:        "remote-node-two",
+			PartitionUUID: "remote-partition-uuid-two",
+			State:         "Deleting",
+		},
+		{
+			NodeID:        "remote-node-three",
+			PartitionUUID: "remote-partition-uuid-three",
+			State:         "Syncing",
+		},
+	}
+
+	namespaceID := uint16(7)
+	localPartitionUUID, remotePartitions := nvmeof.GetPartitionsFromVolumeCR(partitions, namespaceID, "local-node", mountableStates)
+	if localPartitionUUID != "local-partition-uuid" {
+		t.Fatalf("localPartitionUUID=%q, want %q", localPartitionUUID, "local-partition-uuid")
+	}
+
+	expectedRemotePartitions := []nvmeof.Partition{
+		{
+			RemoteNodeID:      "remote-node-one",
+			PartitionUUID:     "remote-partition-uuid-one",
+			NVMEoFNamespaceID: namespaceID,
+		},
+		{
+			RemoteNodeID:      "remote-node-three",
+			PartitionUUID:     "remote-partition-uuid-three",
+			NVMEoFNamespaceID: namespaceID,
+		},
+	}
+	if !reflect.DeepEqual(remotePartitions, expectedRemotePartitions) {
+		t.Fatalf("remotePartitions=%v, want %v", remotePartitions, expectedRemotePartitions)
+	}
+}
 
 func TestHostQualifiedName(t *testing.T) {
 	t.Parallel()

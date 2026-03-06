@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
+	k8s "github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -66,13 +67,13 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Error(codes.InvalidArgument, "Volume Capabilities cannot be empty")
 	}
 
-	numberOfCopies, err := parseVolumeContextValue(req.GetParameters(), numberOfCopiesContextKey)
+	numberOfCopies, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.NumberOfCopiesContextKey)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to parse number of copies")
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of copies: %v", err)
 	}
 
-	drivesPerCopy, err := parseVolumeContextValue(req.GetParameters(), drivesPerCopyContextKey)
+	drivesPerCopy, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.DrivesPerCopyContextKey)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to parse drives per copy")
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse drives per copy: %v", err)
@@ -222,7 +223,7 @@ func (d *controllerServer) ListVolumes(ctx context.Context, req *csi.ListVolumes
 		return nil, status.Errorf(codes.Unavailable, "Failed to list volume CRs: %v", err)
 	}
 
-	startIndex, wrappedErr := getStartIndexFromStartingToken(volumeList, req.GetStartingToken())
+	startIndex, wrappedErr := k8s.GetStartIndexFromStartingToken(volumeList, req.GetStartingToken())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get start index from starting token")
 		return nil, wrappedErr
@@ -276,13 +277,13 @@ func (d *controllerServer) GetCapacity(ctx context.Context, req *csi.GetCapacity
 		}
 	}
 
-	numberOfCopies, err := parseVolumeContextValue(req.GetParameters(), numberOfCopiesContextKey)
+	numberOfCopies, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.NumberOfCopiesContextKey)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to parse number of copies")
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of copies: %v", err)
 	}
 
-	drivesPerCopy, err := parseVolumeContextValue(req.GetParameters(), drivesPerCopyContextKey)
+	drivesPerCopy, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.DrivesPerCopyContextKey)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to parse number of copies")
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of copies: %v", err)

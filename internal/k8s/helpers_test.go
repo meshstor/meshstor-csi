@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csi //nolint:testpackage // it tests internal functions
+package k8s
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
-	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 )
 
 func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
@@ -60,60 +59,11 @@ func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			gotDeviceNames := parseSelectedBlockDevicesLabelValue(map[string]string{selectedBlockDevicesLabelKey: testCase.selectedBlockDevicesLabelValue})
+			gotDeviceNames := ParseSelectedBlockDevicesLabelValue(map[string]string{SelectedBlockDevicesLabelKey: testCase.selectedBlockDevicesLabelValue})
 			if !reflect.DeepEqual(gotDeviceNames, testCase.wantDeviceNames) {
-				t.Fatalf("parseSelectedBlockDevicesLabelValue(%q)=%v, want %v", testCase.selectedBlockDevicesLabelValue, gotDeviceNames, testCase.wantDeviceNames)
+				t.Fatalf("ParseSelectedBlockDevicesLabelValue(%q)=%v, want %v", testCase.selectedBlockDevicesLabelValue, gotDeviceNames, testCase.wantDeviceNames)
 			}
 		})
-	}
-}
-
-func TestGetPartitionsFromVolumeCustomResource(t *testing.T) {
-	t.Parallel()
-
-	partitions := []meshstorv1.MeshStorVolumePartition{
-		{
-			NodeID:        "local-node",
-			PartitionUUID: "local-partition-uuid",
-			State:         partitionStateCreated,
-		},
-		{
-			NodeID:        "remote-node-one",
-			PartitionUUID: "remote-partition-uuid-one",
-			State:         partitionStateCreated,
-		},
-		{
-			NodeID:        "remote-node-two",
-			PartitionUUID: "remote-partition-uuid-two",
-			State:         partitionStateDeleting,
-		},
-		{
-			NodeID:        "remote-node-three",
-			PartitionUUID: "remote-partition-uuid-three",
-			State:         partitionStateSyncing,
-		},
-	}
-
-	namespaceID := uint16(7)
-	localPartitionUUID, remotePartitions := getPartitionsFromVolumeCR(partitions, namespaceID, "local-node")
-	if localPartitionUUID != "local-partition-uuid" {
-		t.Fatalf("localPartitionUUID=%q, want %q", localPartitionUUID, "local-partition-uuid")
-	}
-
-	expectedRemotePartitions := []nvmeof.Partition{
-		{
-			RemoteNodeID:      "remote-node-one",
-			PartitionUUID:     "remote-partition-uuid-one",
-			NVMEoFNamespaceID: namespaceID,
-		},
-		{
-			RemoteNodeID:      "remote-node-three",
-			PartitionUUID:     "remote-partition-uuid-three",
-			NVMEoFNamespaceID: namespaceID,
-		},
-	}
-	if !reflect.DeepEqual(remotePartitions, expectedRemotePartitions) {
-		t.Fatalf("remotePartitions=%v, want %v", remotePartitions, expectedRemotePartitions)
 	}
 }
 
@@ -124,29 +74,29 @@ func TestGetPartitionState(t *testing.T) {
 		{
 			NodeID:        "node-one",
 			PartitionUUID: "partition-one",
-			State:         partitionStateCreated,
+			State:         StateCreated,
 		},
 		{
 			NodeID:        "node-two",
 			PartitionUUID: "partition-two",
-			State:         partitionStateSyncing,
+			State:         StateSyncing,
 		},
 	}
 
-	state, found := getPartitionState(partitions, "node-two")
+	state, found := GetPartitionState(partitions, "node-two")
 	if !found {
-		t.Fatal("getPartitionState returned found=false, want true")
+		t.Fatal("GetPartitionState returned found=false, want true")
 	}
-	if state != partitionStateSyncing {
-		t.Fatalf("getPartitionState state=%q, want %q", state, partitionStateSyncing)
+	if state != StateSyncing {
+		t.Fatalf("GetPartitionState state=%q, want %q", state, StateSyncing)
 	}
 
-	state, found = getPartitionState(partitions, "node-three")
+	state, found = GetPartitionState(partitions, "node-three")
 	if found {
-		t.Fatal("getPartitionState returned found=true, want false")
+		t.Fatal("GetPartitionState returned found=true, want false")
 	}
 	if state != "" {
-		t.Fatalf("getPartitionState state=%q, want empty string", state)
+		t.Fatalf("GetPartitionState state=%q, want empty string", state)
 	}
 }
 
@@ -158,9 +108,9 @@ func TestGetVolumeCapacityBytes(t *testing.T) {
 			CapacityBytes: 2048,
 		},
 	}
-	capacityBytes, err := getVolumeCapacityBytes(volumeResource)
+	capacityBytes, err := GetVolumeCapacityBytes(volumeResource)
 	if err != nil {
-		t.Fatalf("getVolumeCapacityBytes returned error: %v", err)
+		t.Fatalf("GetVolumeCapacityBytes returned error: %v", err)
 	}
 	if capacityBytes != 2048 {
 		t.Fatalf("capacityBytes=%d, want %d", capacityBytes, 2048)
@@ -171,9 +121,9 @@ func TestGetVolumeCapacityBytes(t *testing.T) {
 			CapacityBytes: -1,
 		},
 	}
-	capacityBytes, err = getVolumeCapacityBytes(negativeVolumeResource)
+	capacityBytes, err = GetVolumeCapacityBytes(negativeVolumeResource)
 	if err == nil {
-		t.Fatal("getVolumeCapacityBytes expected error, got nil")
+		t.Fatal("GetVolumeCapacityBytes expected error, got nil")
 	}
 	if !errors.Is(err, ErrInvalidVolumeCapacityBytes) {
 		t.Fatalf("error=%v, want ErrInvalidVolumeCapacityBytes", err)
@@ -202,9 +152,9 @@ func TestGetHumanReadableSize(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			actual := getHumanReadableSize(testCase.valueBytes)
+			actual := GetHumanReadableSize(testCase.valueBytes)
 			if actual != testCase.expected {
-				t.Fatalf("getHumanReadableSize(%d)=%q, want %q", testCase.valueBytes, actual, testCase.expected)
+				t.Fatalf("GetHumanReadableSize(%d)=%q, want %q", testCase.valueBytes, actual, testCase.expected)
 			}
 		})
 	}
@@ -231,12 +181,12 @@ func TestParseHumanReadableSize(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			actualBytes, err := parseHumanReadableSize(testCase.value)
+			actualBytes, err := ParseHumanReadableSize(testCase.value)
 			if err != nil {
-				t.Fatalf("parseHumanReadableSize(%q) returned error: %v", testCase.value, err)
+				t.Fatalf("ParseHumanReadableSize(%q) returned error: %v", testCase.value, err)
 			}
 			if actualBytes != testCase.expectedBytes {
-				t.Fatalf("parseHumanReadableSize(%q)=%d, want %d", testCase.value, actualBytes, testCase.expectedBytes)
+				t.Fatalf("ParseHumanReadableSize(%q)=%d, want %d", testCase.value, actualBytes, testCase.expectedBytes)
 			}
 		})
 	}
@@ -246,9 +196,9 @@ func TestParseHumanReadableSize(t *testing.T) {
 		t.Run("invalid_"+value, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := parseHumanReadableSize(value)
+			_, err := ParseHumanReadableSize(value)
 			if err == nil {
-				t.Fatalf("parseHumanReadableSize(%q) expected error, got nil", value)
+				t.Fatalf("ParseHumanReadableSize(%q) expected error, got nil", value)
 			}
 
 			if !errors.Is(err, ErrInvalidVolumeValue) && !errors.Is(err, ErrInvalidVolumeUnit) {
@@ -273,8 +223,8 @@ func TestGetNodeNetworkAddress(t *testing.T) {
 		{
 			name: "annotation_preferred",
 			annotations: map[string]string{
-				meshstorAddressTCPLabelKey:  "10.0.0.1/24, 10.0.0.2/24",
-				meshstorAddressRDMALabelKey: "192.168.0.1/24",
+				AddressTCPLabelKey:  "10.0.0.1/24, 10.0.0.2/24",
+				AddressRDMALabelKey: "192.168.0.1/24",
 			},
 			addresses: []corev1.NodeAddress{
 				{
@@ -288,7 +238,7 @@ func TestGetNodeNetworkAddress(t *testing.T) {
 		{
 			name: "fallback_to_internal_address",
 			annotations: map[string]string{
-				meshstorAddressRDMALabelKey: "192.168.1.1/24",
+				AddressRDMALabelKey: "192.168.1.1/24",
 			},
 			addresses: []corev1.NodeAddress{
 				{
@@ -315,7 +265,7 @@ func TestGetNodeNetworkAddress(t *testing.T) {
 				},
 			}
 
-			networkAddress, secondaryNetworkAddress := getNodeNetworkAddress(ctx, node)
+			networkAddress, secondaryNetworkAddress := GetNodeNetworkAddress(ctx, node)
 			if networkAddress != testCase.expectedNetworkAddress {
 				t.Fatalf("networkAddress=%q, want %q", networkAddress, testCase.expectedNetworkAddress)
 			}
@@ -333,21 +283,21 @@ func TestGetNodesFromVolumeCRPartitions(t *testing.T) {
 		{
 			NodeID:        "local-node",
 			PartitionUUID: "partition-local",
-			State:         partitionStateCreated,
+			State:         StateCreated,
 		},
 		{
 			NodeID:        "remote-node-one",
 			PartitionUUID: "partition-remote-one",
-			State:         partitionStateSyncing,
+			State:         StateSyncing,
 		},
 		{
 			NodeID:        "remote-node-two",
 			PartitionUUID: "partition-remote-two",
-			State:         partitionStateSynced,
+			State:         StateSynced,
 		},
 	}
 
-	remoteNodeIDs := getNodesFromVolumeCRPartitions(partitions, "local-node")
+	remoteNodeIDs := GetNodesFromVolumeCRPartitions(partitions, "local-node")
 	expectedNodeIDs := []string{"remote-node-one", "remote-node-two"}
 	if !reflect.DeepEqual(remoteNodeIDs, expectedNodeIDs) {
 		t.Fatalf("remoteNodeIDs=%v, want %v", remoteNodeIDs, expectedNodeIDs)
@@ -366,25 +316,25 @@ func TestParseRequestedReplicas(t *testing.T) {
 		{
 			name:          "missing_key",
 			volumeContext: map[string]string{},
-			expected:      numberOfCopiesDefaultValue,
+			expected:      NumberOfCopiesDefaultValue,
 			expectError:   false,
 		},
 		{
 			name:          "valid_value",
-			volumeContext: map[string]string{numberOfCopiesContextKey: "3"},
+			volumeContext: map[string]string{NumberOfCopiesContextKey: "3"},
 			expected:      3,
 			expectError:   false,
 		},
 		{
 			name:          "invalid_value",
-			volumeContext: map[string]string{numberOfCopiesContextKey: "not-a-number"},
-			expected:      numberOfCopiesDefaultValue,
+			volumeContext: map[string]string{NumberOfCopiesContextKey: "not-a-number"},
+			expected:      NumberOfCopiesDefaultValue,
 			expectError:   true,
 		},
 		{
 			name:          "zero_value",
-			volumeContext: map[string]string{numberOfCopiesContextKey: "0"},
-			expected:      numberOfCopiesDefaultValue,
+			volumeContext: map[string]string{NumberOfCopiesContextKey: "0"},
+			expected:      NumberOfCopiesDefaultValue,
 			expectError:   true,
 		},
 	}
@@ -393,16 +343,16 @@ func TestParseRequestedReplicas(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			numberOfCopies, err := parseVolumeContextValue(testCase.volumeContext, numberOfCopiesContextKey)
+			numberOfCopies, err := ParseVolumeContextValue(testCase.volumeContext, NumberOfCopiesContextKey)
 			if testCase.expectError {
 				if err == nil {
-					t.Fatal("parseVolumeContextValue expected error, got nil")
+					t.Fatal("ParseVolumeContextValue expected error, got nil")
 				}
 				if !errors.Is(err, ErrInvalidVolumeValue) {
 					t.Fatalf("error=%v, want ErrInvalidVolumeValue", err)
 				}
 			} else if err != nil {
-				t.Fatalf("parseVolumeContextValue returned error: %v", err)
+				t.Fatalf("ParseVolumeContextValue returned error: %v", err)
 			}
 
 			if numberOfCopies != testCase.expected {
@@ -466,7 +416,7 @@ func TestGetStartIndexFromStartingToken(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			index, err := getStartIndexFromStartingToken(volumes, testCase.startingToken)
+			index, err := GetStartIndexFromStartingToken(volumes, testCase.startingToken)
 			if testCase.expectError {
 				if err == nil {
 					t.Fatal("expected error, got nil")
