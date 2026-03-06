@@ -308,6 +308,17 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 			expected:        false,
 		},
 		{
+			name: "disks_down",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   2,
+				DisksTotal:    2,
+				DisksDown:     1,
+			},
+			expectedMembers: 2,
+			expected:        false,
+		},
+		{
 			name: "invalid_expected_members",
 			mdStatus: &procfs.MDStat{
 				ActivityState: "active",
