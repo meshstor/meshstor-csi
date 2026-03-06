@@ -23,12 +23,14 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 	testCases := []struct {
 		name             string
 		mdStatus         *procfs.MDStat
+		expectedMembers  int64
 		expectedAbnormal bool
 		expectedMessage  string
 	}{
 		{
 			name:             "missing_status",
 			mdStatus:         nil,
+			expectedMembers:  2,
 			expectedAbnormal: true,
 			expectedMessage:  "Volume is not found in mdstat",
 		},
@@ -41,8 +43,20 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 				DisksFailed:   0,
 				DisksDown:     0,
 			},
+			expectedMembers:  2,
 			expectedAbnormal: false,
 			expectedMessage:  "State: active, Partitions: 2/2",
+		},
+		{
+			name: "unfulfilled_status",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   1,
+				DisksTotal:    1,
+			},
+			expectedMembers:  2,
+			expectedAbnormal: true,
+			expectedMessage:  "State: unfulfilled, Partitions: 1/1",
 		},
 		{
 			name: "degraded_status_with_failures",
@@ -53,6 +67,7 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 				DisksFailed:   1,
 				DisksDown:     1,
 			},
+			expectedMembers:  2,
 			expectedAbnormal: true,
 			expectedMessage:  "State: degraded, Partitions: 1/2, Failed: 1, Down: 1",
 		},
@@ -62,7 +77,7 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			condition := getVolumeConditionFromMDStat(ctx, testCase.mdStatus, int64(2*1))
+			condition := getVolumeConditionFromMDStat(ctx, testCase.mdStatus, testCase.expectedMembers)
 			if condition.GetAbnormal() != testCase.expectedAbnormal {
 				t.Fatalf("Abnormal=%v, want %v", condition.GetAbnormal(), testCase.expectedAbnormal)
 			}
