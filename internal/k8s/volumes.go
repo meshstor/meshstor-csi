@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -179,7 +180,10 @@ func (c *Client) UpdateVolumeMDStats(
 // UpdateVolumePartitionStatesByMDName updates partition states in the volume status based on the MD device.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error {
-	devices := blkid.ProcessDependencies(ctx, mdDeviceName)
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return err
+	}
 	for index := range volumeCR.Status.Partitions {
 		partitionIsFound := false
 		for _, device := range devices {

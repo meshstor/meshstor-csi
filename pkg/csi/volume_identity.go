@@ -88,3 +88,17 @@ func resolveDeviceAlias(ctx context.Context, deviceAlias string) (string, bool) 
 	// no log entry here, because lack of device is should be logged on upper level
 	return deviceAlias, false
 }
+
+// getMDMembers looks up the MD device in the cache and returns its MDMembers.
+func getMDMembers(ctx context.Context, mdDeviceName string) map[string]string {
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return nil
+	}
+	for _, device := range devices {
+		if device.Name == mdDeviceName {
+			return device.MDMembers
+		}
+	}
+	return nil
+}

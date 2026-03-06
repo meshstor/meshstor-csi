@@ -62,10 +62,10 @@ func getVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.Me
 		DisksDown:     volumeCR.Status.DownDevices,
 	}
 
-	return getVolumeConditionFromMDStat(ctx, &mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy))
+	return getVolumeConditionFromMDStat(ctx, &mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy), nil)
 }
 
-func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expectedMembers int64) *csi.VolumeCondition {
+func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expectedMembers int64, mdMembers map[string]string) *csi.VolumeCondition {
 	if stat == nil {
 		return &csi.VolumeCondition{
 			Abnormal: true,
@@ -87,7 +87,6 @@ func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expe
 		abnormal = true
 		message += fmt.Sprintf(", Failed: %d, Down: %d", stat.DisksFailed, stat.DisksDown)
 	}
-	mdMembers := blkid.GetMDDeviceMembers(stat.Name)
 	for memberName, memberState := range mdMembers {
 		if mdraid.IsMemberFaulty(memberState) {
 			abnormal = true

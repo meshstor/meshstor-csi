@@ -78,7 +78,7 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			condition := getVolumeConditionFromMDStat(ctx, testCase.mdStatus, testCase.expectedMembers)
+			condition := getVolumeConditionFromMDStat(ctx, testCase.mdStatus, testCase.expectedMembers, nil)
 			if condition.GetAbnormal() != testCase.expectedAbnormal {
 				t.Fatalf("Abnormal=%v, want %v", condition.GetAbnormal(), testCase.expectedAbnormal)
 			}

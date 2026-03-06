@@ -83,21 +83,19 @@ func addPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	allPartitionPaths := make([]string, 0, len(partitions)+1)
 	allPartitionUUIDs := make([]string, 0, len(partitions)+1)
 	if partition != nil {
-		holders := blkid.GetDeviceHolders(partition.Name, true)
 		switch {
 		case strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID:
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
-		case len(holders) > 0:
-			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partitionName", partition.Name, "holders", holders)
+		case len(partition.Holders) > 0:
+			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partitionName", partition.Name, "holders", partition.Holders)
 		default:
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(*partition, localNodeID))
 		}
 	}
 	for _, partition := range partitions {
-		holders := blkid.GetDeviceHolders(partition.Name, true)
-		if len(holders) > 0 {
-			csilog.LogErrorS(ctx, nil, "remote partition has holders, skipping", "partitionName", partition.Name, "holders", holders)
+		if len(partition.Holders) > 0 {
+			csilog.LogErrorS(ctx, nil, "remote partition has holders, skipping", "partitionName", partition.Name, "holders", partition.Holders)
 			continue
 		}
 		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {

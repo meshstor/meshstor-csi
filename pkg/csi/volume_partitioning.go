@@ -49,6 +49,11 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 		return []string{}, nil
 	}
 
+	cachedDevices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return []string{}, err
+	}
+
 	for _, deviceAlias := range preSelectedBlockDevices {
 		// try to find the device in /dev directory
 		deviceName, found := resolveDeviceAlias(ctx, deviceAlias)
@@ -57,8 +62,14 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 			continue
 		}
 
-		// when found, check if the device type is allowed
-		deviceType := blkid.GetDeviceType(deviceName)
+		// when found, check if the device type is allowed (use cached device info)
+		deviceIndex := slices.IndexFunc(cachedDevices, func(d blkid.DeviceInfo) bool {
+			return d.Name == deviceName
+		})
+		deviceType := ""
+		if deviceIndex != -1 {
+			deviceType = cachedDevices[deviceIndex].DeviceType
+		}
 		if !slices.Contains(allowedDeviceTypes, deviceType) {
 			csilog.LogErrorS(ctx, nil, "device type is not allowed", "deviceType", deviceType, "device", deviceAlias)
 			continue

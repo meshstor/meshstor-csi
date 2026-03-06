@@ -524,7 +524,8 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		csilog.LogErrorS(ctx, err, "failed to get volume condition")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume condition: %v", err)
 	}
-	volumeCondition := getVolumeConditionFromMDStat(ctx, mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy))
+	mdMembers := getMDMembers(ctx, mdDeviceName)
+	volumeCondition := getVolumeConditionFromMDStat(ctx, mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy), mdMembers)
 
 	usage, err := getVolumeUsage(req.GetVolumePath())
 	if err != nil {
