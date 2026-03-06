@@ -13,6 +13,7 @@ import (
 
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 func exportPartitions(
@@ -36,7 +37,7 @@ func exportPartitions(
 			return err
 		}
 		if changed {
-			logInfoS(ctx, "exported partition", "partitionUUID", partition.PartitionUUID, "remoteNodeID", partition.RemoteNodeID, "transport", partition.NVMEoFTransport)
+			csilog.LogInfoS(ctx, "exported partition", "partitionUUID", partition.PartitionUUID, "remoteNodeID", partition.RemoteNodeID, "transport", partition.NVMEoFTransport)
 		}
 		namespacePaths = append(namespacePaths, namespacePath)
 	}
@@ -48,7 +49,7 @@ func exportPartitions(
 			if err != nil {
 				return err
 			}
-			logInfoS(ctx, "deleted nvmeof subsystem namespace", "namespacePath", namespacePath)
+			csilog.LogInfoS(ctx, "deleted nvmeof subsystem namespace", "namespacePath", namespacePath)
 		}
 	}
 
@@ -84,11 +85,11 @@ func configureExportPorts(
 		}
 		changed, err := nvmeof.EnsurePortConfigured(strconv.Itoa(maxPortID), localAddress, network.TransportTCP)
 		if err != nil {
-			logErrorS(ctx, err, "failed to configure TCP address", "localAddress", localAddress, "localTCPAddresses", localTCPAddresses)
+			csilog.LogErrorS(ctx, err, "failed to configure TCP address", "localAddress", localAddress, "localTCPAddresses", localTCPAddresses)
 			continue
 		}
 		if changed {
-			logInfoS(ctx, "configured port", "nvmeTransport", network.TransportTCP, "localAddress", localAddress, "portID", strconv.Itoa(maxPortID))
+			csilog.LogInfoS(ctx, "configured port", "nvmeTransport", network.TransportTCP, "localAddress", localAddress, "portID", strconv.Itoa(maxPortID))
 		}
 		portTCPIDs = append(portTCPIDs, strconv.Itoa(maxPortID))
 		maxPortID++
@@ -110,11 +111,11 @@ func configureExportPorts(
 		}
 		changed, err := nvmeof.EnsurePortConfigured(strconv.Itoa(maxPortID), localAddress, network.TransportRDMA)
 		if err != nil {
-			logErrorS(ctx, err, "failed to configure RDMA address", "localAddress", localAddress, "localRDMAAddresses", localRDMAAddresses)
+			csilog.LogErrorS(ctx, err, "failed to configure RDMA address", "localAddress", localAddress, "localRDMAAddresses", localRDMAAddresses)
 			continue
 		}
 		if changed {
-			logInfoS(ctx, "configured port", "nvmeTransport", network.TransportRDMA, "localAddress", localAddress, "portID", strconv.Itoa(maxPortID))
+			csilog.LogInfoS(ctx, "configured port", "nvmeTransport", network.TransportRDMA, "localAddress", localAddress, "portID", strconv.Itoa(maxPortID))
 		}
 		portRDMAIDs = append(portRDMAIDs, strconv.Itoa(maxPortID))
 		maxPortID++
@@ -126,7 +127,7 @@ func configureExportPorts(
 		if err != nil {
 			return nil, nil, err
 		}
-		logInfoS(ctx, "deleted nvmeof port", "portID", portID)
+		csilog.LogInfoS(ctx, "deleted nvmeof port", "portID", portID)
 	}
 
 	return portTCPIDs, portRDMAIDs, nil

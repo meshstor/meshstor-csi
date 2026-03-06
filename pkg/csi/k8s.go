@@ -26,6 +26,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 // Regenerate with: grep kubebuilder pkg/csi/k8s.go | sort -u
@@ -144,7 +145,7 @@ func getK8sNode(ctx context.Context, k8sClient client.Client, nodeID string) (co
 		return corev1.Node{}, err
 	}
 	if apierrors.IsNotFound(err) {
-		logWarningS(ctx, "K8s node not found", "node", nodeID)
+		csilog.LogWarningS(ctx, "K8s node not found", "node", nodeID)
 		return corev1.Node{}, nil
 	}
 
@@ -158,13 +159,13 @@ func updateK8sNodeAnnotation(ctx context.Context, k8sClient client.Client, nodeI
 	err := k8sClient.Get(ctx, types.NamespacedName{Name: nodeID}, node)
 	if err != nil && !apierrors.IsNotFound(err) {
 		if apierrors.IsForbidden(err) {
-			logErrorS(ctx, err, "forbidden to get node, get and list permissions are mandatory", "node", nodeID)
+			csilog.LogErrorS(ctx, err, "forbidden to get node, get and list permissions are mandatory", "node", nodeID)
 		}
 
 		return err
 	}
 	if apierrors.IsNotFound(err) {
-		logWarningS(ctx, "K8s node not found, please annotate node RDMA addresses manually", "node", nodeID)
+		csilog.LogWarningS(ctx, "K8s node not found, please annotate node RDMA addresses manually", "node", nodeID)
 
 		return nil
 	}
@@ -175,7 +176,7 @@ func updateK8sNodeAnnotation(ctx context.Context, k8sClient client.Client, nodeI
 	foundAddresses, found := node.Annotations[meshstorAddressRDMALabelKey]
 	if found {
 		if foundAddresses != strings.Join(rdmaAddresses, ",") {
-			logWarningS(ctx, "node RDMA addresses found, but not matching expected addresses", "node", nodeID, meshstorAddressRDMALabelKey, foundAddresses)
+			csilog.LogWarningS(ctx, "node RDMA addresses found, but not matching expected addresses", "node", nodeID, meshstorAddressRDMALabelKey, foundAddresses)
 		}
 
 		return nil
@@ -192,7 +193,7 @@ func updateK8sNodeAnnotation(ctx context.Context, k8sClient client.Client, nodeI
 		return err
 	}
 	if apierrors.IsForbidden(err) {
-		logWarningS(ctx, "forbidden to update node annotation, please annotate node RDMA addresses manually", "node", nodeID, meshstorAddressRDMALabelKey, strings.Join(rdmaAddresses, ","))
+		csilog.LogWarningS(ctx, "forbidden to update node annotation, please annotate node RDMA addresses manually", "node", nodeID, meshstorAddressRDMALabelKey, strings.Join(rdmaAddresses, ","))
 	}
 
 	return nil
@@ -244,11 +245,11 @@ func requestVolumeCRPartitions(
 			State:     partitionStateRequested,
 			UpdatedAt: &metav1.Time{Time: time.Now()},
 		})
-		logInfoS(ctx, "requested partition on node", "node", node, "CRpartitionsCount", len(partitions), "numberOfCopies", numberOfCopies)
+		csilog.LogInfoS(ctx, "requested partition on node", "node", node, "CRpartitionsCount", len(partitions), "numberOfCopies", numberOfCopies)
 	}
 
 	if len(partitions) < numberOfCopies {
-		logErrorS(ctx, nil, "not enough nodes to request partitions", "CRpartitionsCount", len(partitions), "numberOfCopies", numberOfCopies)
+		csilog.LogErrorS(ctx, nil, "not enough nodes to request partitions", "CRpartitionsCount", len(partitions), "numberOfCopies", numberOfCopies)
 	}
 
 	volumeCR.Status.NodeName = nodeID
@@ -340,10 +341,10 @@ func updateVolumeCRPartitionStatesByMDName(ctx context.Context, k8sClient client
 				}
 			case strings.Contains(device.MDState, "blocked"), strings.Contains(device.MDState, "write_error"), strings.Contains(device.MDState, "external_bbl"):
 				// Technically we cannot enter these states because they are specific for fake BIOS RAIDs, but lets log
-				logErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
+				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
 				state = partitionStateFaulty
 			default:
-				logErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
+				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
 				state = partitionStateUnknown
 			}
 			partitionIsFound = true
@@ -353,12 +354,12 @@ func updateVolumeCRPartitionStatesByMDName(ctx context.Context, k8sClient client
 			}
 			volumeCR.Status.Partitions[index].State = state
 			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
-			logInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", state)
+			csilog.LogInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", state)
 		}
 		if !partitionIsFound && slices.Contains(mountedPartitionStates, volumeCR.Status.Partitions[index].State) {
 			volumeCR.Status.Partitions[index].State = partitionStateMissing
 			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
-			logInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", partitionStateMissing)
+			csilog.LogInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", partitionStateMissing)
 		}
 	}
 
@@ -434,7 +435,7 @@ func updateVolumeCRLocalPartition(
 	// can be run in parallel on multiple nodes, so we need to fetch new volume CR to avoid race condition
 	latestVolumeCR, err := getVolumeCR(ctx, k8sClient, volumeCR.Name)
 	if err != nil {
-		logErrorS(ctx, err, "failed to get latest volume CR", "pvc", volumeCR.Name)
+		csilog.LogErrorS(ctx, err, "failed to get latest volume CR", "pvc", volumeCR.Name)
 		return nil, err
 	}
 
@@ -526,7 +527,7 @@ func getCapacityFromDeviceCRs(ctx context.Context, k8sClient client.Client, numb
 	for _, nodeDevice := range nodeDeviceList.Items {
 		freeSpaceBytes, err := parseHumanReadableSize(nodeDevice.Status.BiggestUsableFreeSpace)
 		if err != nil {
-			logWarningS(ctx, "failed to parse node device free space", "nodeDevice", nodeDevice.Name, "error", err)
+			csilog.LogWarningS(ctx, "failed to parse node device free space", "nodeDevice", nodeDevice.Name, "error", err)
 			continue
 		}
 

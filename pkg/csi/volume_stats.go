@@ -16,6 +16,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 func getVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
@@ -93,7 +94,7 @@ func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expe
 			message += fmt.Sprintf(", Device: %s is %s", memberName, memberState) //nolint:perfsprint // it is not a performance critical code
 		}
 	}
-	logInfoS(ctx, "volume condition", "condition", message, "abnormal", abnormal)
+	csilog.LogInfoS(ctx, "volume condition", "condition", message, "abnormal", abnormal)
 
 	return &csi.VolumeCondition{
 		Abnormal: abnormal,
@@ -116,7 +117,7 @@ func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.Me
 func countCSIPartitions(ctx context.Context, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
-		logErrorS(ctx, err, "failed to get devices for partition count")
+		csilog.LogErrorS(ctx, err, "failed to get devices for partition count")
 		return 0, 0
 	}
 
@@ -130,7 +131,7 @@ func countCSIPartitions(ctx context.Context, deviceName string, volumeCRs []mesh
 			knownCount++
 			continue
 		}
-		logInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partitionUUID", partition.PartitionUUID)
+		csilog.LogInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partitionUUID", partition.PartitionUUID)
 		unknownCount++
 	}
 

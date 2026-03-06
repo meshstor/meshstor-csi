@@ -21,6 +21,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 var ErrInvalidNode = errors.New("local node is not found")
@@ -40,7 +41,7 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 			return []string{}, err
 		}
 		preSelectedBlockDevices = nvmeDevices
-		logInfoS(ctx, "found NVME devices", "devices", preSelectedBlockDevices)
+		csilog.LogInfoS(ctx, "found NVME devices", "devices", preSelectedBlockDevices)
 	}
 
 	if len(preSelectedBlockDevices) == 0 {
@@ -52,25 +53,25 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 		// try to find the device in /dev directory
 		deviceName, found := resolveDeviceAlias(ctx, deviceAlias)
 		if !found {
-			logErrorS(ctx, nil, "failed to access device", "device", deviceAlias)
+			csilog.LogErrorS(ctx, nil, "failed to access device", "device", deviceAlias)
 			continue
 		}
 
 		// when found, check if the device type is allowed
 		deviceType := blkid.GetDeviceType(deviceName)
 		if !slices.Contains(allowedDeviceTypes, deviceType) {
-			logErrorS(ctx, nil, "device type is not allowed", "deviceType", deviceType, "device", deviceAlias)
+			csilog.LogErrorS(ctx, nil, "device type is not allowed", "deviceType", deviceType, "device", deviceAlias)
 			continue
 		}
 
 		// check if it has enough space
 		freeSpaceBytes, err := goparted.GetBiggestGap(deviceName)
 		if err != nil {
-			logErrorS(ctx, err, "failed to get free space on device", "devicePath", deviceName)
+			csilog.LogErrorS(ctx, err, "failed to get free space on device", "devicePath", deviceName)
 			continue
 		}
 		if freeSpaceBytes < capacityBytes {
-			logWarningS(ctx, "device has not enough space", "device", deviceName, "freeSpaceBytes", freeSpaceBytes, "capacityBytes", capacityBytes)
+			csilog.LogWarningS(ctx, "device has not enough space", "device", deviceName, "freeSpaceBytes", freeSpaceBytes, "capacityBytes", capacityBytes)
 			continue
 		}
 		selectedBlockDevices = append(selectedBlockDevices, deviceName)
@@ -95,11 +96,11 @@ func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 	}
 
 	if len(selectedBlockDevices) == 0 {
-		logWarningS(ctx, "no selected block devices found, using remote block devices")
+		csilog.LogWarningS(ctx, "no selected block devices found, using remote block devices")
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 	deviceNames := lo.Map(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
-	logInfoS(ctx, "selected block devices", "devices", deviceNames)
+	csilog.LogInfoS(ctx, "selected block devices", "devices", deviceNames)
 
 	deviceName := selectedBlockDevices[0].Spec.Device
 	partitionUUID := volumeid.GetPartitionUUID(volumeCR.Name)
@@ -113,7 +114,7 @@ func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 		return nil, err
 	}
 	devicecache.Invalidate(ctx)
-	logInfoS(ctx, "created new partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID)
+	csilog.LogInfoS(ctx, "created new partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID)
 
 	return partition, nil
 }
@@ -146,13 +147,13 @@ func cleanupLocalVolumeCR(
 		if err != nil {
 			return false, err
 		}
-		logInfoS(ctx, "CR deleted successfully")
+		csilog.LogInfoS(ctx, "CR deleted successfully")
 
 		return true, nil
 	}
 
 	remoteNodeNames := lo.Map(volumeCR.Status.Partitions, func(p meshstorv1.MeshStorVolumePartition, _ int) string { return p.NodeID })
-	logInfoS(ctx, "partitions to be deleted on remote nodes", "nodes", remoteNodeNames)
+	csilog.LogInfoS(ctx, "partitions to be deleted on remote nodes", "nodes", remoteNodeNames)
 	err := requestVolumeCRPartitionDeletion(ctx, k8sClient, volumeCR)
 	if err != nil {
 		return false, err
@@ -180,9 +181,9 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	}
 	if partition == nil {
 		if localCRPartitionUUID != "" {
-			logErrorS(ctx, nil, "no local partition found while CR has partition", "localCRPartitionUUID", localCRPartitionUUID)
+			csilog.LogErrorS(ctx, nil, "no local partition found while CR has partition", "localCRPartitionUUID", localCRPartitionUUID)
 		} else {
-			logInfoS(ctx, "no local partition found")
+			csilog.LogInfoS(ctx, "no local partition found")
 		}
 
 		return nil, nil //nolint:nilnil // it is ok if nothing to remove
@@ -190,7 +191,7 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 
 	// check if local partition UUID matches the one from volume CR
 	if localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
-		logErrorS(ctx, nil, "local partition does not match CR partition", "localPartitionUUID", partition.PartitionUUID, "localCRPartitionUUID", localCRPartitionUUID)
+		csilog.LogErrorS(ctx, nil, "local partition does not match CR partition", "localPartitionUUID", partition.PartitionUUID, "localCRPartitionUUID", localCRPartitionUUID)
 
 		return nil, nil //nolint:nilnil // it is ok if nothing to remove
 	}
@@ -201,7 +202,7 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 		return nil, err
 	}
 	devicecache.Invalidate(ctx)
-	logInfoS(ctx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
+	csilog.LogInfoS(ctx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
 
 	return partition, nil
 }
@@ -213,12 +214,12 @@ func zeroSuperblocks(ctx context.Context, localNodeID string, emptyPartitions, n
 		if strings.HasPrefix(partition.MDUUID, volumeid.MDPrefix) && partition.MDUUID != mdDeviceUUID {
 			err := goparted.ZeroSuperblock(ctx, partition.Name, partition.ParentName)
 			if err != nil {
-				logErrorS(ctx, err, "failed to zero superblock", "partition", nvmeof.NicePartitionName(partition, localNodeID))
+				csilog.LogErrorS(ctx, err, "failed to zero superblock", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 				return nil, nil, status.Errorf(codes.Unavailable, "Failed to zero superblock: %v", err)
 			}
 			devicecache.Invalidate(ctx)
 			zeroedPartitions = append(zeroedPartitions, partition)
-			logInfoS(ctx, "zeroed superblock", "partition", nvmeof.NicePartitionName(partition, localNodeID))
+			csilog.LogInfoS(ctx, "zeroed superblock", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 		}
 	}
 

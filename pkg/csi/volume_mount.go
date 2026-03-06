@@ -14,6 +14,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	mountutils "k8s.io/mount-utils"
+
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 const (
@@ -109,7 +111,7 @@ func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest, mdDev
 		if err != nil {
 			return status.Errorf(codes.Internal, "Failed to mount device %s: %v", mdDeviceName, err)
 		}
-		logInfoS(ctx, "mounted MD device", "mdDeviceName", mdDeviceName)
+		csilog.LogInfoS(ctx, "mounted MD device", "mdDeviceName", mdDeviceName)
 	}
 
 	return nil
@@ -132,10 +134,10 @@ func unmountMDDevice(ctx context.Context, mdDeviceName string) error {
 
 	err = forceUnmounter.UnmountWithForce(mountPath, unmountForceTimeout)
 	if err != nil {
-		logErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", mdDeviceName, "mountPath", mountPath)
+		csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", mdDeviceName, "mountPath", mountPath)
 		return fmt.Errorf("%w: %w", ErrUnmountMDDeviceFailed, err)
 	}
-	logInfoS(ctx, "unmounted MD device", "mdDeviceName", mdDeviceName)
+	csilog.LogInfoS(ctx, "unmounted MD device", "mdDeviceName", mdDeviceName)
 
 	return nil
 }

@@ -28,6 +28,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 const (
@@ -188,20 +189,20 @@ func parseEndpoint(endpoint string) (string, string, error) { //nolint:revive //
 
 func addCacheAndLogging(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 	startTime := time.Now()
-	methodName := methodNameFromUnaryInfo(info)
-	volumeID := volumeIDFromRequest(request)
+	methodName := csilog.MethodNameFromUnaryInfo(info)
+	volumeID := csilog.VolumeIDFromRequest(request)
 	if volumeID == "" {
-		volumeID = volumeIDFromIncomingMetadata(ctx)
+		volumeID = csilog.VolumeIDFromIncomingMetadata(ctx)
 	}
-	ctx = contextWithVolumeID(ctx, methodName, volumeID)
+	ctx = csilog.ContextWithVolumeID(ctx, methodName, volumeID)
 	ctx = devicecache.NewContext(ctx)
-	logInfoS(ctx, methodName+": call started")
+	csilog.LogInfoS(ctx, methodName+": call started")
 
 	response, err := handler(ctx, request)
 
 	duration := time.Since(startTime)
 	statusCode := status.Code(err).String()
-	logInfoS(ctx, methodName+": call finished", "status", statusCode, "duration", fmt.Sprintf("%.3fs", duration.Seconds()))
+	csilog.LogInfoS(ctx, methodName+": call finished", "status", statusCode, "duration", fmt.Sprintf("%.3fs", duration.Seconds()))
 
 	return response, err
 }

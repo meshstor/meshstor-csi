@@ -13,6 +13,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 const DefaultGracePeriodSeconds = int64(10)
@@ -56,7 +58,7 @@ func evictPodByTargetPath(ctx context.Context, k8sClient client.Client, targetPa
 	if !isPodManaged(pod) {
 		// we are in trouble here, pod is not managed by a controller, so we need to kill it directly
 		// kill functionality is not implemented yet
-		logErrorS(
+		csilog.LogErrorS(
 			ctx, nil,
 			"the pod has no managing controller; the driver cannot evict it. you need to "+
 				"delete the pod, make sure that pvc is not mounted and recreate the pod manually",
@@ -72,7 +74,7 @@ func evictPodByTargetPath(ctx context.Context, k8sClient client.Client, targetPa
 	if err != nil {
 		return pod.Namespace + "/" + pod.Name, err
 	}
-	logInfoS(ctx, "evicted pod", "pod", pod.Namespace+"/"+pod.Name)
+	csilog.LogInfoS(ctx, "evicted pod", "pod", pod.Namespace+"/"+pod.Name)
 
 	return pod.Namespace + "/" + pod.Name, nil
 }

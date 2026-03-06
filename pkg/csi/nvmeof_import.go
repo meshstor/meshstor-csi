@@ -13,6 +13,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 //nolint:funlen // it is long, but still readable
@@ -72,13 +73,13 @@ func connectRemotePartitions(
 
 		_, err = nvmeof.MeasureControllerLatency(ctx, mountedPartition.Name)
 		if err != nil {
-			logErrorS(ctx, err, "failed to measure controller latency", "partition", mountedPartition.Name)
+			csilog.LogErrorS(ctx, err, "failed to measure controller latency", "partition", mountedPartition.Name)
 			continue
 		}
 
 		eventsCounter, err := mountedPartition.GetMDEventsCounter(ctx)
 		if err != nil {
-			logErrorS(ctx, err, "failed to get NVMEoF partition events counter", "partition", mountedPartition.Name)
+			csilog.LogErrorS(ctx, err, "failed to get NVMEoF partition events counter", "partition", mountedPartition.Name)
 			continue
 		}
 		if eventsCounter == blkid.MDEventsCounterEmpty {
@@ -115,7 +116,7 @@ func importPartitions(
 			remoteNode, found := nodes[remotePartition.NodeID]
 			if !found {
 				// TODO: request new remote partition to be created here
-				logWarningS(ctx, "remote node is not found, skipping partition import", "remoteNodeID", remotePartition.NodeID, "pvc", volumeCR.Name)
+				csilog.LogWarningS(ctx, "remote node is not found, skipping partition import", "remoteNodeID", remotePartition.NodeID, "pvc", volumeCR.Name)
 				continue
 			}
 			transport, localAddress, remoteAddress, found := network.GetTransportAndAddresses(
@@ -123,7 +124,7 @@ func importPartitions(
 				nodes[localNodeID].TCPAddresses, remoteNode.TCPAddresses,
 			)
 			if !found {
-				logErrorS(
+				csilog.LogErrorS(
 					ctx, nil, "failed to find addresses which have connectivity",
 					"pvc", volumeCR.Name,
 					"localNodeID", localNodeID,
@@ -179,7 +180,7 @@ func importPartitions(
 	if len(partitionsToConnect) == 0 {
 		return nil
 	}
-	logInfoS(ctx, "partitions to connect", "partitionsToConnect", partitionsNamesToConnect)
+	csilog.LogInfoS(ctx, "partitions to connect", "partitionsToConnect", partitionsNamesToConnect)
 
 	// List connected subsystems
 	connectedSubsystems, err := nvmeof.ListConnectedSubsystems()
@@ -194,10 +195,10 @@ func importPartitions(
 		if found {
 			err = nvmeof.RescanSubsystem(deviceName)
 			if err != nil {
-				logErrorS(ctx, err, "failed to rescan subsystem", "deviceName", deviceName)
+				csilog.LogErrorS(ctx, err, "failed to rescan subsystem", "deviceName", deviceName)
 				continue
 			}
-			logInfoS(ctx, "rescanned subsystem", "deviceName", deviceName)
+			csilog.LogInfoS(ctx, "rescanned subsystem", "deviceName", deviceName)
 
 			continue
 		}
@@ -205,10 +206,10 @@ func importPartitions(
 		hostNQN := nvmeof.HostQualifiedName(localNodeID)
 		err = nvmeof.Connect(ctx, partitionForImporting.NVMEoFTransport, subsystemQualifiedName, hostNQN, partitionForImporting.RemoteAddress, nvmePort)
 		if err != nil {
-			logErrorS(ctx, err, "failed to connect to node", "nodeID", partitionForImporting.RemoteNodeID)
+			csilog.LogErrorS(ctx, err, "failed to connect to node", "nodeID", partitionForImporting.RemoteNodeID)
 			continue
 		}
-		logInfoS(ctx, "connected node", "nodeID", partitionForImporting.RemoteNodeID)
+		csilog.LogInfoS(ctx, "connected node", "nodeID", partitionForImporting.RemoteNodeID)
 	}
 
 	return nil

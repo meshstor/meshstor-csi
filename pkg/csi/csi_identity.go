@@ -15,6 +15,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 const (
@@ -70,18 +71,18 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 func (d *Driver) reconcileNode(ctx context.Context) {
 	volumeCRs, err := listVolumeCRsByNodeID(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
-		logErrorS(ctx, err, "failed to get volume CRs")
+		csilog.LogErrorS(ctx, err, "failed to get volume CRs")
 		return
 	}
 
 	err = stopMDDevices(ctx, d, volumeCRs)
 	if err != nil {
-		logErrorS(ctx, err, "failed to stop MD devices")
+		csilog.LogErrorS(ctx, err, "failed to stop MD devices")
 	}
 
 	nodes, err := ListNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
-		logErrorS(ctx, err, "failed to get nodes info")
+		csilog.LogErrorS(ctx, err, "failed to get nodes info")
 		return
 	}
 
@@ -101,7 +102,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 
 		localPartition, err := volumeid.FindPartitionByVolumeID(ctx, volumeCR.Name)
 		if err != nil {
-			logErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeCR.Name)
+			csilog.LogErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeCR.Name)
 
 			continue
 		}
@@ -116,7 +117,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 			if err != nil || localPartition == nil {
 				// we are in trouble here: local partition creation failed.
 				// TODO: need to increase failure count and retry
-				logErrorS(ctx, err, "local partition creation failed", "pvc", volumeCR.Name)
+				csilog.LogErrorS(ctx, err, "local partition creation failed", "pvc", volumeCR.Name)
 
 				continue
 			}
@@ -126,11 +127,11 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 			// All other states are handled by consumer hosts.
 			updatedVolumeCR, err := updateVolumeCRLocalPartition(ctx, d.k8sClient, volumeCR, d.nodeID, localPartition.PartitionUUID, partitionStateCreated)
 			if err != nil {
-				logErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name)
+				csilog.LogErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name)
 				continue
 			}
 			*volumeCR = *updatedVolumeCR
-			logInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", partitionStateCreated)
+			csilog.LogInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", partitionStateCreated)
 		}
 
 		transport, localAddress, remoteAddress, found := network.GetTransportAndAddresses(
@@ -138,7 +139,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 			nodes[d.nodeID].TCPAddresses, nodes[volumeCR.Status.NodeName].TCPAddresses,
 		)
 		if !found {
-			logErrorS(
+			csilog.LogErrorS(
 				ctx, nil, "failed to find addresses which have connectivity",
 				"pvc", volumeCR.Name,
 				"localNodeID", d.nodeID,
@@ -164,7 +165,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 
 	err = exportPartitions(ctx, partitionsForExporting, nodes[d.nodeID])
 	if err != nil {
-		logErrorS(ctx, err, "failed to export partitions")
+		csilog.LogErrorS(ctx, err, "failed to export partitions")
 	}
 
 	for index := range volumeCRs {
@@ -176,7 +177,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		if !ok || state != partitionStateDeleting {
 			continue
 		}
-		logInfoS(ctx, "partition is deleting", "pvc", volumeCR.Name)
+		csilog.LogInfoS(ctx, "partition is deleting", "pvc", volumeCR.Name)
 
 		err := d.volumeLock.Lock(volumeCR.Name)
 		if err != nil {
@@ -186,27 +187,27 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		localPartition, err := removeLocalPartition(ctx, volumeCR.Name, d.nodeID, volumeCR)
 		d.volumeLock.Unlock(volumeCR.Name)
 		if err != nil {
-			logErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name)
+			csilog.LogErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name)
 			continue
 		}
 
 		deleted, err := cleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR, localPartition)
 		if err != nil {
-			logErrorS(ctx, err, "failed to cleanup local volume", "pvc", volumeCR.Name)
+			csilog.LogErrorS(ctx, err, "failed to cleanup local volume", "pvc", volumeCR.Name)
 			continue
 		}
 		if !deleted {
-			logInfoS(ctx, "waiting for remote partitions deletion", "pvc", volumeCR.Name)
+			csilog.LogInfoS(ctx, "waiting for remote partitions deletion", "pvc", volumeCR.Name)
 		}
 	}
 
 	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, nodes)
 	if err != nil {
-		logErrorS(ctx, err, "failed to add imported partitions")
+		csilog.LogErrorS(ctx, err, "failed to add imported partitions")
 	}
 
 	err = updateDeviceCRStats(ctx, d.k8sClient, nodes[d.nodeID], volumeCRs)
 	if err != nil {
-		logErrorS(ctx, err, "failed to update node device stats")
+		csilog.LogErrorS(ctx, err, "failed to update node device stats")
 	}
 }

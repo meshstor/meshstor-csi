@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csi //nolint:testpackage // it tests internal functions
+package csilog //nolint:testpackage // it tests internal functions
 
 import (
 	"context"
@@ -62,9 +62,9 @@ func TestMethodNameFromUnaryInfo(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			actual := methodNameFromUnaryInfo(testCase.info)
+			actual := MethodNameFromUnaryInfo(testCase.info)
 			if actual != testCase.expected {
-				t.Fatalf("methodNameFromUnaryInfo=%q, want %q", actual, testCase.expected)
+				t.Fatalf("MethodNameFromUnaryInfo=%q, want %q", actual, testCase.expected)
 			}
 		})
 	}
@@ -104,9 +104,9 @@ func TestVolumeIDFromRequest(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			actual := volumeIDFromRequest(testCase.request)
+			actual := VolumeIDFromRequest(testCase.request)
 			if actual != testCase.expected {
-				t.Fatalf("volumeIDFromRequest=%q, want %q", actual, testCase.expected)
+				t.Fatalf("VolumeIDFromRequest=%q, want %q", actual, testCase.expected)
 			}
 		})
 	}
@@ -116,15 +116,15 @@ func TestVolumeIDFromIncomingMetadata(t *testing.T) {
 	t.Parallel()
 
 	emptyContext := context.Background()
-	volumeID := volumeIDFromIncomingMetadata(emptyContext)
+	volumeID := VolumeIDFromIncomingMetadata(emptyContext)
 	if volumeID != "" {
-		t.Fatalf("volumeIDFromIncomingMetadata=%q, want empty string", volumeID)
+		t.Fatalf("VolumeIDFromIncomingMetadata=%q, want empty string", volumeID)
 	}
 
 	metadataContext := metadata.NewIncomingContext(context.Background(), metadata.Pairs("volume-id", "volume-456"))
-	volumeID = volumeIDFromIncomingMetadata(metadataContext)
+	volumeID = VolumeIDFromIncomingMetadata(metadataContext)
 	if volumeID != "volume-456" {
-		t.Fatalf("volumeIDFromIncomingMetadata=%q, want %q", volumeID, "volume-456")
+		t.Fatalf("VolumeIDFromIncomingMetadata=%q, want %q", volumeID, "volume-456")
 	}
 }
 
@@ -132,13 +132,13 @@ func TestContextWithVolumeIDAndMethodFromContext(t *testing.T) {
 	t.Parallel()
 
 	baseContext := context.Background()
-	method := methodFromContext(baseContext)
+	method := MethodFromContext(baseContext)
 	if method.Name != "" || method.VolumeID != "" {
-		t.Fatalf("methodFromContext returned %+v, want empty Method", method)
+		t.Fatalf("MethodFromContext returned %+v, want empty Method", method)
 	}
 
-	methodContext := contextWithVolumeID(baseContext, "GetPluginInfo", "")
-	method = methodFromContext(methodContext)
+	methodContext := ContextWithVolumeID(baseContext, "GetPluginInfo", "")
+	method = MethodFromContext(methodContext)
 	if method.Name != "GetPluginInfo" {
 		t.Fatalf("method.Name=%q, want %q", method.Name, "GetPluginInfo")
 	}
@@ -146,8 +146,8 @@ func TestContextWithVolumeIDAndMethodFromContext(t *testing.T) {
 		t.Fatalf("method.VolumeID=%q, want empty string", method.VolumeID)
 	}
 
-	volumeContext := contextWithVolumeID(baseContext, "NodePublishVolume", "volume-789")
-	method = methodFromContext(volumeContext)
+	volumeContext := ContextWithVolumeID(baseContext, "NodePublishVolume", "volume-789")
+	method = MethodFromContext(volumeContext)
 	if method.Name != "NodePublishVolume" {
 		t.Fatalf("method.Name=%q, want %q", method.Name, "NodePublishVolume")
 	}
@@ -166,7 +166,7 @@ func TestLogFieldsFromContext(t *testing.T) {
 		t.Fatalf("logFieldsFromContext=%v, want %v", fields, expectedFields)
 	}
 
-	methodContext := contextWithVolumeID(baseContext, "NodeStageVolume", "volume-999")
+	methodContext := ContextWithVolumeID(baseContext, "NodeStageVolume", "volume-999")
 	fields = logFieldsFromContext(methodContext, "key", "value")
 	expectedFields = []any{"method", "NodeStageVolume", "pvc", "volume-999", "key", "value"}
 	if !reflect.DeepEqual(fields, expectedFields) {
