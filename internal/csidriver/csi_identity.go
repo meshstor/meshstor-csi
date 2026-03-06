@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
@@ -68,7 +69,6 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 	return &csi.ProbeResponse{}, nil
 }
 
-//nolint:funlen,gocognit,gocyclo // yes, it is complex, we need to simplify it
 func (d *Driver) reconcileNode(ctx context.Context) {
 	volumeCRs, err := d.k8sClient.ListVolumesByNodeID(ctx, d.nodeID)
 	if err != nil {
@@ -87,6 +87,33 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		return
 	}
 
+	partitionsForExporting := collectPartitionsForExporting(ctx, d, volumeCRs, nodes)
+
+	err = exportPartitions(ctx, partitionsForExporting, nodes[d.nodeID])
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to export partitions")
+	}
+
+	processDeletingPartitions(ctx, d, volumeCRs)
+
+	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, nodes)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to add imported partitions")
+	}
+
+	localNode := nodes[d.nodeID]
+	selectedDevices, err := localNode.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, 0)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to get selected block devices with status")
+	} else {
+		err = d.k8sClient.UpdateDeviceStats(ctx, localNode.NodeID, selectedDevices)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to update node device stats")
+		}
+	}
+}
+
+func collectPartitionsForExporting(ctx context.Context, d *Driver, volumeCRs []meshstorv1.MeshStorVolume, nodes map[string]NodeInfo) []nvmeof.Partition {
 	partitionsForExporting := make([]nvmeof.Partition, 0)
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
@@ -164,11 +191,10 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		})
 	}
 
-	err = exportPartitions(ctx, partitionsForExporting, nodes[d.nodeID])
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to export partitions")
-	}
+	return partitionsForExporting
+}
 
+func processDeletingPartitions(ctx context.Context, d *Driver, volumeCRs []meshstorv1.MeshStorVolume) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
 		if volumeCR.Status.NodeName == d.nodeID {
@@ -199,22 +225,6 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		}
 		if !deleted {
 			csilog.LogInfoS(ctx, "waiting for remote partitions deletion", "pvc", volumeCR.Name)
-		}
-	}
-
-	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, nodes)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to add imported partitions")
-	}
-
-	localNode := nodes[d.nodeID]
-	selectedDevices, err := localNode.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, 0)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to get selected block devices with status")
-	} else {
-		err = d.k8sClient.UpdateDeviceStats(ctx, localNode.NodeID, selectedDevices)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to update node device stats")
 		}
 	}
 }
