@@ -403,13 +403,13 @@ func TestGetStartIndexFromStartingToken(t *testing.T) {
 		{
 			name:          "missing_token_between",
 			startingToken: "vol-b", // Between "vol-a" and "vol-c"
-			expectedIndex: 1,       // Start at "vol-c"
+			expectedIndex: 0,
 			expectError:   true,
 		},
 		{
 			name:          "missing_token_after_end",
 			startingToken: "vol-z", // After "vol-e"
-			expectedIndex: 3,       // Start after "vol-e" (empty)
+			expectedIndex: 0,
 			expectError:   true,
 		},
 	}
@@ -423,13 +423,11 @@ func TestGetStartIndexFromStartingToken(t *testing.T) {
 				if err == nil {
 					t.Fatal("expected error, got nil")
 				}
-			} else {
-				if err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-				if index != testCase.expectedIndex {
-					t.Fatalf("index=%d, want %d", index, testCase.expectedIndex)
-				}
+			} else if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if index != testCase.expectedIndex {
+				t.Fatalf("index=%d, want %d", index, testCase.expectedIndex)
 			}
 		})
 	}
