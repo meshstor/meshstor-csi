@@ -16,13 +16,7 @@ func NewClient(k8sClient client.Client) *Client {
 	return &Client{inner: k8sClient}
 }
 
-// Inner returns the underlying controller-runtime client for edge cases
-// that are not covered by the typed methods.
-func (c *Client) Inner() client.Client {
-	return c.inner
-}
-
-// compile-time interface checks
+// compile-time interface checks.
 var (
 	_ Volumes     = (*Client)(nil)
 	_ NodeDevices = (*Client)(nil)

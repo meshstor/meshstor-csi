@@ -16,6 +16,7 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
+//nolint:funlen // there are just many test cases here
 func TestGetVolumeConditionFromMDStat(t *testing.T) {
 	t.Parallel()
 

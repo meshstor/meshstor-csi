@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package k8s
+package k8s_test
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 )
 
@@ -60,7 +61,7 @@ func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			gotDeviceNames := ParseSelectedBlockDevicesLabelValue(map[string]string{SelectedBlockDevicesLabelKey: testCase.selectedBlockDevicesLabelValue})
+			gotDeviceNames := k8s.ParseSelectedBlockDevicesLabelValue(map[string]string{k8s.SelectedBlockDevicesLabelKey: testCase.selectedBlockDevicesLabelValue})
 			if !reflect.DeepEqual(gotDeviceNames, testCase.wantDeviceNames) {
 				t.Fatalf("ParseSelectedBlockDevicesLabelValue(%q)=%v, want %v", testCase.selectedBlockDevicesLabelValue, gotDeviceNames, testCase.wantDeviceNames)
 			}
@@ -75,24 +76,24 @@ func TestGetPartitionState(t *testing.T) {
 		{
 			NodeID:        "node-one",
 			PartitionUUID: "partition-one",
-			State:         StateCreated,
+			State:         k8s.StateCreated,
 		},
 		{
 			NodeID:        "node-two",
 			PartitionUUID: "partition-two",
-			State:         StateSyncing,
+			State:         k8s.StateSyncing,
 		},
 	}
 
-	state, found := GetPartitionState(partitions, "node-two")
+	state, found := k8s.GetPartitionState(partitions, "node-two")
 	if !found {
 		t.Fatal("GetPartitionState returned found=false, want true")
 	}
-	if state != StateSyncing {
-		t.Fatalf("GetPartitionState state=%q, want %q", state, StateSyncing)
+	if state != k8s.StateSyncing {
+		t.Fatalf("GetPartitionState state=%q, want %q", state, k8s.StateSyncing)
 	}
 
-	state, found = GetPartitionState(partitions, "node-three")
+	state, found = k8s.GetPartitionState(partitions, "node-three")
 	if found {
 		t.Fatal("GetPartitionState returned found=true, want false")
 	}
@@ -109,7 +110,7 @@ func TestGetVolumeCapacityBytes(t *testing.T) {
 			CapacityBytes: 2048,
 		},
 	}
-	capacityBytes, err := GetVolumeCapacityBytes(volumeResource)
+	capacityBytes, err := k8s.GetVolumeCapacityBytes(volumeResource)
 	if err != nil {
 		t.Fatalf("GetVolumeCapacityBytes returned error: %v", err)
 	}
@@ -122,11 +123,11 @@ func TestGetVolumeCapacityBytes(t *testing.T) {
 			CapacityBytes: -1,
 		},
 	}
-	capacityBytes, err = GetVolumeCapacityBytes(negativeVolumeResource)
+	capacityBytes, err = k8s.GetVolumeCapacityBytes(negativeVolumeResource)
 	if err == nil {
 		t.Fatal("GetVolumeCapacityBytes expected error, got nil")
 	}
-	if !errors.Is(err, ErrInvalidVolumeCapacityBytes) {
+	if !errors.Is(err, k8s.ErrInvalidVolumeCapacityBytes) {
 		t.Fatalf("error=%v, want ErrInvalidVolumeCapacityBytes", err)
 	}
 	if capacityBytes != 0 {
@@ -153,7 +154,7 @@ func TestGetHumanReadableSize(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			actual := GetHumanReadableSize(testCase.valueBytes)
+			actual := k8s.GetHumanReadableSize(testCase.valueBytes)
 			if actual != testCase.expected {
 				t.Fatalf("GetHumanReadableSize(%d)=%q, want %q", testCase.valueBytes, actual, testCase.expected)
 			}
@@ -182,7 +183,7 @@ func TestParseHumanReadableSize(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			actualBytes, err := ParseHumanReadableSize(testCase.value)
+			actualBytes, err := k8s.ParseHumanReadableSize(testCase.value)
 			if err != nil {
 				t.Fatalf("ParseHumanReadableSize(%q) returned error: %v", testCase.value, err)
 			}
@@ -197,12 +198,12 @@ func TestParseHumanReadableSize(t *testing.T) {
 		t.Run("invalid_"+value, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := ParseHumanReadableSize(value)
+			_, err := k8s.ParseHumanReadableSize(value)
 			if err == nil {
 				t.Fatalf("ParseHumanReadableSize(%q) expected error, got nil", value)
 			}
 
-			if !errors.Is(err, ErrInvalidVolumeValue) && !errors.Is(err, ErrInvalidVolumeUnit) {
+			if !errors.Is(err, k8s.ErrInvalidVolumeValue) && !errors.Is(err, k8s.ErrInvalidVolumeUnit) {
 				t.Fatalf("error=%v, want ErrInvalidVolumeValue or ErrInvalidVolumeUnit", err)
 			}
 		})
@@ -224,8 +225,8 @@ func TestGetNodeNetworkAddress(t *testing.T) {
 		{
 			name: "annotation_preferred",
 			annotations: map[string]string{
-				AddressTCPLabelKey:  "10.0.0.1/24, 10.0.0.2/24",
-				AddressRDMALabelKey: "192.168.0.1/24",
+				k8s.AddressTCPLabelKey:  "10.0.0.1/24, 10.0.0.2/24",
+				k8s.AddressRDMALabelKey: "192.168.0.1/24",
 			},
 			addresses: []corev1.NodeAddress{
 				{
@@ -239,7 +240,7 @@ func TestGetNodeNetworkAddress(t *testing.T) {
 		{
 			name: "fallback_to_internal_address",
 			annotations: map[string]string{
-				AddressRDMALabelKey: "192.168.1.1/24",
+				k8s.AddressRDMALabelKey: "192.168.1.1/24",
 			},
 			addresses: []corev1.NodeAddress{
 				{
@@ -266,7 +267,7 @@ func TestGetNodeNetworkAddress(t *testing.T) {
 				},
 			}
 
-			networkAddress, secondaryNetworkAddress := GetNodeNetworkAddress(ctx, node)
+			networkAddress, secondaryNetworkAddress := k8s.GetNodeNetworkAddress(ctx, node)
 			if networkAddress != testCase.expectedNetworkAddress {
 				t.Fatalf("networkAddress=%q, want %q", networkAddress, testCase.expectedNetworkAddress)
 			}
@@ -284,21 +285,21 @@ func TestGetNodesFromVolumeCRPartitions(t *testing.T) {
 		{
 			NodeID:        "local-node",
 			PartitionUUID: "partition-local",
-			State:         StateCreated,
+			State:         k8s.StateCreated,
 		},
 		{
 			NodeID:        "remote-node-one",
 			PartitionUUID: "partition-remote-one",
-			State:         StateSyncing,
+			State:         k8s.StateSyncing,
 		},
 		{
 			NodeID:        "remote-node-two",
 			PartitionUUID: "partition-remote-two",
-			State:         StateSynced,
+			State:         k8s.StateSynced,
 		},
 	}
 
-	remoteNodeIDs := GetNodesFromVolumeCRPartitions(partitions, "local-node")
+	remoteNodeIDs := k8s.GetNodesFromVolumeCRPartitions(partitions, "local-node")
 	expectedNodeIDs := []string{"remote-node-one", "remote-node-two"}
 	if !reflect.DeepEqual(remoteNodeIDs, expectedNodeIDs) {
 		t.Fatalf("remoteNodeIDs=%v, want %v", remoteNodeIDs, expectedNodeIDs)
@@ -317,25 +318,25 @@ func TestParseRequestedReplicas(t *testing.T) {
 		{
 			name:          "missing_key",
 			volumeContext: map[string]string{},
-			expected:      NumberOfCopiesDefaultValue,
+			expected:      k8s.NumberOfCopiesDefaultValue,
 			expectError:   false,
 		},
 		{
 			name:          "valid_value",
-			volumeContext: map[string]string{NumberOfCopiesContextKey: "3"},
+			volumeContext: map[string]string{k8s.NumberOfCopiesContextKey: "3"},
 			expected:      3,
 			expectError:   false,
 		},
 		{
 			name:          "invalid_value",
-			volumeContext: map[string]string{NumberOfCopiesContextKey: "not-a-number"},
-			expected:      NumberOfCopiesDefaultValue,
+			volumeContext: map[string]string{k8s.NumberOfCopiesContextKey: "not-a-number"},
+			expected:      k8s.NumberOfCopiesDefaultValue,
 			expectError:   true,
 		},
 		{
 			name:          "zero_value",
-			volumeContext: map[string]string{NumberOfCopiesContextKey: "0"},
-			expected:      NumberOfCopiesDefaultValue,
+			volumeContext: map[string]string{k8s.NumberOfCopiesContextKey: "0"},
+			expected:      k8s.NumberOfCopiesDefaultValue,
 			expectError:   true,
 		},
 	}
@@ -344,12 +345,12 @@ func TestParseRequestedReplicas(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			numberOfCopies, err := ParseVolumeContextValue(testCase.volumeContext, NumberOfCopiesContextKey)
+			numberOfCopies, err := k8s.ParseVolumeContextValue(testCase.volumeContext, k8s.NumberOfCopiesContextKey)
 			if testCase.expectError {
 				if err == nil {
 					t.Fatal("ParseVolumeContextValue expected error, got nil")
 				}
-				if !errors.Is(err, ErrInvalidVolumeValue) {
+				if !errors.Is(err, k8s.ErrInvalidVolumeValue) {
 					t.Fatalf("error=%v, want ErrInvalidVolumeValue", err)
 				}
 			} else if err != nil {
@@ -417,7 +418,7 @@ func TestGetStartIndexFromStartingToken(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			index, err := GetStartIndexFromStartingToken(volumes, testCase.startingToken)
+			index, err := k8s.GetStartIndexFromStartingToken(volumes, testCase.startingToken)
 			if testCase.expectError {
 				if err == nil {
 					t.Fatal("expected error, got nil")
@@ -461,7 +462,7 @@ func TestGetPartitionsFromVolumeCR(t *testing.T) {
 	}
 
 	namespaceID := uint16(7)
-	localPartitionUUID, remotePartitions := GetPartitionsFromVolumeCR(partitions, namespaceID, "local-node")
+	localPartitionUUID, remotePartitions := k8s.GetPartitionsFromVolumeCR(partitions, namespaceID, "local-node")
 	if localPartitionUUID != "local-partition-uuid" {
 		t.Fatalf("localPartitionUUID=%q, want %q", localPartitionUUID, "local-partition-uuid")
 	}

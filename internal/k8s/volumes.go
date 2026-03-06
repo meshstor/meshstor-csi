@@ -32,6 +32,8 @@ import (
 )
 
 // Volumes defines operations on MeshStorVolume custom resources.
+//
+//nolint:interfacebloat // slightly big
 type Volumes interface {
 	CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int) error
 	GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error)
@@ -369,4 +371,3 @@ func (c *Client) RequestVolumePartitionDeletion(
 func (c *Client) UpdateVolumeStatus(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error {
 	return c.inner.Status().Update(ctx, volumeCR)
 }
-
