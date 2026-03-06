@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csi
+package csidriver
 
 import (
 	"context"
@@ -97,5 +97,6 @@ func getMDMembers(ctx context.Context, mdDeviceName string) map[string]string {
 			return device.MDMembers
 		}
 	}
+
 	return nil
 }

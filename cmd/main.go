@@ -11,7 +11,7 @@ import (
 
 	"k8s.io/klog/v2"
 
-	"github.com/meshstor/meshstor-csi/pkg/csi"
+	"github.com/meshstor/meshstor-csi/internal/csidriver"
 )
 
 func main() {
@@ -41,7 +41,7 @@ func main() {
 	}
 
 	if *version {
-		info, err := csi.GetVersionJSON()
+		info, err := csidriver.GetVersionJSON()
 		if err != nil {
 			klog.Fatalln(err)
 		}
@@ -50,7 +50,7 @@ func main() {
 		os.Exit(0)
 	}
 
-	err := csi.NewDriver(*endpoint, *nodeID, *role).Run()
+	err := csidriver.NewDriver(*endpoint, *nodeID, *role).Run()
 	if err != nil {
 		klog.Fatalln(err)
 	}

@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csi //nolint:testpackage // it patch internal functions
+package csidriver //nolint:testpackage // it patch internal functions
 
 import (
 	"context"
