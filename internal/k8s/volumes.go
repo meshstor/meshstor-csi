@@ -14,7 +14,6 @@ package k8s
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -214,7 +213,7 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
 			csilog.LogInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", state)
 		}
-		if !partitionIsFound && filterActivePartitionStates(volumeCR.Status.Partitions[index].State) {
+		if !partitionIsFound && slices.Contains(MountedPartitionStates, volumeCR.Status.Partitions[index].State) {
 			volumeCR.Status.Partitions[index].State = StateMissing
 			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
 			csilog.LogInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", StateMissing)
@@ -371,10 +370,3 @@ func (c *Client) UpdateVolumeStatus(ctx context.Context, volumeCR *meshstorv1.Me
 	return c.inner.Status().Update(ctx, volumeCR)
 }
 
-// ExtractAvailableNodeIDs extracts node IDs from a map, excluding the given nodeID.
-// This is useful when converting from map[string]NodeInfo to a plain list of available nodes.
-func ExtractAvailableNodeIDs[V any](nodes map[string]V, excludeNodeID string) []string {
-	delete(nodes, excludeNodeID)
-
-	return slices.Collect(maps.Keys(nodes))
-}

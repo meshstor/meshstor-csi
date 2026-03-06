@@ -171,7 +171,7 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	// get correct local partition UUID from volume CR
 	var localCRPartitionUUID string
 	if nodeID != "" && volumeCR != nil {
-		localCRPartitionUUID, _ = nvmeof.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID, k8s.MountablePartitionStates)
+		localCRPartitionUUID, _ = k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID)
 	}
 
 	// find local partition by volume ID

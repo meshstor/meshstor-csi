@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 )
 
 func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
@@ -430,5 +431,54 @@ func TestGetStartIndexFromStartingToken(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGetPartitionsFromVolumeCR(t *testing.T) {
+	t.Parallel()
+
+	partitions := []meshstorv1.MeshStorVolumePartition{
+		{
+			NodeID:        "local-node",
+			PartitionUUID: "local-partition-uuid",
+			State:         "Created",
+		},
+		{
+			NodeID:        "remote-node-one",
+			PartitionUUID: "remote-partition-uuid-one",
+			State:         "Created",
+		},
+		{
+			NodeID:        "remote-node-two",
+			PartitionUUID: "remote-partition-uuid-two",
+			State:         "Deleting",
+		},
+		{
+			NodeID:        "remote-node-three",
+			PartitionUUID: "remote-partition-uuid-three",
+			State:         "Syncing",
+		},
+	}
+
+	namespaceID := uint16(7)
+	localPartitionUUID, remotePartitions := GetPartitionsFromVolumeCR(partitions, namespaceID, "local-node")
+	if localPartitionUUID != "local-partition-uuid" {
+		t.Fatalf("localPartitionUUID=%q, want %q", localPartitionUUID, "local-partition-uuid")
+	}
+
+	expectedRemotePartitions := []nvmeof.Partition{
+		{
+			RemoteNodeID:      "remote-node-one",
+			PartitionUUID:     "remote-partition-uuid-one",
+			NVMEoFNamespaceID: namespaceID,
+		},
+		{
+			RemoteNodeID:      "remote-node-three",
+			PartitionUUID:     "remote-partition-uuid-three",
+			NVMEoFNamespaceID: namespaceID,
+		},
+	}
+	if !reflect.DeepEqual(remotePartitions, expectedRemotePartitions) {
+		t.Fatalf("remotePartitions=%v, want %v", remotePartitions, expectedRemotePartitions)
 	}
 }

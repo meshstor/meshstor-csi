@@ -6,6 +6,7 @@ package csi
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -117,7 +118,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// get expected partitions from volume CR
-	localCRPartitionUUID, remoteCRPartitions := nvmeof.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID, k8s.MountablePartitionStates)
+	localCRPartitionUUID, remoteCRPartitions := k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID)
 	if partition != nil && localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
 		csilog.LogErrorS(ctx, nil, "local partition does not match CR partition", "localCRPartitionUUID", localCRPartitionUUID, "localPartitionUUID", partition.PartitionUUID)
 	}
@@ -232,7 +233,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		csilog.LogErrorS(ctx, err, "failed to parse number of copies")
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of copies: %v", err)
 	}
-	availableNodeIDs := k8s.ExtractAvailableNodeIDs(nodes, n.nodeID)
+	delete(nodes, n.nodeID)
+	availableNodeIDs := slices.Collect(maps.Keys(nodes))
 	err = n.driver.k8sClient.RequestVolumePartitions(ctx, volumeCR, n.nodeID, availableNodeIDs, partition, numberOfCopies)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to request volume CR partitions")
