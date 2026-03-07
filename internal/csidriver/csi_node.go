@@ -22,6 +22,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
@@ -95,7 +96,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, wrappedErr
 	}
 
-	nodes, err := ListNodes(ctx, n.driver.k8sClient, n.nodeID)
+	nodes, err := nodeinfo.ListNodes(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get nodes info")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
@@ -557,7 +558,7 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	}
 
 	// check selected block devices
-	localNode, err := GetLocalNode(ctx, n.driver.k8sClient, n.nodeID)
+	localNode, err := nodeinfo.GetLocalNode(ctx, n.driver.k8sClient, n.nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get local node")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get local node: %v", err)
@@ -591,7 +592,7 @@ func findOrAssembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID s
 		return "", wrappedErr
 	}
 
-	nodes, err := ListNodes(ctx, k8sClient, nodeID)
+	nodes, err := nodeinfo.ListNodes(ctx, k8sClient, nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get nodes info")
 		return "", status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)

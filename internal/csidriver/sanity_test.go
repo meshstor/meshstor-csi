@@ -22,6 +22,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -34,7 +35,7 @@ const (
 //nolint:paralleltest,funlen // I don't see a way to simplify this test
 func TestSanity(t *testing.T) {
 	// Prepare constants to avoid interference with real workload
-	allowedDeviceTypes = []string{blkid.TypeLoop}
+	nodeinfo.AllowedDeviceTypes = []string{blkid.TypeLoop}
 	volumeid.PartitionPrefix = "87777770-"
 	volumeid.MDPrefix = "87777771-"
 	volumeid.FSPrefix = "87777772-"

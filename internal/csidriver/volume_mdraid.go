@@ -17,6 +17,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -330,7 +331,7 @@ func addImportedPartitions(
 	ctx context.Context,
 	volumeCRs []meshstorv1.MeshStorVolume,
 	localNodeID string,
-	nodes map[string]NodeInfo,
+	nodes map[string]nodeinfo.NodeInfo,
 ) error {
 	emptyPartitions, nonEmptyPartitions, err := connectRemotePartitions(ctx, volumeCRs, localNodeID, nodes)
 	if err != nil {

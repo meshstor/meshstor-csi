@@ -15,6 +15,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
@@ -81,7 +82,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		csilog.LogErrorS(ctx, err, "failed to stop MD devices")
 	}
 
-	nodes, err := ListNodes(ctx, d.k8sClient, d.nodeID)
+	nodes, err := nodeinfo.ListNodes(ctx, d.k8sClient, d.nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get nodes info")
 		return
@@ -113,7 +114,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 	}
 }
 
-func collectPartitionsForExporting(ctx context.Context, d *Driver, volumeCRs []meshstorv1.MeshStorVolume, nodes map[string]NodeInfo) []nvmeof.Partition {
+func collectPartitionsForExporting(ctx context.Context, d *Driver, volumeCRs []meshstorv1.MeshStorVolume, nodes map[string]nodeinfo.NodeInfo) []nvmeof.Partition {
 	partitionsForExporting := make([]nvmeof.Partition, 0)
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]

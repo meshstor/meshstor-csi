@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csidriver //nolint:testpackage // it tests internal functions
+package nodeinfo //nolint:testpackage // it tests internal functions
 
 import (
 	"context"
@@ -108,13 +108,13 @@ func TestResolveDeviceAlias(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			gotDevice, gotFound := resolveDeviceAlias(ctx, tt.alias)
+			gotDevice, gotFound := ResolveDeviceAlias(ctx, tt.alias)
 
 			if gotFound != tt.wantFound {
-				t.Errorf("resolveDeviceAlias(%q) found=%v, want %v", tt.alias, gotFound, tt.wantFound)
+				t.Errorf("ResolveDeviceAlias(%q) found=%v, want %v", tt.alias, gotFound, tt.wantFound)
 			}
 			if gotDevice != tt.wantDevice {
-				t.Errorf("resolveDeviceAlias(%q) device=%q, want %q", tt.alias, gotDevice, tt.wantDevice)
+				t.Errorf("ResolveDeviceAlias(%q) device=%q, want %q", tt.alias, gotDevice, tt.wantDevice)
 			}
 		})
 	}

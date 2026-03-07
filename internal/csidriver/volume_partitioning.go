@@ -15,6 +15,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -22,7 +23,7 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode NodeInfo) (*blkid.DeviceInfo, error) {
+func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo) (*blkid.DeviceInfo, error) {
 	if localNode.NodeID == "" {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
 	}

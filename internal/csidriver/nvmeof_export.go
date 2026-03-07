@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -19,7 +20,7 @@ import (
 func exportPartitions(
 	ctx context.Context,
 	partitionsForExporting []nvmeof.Partition,
-	localNode NodeInfo,
+	localNode nodeinfo.NodeInfo,
 ) error {
 	portTCPIDs, portRDMAIDs, err := configureExportPorts(ctx, localNode)
 	if err != nil {
@@ -58,7 +59,7 @@ func exportPartitions(
 
 func configureExportPorts(
 	ctx context.Context,
-	localNode NodeInfo,
+	localNode nodeinfo.NodeInfo,
 ) ([]string, []string, error) {
 	existingPortIDsByAddress, maxPortID, err := nvmeof.GetConfiguredPortsMap()
 	if err != nil {
