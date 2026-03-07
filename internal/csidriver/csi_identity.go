@@ -17,6 +17,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -77,7 +78,7 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 		return
 	}
 
-	err = stopMDDevices(ctx, d, volumeCRs)
+	err = volume.StopMDDevices(ctx, d.nodeID, d.k8sClient, &d.volumeLock, volumeCRs)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to stop MD devices")
 	}
@@ -90,14 +91,14 @@ func (d *Driver) reconcileNode(ctx context.Context) {
 
 	partitionsForExporting := collectPartitionsForExporting(ctx, d, volumeCRs, nodes)
 
-	err = exportPartitions(ctx, partitionsForExporting, nodes[d.nodeID])
+	err = volume.ExportPartitions(ctx, partitionsForExporting, nodes[d.nodeID])
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to export partitions")
 	}
 
 	processDeletingPartitions(ctx, d, volumeCRs)
 
-	err = addImportedPartitions(ctx, volumeCRs, d.nodeID, nodes)
+	err = volume.AddImportedPartitions(ctx, volumeCRs, d.nodeID, nodes)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to add imported partitions")
 	}
@@ -141,7 +142,7 @@ func collectPartitionsForExporting(ctx context.Context, d *Driver, volumeCRs []m
 				continue
 			}
 
-			localPartition, err = createLocalPartition(ctx, volumeCR, nodes[d.nodeID])
+			localPartition, err = volume.CreateLocalPartition(ctx, volumeCR, nodes[d.nodeID])
 			d.volumeLock.Unlock(volumeCR.Name)
 			if err != nil || localPartition == nil {
 				// we are in trouble here: local partition creation failed.
@@ -212,14 +213,14 @@ func processDeletingPartitions(ctx context.Context, d *Driver, volumeCRs []meshs
 			continue
 		}
 
-		localPartition, err := removeLocalPartition(ctx, volumeCR.Name, d.nodeID, volumeCR)
+		localPartition, err := volume.RemoveLocalPartition(ctx, volumeCR.Name, d.nodeID, volumeCR)
 		d.volumeLock.Unlock(volumeCR.Name)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name)
 			continue
 		}
 
-		deleted, err := cleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR, localPartition)
+		deleted, err := volume.CleanupLocalVolumeCR(ctx, d.k8sClient, volumeCR.Name, d.nodeID, volumeCR, localPartition)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to cleanup local volume", "pvc", volumeCR.Name)
 			continue

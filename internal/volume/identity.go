@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csidriver
+package volume
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 )
 
-func findMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error) {
+func FindMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error) {
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
@@ -39,8 +39,8 @@ func findMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error
 	return "", ErrMDDeviceNotFound
 }
 
-// getMDMembers looks up the MD device in the cache and returns its MDMembers.
-func getMDMembers(ctx context.Context, mdDeviceName string) map[string]string {
+// GetMDMembers looks up the MD device in the cache and returns its MDMembers.
+func GetMDMembers(ctx context.Context, mdDeviceName string) map[string]string {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return nil

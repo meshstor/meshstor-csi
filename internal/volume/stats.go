@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csidriver
+package volume
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
-func getVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
+func GetVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
 	var stat unix.Statfs_t
 	err := unix.Statfs(path, &stat)
 	if err != nil {
@@ -50,7 +50,7 @@ func getVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
 	}, nil
 }
 
-func getVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) *csi.VolumeCondition {
+func GetVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) *csi.VolumeCondition {
 	mdStat := procfs.MDStat{
 		ActivityState: volumeCR.Status.MDState,
 		DisksActive:   volumeCR.Status.ActiveDevices,
@@ -59,10 +59,10 @@ func getVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.Me
 		DisksDown:     volumeCR.Status.DownDevices,
 	}
 
-	return getVolumeConditionFromMDStat(ctx, &mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy), nil)
+	return GetVolumeConditionFromMDStat(ctx, &mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy), nil)
 }
 
-func getVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expectedMembers int64, mdMembers map[string]string) *csi.VolumeCondition {
+func GetVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expectedMembers int64, mdMembers map[string]string) *csi.VolumeCondition {
 	if stat == nil {
 		return &csi.VolumeCondition{
 			Abnormal: true,

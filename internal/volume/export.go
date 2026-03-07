@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csidriver
+package volume
 
 import (
 	"context"
@@ -17,12 +17,12 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
-func exportPartitions(
+func ExportPartitions(
 	ctx context.Context,
 	partitionsForExporting []nvmeof.Partition,
 	localNode nodeinfo.NodeInfo,
 ) error {
-	portTCPIDs, portRDMAIDs, err := configureExportPorts(ctx, localNode)
+	portTCPIDs, portRDMAIDs, err := ConfigureExportPorts(ctx, localNode)
 	if err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func exportPartitions(
 	return nil
 }
 
-func configureExportPorts(
+func ConfigureExportPorts(
 	ctx context.Context,
 	localNode nodeinfo.NodeInfo,
 ) ([]string, []string, error) {
@@ -67,8 +67,8 @@ func configureExportPorts(
 	}
 	maxPortID++
 
-	portTCPIDs, maxPortID := configurePortsForTransport(ctx, localNode.TCPAddresses, network.TransportTCP, existingPortIDsByAddress, maxPortID)
-	portRDMAIDs, _ := configurePortsForTransport(ctx, localNode.RDMAAddresses, network.TransportRDMA, existingPortIDsByAddress, maxPortID)
+	portTCPIDs, maxPortID := ConfigurePortsForTransport(ctx, localNode.TCPAddresses, network.TransportTCP, existingPortIDsByAddress, maxPortID)
+	portRDMAIDs, _ := ConfigurePortsForTransport(ctx, localNode.RDMAAddresses, network.TransportRDMA, existingPortIDsByAddress, maxPortID)
 
 	for address := range existingPortIDsByAddress {
 		portID := existingPortIDsByAddress[address]
@@ -82,7 +82,7 @@ func configureExportPorts(
 	return portTCPIDs, portRDMAIDs, nil
 }
 
-func configurePortsForTransport(
+func ConfigurePortsForTransport(
 	ctx context.Context,
 	addresses string,
 	transport string,

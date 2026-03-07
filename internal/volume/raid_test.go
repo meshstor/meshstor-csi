@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csidriver //nolint:testpackage // it tests internal functions
+package volume
 
 import (
 	"errors"
@@ -45,12 +45,12 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 		NVMEoFQualifiedName: qualifiedName,
 	}
 
-	volumeResourceResult, err := findVolumeCRByPartitionUUID(devicePartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
+	volumeResourceResult, err := FindVolumeCRByPartitionUUID(devicePartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
 	if err != nil {
-		t.Fatalf("findVolumeCRByPartitionUUID returned error: %v", err)
+		t.Fatalf("FindVolumeCRByPartitionUUID returned error: %v", err)
 	}
 	if volumeResourceResult == nil {
-		t.Fatal("findVolumeCRByPartitionUUID returned nil volume resource")
+		t.Fatal("FindVolumeCRByPartitionUUID returned nil volume resource")
 	}
 	if volumeResourceResult.GetName() != volumeResource.GetName() {
 		t.Fatalf("volume name=%q, want %q", volumeResourceResult.GetName(), volumeResource.GetName())
@@ -66,14 +66,14 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 		NVMEoFQualifiedName: nonMatchingQualifiedName,
 	}
 
-	volumeResourceResult, err = findVolumeCRByPartitionUUID(nonMatchingPartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
+	volumeResourceResult, err = FindVolumeCRByPartitionUUID(nonMatchingPartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
 	if err == nil {
-		t.Fatal("findVolumeCRByPartitionUUID expected error, got nil")
+		t.Fatal("FindVolumeCRByPartitionUUID expected error, got nil")
 	}
 	if !errors.Is(err, ErrVolumeCRNotFound) {
-		t.Fatalf("findVolumeCRByPartitionUUID error=%v, want ErrVolumeCRNotFound", err)
+		t.Fatalf("FindVolumeCRByPartitionUUID error=%v, want ErrVolumeCRNotFound", err)
 	}
 	if volumeResourceResult != nil {
-		t.Fatal("findVolumeCRByPartitionUUID expected nil volume resource")
+		t.Fatal("FindVolumeCRByPartitionUUID expected nil volume resource")
 	}
 }

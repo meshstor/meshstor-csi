@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -149,7 +150,7 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		csilog.LogErrorS(ctx, wrappedErr, "failed to lock volume")
 		return nil, wrappedErr
 	}
-	localPartition, err := removeLocalPartition(ctx, req.GetVolumeId(), nodeID, volumeCR)
+	localPartition, err := volume.RemoveLocalPartition(ctx, req.GetVolumeId(), nodeID, volumeCR)
 	d.driver.volumeLock.Unlock(req.GetVolumeId())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to remove local partition")
@@ -157,7 +158,7 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 	}
 
 	// cleanup volume CR
-	deleted, err := cleanupLocalVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId(), nodeID, volumeCR, localPartition)
+	deleted, err := volume.CleanupLocalVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId(), nodeID, volumeCR, localPartition)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to cleanup local volume CR")
 		return nil, status.Errorf(codes.Unavailable, "Failed to cleanup local volume CR: %v", err)
@@ -247,7 +248,7 @@ func (d *controllerServer) ListVolumes(ctx context.Context, req *csi.ListVolumes
 			},
 			Status: &csi.ListVolumesResponse_VolumeStatus{
 				PublishedNodeIds: []string{volumeList[index].Status.NodeName},
-				VolumeCondition:  getVolumeConditionFromVolumeCR(ctx, &volumeList[index]),
+				VolumeCondition:  volume.GetVolumeConditionFromVolumeCR(ctx, &volumeList[index]),
 			},
 		})
 		count++
@@ -341,7 +342,7 @@ func (d *controllerServer) ControllerGetVolume(ctx context.Context, req *csi.Con
 		},
 		Status: &csi.ControllerGetVolumeResponse_VolumeStatus{
 			PublishedNodeIds: []string{volumeCR.Status.NodeName},
-			VolumeCondition:  getVolumeConditionFromVolumeCR(ctx, volumeCR),
+			VolumeCondition:  volume.GetVolumeConditionFromVolumeCR(ctx, volumeCR),
 		},
 	}, nil
 }

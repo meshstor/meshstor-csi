@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csidriver
+package volume
 
 import (
 	"context"
@@ -21,7 +21,7 @@ const (
 	unmountForceTimeout = 10 * time.Second
 )
 
-func isMountedDevice(mdDeviceName string) (string, error) {
+func IsMountedDevice(mdDeviceName string) (string, error) {
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	mountPoints, mountPointsErr := mountutils.New("").List()
 	if mountPointsErr != nil {
@@ -36,7 +36,7 @@ func isMountedDevice(mdDeviceName string) (string, error) {
 	return "", nil
 }
 
-func isMountedTargetPath(targetPath string) (string, error) {
+func IsMountedTargetPath(targetPath string) (string, error) {
 	cleanTargetPath := filepath.Clean(targetPath)
 	mountPoints, mountPointsErr := mountutils.New("").List()
 	if mountPointsErr != nil {
@@ -52,7 +52,7 @@ func isMountedTargetPath(targetPath string) (string, error) {
 	return "", nil
 }
 
-func isMountedDeviceAndPath(mdDeviceName string, targetPath string) (bool, error) {
+func IsMountedDeviceAndPath(mdDeviceName string, targetPath string) (bool, error) {
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	cleanTargetPath := filepath.Clean(targetPath)
 	mountPoints, err := mountutils.New("").List()
@@ -73,7 +73,7 @@ func isMountedDeviceAndPath(mdDeviceName string, targetPath string) (bool, error
 }
 
 //nolint:revive // readonly is not control flag
-func buildMountOptions(readonly bool, mountFlags []string) []string {
+func BuildMountOptions(readonly bool, mountFlags []string) []string {
 	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html#mount-options
 	options := []string{"noatime", "nodiratime", "logbufs=8", "logbsize=256k", "largeio", "inode64", "swalloc", "allocsize=131072k"}
 	if readonly {
@@ -87,19 +87,19 @@ func buildMountOptions(readonly bool, mountFlags []string) []string {
 	return options
 }
 
-func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest, mdDeviceName string) error {
+func MountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest, mdDeviceName string) error {
 	targetPath := req.GetTargetPath()
 	fsType := req.GetVolumeCapability().GetMount().GetFsType()
 	readonly := req.GetReadonly()
 	mountFlags := req.GetVolumeCapability().GetMount().GetMountFlags()
 
-	mounted, wrappedErr := isMountedDeviceAndPath(mdDeviceName, targetPath)
+	mounted, wrappedErr := IsMountedDeviceAndPath(mdDeviceName, targetPath)
 	if wrappedErr != nil {
 		return wrappedErr
 	}
 	if !mounted {
 		mdDevicePath := filepath.Join("/dev", mdDeviceName)
-		options := buildMountOptions(readonly, mountFlags)
+		options := BuildMountOptions(readonly, mountFlags)
 
 		err := mountutils.New("").Mount(mdDevicePath, targetPath, fsType, options)
 		if err != nil {
@@ -111,8 +111,8 @@ func mountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest, mdDev
 	return nil
 }
 
-func unmountMDDevice(ctx context.Context, mdDeviceName string) error {
-	mountPath, err := isMountedDevice(mdDeviceName)
+func UnmountMDDevice(ctx context.Context, mdDeviceName string) error {
+	mountPath, err := IsMountedDevice(mdDeviceName)
 	if err != nil {
 		return err
 	}

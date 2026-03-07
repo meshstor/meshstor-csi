@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csidriver //nolint:testpackage // it tests internal functions
+package volume
 
 import (
 	"reflect"
@@ -46,9 +46,9 @@ func TestBuildMountOptions(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			actual := buildMountOptions(testCase.readonly, testCase.mountFlags)
+			actual := BuildMountOptions(testCase.readonly, testCase.mountFlags)
 			if !reflect.DeepEqual(actual, testCase.expected) {
-				t.Fatalf("buildMountOptions=%v, want %v", actual, testCase.expected)
+				t.Fatalf("BuildMountOptions=%v, want %v", actual, testCase.expected)
 			}
 		})
 	}

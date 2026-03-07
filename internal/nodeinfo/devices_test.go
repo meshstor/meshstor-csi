@@ -7,7 +7,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 //nolint:paralleltest,funlen // it is a test, not a function
@@ -117,5 +123,97 @@ func TestResolveDeviceAlias(t *testing.T) {
 				t.Errorf("ResolveDeviceAlias(%q) device=%q, want %q", tt.alias, gotDevice, tt.wantDevice)
 			}
 		})
+	}
+}
+
+func TestIsPartitionKnown(t *testing.T) {
+	t.Parallel()
+
+	volumeResources := []meshstorv1.MeshStorVolume{
+		{
+			Status: meshstorv1.MeshStorVolumeStatus{
+				Partitions: []meshstorv1.MeshStorVolumePartition{
+					{
+						PartitionUUID: "partition-uuid-one",
+					},
+				},
+			},
+		},
+	}
+
+	knownPartition := blkid.DeviceInfo{
+		PartitionUUID: "partition-uuid-one",
+	}
+	known := isPartitionKnown(knownPartition, volumeResources)
+	if !known {
+		t.Fatal("isPartitionKnown returned false, want true")
+	}
+
+	unknownPartition := blkid.DeviceInfo{
+		PartitionUUID: "partition-uuid-two",
+	}
+	known = isPartitionKnown(unknownPartition, volumeResources)
+	if known {
+		t.Fatal("isPartitionKnown returned true, want false")
+	}
+}
+
+func TestCountCSIPartitions(t *testing.T) {
+	t.Parallel()
+
+	volumeResources := []meshstorv1.MeshStorVolume{
+		{
+			Status: meshstorv1.MeshStorVolumeStatus{
+				Partitions: []meshstorv1.MeshStorVolumePartition{
+					{
+						PartitionUUID: volumeid.PartitionPrefix + "known-partition",
+					},
+				},
+			},
+		},
+	}
+
+	// countCSIPartitions uses devicecache.GetDevices which falls through to
+	// blkid.ProcessAllDevices when no cache is present. On test environments
+	// without /sys/block this returns an empty list, so we use a cached context.
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{
+			Name:          "device1p1",
+			ParentName:    "device1",
+			DeviceType:    blkid.TypePartition,
+			PartitionUUID: volumeid.PartitionPrefix + "known-partition",
+		},
+		{
+			Name:          "device1p2",
+			ParentName:    "device1",
+			DeviceType:    blkid.TypePartition,
+			PartitionUUID: volumeid.PartitionPrefix + "unknown-partition",
+		},
+		{
+			Name:          "device2p1",
+			ParentName:    "device2",
+			DeviceType:    blkid.TypePartition,
+			PartitionUUID: volumeid.PartitionPrefix + "other-device",
+		},
+		{
+			Name:          "device1",
+			ParentName:    "",
+			DeviceType:    blkid.TypeDisk,
+			PartitionUUID: volumeid.PartitionPrefix + "not-a-partition",
+		},
+		{
+			Name:          "device1p3",
+			ParentName:    "device1",
+			DeviceType:    blkid.TypePartition,
+			PartitionUUID: "non-matching-prefix",
+		},
+	})
+
+	knownCount, unknownCount := countCSIPartitions(ctx, "device1", volumeResources)
+	expectedCounts := []uint16{1, 1}
+	actualCounts := []uint16{knownCount, unknownCount}
+	if !reflect.DeepEqual(actualCounts, expectedCounts) {
+		t.Fatalf("knownCount=%d unknownCount=%d, want %v", knownCount, unknownCount, expectedCounts)
 	}
 }

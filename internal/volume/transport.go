@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csidriver
+package volume
 
 import (
 	"context"
@@ -19,13 +19,13 @@ import (
 )
 
 //nolint:funlen // it is long, but still readable
-func connectRemotePartitions(
+func ConnectRemotePartitions(
 	ctx context.Context,
 	volumeCRs []meshstorv1.MeshStorVolume,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
-	err := importPartitions(ctx, volumeCRs, localNodeID, nodes)
+	err := ImportPartitions(ctx, volumeCRs, localNodeID, nodes)
 	if err != nil {
 		return []blkid.DeviceInfo{}, []blkid.DeviceInfo{}, err
 	}
@@ -96,7 +96,7 @@ func connectRemotePartitions(
 }
 
 //nolint:funlen,gocognit // it is long, but still readable
-func importPartitions(
+func ImportPartitions(
 	ctx context.Context,
 	volumeCRs []meshstorv1.MeshStorVolume,
 	localNodeID string,

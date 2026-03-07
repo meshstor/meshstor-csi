@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package csidriver
+package volume
 
 import (
 	"context"
@@ -23,7 +23,7 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo) (*blkid.DeviceInfo, error) {
+func CreateLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo) (*blkid.DeviceInfo, error) {
 	if localNode.NodeID == "" {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
 	}
@@ -62,7 +62,7 @@ func createLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 	return partition, nil
 }
 
-func cleanupLocalVolumeCR(
+func CleanupLocalVolumeCR(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	volumeID string,
@@ -110,7 +110,7 @@ func cleanupLocalVolumeCR(
 	return false, nil
 }
 
-func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
+func RemoveLocalPartition(ctx context.Context, volumeID string, nodeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
 	// get correct local partition UUID from volume CR
 	var localCRPartitionUUID string
 	if nodeID != "" && volumeCR != nil {
@@ -150,7 +150,7 @@ func removeLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	return partition, nil
 }
 
-func zeroSuperblocks(ctx context.Context, localNodeID string, emptyPartitions, nonEmptyPartitions []blkid.DeviceInfo, volumeID string) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+func ZeroSuperblocks(ctx context.Context, localNodeID string, emptyPartitions, nonEmptyPartitions []blkid.DeviceInfo, volumeID string) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	zeroedPartitions := []blkid.DeviceInfo{}
 	for _, partition := range nonEmptyPartitions {
