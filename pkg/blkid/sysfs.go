@@ -150,7 +150,13 @@ func getSCSIDeviceType(deviceName string) string {
 }
 
 func getDeviceSerial(deviceName string) string {
-	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device", "serial"))
+	data, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device", "serial")) //nolint:gosec // no user input
+	if err != nil {
+		return ""
+	}
+
+	// it is case sensitive, so we don't need to lower it (unlike readSysfsFile)
+	return strings.TrimSpace(string(data))
 }
 
 func getDeviceMajMin(deviceName string) string {
@@ -212,7 +218,13 @@ func getDeviceMultiQueue(deviceName string) uint16 {
 }
 
 func getDeviceModel(deviceName string) string {
-	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device", "model"))
+	data, err := os.ReadFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device", "model")) //nolint:gosec // no user input
+	if err != nil {
+		return ""
+	}
+
+	// it is case sensitive, so we don't need to lower it (unlike readSysfsFile)
+	return strings.TrimSpace(string(data))
 }
 
 func GetDeviceLogicalSectorSize(deviceName string) uint16 {
