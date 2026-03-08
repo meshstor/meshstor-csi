@@ -168,7 +168,7 @@ func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 	return mdDeviceName, nil
 }
 
-func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vl *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) error {
+func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) error {
 	mdVolumeCR := make(map[string]string, 0)
 	for _, volumeCR := range volumeCRs {
 		if volumeCR.Status.NodeName != nodeID {
@@ -189,7 +189,7 @@ func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vl
 		if device.MDState != "inactive" && !volumeid.IsMeshstorMDUUID(device.MDUUID) {
 			continue
 		}
-		ProcessMDDevice(ctx, k8sClient, vl, nodeID, device, mdVolumeCR)
+		ProcessMDDevice(ctx, k8sClient, volumeLock, nodeID, device, mdVolumeCR)
 	}
 
 	return nil
@@ -198,7 +198,7 @@ func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vl
 // ProcessMDDevice handles a single MD device: removes faulty members, stops
 // or evicts pods as needed. Extracted from the loop in StopMDDevices so that
 // defer correctly scopes the volume lock to one device iteration.
-func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, vl *volumelock.Map, nodeID string, device blkid.DeviceInfo, mdVolumeCR map[string]string) {
+func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *volumelock.Map, nodeID string, device blkid.DeviceInfo, mdVolumeCR map[string]string) {
 	mountPath, err := IsMountedDevice(device.Name)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check if MD device is mounted", "mdDeviceName", device.Name)
@@ -207,11 +207,11 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, vl *volumelock.
 
 	volumeCRName, crAssociated := mdVolumeCR[device.MDUUID]
 	if crAssociated {
-		err = vl.Lock(volumeCRName)
+		err = volumeLock.Lock(volumeCRName)
 		if err != nil {
 			return
 		}
-		defer vl.Unlock(volumeCRName)
+		defer volumeLock.Unlock(volumeCRName)
 	}
 
 	faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
@@ -282,7 +282,7 @@ func WriteFakeFile(ctx context.Context, mountPath string) {
 	}
 }
 
-func StopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, vl *volumelock.Map, volumeID string) error {
+func StopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, volumeLock *volumelock.Map, volumeID string) error {
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return ErrGetMDUUIDFailed
@@ -312,7 +312,7 @@ func StopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, vl *volumelock.M
 			return ErrMDDeviceMounted
 		}
 
-		err = vl.Lock(volumeID)
+		err = volumeLock.Lock(volumeID)
 		if err != nil {
 			return err
 		}
@@ -321,7 +321,7 @@ func StopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, vl *volumelock.M
 		if err == nil {
 			csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
 		}
-		vl.Unlock(volumeID)
+		volumeLock.Unlock(volumeID)
 		if err != nil {
 			return err
 		}
