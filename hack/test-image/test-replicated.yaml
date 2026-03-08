@@ -56,8 +56,6 @@ spec:
         volumeMounts:
         - mountPath: /volume
           name: meshstor-test
-      #imagePullSecrets:
-      #  - name: ghcr.io
       volumes:
       - name: meshstor-test
         persistentVolumeClaim:

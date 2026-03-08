@@ -22,8 +22,6 @@ spec:
       priorityClassName: system-node-critical
       dnsPolicy: ClusterFirstWithHostNet
       hostNetwork: true
-      #imagePullSecrets:
-      #  - name: ghcr.io
       containers:
         - args:
             - --endpoint=$(CSI_ENDPOINT)

@@ -1,0 +1,2 @@
+*.sh filter=nocommit
+*.yaml filter=nocommit

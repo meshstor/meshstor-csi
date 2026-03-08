@@ -26,8 +26,6 @@ spec:
       tolerations:
         - key: CriticalAddonsOnly
           operator: Exists
-      #imagePullSecrets:
-      #  - name: ghcr.io
       containers:
         - args:
             - --endpoint=$(CSI_ENDPOINT)
