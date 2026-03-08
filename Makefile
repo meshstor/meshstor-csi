@@ -58,12 +58,17 @@ generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and
 	CGO_ENABLED=0 $(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./..."
 
 .PHONY: fmt
-fmt: ## Run go fmt against code.
+fmt: shfmt ## Run go fmt against code.
 	go fmt ./...
+	$(SHFMT) --binary-next-line --list --write e2e/tests/*.sh
 
 .PHONY: vet
 vet: ## Run go vet against code.
 	go vet ./...
+
+.PHONY: shellcheck
+shellcheck: ## Run shellcheck against code.
+	shellcheck --shell=bash --exclude=SC1091 e2e/tests/*.sh
 
 .PHONY: test
 test: sync-kubebuilder-tags manifests generate fmt vet ## Run tests.
@@ -89,6 +94,10 @@ lint: go-licenses copywrite golangci-lint ## Run golangci-lint linter
 .PHONY: sync-kubebuilder-tags
 sync-kubebuilder-tags: ## Sync file-level kubebuilder RBAC tags from function-level annotations.
 	hack/sync-kubebuilder-tags.sh
+
+.PHONY: test-e2e
+test-e2e: ## Run e2e disruption tests (requires a running cluster).
+	e2e/tests/all.sh
 
 ##@ Build
 
@@ -150,12 +159,14 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 GO_LICENSES = $(LOCALBIN)/go-licenses
 COPYWRITE = $(LOCALBIN)/copywrite
+SHFMT = $(LOCALBIN)/shfmt
 
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.20.0
 GOLANGCI_LINT_VERSION ?= v2.8.0
 GO_LICENSES_VERSION ?= v2.0.1
 COPYWRITE_VERSION ?= v0.24.2
+SHFMT_VERSION ?= v3.12.0
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
@@ -171,6 +182,11 @@ $(GO_LICENSES): $(LOCALBIN)
 copywrite: $(COPYWRITE) ## Download controller-gen locally if necessary.
 $(COPYWRITE): $(LOCALBIN)
 	$(call go-install-tool,$(COPYWRITE),github.com/hashicorp/copywrite,$(COPYWRITE_VERSION))
+
+.PHONY: shfmt
+shfmt: $(SHFMT) ## Download controller-gen locally if necessary.
+$(SHFMT): $(LOCALBIN)
+	$(call go-install-tool,$(SHFMT),mvdan.cc/sh/v3/cmd/shfmt,$(SHFMT_VERSION))
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
