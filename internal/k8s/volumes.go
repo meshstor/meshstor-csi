@@ -3,12 +3,11 @@
 
 package k8s
 
-// Regenerate with: grep kubebuilder internal/k8s/volumes.go | sort -u
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list;create
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 
 import (
@@ -52,7 +51,7 @@ type Volumes interface {
 }
 
 // CreateVolume creates a new MeshStorVolume CR with the given parameters.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=create
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list;create
 func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int) error {
 	volumeCRList := &meshstorv1.MeshStorVolumeList{}
 	err := c.inner.List(ctx, volumeCRList)

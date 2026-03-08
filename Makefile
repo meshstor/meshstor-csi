@@ -66,7 +66,7 @@ vet: ## Run go vet against code.
 	go vet ./...
 
 .PHONY: test
-test: manifests generate fmt vet ## Run tests.
+test: sync-kubebuilder-tags manifests generate fmt vet ## Run tests.
 	mdadm --stop /dev/md777 || :
 	losetup -d /dev/loop777 || :
 	rm -rf /tmp/disk.img /tmp/csi-mount /tmp/csi-staging
@@ -86,13 +86,9 @@ lint: go-licenses copywrite golangci-lint ## Run golangci-lint linter
 	$(COPYWRITE) headers
 	$(GOLANGCI_LINT) run
 
-.PHONY: lint-fix
-lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
-	$(GOLANGCI_LINT) run --fix
-
-.PHONY: lint-config
-lint-config: golangci-lint ## Verify golangci-lint linter configuration
-	$(GOLANGCI_LINT) config verify
+.PHONY: sync-kubebuilder-tags
+sync-kubebuilder-tags: ## Sync file-level kubebuilder RBAC tags from function-level annotations.
+	hack/sync-kubebuilder-tags.sh
 
 ##@ Build
 
