@@ -40,12 +40,13 @@ const (
 type Driver struct {
 	csi.UnimplementedIdentityServer
 
-	controllerServer
-	nodeServer
+	controller controllerServer
+	node       nodeServer
 
 	grpcServer *grpc.Server
 	endpoint   string
 	k8sClient  *k8s.Client
+	nodeID     string
 	role       string
 	taskQueue  chan func()
 }
@@ -62,11 +63,10 @@ func NewDriver(endpoint string, nodeID string, role string) *Driver {
 
 	driver := &Driver{
 		endpoint:  endpoint,
+		nodeID:    nodeID,
 		role:      role,
 		taskQueue: make(chan func(), probeQueueSize),
 	}
-	driver.controllerServer = newControllerServer(driver)
-	driver.nodeServer = newNodeServer(nodeID, driver)
 
 	go driver.runWorker()
 
@@ -77,6 +77,15 @@ func (d *Driver) Run() error {
 	err := d.initKubeClient()
 	if err != nil {
 		return err
+	}
+
+	d.node = nodeServer{
+		k8sClient: d.k8sClient,
+		nodeID:    d.nodeID,
+	}
+	d.controller = controllerServer{
+		k8sClient:  d.k8sClient,
+		volumeLock: &d.node.volumeLock,
 	}
 
 	scheme, addr, err := parseEndpoint(d.endpoint)
@@ -93,8 +102,8 @@ func (d *Driver) Run() error {
 		grpc.UnaryInterceptor(addCacheAndLogging),
 	)
 	csi.RegisterIdentityServer(d.grpcServer, d)
-	csi.RegisterControllerServer(d.grpcServer, d)
-	csi.RegisterNodeServer(d.grpcServer, d)
+	csi.RegisterControllerServer(d.grpcServer, &d.controller)
+	csi.RegisterNodeServer(d.grpcServer, &d.node)
 	klog.InfoS("Listening for connection", "role", d.role, "address", listener.Addr().String())
 
 	return d.grpcServer.Serve(listener)
@@ -106,7 +115,7 @@ func (d *Driver) Stop() {
 	}
 }
 
-func (d *Driver) ValidateVolumeCapability(volumeCapability *csi.VolumeCapability) error {
+func ValidateVolumeCapability(volumeCapability *csi.VolumeCapability) error {
 	if volumeCapability == nil {
 		return status.Error(codes.InvalidArgument, "Volume capability is not provided")
 	}

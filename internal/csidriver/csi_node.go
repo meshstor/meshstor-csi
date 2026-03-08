@@ -38,19 +38,12 @@ const unmountForceTimeout = 10 * time.Second
 type nodeServer struct {
 	csi.UnimplementedNodeServer
 
-	driver     *Driver
+	k8sClient  *k8s.Client
 	nodeID     string
 	volumeLock volumelock.Map
 }
 
 var _ csi.NodeServer = &nodeServer{}
-
-func newNodeServer(nodeID string, driver *Driver) nodeServer {
-	return nodeServer{
-		driver: driver,
-		nodeID: nodeID,
-	}
-}
 
 // NodeGetCapabilities get the node capabilities.
 func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
@@ -94,13 +87,13 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
-	volumeCR, wrappedErr := n.driver.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	volumeCR, wrappedErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
 	}
 
-	nodes, err := nodeinfo.ListNodes(ctx, n.driver.k8sClient, n.nodeID)
+	nodes, err := nodeinfo.ListNodes(ctx, n.k8sClient, n.nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get nodes info")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
@@ -160,7 +153,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if !volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) == 0 && (partition == nil || partitionMDEventsCounter == blkid.MDEventsCounterEmpty) {
 		if volumeCR.Status.NodeName != n.nodeID {
 			volumeCR.Status.NodeName = n.nodeID
-			err = n.driver.k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+			err = n.k8sClient.UpdateVolumeStatus(ctx, volumeCR)
 			if err != nil {
 				return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR with node name: %v", err)
 			}
@@ -201,7 +194,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// Without a local partition, the driver cannot evict an unmanaged pod after a network connection loss.
 	// Managed pods (Deployment/StatefulSet/DaemonSet) can be rescheduled by their controller, so they are safe to proceed.
-	podManaged, err := n.driver.k8sClient.IsPodManagedByVolumeID(ctx, req.GetVolumeId(), n.nodeID)
+	podManaged, err := n.k8sClient.IsPodManagedByVolumeID(ctx, req.GetVolumeId(), n.nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check pod ownerReferences")
 		return nil, status.Errorf(codes.Unavailable, "Failed to check pod ownerReferences: %v", err)
@@ -240,7 +233,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	delete(nodes, n.nodeID)
 	availableNodeIDs := slices.Collect(maps.Keys(nodes))
-	err = n.driver.k8sClient.RequestVolumePartitions(ctx, volumeCR, n.nodeID, availableNodeIDs, partition, numberOfCopies)
+	err = n.k8sClient.RequestVolumePartitions(ctx, volumeCR, n.nodeID, availableNodeIDs, partition, numberOfCopies)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to request volume CR partitions")
 		return nil, status.Errorf(codes.Unavailable, "Failed to request volume CR partitions: %v", err)
@@ -276,7 +269,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 		csilog.LogInfoS(ctx, "formatted MD device", "mdDeviceName", mdDeviceName)
 
-		err = n.driver.k8sClient.UpdateVolumeFormattedAt(ctx, volumeCR)
+		err = n.k8sClient.UpdateVolumeFormattedAt(ctx, volumeCR)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to update volume CR formatted at")
 			return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR formatted at: %v", err)
@@ -309,7 +302,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	}
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
-	volumeCRs, err := n.driver.k8sClient.ListVolumesByNodeID(ctx, n.nodeID)
+	volumeCRs, err := n.k8sClient.ListVolumesByNodeID(ctx, n.nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get volume CRs by node ID")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume CRs by node ID: %v", err)
@@ -343,7 +336,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 
 	// we update volume CR with empty node name to indicate that volume is not mounted on any node
 	volumeCRs[volumeCRIndex].Status.NodeName = ""
-	err = n.driver.k8sClient.UpdateVolumeStatus(ctx, &volumeCRs[volumeCRIndex])
+	err = n.k8sClient.UpdateVolumeStatus(ctx, &volumeCRs[volumeCRIndex])
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to update volume CR with empty node name")
 		return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR with empty node name: %v", err)
@@ -352,7 +345,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	n.volumeLock.Unlock(req.GetVolumeId())
 
 	// stop MD device for the local partitions
-	err = volume.StopMDDevices(ctx, n.nodeID, n.driver.k8sClient, &n.volumeLock, volumeCRs)
+	err = volume.StopMDDevices(ctx, n.nodeID, n.k8sClient, &n.volumeLock, volumeCRs)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to stop MD devices")
 		return nil, status.Errorf(codes.Unavailable, "Failed to stop MD devices: %v", err)
@@ -389,7 +382,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 	if mdDeviceName == "" {
 		var err error
-		mdDeviceName, err = volume.FindOrAssembleMDDevice(ctx, n.driver.k8sClient, n.nodeID, req.GetVolumeId())
+		mdDeviceName, err = volume.FindOrAssembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId())
 		if err != nil {
 			return nil, err
 		}
@@ -488,7 +481,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.NotFound, "Volume is not mounted")
 	}
 
-	volumeCR, wrappedErr := n.driver.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	volumeCR, wrappedErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
@@ -515,17 +508,17 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		mdStat.BlocksSyncedPct = 100
 	}
 
-	err = n.driver.k8sClient.UpdateVolumeMDStats(ctx, volumeCR, mdStat)
+	err = n.k8sClient.UpdateVolumeMDStats(ctx, volumeCR, mdStat)
 	if err != nil {
 		csilog.LogWarningS(ctx, fmt.Sprintf("failed to update volume CR with volume stats: %v", err))
 	}
 
-	err = n.driver.k8sClient.UpdateVolumeNodeLabels(ctx, volumeCR)
+	err = n.k8sClient.UpdateVolumeNodeLabels(ctx, volumeCR)
 	if err != nil {
 		csilog.LogWarningS(ctx, fmt.Sprintf("failed to update volume CR node labels: %v", err))
 	}
 
-	err = n.driver.k8sClient.UpdateVolumePartitionStatesByMDName(ctx, volumeCR, mdDeviceName)
+	err = n.k8sClient.UpdateVolumePartitionStatesByMDName(ctx, volumeCR, mdDeviceName)
 	if err != nil {
 		csilog.LogWarningS(ctx, fmt.Sprintf("failed to update volume CR partition states by MD name: %v", err))
 	}
@@ -554,7 +547,7 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 		csilog.LogInfoS(ctx, "no up RDMA interfaces found")
 	} else {
 		csilog.LogInfoS(ctx, "RDMA addresses", "node", n.nodeID, k8s.AddressRDMALabelKey, strings.Join(rdmaAddresses, ","))
-		err = n.driver.k8sClient.UpdateNodeAnnotation(ctx, n.nodeID, rdmaAddresses)
+		err = n.k8sClient.UpdateNodeAnnotation(ctx, n.nodeID, rdmaAddresses)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to update node annotation", "node", n.nodeID)
 			return nil, status.Errorf(codes.Unavailable, "Failed to update node annotation: %v", err)
@@ -562,7 +555,7 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	}
 
 	// check selected block devices
-	localNode, err := nodeinfo.GetLocalNode(ctx, n.driver.k8sClient, n.nodeID)
+	localNode, err := nodeinfo.GetLocalNode(ctx, n.k8sClient, n.nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get local node")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get local node: %v", err)
@@ -602,7 +595,7 @@ func (n *nodeServer) validateNodeStageVolumeRequest(req *csi.NodeStageVolumeRequ
 		return status.Error(codes.InvalidArgument, "Volume capability not provided")
 	}
 
-	return n.driver.ValidateVolumeCapability(req.GetVolumeCapability())
+	return ValidateVolumeCapability(req.GetVolumeCapability())
 }
 
 func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolumeRequest) error {
@@ -619,7 +612,7 @@ func (n *nodeServer) validateNodePublishVolumeRequest(req *csi.NodePublishVolume
 		return status.Error(codes.InvalidArgument, "Volume capability not provided")
 	}
 
-	wrappedErr := n.driver.ValidateVolumeCapability(volumeCapability)
+	wrappedErr := ValidateVolumeCapability(volumeCapability)
 	if wrappedErr != nil {
 		return wrappedErr
 	}

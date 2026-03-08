@@ -14,22 +14,18 @@ import (
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/volume"
+	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 type controllerServer struct {
 	csi.UnimplementedControllerServer
 
-	driver *Driver
+	k8sClient  *k8s.Client
+	volumeLock *volumelock.Map
 }
 
 var _ csi.ControllerServer = &controllerServer{}
-
-func newControllerServer(driver *Driver) controllerServer {
-	return controllerServer{
-		driver: driver,
-	}
-}
 
 // ControllerGetCapabilities get controller capabilities.
 func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *csi.ControllerGetCapabilitiesRequest) (*csi.ControllerGetCapabilitiesResponse, error) {
@@ -97,12 +93,12 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	}
 
 	// Create volume CR if needed.
-	volumeCR, wrappedErr := d.driver.k8sClient.GetVolume(ctx, req.GetName())
+	volumeCR, wrappedErr := d.k8sClient.GetVolume(ctx, req.GetName())
 	if wrappedErr != nil && status.Code(wrappedErr) != codes.NotFound { //nolint:gocritic // prefer else-if here
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
 	} else if status.Code(wrappedErr) == codes.NotFound {
-		err := d.driver.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, numberOfCopies, drivesPerCopy)
+		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, numberOfCopies, drivesPerCopy)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create volume CR")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)
@@ -127,7 +123,7 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 	}
 
 	// get volume CR
-	volumeCR, wrappedErr := d.driver.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	volumeCR, wrappedErr := d.k8sClient.GetVolume(ctx, req.GetVolumeId())
 	if wrappedErr != nil && status.Code(wrappedErr) != codes.NotFound {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
@@ -145,20 +141,20 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 	}
 
 	// lock volume and remove local partition
-	wrappedErr = d.driver.volumeLock.Lock(req.GetVolumeId())
+	wrappedErr = d.volumeLock.Lock(req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to lock volume")
 		return nil, wrappedErr
 	}
 	localPartition, err := volume.RemoveLocalPartition(ctx, req.GetVolumeId(), nodeID, volumeCR)
-	d.driver.volumeLock.Unlock(req.GetVolumeId())
+	d.volumeLock.Unlock(req.GetVolumeId())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to remove local partition")
 		return nil, status.Errorf(codes.Unavailable, "Failed to remove local partition: %v", err)
 	}
 
 	// cleanup volume CR
-	deleted, err := volume.CleanupLocalVolumeCR(ctx, d.driver.k8sClient, req.GetVolumeId(), nodeID, volumeCR, localPartition)
+	deleted, err := volume.CleanupLocalVolumeCR(ctx, d.k8sClient, req.GetVolumeId(), nodeID, volumeCR, localPartition)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to cleanup local volume CR")
 		return nil, status.Errorf(codes.Unavailable, "Failed to cleanup local volume CR: %v", err)
@@ -194,14 +190,14 @@ func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *
 		return nil, status.Error(codes.InvalidArgument, "volume capabilities is empty")
 	}
 	for _, cap := range caps {
-		wrappedErr := d.driver.ValidateVolumeCapability(cap)
+		wrappedErr := ValidateVolumeCapability(cap)
 		if wrappedErr != nil {
 			csilog.LogErrorS(ctx, wrappedErr, "failed to validate volume capability")
 			return nil, wrappedErr
 		}
 	}
 
-	_, wrappedErr := d.driver.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	_, wrappedErr := d.k8sClient.GetVolume(ctx, req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
@@ -218,7 +214,7 @@ func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *
 
 // ListVolumes list volumes.
 func (d *controllerServer) ListVolumes(ctx context.Context, req *csi.ListVolumesRequest) (*csi.ListVolumesResponse, error) {
-	volumeList, err := d.driver.k8sClient.ListVolumes(ctx)
+	volumeList, err := d.k8sClient.ListVolumes(ctx)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to list volume CRs")
 		return nil, status.Errorf(codes.Unavailable, "Failed to list volume CRs: %v", err)
@@ -271,7 +267,7 @@ func (d *controllerServer) ListVolumes(ctx context.Context, req *csi.ListVolumes
 func (d *controllerServer) GetCapacity(ctx context.Context, req *csi.GetCapacityRequest) (*csi.GetCapacityResponse, error) {
 	volumeCapabilities := req.GetVolumeCapabilities()
 	for _, volumeCapability := range volumeCapabilities {
-		wrappedErr := d.driver.ValidateVolumeCapability(volumeCapability)
+		wrappedErr := ValidateVolumeCapability(volumeCapability)
 		if wrappedErr != nil {
 			csilog.LogErrorS(ctx, wrappedErr, "failed to validate volume capability")
 			return nil, wrappedErr
@@ -290,7 +286,7 @@ func (d *controllerServer) GetCapacity(ctx context.Context, req *csi.GetCapacity
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of copies: %v", err)
 	}
 
-	availableBytes, maximumVolumeSize, err := d.driver.k8sClient.GetDeviceCapacity(ctx, numberOfCopies, drivesPerCopy, MinimalVolumeSize)
+	availableBytes, maximumVolumeSize, err := d.k8sClient.GetDeviceCapacity(ctx, numberOfCopies, drivesPerCopy, MinimalVolumeSize)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get capacity from device CRs")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get capacity from device CRs: %v", err)
@@ -329,7 +325,7 @@ func (d *controllerServer) ControllerGetVolume(ctx context.Context, req *csi.Con
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
-	volumeCR, wrappedErr := d.driver.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	volumeCR, wrappedErr := d.k8sClient.GetVolume(ctx, req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr

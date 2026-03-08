@@ -53,7 +53,7 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 		case d.taskQueue <- func() {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
 			defer cancel()
-			reconciler.ReconcileNode(ctx, d.k8sClient, d.nodeID, &d.volumeLock)
+			reconciler.ReconcileNode(ctx, d.k8sClient, d.nodeID, &d.node.volumeLock)
 		}:
 		default:
 			return nil, status.Error(codes.ResourceExhausted, "task queue is full")
