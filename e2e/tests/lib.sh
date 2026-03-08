@@ -379,6 +379,73 @@ restart_csi_controller() {
 	kubectl delete pods -n "${CSI_NAMESPACE}" -l "app=${STS_NAME}"
 }
 
+# exec_on_csi_pod runs a command inside the csi-plugin container on a given node.
+exec_on_csi_pod() {
+	local node="$1"
+	shift
+	local pod
+	pod=$(
+		kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}" \
+			--field-selector="spec.nodeName=${node}" \
+			-o jsonpath='{.items[0].metadata.name}' 2>/dev/null
+	)
+	[ -z "${pod}" ] && die "No CSI node pod found on node ${node}"
+	kubectl exec -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin -- "$@"
+}
+
+# find_remote_member_nqn finds a remote NVMe-oF subsystem NQN for the volume.
+# Reads /sys/class/nvme/*/subsysnqn inside the CSI pod to find subsystems
+# connected from a remote node.
+find_remote_member_nqn() {
+	local local_node="$1" vol_name="$2"
+	local partition_nodes
+	partition_nodes=$(kubectl get msvol "${vol_name}" \
+		-o jsonpath='{.status.partitions[*].nodeID}' 2>/dev/null)
+
+	for remote_node in ${partition_nodes}; do
+		[ "${remote_node}" = "${local_node}" ] && continue
+		# NQN pattern: nqn.2025-12.io.meshstor:<transport>:<remote_node>:<local_node>
+		local nqns
+		nqns=$(exec_on_csi_pod "${local_node}" \
+			sh -c "cat /sys/class/nvme/*/subsysnqn 2>/dev/null" \
+			| grep "meshstor.*:${remote_node}:" || true)
+		if [ -n "${nqns}" ]; then
+			echo "${nqns}" | head -1
+			return 0
+		fi
+	done
+	return 1
+}
+
+# disconnect_nvmeof_subsystem disconnects an NVMe-oF subsystem on a node.
+disconnect_nvmeof_subsystem() {
+	local node="$1" nqn="$2"
+	log "Disconnecting NVMe-oF subsystem on node=${node}: ${nqn}"
+	exec_on_csi_pod "${node}" nvme disconnect -n "${nqn}"
+}
+
+# wait_msvol_active_devices polls until the volume has the expected active device count.
+wait_msvol_active_devices() {
+	local vol_name="$1" timeout="${2:-300}"
+	log "Waiting up to ${timeout}s for ${vol_name} to have ${EXPECTED_DEVICES} active devices..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local active
+		active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
+		if [ "${active}" = "${EXPECTED_DEVICES}" ]; then
+			log "Volume ${vol_name} has ${active}/${EXPECTED_DEVICES} active devices"
+			return 0
+		fi
+		sleep 10
+		elapsed=$((elapsed + 10))
+	done
+	local active
+	active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
+	log "Timed out: volume ${vol_name} has ${active}/${EXPECTED_DEVICES} active devices after ${timeout}s"
+	return 1
+}
+
 # ---------- disruption pattern ----------
 
 # Generic disruption: create workload, capture, disrupt, settle, capture, assert.
