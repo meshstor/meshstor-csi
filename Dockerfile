@@ -21,6 +21,7 @@ RUN apk add --no-cache git make linux-headers eudev-dev coreutils
 COPY cmd/main.go cmd/main.go
 COPY api/ api/
 COPY pkg/ pkg/
+COPY internal/ internal/
 
 # Build
 # the GOARCH has not a default value to allow the binary be built according to the host where the command
