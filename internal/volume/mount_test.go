@@ -1,11 +1,13 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package volume
+package volume_test
 
 import (
 	"reflect"
 	"testing"
+
+	"github.com/meshstor/meshstor-csi/internal/volume"
 )
 
 func TestBuildMountOptions(t *testing.T) {
@@ -46,7 +48,7 @@ func TestBuildMountOptions(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			actual := BuildMountOptions(testCase.readonly, testCase.mountFlags)
+			actual := volume.BuildMountOptions(testCase.readonly, testCase.mountFlags)
 			if !reflect.DeepEqual(actual, testCase.expected) {
 				t.Fatalf("BuildMountOptions=%v, want %v", actual, testCase.expected)
 			}

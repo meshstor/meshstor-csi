@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package volume
+package volume_test
 
 import (
 	"errors"
@@ -13,6 +13,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -45,7 +46,7 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 		NVMEoFQualifiedName: qualifiedName,
 	}
 
-	volumeResourceResult, err := FindVolumeCRByPartitionUUID(devicePartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
+	volumeResourceResult, err := volume.FindVolumeCRByPartitionUUID(devicePartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
 	if err != nil {
 		t.Fatalf("FindVolumeCRByPartitionUUID returned error: %v", err)
 	}
@@ -66,11 +67,11 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 		NVMEoFQualifiedName: nonMatchingQualifiedName,
 	}
 
-	volumeResourceResult, err = FindVolumeCRByPartitionUUID(nonMatchingPartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
+	volumeResourceResult, err = volume.FindVolumeCRByPartitionUUID(nonMatchingPartition, "local-node", []meshstorv1.MeshStorVolume{volumeResource})
 	if err == nil {
 		t.Fatal("FindVolumeCRByPartitionUUID expected error, got nil")
 	}
-	if !errors.Is(err, ErrVolumeCRNotFound) {
+	if !errors.Is(err, volume.ErrVolumeCRNotFound) {
 		t.Fatalf("FindVolumeCRByPartitionUUID error=%v, want ErrVolumeCRNotFound", err)
 	}
 	if volumeResourceResult != nil {

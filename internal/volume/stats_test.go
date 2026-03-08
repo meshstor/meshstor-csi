@@ -1,13 +1,15 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package volume
+package volume_test
 
 import (
 	"context"
 	"testing"
 
 	"github.com/prometheus/procfs"
+
+	"github.com/meshstor/meshstor-csi/internal/volume"
 )
 
 //nolint:funlen // there are just many test cases here
@@ -72,7 +74,7 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			condition := GetVolumeConditionFromMDStat(ctx, testCase.mdStatus, testCase.expectedMembers, nil)
+			condition := volume.GetVolumeConditionFromMDStat(ctx, testCase.mdStatus, testCase.expectedMembers, nil)
 			if condition.GetAbnormal() != testCase.expectedAbnormal {
 				t.Fatalf("Abnormal=%v, want %v", condition.GetAbnormal(), testCase.expectedAbnormal)
 			}

@@ -18,14 +18,14 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
-func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vl *volumelock.Map) {
+func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map) {
 	volumeCRs, err := k8sClient.ListVolumesByNodeID(ctx, nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get volume CRs")
 		return
 	}
 
-	err = volume.StopMDDevices(ctx, nodeID, k8sClient, vl, volumeCRs)
+	err = volume.StopMDDevices(ctx, nodeID, k8sClient, volumeLock, volumeCRs)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to stop MD devices")
 	}
@@ -36,14 +36,14 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vl
 		return
 	}
 
-	partitionsForExporting := CollectPartitionsForExporting(ctx, k8sClient, nodeID, vl, volumeCRs, nodes)
+	partitionsForExporting := CollectPartitionsForExporting(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
 
 	err = volume.ExportPartitions(ctx, partitionsForExporting, nodes[nodeID])
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to export partitions")
 	}
 
-	ProcessDeletingPartitions(ctx, k8sClient, nodeID, vl, volumeCRs)
+	ProcessDeletingPartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs)
 
 	err = volume.AddImportedPartitions(ctx, volumeCRs, nodeID, nodes)
 	if err != nil {
@@ -67,7 +67,7 @@ func CollectPartitionsForExporting(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	nodeID string,
-	vl *volumelock.Map,
+	volumeLock *volumelock.Map,
 	volumeCRs []meshstorv1.MeshStorVolume,
 	nodes map[string]nodeinfo.NodeInfo,
 ) []nvmeof.Partition {
@@ -92,13 +92,13 @@ func CollectPartitionsForExporting(
 			continue
 		}
 		if localPartition == nil {
-			err := vl.Lock(volumeCR.Name)
+			err := volumeLock.Lock(volumeCR.Name)
 			if err != nil {
 				continue
 			}
 
 			localPartition, err = volume.CreateLocalPartition(ctx, volumeCR, nodes[nodeID])
-			vl.Unlock(volumeCR.Name)
+			volumeLock.Unlock(volumeCR.Name)
 			if err != nil || localPartition == nil {
 				// we are in trouble here: local partition creation failed.
 				// TODO: need to increase failure count and retry
@@ -151,7 +151,7 @@ func CollectPartitionsForExporting(
 	return partitionsForExporting
 }
 
-func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, vl *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) {
+func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
 		if volumeCR.Status.NodeName == nodeID {
@@ -163,13 +163,13 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 		}
 		csilog.LogInfoS(ctx, "partition is deleting", "pvc", volumeCR.Name)
 
-		err := vl.Lock(volumeCR.Name)
+		err := volumeLock.Lock(volumeCR.Name)
 		if err != nil {
 			continue
 		}
 
 		localPartition, err := volume.RemoveLocalPartition(ctx, volumeCR.Name, nodeID, volumeCR)
-		vl.Unlock(volumeCR.Name)
+		volumeLock.Unlock(volumeCR.Name)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name)
 			continue
