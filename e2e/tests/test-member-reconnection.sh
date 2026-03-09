@@ -64,11 +64,4 @@ wait_writes_resume "${wl}" "$(write_count "${before}")"
 after=$(capture_state "${wl}")
 log "Post-disruption: ${after}"
 
-assert_no_interruption "member-reconnect" "${before}" "${after}"
-
-# Verify volume CR has no remaining failures.
-failed=$(kubectl get msvol "${vol_name}" \
-	-o jsonpath='{.status.failedDevices}' 2>/dev/null)
-if [ "${failed:-0}" != "0" ]; then
-	fail "member-reconnect: volume still has ${failed} failed devices after rebuild"
-fi
+assert_no_interruption "member-reconnect" "${before}" "${after}" "${vol_name}"

@@ -300,6 +300,7 @@ capture_state() {
 
 assert_no_interruption() {
 	local test_name="$1" before="$2" after="$3"
+	local vol_name="${4:-}"
 	local ok=true
 
 	local b_pod b_uid b_restarts b_writes b_errors
@@ -341,6 +342,15 @@ assert_no_interruption() {
 	if [ -n "${a_errors}" ]; then
 		log "  FAIL: write errors detected"
 		ok=false
+	fi
+	if [ -n "${vol_name}" ]; then
+		local failed
+		failed=$(kubectl get msvol "${vol_name}" \
+			-o jsonpath='{.status.failedDevices}' 2>/dev/null)
+		if [ "${failed:-0}" != "0" ]; then
+			log "  FAIL: volume still has ${failed} failed devices after rebuild"
+			ok=false
+		fi
 	fi
 
 	if [ "${ok}" = true ]; then
