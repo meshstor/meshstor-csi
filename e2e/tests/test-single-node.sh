@@ -9,34 +9,21 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-name="${E2E_WORKLOAD:-single-node}"
+wl=$(ensure_workload "single-node")
 
-if [ -z "${E2E_WORKLOAD:-}" ]; then
-	create_workload "${name}"
-	wait_workload_ready "${name}"
-fi
-
-node=$(get_workload_node "${name}")
+node=$(get_workload_node "${wl}")
 [ -z "${node}" ] && die "Cannot determine workload node"
 log "Workload is on node ${node}"
 
-before=$(capture_state "${name}")
+before=$(capture_state "${wl}")
 log "Pre-disruption: ${before}"
-
-# shellcheck disable=SC2086
-set -- ${before}
-b_writes=$4
 
 restart_csi_node_on "${node}"
 
 wait_csi_ready
-wait_writes_resume "${name}" "${b_writes}"
+wait_writes_resume "${wl}" "$(write_count "${before}")"
 
-after=$(capture_state "${name}")
+after=$(capture_state "${wl}")
 log "Post-disruption: ${after}"
 
 assert_no_interruption "single-node" "${before}" "${after}"
-
-if [ -z "${E2E_WORKLOAD:-}" ]; then
-	delete_workload "${name}"
-fi

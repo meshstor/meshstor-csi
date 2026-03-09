@@ -446,42 +446,20 @@ wait_msvol_active_devices() {
 	return 1
 }
 
-# ---------- disruption pattern ----------
+# ---------- workload helpers ----------
 
-# Generic disruption: create workload, capture, disrupt, settle, capture, assert.
-# If E2E_WORKLOAD is set, reuses the shared workload instead of creating/deleting.
-run_disruption_test() {
-	local test_name="$1"
-	local disrupt_fn="$2"
-	shift 2
-	local wl="${E2E_WORKLOAD:-${test_name}}"
-
+# ensure_workload sets up the workload, reusing the shared one in orchestrated
+# mode or creating a fresh one in standalone mode. Prints the workload name.
+ensure_workload() {
+	local name="${E2E_WORKLOAD:-$1}"
 	if [ -z "${E2E_WORKLOAD:-}" ]; then
-		create_workload "${wl}"
-		wait_workload_ready "${wl}"
+		create_workload "${name}"
+		wait_workload_ready "${name}"
 	fi
+	printf '%s' "${name}"
+}
 
-	local before
-	before=$(capture_state "${wl}")
-	log "Pre-disruption: ${before}"
-
-	# shellcheck disable=SC2086
-	local b_writes
-	set -- ${before}
-	b_writes=$4
-
-	"${disrupt_fn}" "$@"
-
-	wait_csi_ready
-	wait_writes_resume "${wl}" "${b_writes}"
-
-	local after
-	after=$(capture_state "${wl}")
-	log "Post-disruption: ${after}"
-
-	assert_no_interruption "${test_name}" "${before}" "${after}" || true
-
-	if [ -z "${E2E_WORKLOAD:-}" ]; then
-		delete_workload "${wl}"
-	fi
+# write_count extracts the write-count field from a capture_state string.
+write_count() {
+	echo "$1" | awk '{print $4}'
 }

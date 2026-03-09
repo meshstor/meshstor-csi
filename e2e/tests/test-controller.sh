@@ -9,4 +9,17 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-run_disruption_test "controller" restart_csi_controller
+wl=$(ensure_workload "controller")
+
+before=$(capture_state "${wl}")
+log "Pre-disruption: ${before}"
+
+restart_csi_controller
+
+wait_csi_ready
+wait_writes_resume "${wl}" "$(write_count "${before}")"
+
+after=$(capture_state "${wl}")
+log "Post-disruption: ${after}"
+
+assert_no_interruption "controller" "${before}" "${after}"

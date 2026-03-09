@@ -9,4 +9,17 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-run_disruption_test "all-nodes" restart_all_csi_nodes
+wl=$(ensure_workload "all-nodes")
+
+before=$(capture_state "${wl}")
+log "Pre-disruption: ${before}"
+
+restart_all_csi_nodes
+
+wait_csi_ready
+wait_writes_resume "${wl}" "$(write_count "${before}")"
+
+after=$(capture_state "${wl}")
+log "Post-disruption: ${after}"
+
+assert_no_interruption "all-nodes" "${before}" "${after}"
