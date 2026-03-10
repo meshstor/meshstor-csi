@@ -21,7 +21,7 @@ spec:
   - ReadWriteOnce
   resources:
     requests:
-      storage: 100Gi
+      storage: 50Gi
   storageClassName: mesh-tcp-replicated
   volumeMode: Filesystem
 ---
@@ -41,8 +41,6 @@ spec:
       labels:
         app: meshstor-test
     spec:
-      nodeSelector:
-        kubernetes.io/hostname: ai-pc
       containers:
       - args:
         - /bin/sh

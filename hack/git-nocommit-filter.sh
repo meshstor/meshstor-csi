@@ -10,6 +10,8 @@ set -euo pipefail
 
 skip_image_pull_secrets=0
 image_pull_secrets_indent=0
+skip_node_selector=0
+node_selector_indent=0
 
 parse_line() {
     local line="$1"
@@ -40,6 +42,12 @@ while IFS= read -r line || [[ -n "$line" ]]; do
         continue
     fi
 
+    if (( !skip_node_selector )) && [[ "$parsed_content" =~ ^nodeSelector:[[:space:]]*$ ]]; then
+        skip_node_selector=1
+        node_selector_indent=$parsed_indent
+        continue
+    fi
+
     if (( skip_image_pull_secrets )); then
         if [[ -z "${parsed_content//[[:space:]]/}" ]]; then
             continue
@@ -50,6 +58,18 @@ while IFS= read -r line || [[ -n "$line" ]]; do
         fi
 
         skip_image_pull_secrets=0
+    fi
+
+    if (( skip_node_selector )); then
+        if [[ -z "${parsed_content//[[:space:]]/}" ]]; then
+            continue
+        fi
+
+        if (( parsed_indent > node_selector_indent )); then
+            continue
+        fi
+
+        skip_node_selector=0
     fi
 
     printf '%s\n' "$line"

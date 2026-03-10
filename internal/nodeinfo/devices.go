@@ -156,7 +156,6 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 			return []string{}, err
 		}
 		preSelectedBlockDevices = nvmeDevices
-		csilog.LogInfoS(ctx, "found NVME devices", "devices", preSelectedBlockDevices)
 	}
 
 	if len(preSelectedBlockDevices) == 0 {
