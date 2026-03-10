@@ -161,7 +161,6 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 		if !ok || state != k8s.StateDeleting {
 			continue
 		}
-		csilog.LogInfoS(ctx, "partition is deleting", "pvc", volumeCR.Name)
 
 		err := volumeLock.Lock(volumeCR.Name)
 		if err != nil {

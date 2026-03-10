@@ -26,7 +26,10 @@ const alignBytes = uint64(1024 * 1024) // 1 MiB
 // partitionTableRereadMsg is the error substring returned by go-diskfs when
 // the kernel cannot re-read the partition table (e.g. because a partition is
 // mounted). The write itself succeeds, so we treat this as non-fatal.
-const partitionTableRereadMsg = "unable to re-read the partition table. Kernel still uses old partition table"
+const (
+	partitionTableRereadMsg = "unable to re-read the partition table. Kernel still uses old partition table"
+	partprobeFailedMsg      = "we have been unable to inform the kernel of the change"
+)
 
 func isPartitionTableRereadError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), partitionTableRereadMsg)
@@ -219,7 +222,7 @@ func ProbeDevice(ctx context.Context, parentName string) error {
 	parentPath := filepath.Join("/dev", parentName)
 	cmd := exec.CommandContext(ctx, "partprobe", parentPath) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
-	if err != nil {
+	if err != nil && !strings.Contains(string(output), partprobeFailedMsg) {
 		return fmt.Errorf("partprobe failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
@@ -239,6 +242,8 @@ func UdevSettle(ctx context.Context) error {
 // ensurePartitionDevNode ensures /dev/<partition> exists for a freshly created partition.
 // We locate the partition in sysfs by matching start+size (in sectors) and, if the /dev node is missing,
 // create it (equivalent to: mknod /dev/<name> b <major> <minor>).
+//
+//nolint:funlen // it is just long, not complex
 func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
 	const (
 		retries       = 100
@@ -275,6 +280,22 @@ func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUI
 			continue
 		}
 
+		var stopErr error
+		for _, holder := range partition.Holders {
+			if strings.HasPrefix(holder, "md") {
+				err = stopMDDevice(ctx, holder)
+				if err != nil {
+					stopErr = err
+				}
+			}
+		}
+		if stopErr != nil {
+			lastErr = stopErr
+			time.Sleep(retryInterval)
+
+			continue
+		}
+
 		// Always wipe superblocks on freshly created partitions to clear
 		// any leftover MD RAID metadata from previously deleted volumes
 		// that occupied the same disk sectors.
@@ -296,6 +317,18 @@ func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUI
 	}
 
 	return nil, lastErr
+}
+
+func stopMDDevice(ctx context.Context, deviceName string) error {
+	devicePath := filepath.Join("/dev", deviceName)
+	commandArgs := []string{"mdadm", "--verbose", "--stop", devicePath}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mdadm stop failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	return nil
 }
 
 func findPartitionByPartitionUUID(ctx context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
