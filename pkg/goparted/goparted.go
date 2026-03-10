@@ -267,11 +267,17 @@ func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUI
 
 		partitionPath := filepath.Join("/dev", partition.Name)
 		_, err = os.Stat(partitionPath)
-		if err == nil {
-			// Partition is found
-			return partition, nil
+		if err != nil {
+			// /dev node not ready yet, wait for udev
+			lastErr = err
+			time.Sleep(retryInterval)
+
+			continue
 		}
 
+		// Always wipe superblocks on freshly created partitions to clear
+		// any leftover MD RAID metadata from previously deleted volumes
+		// that occupied the same disk sectors.
 		err = ZeroSuperblock(ctx, partition.Name, partition.ParentName)
 		if err != nil {
 			return nil, err
@@ -281,6 +287,8 @@ func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUI
 		if err != nil {
 			return nil, err
 		}
+
+		return partition, nil
 	}
 
 	if lastErr == nil {
