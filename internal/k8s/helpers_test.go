@@ -40,19 +40,24 @@ func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
 			wantDeviceNames:                []string{"nvme0n1"},
 		},
 		{
-			name:                           "trim_spaces",
-			selectedBlockDevicesLabelValue: " nvme0n1 , sda ",
+			name:                           "two_devices",
+			selectedBlockDevicesLabelValue: "nvme0n1..sda",
 			wantDeviceNames:                []string{"nvme0n1", "sda"},
 		},
 		{
-			name:                           "extra_commas",
-			selectedBlockDevicesLabelValue: ",nvme0n1,,sda,",
+			name:                           "extra_separators",
+			selectedBlockDevicesLabelValue: "..nvme0n1....sda..",
 			wantDeviceNames:                []string{"nvme0n1", "sda"},
 		},
 		{
 			name:                           "keeps_order",
-			selectedBlockDevicesLabelValue: "sda,nvme0n1",
+			selectedBlockDevicesLabelValue: "sda..nvme0n1",
 			wantDeviceNames:                []string{"sda", "nvme0n1"},
+		},
+		{
+			name:                           "by_id_device_names",
+			selectedBlockDevicesLabelValue: "nvme-Lexar_SSD_NM620_256GB_QE6638R007561P1157..nvme-Samsung_SSD_990_PRO_1TB_S7DBNJ0X123456",
+			wantDeviceNames:                []string{"nvme-Lexar_SSD_NM620_256GB_QE6638R007561P1157", "nvme-Samsung_SSD_990_PRO_1TB_S7DBNJ0X123456"},
 		},
 	}
 

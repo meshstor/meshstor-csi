@@ -146,6 +146,7 @@ func GetNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, strin
 }
 
 // ParseSelectedBlockDevicesLabelValue extracts device names from the selected-block-devices label.
+// Device names are separated by ".." because Kubernetes label values do not allow commas.
 func ParseSelectedBlockDevicesLabelValue(labels map[string]string) []string {
 	selectedBlockDevicesLabelValue, found := labels[SelectedBlockDevicesLabelKey]
 	if !found || strings.TrimSpace(selectedBlockDevicesLabelValue) == "" {
@@ -153,7 +154,7 @@ func ParseSelectedBlockDevicesLabelValue(labels map[string]string) []string {
 	}
 
 	deviceNames := make([]string, 0)
-	for deviceName := range strings.SplitSeq(selectedBlockDevicesLabelValue, ",") {
+	for deviceName := range strings.SplitSeq(selectedBlockDevicesLabelValue, "..") {
 		deviceName = strings.TrimSpace(deviceName)
 		if deviceName == "" {
 			continue
