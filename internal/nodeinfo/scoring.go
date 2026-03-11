@@ -1,0 +1,171 @@
+// Copyright 2025, 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package nodeinfo
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
+)
+
+// NodeScore holds a node's suitability score for volume partition placement.
+type NodeScore struct {
+	NodeID          string
+	HasEnoughSpace  bool
+	DrivesWithSpace int
+	DrivesPerCopy   int
+	HasRDMA         bool
+	Latency         time.Duration
+}
+
+// ScoreNodes evaluates remote nodes for volume partition placement and returns
+// them sorted by preference (best first). Nodes that do not meet the minimum
+// requirements (enough drives with enough capacity) are filtered out.
+//
+//nolint:funlen // it is just long, not complex
+func ScoreNodes(
+	ctx context.Context,
+	nodes map[string]NodeInfo,
+	localNodeID string,
+	capacityBytes uint64,
+	drivesPerCopy int,
+) []NodeScore {
+	scores := make([]NodeScore, 0, len(nodes))
+	for nodeID, node := range nodes {
+		if nodeID == localNodeID {
+			continue
+		}
+
+		score := NodeScore{
+			NodeID:        nodeID,
+			DrivesPerCopy: drivesPerCopy,
+		}
+
+		// Check RDMA reachability — prefer RDMA-capable nodes
+		score.HasRDMA = node.IsRDMAReachable
+
+		// Check connectivity — node must be reachable via at least one transport
+		if !node.IsTCPReachable && !node.IsRDMAReachable {
+			csilog.LogWarningS(ctx, "node is not reachable via any transport, skipping", "nodeID", nodeID)
+			continue
+		}
+
+		// Count drives with sufficient free space.
+		// For remote nodes we use PreSelectedDevices and their BiggestUsableFreeSpace
+		// from the MeshStorNodeDevice status to avoid probing remote disks.
+		drivesWithSpace := countDrivesWithCapacity(node, capacityBytes)
+		score.DrivesWithSpace = drivesWithSpace
+		score.HasEnoughSpace = drivesWithSpace >= drivesPerCopy
+
+		if !score.HasEnoughSpace {
+			csilog.LogWarningS(ctx, "node does not have enough drives with sufficient space",
+				"nodeID", nodeID,
+				"drivesWithSpace", drivesWithSpace,
+				"drivesPerCopy", drivesPerCopy,
+			)
+
+			continue
+		}
+
+		// Estimate latency based on transport
+		score.Latency = estimateLatency(node)
+
+		scores = append(scores, score)
+	}
+
+	// Sort: RDMA first, then lowest latency, then most available drives
+	slices.SortFunc(scores, func(a, b NodeScore) int {
+		// 1. Prefer nodes with RDMA
+		if a.HasRDMA != b.HasRDMA {
+			if a.HasRDMA {
+				return -1
+			}
+
+			return 1
+		}
+
+		// 2. Prefer lower latency
+		if a.Latency != b.Latency {
+			if a.Latency < b.Latency {
+				return -1
+			}
+
+			return 1
+		}
+
+		// 3. Prefer nodes with more available drives (more headroom)
+		if a.DrivesWithSpace != b.DrivesWithSpace {
+			if a.DrivesWithSpace > b.DrivesWithSpace {
+				return -1
+			}
+
+			return 1
+		}
+
+		// 4. Stable sort by node ID
+		if a.NodeID < b.NodeID {
+			return -1
+		}
+		if a.NodeID > b.NodeID {
+			return 1
+		}
+
+		return 0
+	})
+
+	return scores
+}
+
+// RankedNodeIDs returns the node IDs from scored nodes in preference order.
+func RankedNodeIDs(scores []NodeScore) []string {
+	nodeIDs := make([]string, 0, len(scores))
+	for _, score := range scores {
+		nodeIDs = append(nodeIDs, score.NodeID)
+	}
+
+	return nodeIDs
+}
+
+// countDrivesWithCapacity counts the number of pre-selected drives on a node
+// that have enough free space for the requested volume capacity.
+func countDrivesWithCapacity(node NodeInfo, capacityBytes uint64) int {
+	if len(node.PreSelectedDevices) == 0 {
+		return 0
+	}
+
+	count := 0
+	for _, device := range node.PreSelectedDevices {
+		freeSpaceBytes, err := k8s.ParseHumanReadableSize(device.Status.BiggestUsableFreeSpace)
+		if err != nil || freeSpaceBytes <= 0 {
+			continue
+		}
+		if uint64(freeSpaceBytes) >= capacityBytes {
+			count++
+		}
+	}
+
+	return count
+}
+
+// estimateLatency returns estimated latency for a node based on its transport.
+// RDMA nodes get a lower estimated latency than TCP-only nodes.
+// When actual latency measurements are available via GetNetworkLatency(),
+// those are preferred.
+func estimateLatency(node NodeInfo) time.Duration {
+	measuredLatency := node.GetNetworkLatency()
+	if measuredLatency > 0 {
+		return time.Duration(measuredLatency * float64(time.Second))
+	}
+
+	// Heuristic: RDMA is typically sub-millisecond, TCP is higher
+	if node.IsRDMAReachable {
+		return network.EstimatedRDMALatency
+	}
+
+	return network.EstimatedTCPLatency
+}

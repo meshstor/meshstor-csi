@@ -6,7 +6,6 @@ package csidriver
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -232,9 +231,25 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		csilog.LogErrorS(ctx, err, "failed to parse number of copies")
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of copies: %v", err)
 	}
-	delete(nodes, n.nodeID)
-	availableNodeIDs := slices.Collect(maps.Keys(nodes))
-	err = n.k8sClient.RequestVolumePartitions(ctx, volumeCR, n.nodeID, availableNodeIDs, partition, numberOfCopies)
+	drivesPerCopy, err := k8s.ParseVolumeContextValue(req.GetVolumeContext(), k8s.DrivesPerCopyContextKey)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to parse drives per copy")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse drives per copy: %v", err)
+	}
+
+	capacityBytes, err := k8s.GetVolumeCapacityBytes(volumeCR)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to get volume capacity bytes")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to get volume capacity bytes: %v", err)
+	}
+
+	// Score and rank remote nodes: prefer nodes with enough drivesPerCopy,
+	// enough space, RDMA connectivity, and lowest latency.
+	nodeScores := nodeinfo.ScoreNodes(ctx, nodes, n.nodeID, capacityBytes, drivesPerCopy)
+	rankedNodeIDs := nodeinfo.RankedNodeIDs(nodeScores)
+	csilog.LogInfoS(ctx, "ranked remote nodes for partition placement", "rankedNodeIDs", rankedNodeIDs)
+
+	err = n.k8sClient.RequestVolumePartitions(ctx, volumeCR, n.nodeID, rankedNodeIDs, partition, numberOfCopies)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to request volume CR partitions")
 		return nil, status.Errorf(codes.Unavailable, "Failed to request volume CR partitions: %v", err)

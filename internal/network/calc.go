@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/klog/v2"
 )
@@ -15,6 +16,14 @@ import (
 const (
 	TransportTCP  = "tcp"
 	TransportRDMA = "rdma"
+
+	// EstimatedRDMALatency is the assumed latency for RDMA-capable links when
+	// no actual measurement is available yet.
+	EstimatedRDMALatency = 100 * time.Microsecond
+
+	// EstimatedTCPLatency is the assumed latency for TCP links when no actual
+	// measurement is available yet.
+	EstimatedTCPLatency = 1 * time.Millisecond
 )
 
 func NormalizeNodeAddressList(ctx context.Context, nodeName string, addressList string) (string, bool) {

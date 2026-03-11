@@ -1,0 +1,186 @@
+// Copyright 2025, 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package nodeinfo_test
+
+import (
+	"context"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+)
+
+//nolint:funlen,gocognit // test function with many cases
+func TestScoreNodes(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	nodes := map[string]nodeinfo.NodeInfo{
+		"local-node": {
+			NodeID:          "local-node",
+			IsLocal:         true,
+			IsTCPReachable:  true,
+			IsRDMAReachable: true,
+		},
+		"rdma-node": {
+			NodeID:          "rdma-node",
+			IsTCPReachable:  true,
+			IsRDMAReachable: true,
+			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "rdma-node-nvme0n1"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Node: "rdma-node"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+				},
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "rdma-node-nvme1n1"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme1n1", Node: "rdma-node"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+				},
+			},
+		},
+		"tcp-node": {
+			NodeID:          "tcp-node",
+			IsTCPReachable:  true,
+			IsRDMAReachable: false,
+			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "tcp-node-nvme0n1"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Node: "tcp-node"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+				},
+			},
+		},
+		"small-node": {
+			NodeID:          "small-node",
+			IsTCPReachable:  true,
+			IsRDMAReachable: false,
+			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "small-node-nvme0n1"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Node: "small-node"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "100Mi"},
+				},
+			},
+		},
+		"unreachable-node": {
+			NodeID:          "unreachable-node",
+			IsTCPReachable:  false,
+			IsRDMAReachable: false,
+		},
+	}
+
+	t.Run("prefers_rdma_over_tcp", func(t *testing.T) {
+		t.Parallel()
+
+		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		ranked := nodeinfo.RankedNodeIDs(scores)
+
+		if len(ranked) < 2 {
+			t.Fatalf("expected at least 2 ranked nodes, got %d", len(ranked))
+		}
+
+		// RDMA node must come first
+		if ranked[0] != "rdma-node" {
+			t.Fatalf("expected rdma-node first, got %q; full ranking: %v", ranked[0], ranked)
+		}
+		if ranked[1] != "tcp-node" {
+			t.Fatalf("expected tcp-node second, got %q; full ranking: %v", ranked[1], ranked)
+		}
+	})
+
+	t.Run("filters_nodes_without_enough_space", func(t *testing.T) {
+		t.Parallel()
+
+		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		ranked := nodeinfo.RankedNodeIDs(scores)
+
+		for _, nodeID := range ranked {
+			if nodeID == "small-node" {
+				t.Fatalf("small-node should not be in ranked nodes, got: %v", ranked)
+			}
+		}
+	})
+
+	t.Run("filters_unreachable_nodes", func(t *testing.T) {
+		t.Parallel()
+
+		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		ranked := nodeinfo.RankedNodeIDs(scores)
+
+		for _, nodeID := range ranked {
+			if nodeID == "unreachable-node" {
+				t.Fatalf("unreachable-node should not be in ranked nodes, got: %v", ranked)
+			}
+		}
+	})
+
+	t.Run("excludes_local_node", func(t *testing.T) {
+		t.Parallel()
+
+		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		ranked := nodeinfo.RankedNodeIDs(scores)
+
+		for _, nodeID := range ranked {
+			if nodeID == "local-node" {
+				t.Fatalf("local-node should not be in ranked nodes, got: %v", ranked)
+			}
+		}
+	})
+
+	t.Run("filters_nodes_without_enough_drives_per_copy", func(t *testing.T) {
+		t.Parallel()
+
+		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
+		// Request 2 drives per copy — tcp-node only has 1 drive
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 2)
+		ranked := nodeinfo.RankedNodeIDs(scores)
+
+		for _, nodeID := range ranked {
+			if nodeID == "tcp-node" {
+				t.Fatalf("tcp-node should not be in ranked nodes when drivesPerCopy=2, got: %v", ranked)
+			}
+		}
+
+		// rdma-node has 2 drives, should still be present
+		if len(ranked) == 0 || ranked[0] != "rdma-node" {
+			t.Fatalf("expected rdma-node in ranked nodes, got: %v", ranked)
+		}
+	})
+
+	t.Run("returns_empty_for_no_eligible_nodes", func(t *testing.T) {
+		t.Parallel()
+
+		capacityBytes := uint64(100 * 1024 * 1024 * 1024) // 100Gi — larger than any node
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		ranked := nodeinfo.RankedNodeIDs(scores)
+
+		if len(ranked) != 0 {
+			t.Fatalf("expected empty ranked nodes, got: %v", ranked)
+		}
+	})
+}
+
+func TestRankedNodeIDs(t *testing.T) {
+	t.Parallel()
+
+	scores := []nodeinfo.NodeScore{
+		{NodeID: "node-a"},
+		{NodeID: "node-b"},
+		{NodeID: "node-c"},
+	}
+	ranked := nodeinfo.RankedNodeIDs(scores)
+	expected := []string{"node-a", "node-b", "node-c"}
+	for i, nodeID := range ranked {
+		if nodeID != expected[i] {
+			t.Fatalf("ranked[%d]=%q, want %q", i, nodeID, expected[i])
+		}
+	}
+}
