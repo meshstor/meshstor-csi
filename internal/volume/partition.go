@@ -110,7 +110,7 @@ func CleanupLocalVolumeCR(
 	return false, nil
 }
 
-func RemoveLocalPartition(ctx context.Context, volumeID string, nodeID string, volumeCR *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
+func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, nodeID string, volumeCR *meshstorv1.MeshStorVolume) error {
 	// get correct local partition UUID from volume CR
 	var localCRPartitionUUID string
 	if nodeID != "" && volumeCR != nil {
@@ -118,10 +118,6 @@ func RemoveLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 	}
 
 	// find local partition by volume ID
-	partition, err := volumeid.FindPartitionByVolumeID(ctx, volumeID)
-	if err != nil {
-		return nil, err
-	}
 	if partition == nil {
 		if localCRPartitionUUID != "" {
 			csilog.LogErrorS(ctx, nil, "no local partition found while CR has partition", "localCRPartitionUUID", localCRPartitionUUID)
@@ -129,25 +125,25 @@ func RemoveLocalPartition(ctx context.Context, volumeID string, nodeID string, v
 			csilog.LogInfoS(ctx, "no local partition found")
 		}
 
-		return nil, nil //nolint:nilnil // it is ok if nothing to remove
+		return nil // it is ok if nothing to remove
 	}
 
 	// check if local partition UUID matches the one from volume CR
 	if localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
 		csilog.LogErrorS(ctx, nil, "local partition does not match CR partition", "localPartitionUUID", partition.PartitionUUID, "localCRPartitionUUID", localCRPartitionUUID)
 
-		return nil, nil //nolint:nilnil // it is ok if nothing to remove
+		return nil // skip removal when UUIDs don't match
 	}
 
 	// remove local partition only if it matches the one from volume CR
-	err = goparted.RemovePartition(ctx, partition)
+	err := goparted.RemovePartition(ctx, partition)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	devicecache.Invalidate(ctx)
 	csilog.LogInfoS(ctx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
 
-	return partition, nil
+	return nil
 }
 
 func ZeroSuperblocks(ctx context.Context, localNodeID string, emptyPartitions, nonEmptyPartitions []blkid.DeviceInfo, volumeID string) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {

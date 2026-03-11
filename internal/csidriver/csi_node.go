@@ -133,6 +133,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 
 		if volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) > 0 {
+			csilog.LogErrorS(ctx, nil, "non-empty remote partitions found, but PV was not formatted, wiping partitions")
 			emptyPartitions, nonEmptyPartitions, wrappedErr = volume.ZeroSuperblocks(ctx, n.nodeID, emptyPartitions, nonEmptyPartitions, req.GetVolumeId())
 			if wrappedErr != nil {
 				return nil, wrappedErr

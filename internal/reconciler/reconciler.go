@@ -167,7 +167,13 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			continue
 		}
 
-		localPartition, err := volume.RemoveLocalPartition(ctx, volumeCR.Name, nodeID, volumeCR)
+		localPartition, err := volumeid.FindPartitionByVolumeID(ctx, volumeCR.Name)
+		if err != nil {
+			volumeLock.Unlock(volumeCR.Name)
+			continue
+		}
+
+		err = volume.RemoveLocalPartition(ctx, localPartition, nodeID, volumeCR)
 		volumeLock.Unlock(volumeCR.Name)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name)
