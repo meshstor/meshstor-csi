@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Copyright 2026 Mykola Marzhan
 # SPDX-License-Identifier: Apache-2.0
 
@@ -14,12 +14,12 @@ CSI_NAMESPACE="${CSI_NAMESPACE:-meshstor}"
 TEST_NAMESPACE="${TEST_NAMESPACE:-meshstor-e2e}"
 STORAGE_CLASS="${STORAGE_CLASS:-mesh-tcp-replicated-e2e}"
 WORKLOAD_IMAGE="${WORKLOAD_IMAGE:-ghcr.io/meshstor/meshstor-test:edge}"
-PVC_SIZE="${PVC_SIZE:-100Gi}"
+PVC_SIZE="${PVC_SIZE:-50Gi}"
 SETTLE_TIMEOUT="${SETTLE_TIMEOUT:-30}"
 SETTLE_WRITES="${SETTLE_WRITES:-10}"
 SKIP_CLEANUP="${SKIP_CLEANUP:-false}"
-NUMBER_OF_COPIES="${NUMBER_OF_COPIES=:-2}"
-DRIVES_PER_COPY="${DRIVES_PER_COPY=:-1}"
+NUMBER_OF_COPIES="${NUMBER_OF_COPIES:-2}"
+DRIVES_PER_COPY="${DRIVES_PER_COPY:-1}"
 EXPECTED_DEVICES=$(($NUMBER_OF_COPIES * $DRIVES_PER_COPY))
 PROVISIONER="io.meshstor.csi.mesh"
 DS_NAME="meshstor-csi-node"

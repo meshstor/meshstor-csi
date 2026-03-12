@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Copyright 2026 Mykola Marzhan
 # SPDX-License-Identifier: Apache-2.0
 #

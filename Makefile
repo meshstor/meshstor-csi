@@ -60,7 +60,7 @@ generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and
 .PHONY: fmt
 fmt: shfmt ## Run go fmt against code.
 	go fmt ./...
-	$(SHFMT) --binary-next-line --list --write e2e/tests/*.sh
+	$(SHFMT) --binary-next-line --list --write ./test/e2e/*.sh
 
 .PHONY: vet
 vet: ## Run go vet against code.
@@ -68,7 +68,7 @@ vet: ## Run go vet against code.
 
 .PHONY: shellcheck
 shellcheck: ## Run shellcheck against code.
-	shellcheck --shell=bash --exclude=SC1091 e2e/tests/*.sh
+	shellcheck --shell=bash --exclude=SC1091 ./test/e2e/*.sh
 
 .PHONY: test
 test: sync-kubebuilder-tags manifests generate fmt vet ## Run tests.
@@ -83,6 +83,18 @@ test: sync-kubebuilder-tags manifests generate fmt vet ## Run tests.
 	losetup -d /dev/loop777 || :
 	rm -rf /tmp/disk.img /tmp/csi-mount
 
+.PHONY: setup-test-e2e
+setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
+	echo create cluster
+
+.PHONY: test-e2e
+test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
+	./test/e2e/all.sh
+
+.PHONY: cleanup-test-e2e
+cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
+	echo delete cluster
+
 .PHONY: lint
 lint: go-licenses copywrite golangci-lint ## Run golangci-lint linter
 	$(GO_LICENSES) check --include_tests ./... \
@@ -94,10 +106,6 @@ lint: go-licenses copywrite golangci-lint ## Run golangci-lint linter
 .PHONY: sync-kubebuilder-tags
 sync-kubebuilder-tags: ## Sync file-level kubebuilder RBAC tags from function-level annotations.
 	hack/sync-kubebuilder-tags.sh
-
-.PHONY: test-e2e
-test-e2e: ## Run e2e disruption tests (requires a running cluster).
-	e2e/tests/all.sh
 
 ##@ Build
 
@@ -163,10 +171,10 @@ SHFMT = $(LOCALBIN)/shfmt
 
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.20.0
-GOLANGCI_LINT_VERSION ?= v2.8.0
 GO_LICENSES_VERSION ?= v2.0.1
 COPYWRITE_VERSION ?= v0.24.2
 SHFMT_VERSION ?= v3.12.0
+GOLANGCI_LINT_VERSION ?= v2.8.0
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
