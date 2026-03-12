@@ -14,7 +14,7 @@ project {
     ".gitignore",
     ".cursorrules",
     ".golangci.yml",
-    "hack/test-image/Dockerfile",
+    "test/workload-image/Dockerfile",
     "deploy/clusterrole-node.yaml",
     "deploy/csi.meshstor.io_meshstor*.yaml"
   ]

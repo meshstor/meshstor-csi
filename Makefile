@@ -148,7 +148,7 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 
 .PHONY: docker-test-build
 docker-test-build: ## Build docker image with the manager.
-	$(CONTAINER_TOOL) build -t ${IMG_TEST} hack/test-image
+	$(CONTAINER_TOOL) build -t ${IMG_TEST} test/workload-image
 
 .PHONY: docker-test-push
 docker-test-push: ## Push docker image with the manager.
