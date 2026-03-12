@@ -1,6 +1,6 @@
 module github.com/meshstor/meshstor-csi
 
-go 1.25.0
+go 1.24.7
 
 require (
 	github.com/agiledragon/gomonkey/v2 v2.14.0
@@ -14,12 +14,12 @@ require (
 	golang.org/x/sys v0.41.0
 	google.golang.org/grpc v1.79.1
 	google.golang.org/protobuf v1.36.11
-	k8s.io/api v0.35.1
-	k8s.io/apimachinery v0.35.1
-	k8s.io/client-go v0.35.1
+	k8s.io/api v0.34.5
+	k8s.io/apimachinery v0.34.5
+	k8s.io/client-go v0.34.5
 	k8s.io/klog/v2 v2.130.1
-	k8s.io/mount-utils v0.35.1
-	sigs.k8s.io/controller-runtime v0.23.1
+	k8s.io/mount-utils v0.34.5
+	sigs.k8s.io/controller-runtime v0.22.5
 )
 
 require (
@@ -47,6 +47,7 @@ require (
 	github.com/go-openapi/swag/typeutils v0.25.4 // indirect
 	github.com/go-openapi/swag/yamlutils v0.25.4 // indirect
 	github.com/go-task/slim-sprig/v3 v3.0.0 // indirect
+	github.com/gogo/protobuf v1.3.2 // indirect
 	github.com/golang/mock v1.6.0 // indirect
 	github.com/google/gnostic-models v0.7.1 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
