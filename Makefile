@@ -93,7 +93,7 @@ test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expect
 
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
-	echo delete cluster
+	./hack/uninstall.sh
 
 .PHONY: lint
 lint: go-licenses copywrite golangci-lint ## Run golangci-lint linter
