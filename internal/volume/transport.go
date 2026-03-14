@@ -6,7 +6,6 @@ package volume
 import (
 	"context"
 	"slices"
-	"strings"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -14,6 +13,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -51,7 +51,7 @@ func ConnectRemotePartitions(
 	emptyPartitions := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
 	nonEmptyPartitions := make([]blkid.DeviceInfo, 0, len(mountedPartitions))
 	for _, mountedPartition := range mountedPartitions {
-		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
+		if !volumeid.IsMeshstorRemotePartition(mountedPartition) {
 			continue
 		}
 		crPartitions, found := crPartitionsByNamespaceID[mountedPartition.NVMEoFNamespaceID]
@@ -159,7 +159,7 @@ func ImportPartitions(
 	// Extract connected node IDs from mounted partitions
 	connectedNodeIDs := make([]string, 0, len(mountedPartitions))
 	for _, mountedPartition := range mountedPartitions {
-		if !strings.HasPrefix(mountedPartition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
+		if !volumeid.IsMeshstorRemotePartition(mountedPartition) {
 			continue
 		}
 		connectedNodeID := nvmeof.ParseRemoteNodeIDFromNQN(mountedPartition.NVMEoFQualifiedName)

@@ -12,11 +12,6 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-// IsMeshstorPartition returns true if the device is a partition managed by meshstor.
-func IsMeshstorPartition(device blkid.DeviceInfo) bool {
-	return device.DeviceType == blkid.TypePartition && strings.HasPrefix(device.PartitionUUID, PartitionPrefix)
-}
-
 func FindPartitionByVolumeID(ctx context.Context, volumeID string) (*blkid.DeviceInfo, error) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
@@ -26,7 +21,13 @@ func FindPartitionByVolumeID(ctx context.Context, volumeID string) (*blkid.Devic
 	suffix := GetVolumeIDSuffix(volumeID, 18, 40) //nolint:mnd // "pvc-" (4) + 8 hex + "-" (1) + 4 random hex + "-" (1) = 18 bytes to skip
 	var partition *blkid.DeviceInfo
 	for _, device := range devices {
-		if !IsMeshstorPartition(device) || !strings.HasSuffix(device.PartitionUUID, suffix) {
+		if !IsMeshstorPartition(device) {
+			continue
+		}
+		if !strings.HasSuffix(device.PartitionUUID, suffix) {
+			continue
+		}
+		if IsMeshstorRemotePartition(device) {
 			continue
 		}
 		if partition != nil {
@@ -52,7 +53,7 @@ func GetNvmeDevices(ctx context.Context) ([]string, error) {
 		if device.DeviceType != blkid.TypeDisk {
 			continue
 		}
-		if strings.HasPrefix(device.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix) {
+		if IsMeshstorRemotePartition(device) {
 			continue
 		}
 		nvmeDevices = append(nvmeDevices, device.Name)

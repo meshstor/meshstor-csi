@@ -9,6 +9,8 @@ import (
 	"math/rand/v2"
 	"regexp"
 	"strings"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 var (
@@ -89,4 +91,13 @@ func IsMeshstorMDUUID(mdUUID string) bool {
 // the expected UUID, indicating the partition was part of a different meshstor volume.
 func IsMDUUIDMismatch(partitionMDUUID string, expectedMDUUID string) bool {
 	return IsMeshstorMDUUID(partitionMDUUID) && partitionMDUUID != expectedMDUUID
+}
+
+// IsMeshstorPartition returns true if the device is a partition managed by meshstor.
+func IsMeshstorPartition(device blkid.DeviceInfo) bool {
+	return device.DeviceType == blkid.TypePartition && strings.HasPrefix(device.PartitionUUID, PartitionPrefix)
+}
+
+func IsMeshstorRemotePartition(partition blkid.DeviceInfo) bool {
+	return strings.HasPrefix(partition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix)
 }
