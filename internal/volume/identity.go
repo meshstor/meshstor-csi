@@ -9,17 +9,18 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-func FindMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error) {
+func FindMDDeviceByVolumeID(ctx context.Context, volumeID string) (*blkid.DeviceInfo, error) {
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
-		return "", ErrGetMDUUIDFailed
+		return nil, ErrGetMDUUIDFailed
 	}
 
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	for _, device := range devices {
@@ -33,23 +34,8 @@ func FindMDDeviceByVolumeID(ctx context.Context, volumeID string) (string, error
 			continue
 		}
 
-		return device.Name, nil
+		return &device, nil
 	}
 
-	return "", ErrMDDeviceNotFound
-}
-
-// GetMDMembers looks up the MD device in the cache and returns its MDMembers.
-func GetMDMembers(ctx context.Context, mdDeviceName string) map[string]string {
-	devices, err := devicecache.GetDevices(ctx)
-	if err != nil {
-		return nil
-	}
-	for _, device := range devices {
-		if device.Name == mdDeviceName {
-			return device.MDMembers
-		}
-	}
-
-	return nil
+	return nil, ErrMDDeviceNotFound
 }

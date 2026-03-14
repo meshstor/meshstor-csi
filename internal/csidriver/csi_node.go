@@ -190,6 +190,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			csilog.LogErrorS(ctx, err, "failed to create local partition")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create local partition: %v", err)
 		}
+		// partitionMDEventsCounter = blkid.MDEventsCounterEmpty // TODO: uncomment this if it used in the code below
 	}
 
 	// Without a local partition, the driver cannot evict an unmanaged pod after a network connection loss.
@@ -391,17 +392,20 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, status.Errorf(codes.Unavailable, "Failed to create target path: %v", err)
 	}
 
-	mdDeviceName, err := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
+	mdDevice, err := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
 	}
 
-	if mdDeviceName == "" {
+	var mdDeviceName string
+	if mdDevice == nil {
 		var err error
 		mdDeviceName, err = volume.FindOrAssembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId())
 		if err != nil {
 			return nil, err
 		}
+	} else {
+		mdDeviceName = mdDevice.Name
 	}
 
 	wrappedErr = volume.MountMDDevice(ctx, req, mdDeviceName)
@@ -481,13 +485,13 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
 	}
 
-	mdDeviceName, err := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
+	mdDevice, err := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to find MD device by volume ID")
 		return nil, status.Errorf(codes.NotFound, "Failed to find MD device by volume ID: %v", err)
 	}
 
-	mounted, wrappedErr := volume.IsMountedDeviceAndPath(mdDeviceName, req.GetVolumePath())
+	mounted, wrappedErr := volume.IsMountedDeviceAndPath(mdDevice.Name, req.GetVolumePath())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to check if volume is mounted")
 		return nil, wrappedErr
@@ -503,13 +507,12 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, wrappedErr
 	}
 
-	mdStat, err := mdraid.GetMDStat(mdDeviceName)
+	mdStat, err := mdraid.GetMDStat(mdDevice.Name)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get volume condition")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume condition: %v", err)
 	}
-	mdMembers := volume.GetMDMembers(ctx, mdDeviceName)
-	volumeCondition := volume.GetVolumeConditionFromMDStat(ctx, mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy), mdMembers)
+	volumeCondition := volume.GetVolumeConditionFromMDStat(ctx, mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy), mdDevice.MDMembers)
 
 	usage, err := volume.GetVolumeUsage(req.GetVolumePath())
 	if err != nil {
@@ -534,7 +537,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		csilog.LogWarningS(ctx, fmt.Sprintf("failed to update volume CR node labels: %v", err))
 	}
 
-	err = n.k8sClient.UpdateVolumePartitionStatesByMDName(ctx, volumeCR, mdDeviceName)
+	err = n.k8sClient.UpdateVolumePartitionStatesByMDName(ctx, volumeCR, mdDevice.Name)
 	if err != nil {
 		csilog.LogWarningS(ctx, fmt.Sprintf("failed to update volume CR partition states by MD name: %v", err))
 	}

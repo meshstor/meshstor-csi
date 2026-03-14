@@ -115,19 +115,19 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 
 func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, partition *blkid.DeviceInfo, nonEmptyPartitions []blkid.DeviceInfo) (string, error) {
 	// stop MD device
-	mdDeviceName, err := FindMDDeviceByVolumeID(ctx, volumeID)
-	if err == nil && mdDeviceName != "" {
-		err = UnmountMDDevice(ctx, mdDeviceName)
+	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeID)
+	if err == nil && mdDevice != nil {
+		err = UnmountMDDevice(ctx, mdDevice.Name)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", mdDeviceName)
+			csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", mdDevice.Name)
 			return "", err
 		}
 
-		err = mdraid.Stop(ctx, mdDeviceName)
+		err = mdraid.Stop(ctx, mdDevice.Name)
 		if err != nil {
 			return "", err
 		}
-		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", mdDeviceName)
+		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", mdDevice.Name)
 	}
 
 	// add non-empty local partition to assemble previously formatted MD device
@@ -158,7 +158,7 @@ func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 		return "", fmt.Errorf("%w: no partitions to assemble", volumeid.ErrInvalidVolumeID)
 	}
 
-	mdDeviceName = mdraid.CalculateNextDeviceName()
+	mdDeviceName := mdraid.CalculateNextDeviceName()
 	err = mdraid.Assemble(ctx, mdDeviceName, allPartitionPaths)
 	if err != nil {
 		return "", err
