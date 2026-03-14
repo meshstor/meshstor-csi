@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 )
 
 // Create runs `mdadm --create` to create a new RAID1 device with the given
@@ -25,6 +27,7 @@ func Create(ctx context.Context, deviceName string, uuid string, partitionPaths 
 	if err != nil {
 		return fmt.Errorf("mdadm create failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
+	devicecache.Invalidate(ctx)
 
 	return nil
 }
@@ -43,6 +46,7 @@ func Assemble(ctx context.Context, deviceName string, partitionPaths []string) e
 	if err != nil {
 		return fmt.Errorf("mdadm assemble failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
+	devicecache.Invalidate(ctx)
 
 	return nil
 }
@@ -56,6 +60,7 @@ func Stop(ctx context.Context, deviceName string) error {
 	if err != nil {
 		return fmt.Errorf("mdadm stop failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
+	devicecache.Invalidate(ctx)
 
 	return nil
 }
@@ -69,6 +74,7 @@ func RemoveMember(ctx context.Context, deviceName string, memberName string) err
 	if err != nil {
 		return fmt.Errorf("mdadm remove failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
+	devicecache.Invalidate(ctx)
 
 	return nil
 }
@@ -89,6 +95,7 @@ func AddMember(ctx context.Context, deviceName string, partitionPath string, reA
 	if err != nil {
 		return fmt.Errorf("mdadm add failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
+	devicecache.Invalidate(ctx)
 
 	return nil
 }
