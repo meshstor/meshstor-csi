@@ -43,7 +43,13 @@ func (n *NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64)
 		return nil, err
 	}
 
-	preSelectedDeviceNames := lo.Map(n.PreSelectedDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
+	preSelectedDeviceNames := lo.Map(n.PreSelectedDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string {
+		if device.Spec.UsedAlias != "" {
+			return device.Spec.UsedAlias
+		}
+
+		return device.Spec.Device
+	})
 	selectedBlockDevices, err := getSelectedBlockDevices(ctx, preSelectedDeviceNames, capacityBytes)
 	if err != nil {
 		return nil, err

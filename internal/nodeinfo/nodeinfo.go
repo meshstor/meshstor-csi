@@ -51,6 +51,14 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 		return nil, err
 	}
 
+	// build a secondary index by node+usedAlias for alias-based lookups
+	nodeDevicesByAlias := make(map[string]meshstorv1.MeshStorNodeDevice)
+	for _, nodeDevice := range nodeDevices {
+		if nodeDevice.Spec.UsedAlias != "" {
+			nodeDevicesByAlias[nodeDevice.Spec.Node+"-"+nodeDevice.Spec.UsedAlias] = nodeDevice
+		}
+	}
+
 	for _, node := range nodes {
 		nodeInfo := NodeInfo{NodeID: node.GetName()}
 
@@ -64,6 +72,9 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 		preSelectedBlockDevices := k8s.ParseSelectedBlockDevicesLabelValue(node.GetLabels())
 		for _, device := range preSelectedBlockDevices {
 			nodeDevice, found := nodeDevices[node.GetName()+"-"+device]
+			if !found {
+				nodeDevice, found = nodeDevicesByAlias[node.GetName()+"-"+device]
+			}
 			if !found {
 				nodeDevice = meshstorv1.MeshStorNodeDevice{
 					ObjectMeta: metav1.ObjectMeta{
