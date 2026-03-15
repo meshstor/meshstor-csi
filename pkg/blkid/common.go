@@ -42,7 +42,6 @@ type DeviceInfo struct {
 	mdEventsCounter        string
 	MDState                string
 	MDMembers              map[string]string
-	MDMembersTotal         uint16
 	LogicalSectorSize      uint16
 	Holders                []string
 }

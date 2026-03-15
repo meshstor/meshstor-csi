@@ -417,15 +417,6 @@ func GetMDDeviceMembers(mdDeviceName string) map[string]string {
 	return mdMembers
 }
 
-func getMDMembersTotal(mdDeviceName string) uint16 {
-	mdMembersTotal, err := strconv.ParseUint(readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", "raid_disks")), 10, 16)
-	if err != nil {
-		return 0
-	}
-
-	return uint16(mdMembersTotal)
-}
-
 // readSymlinkDir reads a sysfs directory and returns the names of symlink entries,
 // optionally filtering out hidden devices.
 //
@@ -525,7 +516,6 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		MDState:                getMDDeviceState(deviceName, holders),
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
 		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),
-		MDMembersTotal:         getMDMembersTotal(deviceName),
 		mdEventsCounter:        MDEventsCounterUnknown,
 	}
 }
