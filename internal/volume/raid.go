@@ -438,10 +438,8 @@ func IntegrateNonEmptyPartitions(
 
 			continue
 		}
-		if mdraid.HasAllMembers(mdDevice) && len(volumeCR.Status.Partitions) > int(mdDevice.MDMembersTotal) {
-			// TODO: implement partition migration
-			csilog.LogInfoS(ctx, "partition migration detected, but not implemented yet", "pvc", volumeCR.GetName(), "partition", nvmeof.NicePartitionName(partition, localNodeID))
-
+		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+			// All members are present, no need to add the partition, member replacement is handled by ProcessMemberReplacements.
 			continue
 		}
 		err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, false, nil, []blkid.DeviceInfo{partition})
@@ -479,10 +477,8 @@ func IntegrateEmptyPartitions(
 			csilog.LogErrorS(ctx, nil, "no healthy MD device found", "pvc", volumeCR.GetName(), "mdDeviceName", mdDeviceUUID, "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
 		}
-		if mdraid.HasAllMembers(mdDevice) && len(volumeCR.Status.Partitions) > int(mdDevice.MDMembersTotal) {
-			// TODO: implement partition migration
-			csilog.LogInfoS(ctx, "partition migration detected, but not implemented yet", "pvc", volumeCR.GetName(), "partitionUUID", partition.PartitionUUID)
-
+		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+			// All members are present, no need to add the partition, member replacement is handled by ProcessMemberReplacements.
 			continue
 		}
 		err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})

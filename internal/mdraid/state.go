@@ -27,8 +27,9 @@ func HasActiveMembers(mdDevice blkid.DeviceInfo) bool {
 }
 
 // HasAllMembers checks if an MD device has all expected members present.
-func HasAllMembers(mdDevice blkid.DeviceInfo) bool {
-	return len(mdDevice.MDMembers) == int(mdDevice.MDMembersTotal)
+func HasAllMembers(mdDevice blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) bool {
+	expectedMembers := numberOfCopies * drivesPerCopy
+	return len(mdDevice.MDMembers) == expectedMembers
 }
 
 // GetMDStat reads /proc/mdstat and returns the stats for a specific MD device.
@@ -69,7 +70,8 @@ func IsSyncInProgress(mdStat *procfs.MDStat) bool {
 
 // AreExpectedMembersSynced checks if the MD device has all expected members
 // synced and is in a healthy active/clean state.
-func AreExpectedMembersSynced(mdStat *procfs.MDStat, expectedMembers int64) bool {
+func AreExpectedMembersSynced(mdStat *procfs.MDStat, numberOfCopies int, drivesPerCopy int) bool {
+	expectedMembers := int64(numberOfCopies * drivesPerCopy)
 	if mdStat == nil || expectedMembers <= 0 {
 		return false
 	}

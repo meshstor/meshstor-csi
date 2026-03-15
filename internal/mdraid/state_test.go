@@ -126,13 +126,16 @@ func TestHasActiveMembers(t *testing.T) {
 	}
 }
 
+//nolint:funlen // it is just many test cases here
 func TestHasAllMembers(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name     string
-		mdDevice blkid.DeviceInfo
-		want     bool
+		name           string
+		mdDevice       blkid.DeviceInfo
+		numberOfCopies int
+		drivesPerCopy  int
+		want           bool
 	}{
 		{
 			name: "all_present",
@@ -141,9 +144,10 @@ func TestHasAllMembers(t *testing.T) {
 					"/dev/nvme0n1p1": "active",
 					"/dev/nvme1n1p1": "active",
 				},
-				MDMembersTotal: 2,
 			},
-			want: true,
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			want:           true,
 		},
 		{
 			name: "one_missing",
@@ -151,17 +155,19 @@ func TestHasAllMembers(t *testing.T) {
 				MDMembers: map[string]string{
 					"/dev/nvme0n1p1": "active",
 				},
-				MDMembersTotal: 2,
 			},
-			want: false,
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			want:           false,
 		},
 		{
 			name: "zero_total_zero_present",
 			mdDevice: blkid.DeviceInfo{
-				MDMembers:      map[string]string{},
-				MDMembersTotal: 0,
+				MDMembers: map[string]string{},
 			},
-			want: true,
+			numberOfCopies: 0,
+			drivesPerCopy:  0,
+			want:           true,
 		},
 		{
 			name: "faulty_still_counts_as_present",
@@ -170,16 +176,17 @@ func TestHasAllMembers(t *testing.T) {
 					"/dev/nvme0n1p1": "active",
 					"/dev/nvme1n1p1": "faulty",
 				},
-				MDMembersTotal: 2,
 			},
-			want: true,
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			want:           true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := mdraid.HasAllMembers(tt.mdDevice)
+			got := mdraid.HasAllMembers(tt.mdDevice, tt.numberOfCopies, tt.drivesPerCopy)
 			if got != tt.want {
 				t.Fatalf("HasAllMembers() = %v, want %v", got, tt.want)
 			}
@@ -251,10 +258,11 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
-		name            string
-		mdStatus        *procfs.MDStat
-		expectedMembers int64
-		expected        bool
+		name           string
+		mdStatus       *procfs.MDStat
+		numberOfCopies int
+		drivesPerCopy  int
+		expected       bool
 	}{
 		{
 			name: "fully_synced_expected_members",
@@ -263,8 +271,9 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 				DisksActive:   2,
 				DisksTotal:    2,
 			},
-			expectedMembers: 2,
-			expected:        true,
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			expected:       true,
 		},
 		{
 			name: "fully_synced_clean_state",
@@ -273,8 +282,9 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 				DisksActive:   2,
 				DisksTotal:    2,
 			},
-			expectedMembers: 2,
-			expected:        true,
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			expected:       true,
 		},
 		{
 			name: "sync_in_progress",
@@ -283,8 +293,9 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 				DisksActive:   2,
 				DisksTotal:    2,
 			},
-			expectedMembers: 2,
-			expected:        false,
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			expected:       false,
 		},
 		{
 			name: "missing_expected_member",
@@ -293,8 +304,9 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 				DisksActive:   1,
 				DisksTotal:    2,
 			},
-			expectedMembers: 2,
-			expected:        false,
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			expected:       false,
 		},
 		{
 			name: "failed_member",
@@ -304,8 +316,9 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 				DisksTotal:    2,
 				DisksFailed:   1,
 			},
-			expectedMembers: 2,
-			expected:        false,
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			expected:       false,
 		},
 		{
 			name: "disks_down",
@@ -315,8 +328,9 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 				DisksTotal:    2,
 				DisksDown:     1,
 			},
-			expectedMembers: 2,
-			expected:        false,
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			expected:       false,
 		},
 		{
 			name: "invalid_expected_members",
@@ -325,8 +339,9 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 				DisksActive:   2,
 				DisksTotal:    2,
 			},
-			expectedMembers: 0,
-			expected:        false,
+			numberOfCopies: 0,
+			drivesPerCopy:  0,
+			expected:       false,
 		},
 	}
 
@@ -334,7 +349,7 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			if actual := mdraid.AreExpectedMembersSynced(testCase.mdStatus, testCase.expectedMembers); actual != testCase.expected {
+			if actual := mdraid.AreExpectedMembersSynced(testCase.mdStatus, testCase.numberOfCopies, testCase.drivesPerCopy); actual != testCase.expected {
 				t.Fatalf("AreExpectedMembersSynced()=%v, want %v", actual, testCase.expected)
 			}
 		})

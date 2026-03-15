@@ -59,10 +59,11 @@ func GetVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.Me
 		DisksDown:     volumeCR.Status.DownDevices,
 	}
 
-	return GetVolumeConditionFromMDStat(ctx, &mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy), nil)
+	return GetVolumeConditionFromMDStat(ctx, &mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy, nil)
 }
 
-func GetVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expectedMembers int64, mdMembers map[string]string) *csi.VolumeCondition {
+func GetVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, numberOfCopies int, drivesPerCopy int, mdMembers map[string]string) *csi.VolumeCondition {
+	expectedMembers := int64(numberOfCopies * drivesPerCopy)
 	if stat == nil {
 		return &csi.VolumeCondition{
 			Abnormal: true,
@@ -72,6 +73,7 @@ func GetVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, expe
 
 	activityState := stat.ActivityState
 	if stat.DisksTotal < expectedMembers {
+		csilog.LogErrorS(ctx, nil, "MD device is not correctly created", "expectedMembers", expectedMembers, "DisksTotal", stat.DisksTotal)
 		activityState = "unfulfilled"
 	}
 

@@ -512,7 +512,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		csilog.LogErrorS(ctx, err, "failed to get volume condition")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume condition: %v", err)
 	}
-	volumeCondition := volume.GetVolumeConditionFromMDStat(ctx, mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy), mdDevice.MDMembers)
+	volumeCondition := volume.GetVolumeConditionFromMDStat(ctx, mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy, mdDevice.MDMembers)
 
 	usage, err := volume.GetVolumeUsage(req.GetVolumePath())
 	if err != nil {
@@ -522,7 +522,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 
 	if mdraid.IsSyncInProgress(mdStat) {
 		volumeCR.Status.Phase = k8s.PhaseSyncing
-	} else if mdraid.AreExpectedMembersSynced(mdStat, int64(volumeCR.Spec.NumberOfCopies*volumeCR.Spec.DrivesPerCopy)) {
+	} else if mdraid.AreExpectedMembersSynced(mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
 		volumeCR.Status.Phase = k8s.PhaseSynced
 		mdStat.BlocksSyncedPct = 100
 	}
