@@ -47,7 +47,7 @@ type Volumes interface {
 	UpdateVolumeNodeLabels(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string) (*meshstorv1.MeshStorVolume, error)
 	RequestVolumePartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, availableNodeIDs []string, partition *blkid.DeviceInfo, numberOfCopies int) error
-	RequestVolumePartitionDeletion(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
+	RequestVolumeAllPartitionsDeletion(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeStatus(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 }
 
@@ -369,9 +369,9 @@ func (c *Client) RequestVolumePartitions(
 	return c.UpdateVolumeNodeLabels(ctx, volumeCR)
 }
 
-// RequestVolumePartitionDeletion marks all partitions and the volume as deleting.
+// RequestVolumeAllPartitionsDeletion marks all partitions and the volume as deleting.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
-func (c *Client) RequestVolumePartitionDeletion(
+func (c *Client) RequestVolumeAllPartitionsDeletion(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 ) error {
