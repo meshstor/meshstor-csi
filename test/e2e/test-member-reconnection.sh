@@ -4,7 +4,6 @@
 
 #
 # Test: disconnect an NVMe-oF remote member and verify automatic reconnection.
-# Uses numberOfCopies=2, drivesPerCopy=1 (RAID1 across two nodes).
 #
 # Verifies that when a remote partition is disconnected, the CSI driver
 # detects the faulty MD RAID member, removes it, reconnects the remote
@@ -45,6 +44,7 @@ elapsed=0
 while [ "${elapsed}" -lt 60 ]; do
 	active=$(kubectl get msvol "${vol_name}" \
 		-o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
+	active="${active:-0}"
 	if [ "${active}" -lt "${EXPECTED_DEVICES}" ]; then
 		log "RAID degraded: ${active}/${EXPECTED_DEVICES} active devices"
 		break

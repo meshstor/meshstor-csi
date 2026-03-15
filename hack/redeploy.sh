@@ -5,6 +5,7 @@
 set -o errexit
 
 kubectl delete -n meshstor -f ./test/workload-image/test-replicated.yaml || :
+kubectl delete ns meshstor-e2e || :
 make
 make lint || :
 sudo make test

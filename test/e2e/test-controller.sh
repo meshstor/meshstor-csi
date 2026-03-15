@@ -4,6 +4,7 @@
 
 #
 # Test: restart the CSI controller pod.
+#
 # Verifies that a controller failover does not interrupt workload I/O.
 
 . "$(dirname "$0")/lib.sh"

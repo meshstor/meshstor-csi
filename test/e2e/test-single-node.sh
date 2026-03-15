@@ -4,6 +4,7 @@
 
 #
 # Test: restart the CSI node pod on the same node as the workload.
+#
 # Verifies that a single node plugin restart does not interrupt I/O.
 
 . "$(dirname "$0")/lib.sh"

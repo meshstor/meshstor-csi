@@ -31,7 +31,7 @@ E2E_ERRORS=""
 
 # ---------- logging ----------
 
-log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 pass() {
 	E2E_PASS=$((E2E_PASS + 1))
 	log "PASS: $1"
@@ -144,7 +144,7 @@ create_workload() {
 	local deploy="e2e-workload-${name}"
 
 	log "Creating workload: ${name}"
-	cat <<EOF | kubectl apply -n "${TEST_NAMESPACE}" -f -
+	cat <<EOF | kubectl apply -n "${TEST_NAMESPACE}" -f - >&2
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -248,8 +248,7 @@ wait_workload_ready() {
 # ---------- write progress ----------
 
 # wait_writes_resume polls until the write count exceeds prev_count + SETTLE_WRITES,
-# proving that I/O resumed after disruption. Returns 1 on timeout (let assertions
-# report the actual failure).
+# proving that I/O resumed after disruption.
 wait_writes_resume() {
 	local name="$1"
 	local prev_count="$2"

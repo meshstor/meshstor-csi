@@ -4,6 +4,7 @@
 
 #
 # Test: restart all CSI node pods simultaneously.
+#
 # Verifies that a cluster-wide node plugin disruption does not interrupt I/O.
 
 . "$(dirname "$0")/lib.sh"
