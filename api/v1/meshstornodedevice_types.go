@@ -13,6 +13,7 @@ import (
 type MeshStorNodeDeviceSpec struct {
 	Node       string `json:"node,omitempty"`
 	Device     string `json:"device,omitempty"`
+	UsedAlias  string `json:"usedAlias,omitempty"`
 	Model      string `json:"model,omitempty"`
 	Serial     string `json:"serial,omitempty"`
 	Size       string `json:"size,omitempty"`

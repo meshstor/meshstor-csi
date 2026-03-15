@@ -84,6 +84,8 @@ spec:
                 type: string
               size:
                 type: string
+              usedAlias:
+                type: string
             type: object
           status:
             description: MeshStorNodeDeviceStatus defines the observed state of MeshStorNodeDevice.

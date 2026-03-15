@@ -43,43 +43,34 @@ func (n *NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64)
 		return nil, err
 	}
 
-	localDevices, err := devicecache.GetDevices(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	preSelectedDeviceNames := lo.Map(n.PreSelectedDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
-	selectedBlockDeviceNames, err := getSelectedBlockDevices(ctx, preSelectedDeviceNames, capacityBytes)
+	selectedBlockDevices, err := getSelectedBlockDevices(ctx, preSelectedDeviceNames, capacityBytes)
 	if err != nil {
 		return nil, err
 	}
 	selectedDevices := make([]meshstorv1.MeshStorNodeDevice, 0)
-	for _, deviceName := range selectedBlockDeviceNames {
-		deviceIndex := slices.IndexFunc(localDevices, func(device blkid.DeviceInfo) bool {
-			return device.Name == deviceName
-		})
-		if deviceIndex == -1 {
-			continue
-		}
-		device := localDevices[deviceIndex]
-		deviceCR := meshstorv1.MeshStorNodeDevice{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: n.NodeID + "-" + device.Name,
-				Labels: map[string]string{
-					nodeLabel: n.NodeID,
+	for deviceAlias, devices := range selectedBlockDevices {
+		for _, device := range devices {
+			deviceCR := meshstorv1.MeshStorNodeDevice{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: n.NodeID + "-" + device.Name,
+					Labels: map[string]string{
+						nodeLabel: n.NodeID,
+					},
 				},
-			},
-			Spec: meshstorv1.MeshStorNodeDeviceSpec{
-				Node:       n.NodeID,
-				Device:     device.Name,
-				Model:      device.Model,
-				Serial:     device.Serial,
-				Size:       k8s.GetHumanReadableSize(device.Size),
-				MultiQueue: device.MultiQueue,
-				SectorSize: device.LogicalSectorSize,
-			},
+				Spec: meshstorv1.MeshStorNodeDeviceSpec{
+					Node:       n.NodeID,
+					Device:     device.Name,
+					UsedAlias:  deviceAlias,
+					Model:      device.Model,
+					Serial:     device.Serial,
+					Size:       k8s.GetHumanReadableSize(device.Size),
+					MultiQueue: device.MultiQueue,
+					SectorSize: device.LogicalSectorSize,
+				},
+			}
+			selectedDevices = append(selectedDevices, deviceCR)
 		}
-		selectedDevices = append(selectedDevices, deviceCR)
 	}
 
 	return selectedDevices, nil
@@ -143,31 +134,32 @@ func (n *NodeInfo) GetMultiQueueRatio(ctx context.Context, volumeCRs []meshstorv
 
 // getSelectedBlockDevices gets the selected block devices for the node.
 // If no selected block devices are found, we should fallback to remote block devices.
-func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []string, capacityBytes uint64) ([]string, error) {
+func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []string, capacityBytes uint64) (map[string][]blkid.DeviceInfo, error) {
 	if len(preSelectedBlockDevices) == 0 {
 		// no log entry here, because lack of devices is should be logged on upper level
-		return []string{}, nil
+		return map[string][]blkid.DeviceInfo{}, nil
 	}
 
-	selectedBlockDevices := make([]string, 0)
-	if len(preSelectedBlockDevices) == 1 && preSelectedBlockDevices[0] == "any" {
+	isAny := len(preSelectedBlockDevices) == 1 && preSelectedBlockDevices[0] == "any"
+	if isAny {
 		nvmeDevices, err := volumeid.GetNvmeDevices(ctx)
 		if err != nil {
-			return []string{}, err
+			return map[string][]blkid.DeviceInfo{}, err
 		}
 		preSelectedBlockDevices = nvmeDevices
 	}
 
 	if len(preSelectedBlockDevices) == 0 {
 		// no log entry here, because lack of devices is should be logged on upper level
-		return []string{}, nil
+		return map[string][]blkid.DeviceInfo{}, nil
 	}
 
 	cachedDevices, err := devicecache.GetDevices(ctx)
 	if err != nil {
-		return []string{}, err
+		return map[string][]blkid.DeviceInfo{}, err
 	}
 
+	selectedBlockDevices := make(map[string][]blkid.DeviceInfo)
 	for _, deviceAlias := range preSelectedBlockDevices {
 		// try to find the device in /dev directory
 		deviceName, found := ResolveDeviceAlias(ctx, deviceAlias)
@@ -199,7 +191,13 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 			csilog.LogWarningS(ctx, "device has not enough space", "device", deviceName, "freeSpaceBytes", freeSpaceBytes, "capacityBytes", capacityBytes)
 			continue
 		}
-		selectedBlockDevices = append(selectedBlockDevices, deviceName)
+
+		// add the device to the selected block devices
+		key := deviceAlias
+		if isAny {
+			key = "any"
+		}
+		selectedBlockDevices[key] = append(selectedBlockDevices[key], cachedDevices[deviceIndex])
 	}
 
 	return selectedBlockDevices, nil
