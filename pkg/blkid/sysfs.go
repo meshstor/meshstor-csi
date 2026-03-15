@@ -393,7 +393,7 @@ func getMDDeviceState(deviceName string, holders []string) string {
 	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, "md", "dev-"+filepath.Base(deviceName), "state"))
 }
 
-func GetMDDeviceMembers(mdDeviceName string) map[string]string {
+func getMDDeviceMembers(mdDeviceName string) map[string]string {
 	mdMembers := make(map[string]string)
 	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md"))
 	if err != nil {
@@ -478,14 +478,14 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		partitionUUID = getNVMEoFGlobalID(deviceName)
 		mdUUID = fsUUID
 		fsUUID = ""
-	} else if deviceType == TypeMD || deviceType == TypeMD1 {
+	} else if deviceType == TypeMD || deviceType == TypeMD1 || deviceType == TypeMD10 {
 		// md device has no PART_ENTRY_UUID in blkid output
 		// /dev/md101: UUID="77777772-3f1b-437d-a954-8235423f6c49"
 		// /sys/class/block/md101/md/uuid:77777771-3f1b-437d-a954-8235423f6c49
 		partitionUUID = ""
 		mdUUID = getMDDeviceUUID(ctx, deviceName)
 		// fsUUID = fsUUID
-		mdMembers = GetMDDeviceMembers(deviceName)
+		mdMembers = getMDDeviceMembers(deviceName)
 	} else {
 		// regular partition
 		// /dev/nvme1n1p1: UUID="77777771-3f1b-437d-a954-8235423f6c49" PART_ENTRY_UUID="77777770-f9ea-437d-a954-8235423f6c49"
