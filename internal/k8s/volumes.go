@@ -27,6 +27,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -196,20 +197,22 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 			// valid states from https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L2984-L3024
 			var state string
 			switch {
-			case strings.Contains(device.MDState, "in_sync"):
+			case strings.Contains(device.MDState, mdraid.MemberStateInSync):
 				state = StateSynced
-			case strings.Contains(device.MDState, "spare"):
+			case strings.Contains(device.MDState, mdraid.MemberStateSpare):
 				// While this seems counter-intuitive (as "spare" often implies an idle hot-spare),
 				// the kernel considers any device that is not yet fully consistent (In_sync)
 				// but also not failed (Faulty) to be in the spare state effectively.
 				// The In_sync flag is only set after the synchronization completes.
 				state = StateSyncing
-			case strings.Contains(device.MDState, "faulty"):
+			case strings.Contains(device.MDState, mdraid.MemberStateFaulty):
 				state = StateFaulty
 				if volumeCR.Status.Phase == PhaseReplacing {
 					state = StateDeleting
 				}
-			case strings.Contains(device.MDState, "blocked"), strings.Contains(device.MDState, "write_error"), strings.Contains(device.MDState, "external_bbl"):
+			case strings.Contains(device.MDState, mdraid.MemberStateBlocked),
+				strings.Contains(device.MDState, mdraid.MemberStateWriteError),
+				strings.Contains(device.MDState, mdraid.MemberStateExternalBBL):
 				// Technically we cannot enter these states because they are specific for fake BIOS RAIDs, but lets log
 				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
 				state = StateFaulty

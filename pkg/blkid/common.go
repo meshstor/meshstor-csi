@@ -60,6 +60,7 @@ const (
 	NVMEoFSubsystemPrefix  = "nqn.2025-12.io.meshstor"
 	MDEventsCounterUnknown = "unknown"
 	MDEventsCounterEmpty   = "empty"
+	MDMemberStateMissing   = "missing"
 )
 
 // findKeyValue searches "key=value" lines for the given key and returns its value.

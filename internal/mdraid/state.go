@@ -9,9 +9,28 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
+// Member states from https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L2984-L3024
+const (
+	MemberStateFaulty          = "faulty"
+	MemberStateInSync          = "in_sync"
+	MemberStateJournal         = "journal"
+	MemberStateWriteMostly     = "write_mostly"
+	MemberStateBlocked         = "blocked"
+	MemberStateSpare           = "spare"
+	MemberStateWriteError      = "write_error"
+	MemberStateWantReplacement = "want_replacement"
+	MemberStateReplacement     = "replacement"
+	MemberStateExternalBBL     = "external_bbl"
+	MemberStateFailfast        = "failfast"
+
+	// MemberStateMissing is invented by us state to indicate that device in not connected
+	// but still a member of the MD device.
+	MemberStateMissing = blkid.MDMemberStateMissing
+)
+
 // IsMemberFaulty checks if a member state indicates a faulty or missing device.
 func IsMemberFaulty(memberState string) bool {
-	return memberState == "faulty" || memberState == "missing"
+	return memberState == MemberStateFaulty || memberState == MemberStateMissing
 }
 
 // HasActiveMembers checks if an MD device has at least one non-faulty member.
