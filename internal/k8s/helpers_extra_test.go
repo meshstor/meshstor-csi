@@ -1,0 +1,353 @@
+// Copyright 2025, 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package k8s_test
+
+import (
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/meshstor/meshstor-csi/internal/k8s"
+)
+
+func TestIsNodeReady(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		node     corev1.Node
+		expected bool
+	}{
+		{
+			name: "ready_node",
+			node: corev1.Node{
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: corev1.NodeReady, Status: corev1.ConditionTrue},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
+			name: "not_ready_node",
+			node: corev1.Node{
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: corev1.NodeReady, Status: corev1.ConditionFalse},
+					},
+				},
+			},
+			expected: false,
+		},
+		{
+			name: "no_ready_condition",
+			node: corev1.Node{
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: corev1.NodeMemoryPressure, Status: corev1.ConditionFalse},
+					},
+				},
+			},
+			expected: false,
+		},
+		{
+			name: "no_conditions",
+			node: corev1.Node{
+				Status: corev1.NodeStatus{},
+			},
+			expected: false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := k8s.IsNodeReady(testCase.node)
+			if result != testCase.expected {
+				t.Fatalf("IsNodeReady()=%v, want %v", result, testCase.expected)
+			}
+		})
+	}
+}
+
+//nolint:funlen // table-driven test
+func TestIsPodManaged(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		pod      *corev1.Pod
+		expected bool
+	}{
+		{
+			name: "managed_by_statefulset",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					OwnerReferences: []metav1.OwnerReference{
+						{Kind: "StatefulSet", Name: "my-sts"},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
+			name: "managed_by_daemonset",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					OwnerReferences: []metav1.OwnerReference{
+						{Kind: "DaemonSet", Name: "my-ds"},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
+			name: "managed_by_replicaset",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					OwnerReferences: []metav1.OwnerReference{
+						{Kind: "ReplicaSet", Name: "my-rs"},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
+			name: "not_managed",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{},
+			},
+			expected: false,
+		},
+		{
+			name: "managed_by_job_not_supported",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					OwnerReferences: []metav1.OwnerReference{
+						{Kind: "Job", Name: "my-job"},
+					},
+				},
+			},
+			expected: false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := k8s.IsPodManaged(testCase.pod)
+			if result != testCase.expected {
+				t.Fatalf("IsPodManaged()=%v, want %v", result, testCase.expected)
+			}
+		})
+	}
+}
+
+func TestGetGracePeriodSeconds(t *testing.T) {
+	t.Parallel()
+
+	// Default grace period
+	pod := &corev1.Pod{}
+	result := k8s.GetGracePeriodSeconds(pod)
+	if result != k8s.DefaultGracePeriodSeconds {
+		t.Fatalf("default grace period=%d, want %d", result, k8s.DefaultGracePeriodSeconds)
+	}
+
+	// Custom grace period
+	customGrace := int64(30)
+	podWithGrace := &corev1.Pod{
+		Spec: corev1.PodSpec{
+			TerminationGracePeriodSeconds: &customGrace,
+		},
+	}
+	result = k8s.GetGracePeriodSeconds(podWithGrace)
+	if result != customGrace {
+		t.Fatalf("custom grace period=%d, want %d", result, customGrace)
+	}
+}
+
+func TestGetPodUIDFromTargetPath(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name        string
+		targetPath  string
+		expectedUID string
+		expectError bool
+	}{
+		{
+			name:        "valid_path",
+			targetPath:  "/var/lib/kubelet/pods/abc-123-def/volumes/kubernetes.io~csi/pvc-1/mount",
+			expectedUID: "abc-123-def",
+		},
+		{
+			name:        "no_pods_segment",
+			targetPath:  "/var/lib/kubelet/volumes/pvc-1/mount",
+			expectError: true,
+		},
+		{
+			name:        "pods_at_end",
+			targetPath:  "/var/lib/pods",
+			expectError: true,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			uid, err := k8s.GetPodUIDFromTargetPath(testCase.targetPath)
+			if testCase.expectError {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if uid != testCase.expectedUID {
+				t.Fatalf("uid=%q, want %q", uid, testCase.expectedUID)
+			}
+		})
+	}
+}
+
+//nolint:funlen // table-driven test
+func TestRunningContainers(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name              string
+		pod               *corev1.Pod
+		expectedRunning   int
+		expectedFirstName string
+	}{
+		{
+			name: "running_container",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					ContainerStatuses: []corev1.ContainerStatus{
+						{Name: "app", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+					},
+				},
+			},
+			expectedRunning:   1,
+			expectedFirstName: "app",
+		},
+		{
+			name: "no_running_containers",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					ContainerStatuses: []corev1.ContainerStatus{
+						{Name: "app", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}},
+					},
+				},
+			},
+			expectedRunning: 0,
+		},
+		{
+			name:            "empty_pod",
+			pod:             &corev1.Pod{},
+			expectedRunning: 0,
+		},
+		{
+			name: "init_container_running",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					InitContainerStatuses: []corev1.ContainerStatus{
+						{Name: "init", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+					},
+				},
+			},
+			expectedRunning:   1,
+			expectedFirstName: "init",
+		},
+		{
+			name: "ephemeral_container_running",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					EphemeralContainerStatuses: []corev1.ContainerStatus{
+						{Name: "debug", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+					},
+				},
+			},
+			expectedRunning:   1,
+			expectedFirstName: "debug",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			containers := k8s.RunningContainers(testCase.pod)
+			if len(containers) != testCase.expectedRunning {
+				t.Fatalf("running containers=%d, want %d", len(containers), testCase.expectedRunning)
+			}
+			if testCase.expectedFirstName != "" && len(containers) > 0 && containers[0] != testCase.expectedFirstName {
+				t.Fatalf("first container=%q, want %q", containers[0], testCase.expectedFirstName)
+			}
+		})
+	}
+}
+
+func TestGetNodeLabelFromName(t *testing.T) {
+	t.Parallel()
+
+	// Deterministic: same name should always produce same label
+	label1, err := k8s.GetNodeLabelFromName("node-one")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	label2, err := k8s.GetNodeLabelFromName("node-one")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if label1 != label2 {
+		t.Fatalf("labels not deterministic: %q != %q", label1, label2)
+	}
+
+	// Different names produce different labels
+	label3, err := k8s.GetNodeLabelFromName("node-two")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if label1 == label3 {
+		t.Fatalf("different names produced same label: %q", label1)
+	}
+}
+
+func TestParseVolumeContextValue_DrivesPerCopy(t *testing.T) {
+	t.Parallel()
+
+	// Default value when missing
+	val, err := k8s.ParseVolumeContextValue(map[string]string{}, k8s.DrivesPerCopyContextKey)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if val != k8s.DrivesPerCopyDefaultValue {
+		t.Fatalf("default value=%d, want %d", val, k8s.DrivesPerCopyDefaultValue)
+	}
+
+	// Valid value
+	val, err = k8s.ParseVolumeContextValue(map[string]string{k8s.DrivesPerCopyContextKey: "2"}, k8s.DrivesPerCopyContextKey)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if val != 2 {
+		t.Fatalf("value=%d, want 2", val)
+	}
+
+	// Invalid field name
+	_, err = k8s.ParseVolumeContextValue(map[string]string{}, "invalidField")
+	if err == nil {
+		t.Fatal("expected error for invalid field name")
+	}
+}

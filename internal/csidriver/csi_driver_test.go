@@ -1,0 +1,611 @@
+// Copyright 2025, 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package csidriver //nolint:testpackage // it tests internal functions
+
+import (
+	"context"
+	"testing"
+
+	"github.com/container-storage-interface/spec/lib/go/csi"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func TestParseEndpoint(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name           string
+		endpoint       string
+		expectedScheme string
+		expectError    bool
+	}{
+		{
+			name:           "tcp_endpoint",
+			endpoint:       "tcp://127.0.0.1:10000",
+			expectedScheme: "tcp",
+		},
+		{
+			name:           "unix_endpoint",
+			endpoint:       "unix:///tmp/test.sock",
+			expectedScheme: "unix",
+		},
+		{
+			name:        "unsupported_protocol",
+			endpoint:    "http://example.com",
+			expectError: true,
+		},
+		{
+			name:        "invalid_url",
+			endpoint:    "://invalid",
+			expectError: true,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			scheme, _, err := parseEndpoint(testCase.endpoint)
+			if testCase.expectError {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if scheme != testCase.expectedScheme {
+				t.Fatalf("scheme=%q, want %q", scheme, testCase.expectedScheme)
+			}
+		})
+	}
+}
+
+//nolint:funlen // table-driven test
+func TestValidateVolumeCapability(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name         string
+		capability   *csi.VolumeCapability
+		expectedCode codes.Code
+	}{
+		{
+			name:         "nil_capability",
+			capability:   nil,
+			expectedCode: codes.InvalidArgument,
+		},
+		{
+			name:         "nil_access_mode",
+			capability:   &csi.VolumeCapability{},
+			expectedCode: codes.InvalidArgument,
+		},
+		{
+			name: "unsupported_access_mode",
+			capability: &csi.VolumeCapability{
+				AccessMode: &csi.VolumeCapability_AccessMode{
+					Mode: csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER,
+				},
+				AccessType: &csi.VolumeCapability_Mount{
+					Mount: &csi.VolumeCapability_MountVolume{},
+				},
+			},
+			expectedCode: codes.InvalidArgument,
+		},
+		{
+			name: "no_access_type",
+			capability: &csi.VolumeCapability{
+				AccessMode: &csi.VolumeCapability_AccessMode{
+					Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+				},
+			},
+			expectedCode: codes.InvalidArgument,
+		},
+		{
+			name: "block_not_supported",
+			capability: &csi.VolumeCapability{
+				AccessMode: &csi.VolumeCapability_AccessMode{
+					Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+				},
+				AccessType: &csi.VolumeCapability_Block{
+					Block: &csi.VolumeCapability_BlockVolume{},
+				},
+			},
+			expectedCode: codes.InvalidArgument,
+		},
+		{
+			name: "unsupported_fs_type",
+			capability: &csi.VolumeCapability{
+				AccessMode: &csi.VolumeCapability_AccessMode{
+					Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+				},
+				AccessType: &csi.VolumeCapability_Mount{
+					Mount: &csi.VolumeCapability_MountVolume{FsType: "ext4"},
+				},
+			},
+			expectedCode: codes.InvalidArgument,
+		},
+		{
+			name: "valid_xfs_mount",
+			capability: &csi.VolumeCapability{
+				AccessMode: &csi.VolumeCapability_AccessMode{
+					Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+				},
+				AccessType: &csi.VolumeCapability_Mount{
+					Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"},
+				},
+			},
+			expectedCode: codes.OK,
+		},
+		{
+			name: "valid_empty_fs_type",
+			capability: &csi.VolumeCapability{
+				AccessMode: &csi.VolumeCapability_AccessMode{
+					Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+				},
+				AccessType: &csi.VolumeCapability_Mount{
+					Mount: &csi.VolumeCapability_MountVolume{},
+				},
+			},
+			expectedCode: codes.OK,
+		},
+		{
+			name: "valid_reader_only",
+			capability: &csi.VolumeCapability{
+				AccessMode: &csi.VolumeCapability_AccessMode{
+					Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY,
+				},
+				AccessType: &csi.VolumeCapability_Mount{
+					Mount: &csi.VolumeCapability_MountVolume{},
+				},
+			},
+			expectedCode: codes.OK,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := ValidateVolumeCapability(testCase.capability)
+			if testCase.expectedCode == codes.OK {
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+
+				return
+			}
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if status.Code(err) != testCase.expectedCode {
+				t.Fatalf("status code=%v, want %v", status.Code(err), testCase.expectedCode)
+			}
+		})
+	}
+}
+
+func TestControllerGetCapabilities(t *testing.T) {
+	t.Parallel()
+
+	server := &controllerServer{}
+	resp, err := server.ControllerGetCapabilities(context.Background(), &csi.ControllerGetCapabilitiesRequest{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp == nil {
+		t.Fatal("response is nil")
+	}
+
+	expectedCaps := map[csi.ControllerServiceCapability_RPC_Type]bool{
+		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME: true,
+		csi.ControllerServiceCapability_RPC_GET_CAPACITY:         true,
+		csi.ControllerServiceCapability_RPC_LIST_VOLUMES:         true,
+		csi.ControllerServiceCapability_RPC_GET_VOLUME:           true,
+	}
+
+	if len(resp.GetCapabilities()) != len(expectedCaps) {
+		t.Fatalf("got %d capabilities, want %d", len(resp.GetCapabilities()), len(expectedCaps))
+	}
+
+	for _, cap := range resp.GetCapabilities() {
+		rpc := cap.GetRpc()
+		if rpc == nil {
+			t.Fatal("capability RPC is nil")
+		}
+		if !expectedCaps[rpc.GetType()] {
+			t.Fatalf("unexpected capability: %v", rpc.GetType())
+		}
+	}
+}
+
+func TestNodeGetCapabilities(t *testing.T) {
+	t.Parallel()
+
+	server := &nodeServer{}
+	resp, err := server.NodeGetCapabilities(context.Background(), &csi.NodeGetCapabilitiesRequest{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp == nil {
+		t.Fatal("response is nil")
+	}
+
+	expectedCaps := map[csi.NodeServiceCapability_RPC_Type]bool{
+		csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME: true,
+		csi.NodeServiceCapability_RPC_GET_VOLUME_STATS:     true,
+		csi.NodeServiceCapability_RPC_VOLUME_CONDITION:     true,
+	}
+
+	if len(resp.GetCapabilities()) != len(expectedCaps) {
+		t.Fatalf("got %d capabilities, want %d", len(resp.GetCapabilities()), len(expectedCaps))
+	}
+
+	for _, cap := range resp.GetCapabilities() {
+		rpc := cap.GetRpc()
+		if rpc == nil {
+			t.Fatal("capability RPC is nil")
+		}
+		if !expectedCaps[rpc.GetType()] {
+			t.Fatalf("unexpected capability: %v", rpc.GetType())
+		}
+	}
+}
+
+//nolint:funlen,dupl // table-driven test, structurally similar to TestValidateNodePublishVolumeRequest
+func TestValidateNodeStageVolumeRequest(t *testing.T) {
+	t.Parallel()
+
+	validCapability := &csi.VolumeCapability{
+		AccessMode: &csi.VolumeCapability_AccessMode{
+			Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+		},
+		AccessType: &csi.VolumeCapability_Mount{
+			Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"},
+		},
+	}
+
+	testCases := []struct {
+		name        string
+		request     *csi.NodeStageVolumeRequest
+		expectError bool
+	}{
+		{
+			name: "missing_volume_id",
+			request: &csi.NodeStageVolumeRequest{
+				StagingTargetPath: "/staging",
+				VolumeCapability:  validCapability,
+			},
+			expectError: true,
+		},
+		{
+			name: "missing_staging_target_path",
+			request: &csi.NodeStageVolumeRequest{
+				VolumeId:         "vol-1",
+				VolumeCapability: validCapability,
+			},
+			expectError: true,
+		},
+		{
+			name: "missing_volume_capability",
+			request: &csi.NodeStageVolumeRequest{
+				VolumeId:          "vol-1",
+				StagingTargetPath: "/staging",
+			},
+			expectError: true,
+		},
+		{
+			name: "valid_request",
+			request: &csi.NodeStageVolumeRequest{
+				VolumeId:          "vol-1",
+				StagingTargetPath: "/staging",
+				VolumeCapability:  validCapability,
+			},
+			expectError: false,
+		},
+	}
+
+	server := &nodeServer{}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := server.validateNodeStageVolumeRequest(testCase.request)
+			if testCase.expectError && err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !testCase.expectError && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+//nolint:dupl,funlen // table-driven test, structurally similar to TestValidateNodeStageVolumeRequest
+func TestValidateNodePublishVolumeRequest(t *testing.T) {
+	t.Parallel()
+
+	validCapability := &csi.VolumeCapability{
+		AccessMode: &csi.VolumeCapability_AccessMode{
+			Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+		},
+		AccessType: &csi.VolumeCapability_Mount{
+			Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"},
+		},
+	}
+
+	testCases := []struct {
+		name        string
+		request     *csi.NodePublishVolumeRequest
+		expectError bool
+	}{
+		{
+			name: "missing_volume_id",
+			request: &csi.NodePublishVolumeRequest{
+				TargetPath:       "/target",
+				VolumeCapability: validCapability,
+			},
+			expectError: true,
+		},
+		{
+			name: "missing_target_path",
+			request: &csi.NodePublishVolumeRequest{
+				VolumeId:         "vol-1",
+				VolumeCapability: validCapability,
+			},
+			expectError: true,
+		},
+		{
+			name: "missing_volume_capability",
+			request: &csi.NodePublishVolumeRequest{
+				VolumeId:   "vol-1",
+				TargetPath: "/target",
+			},
+			expectError: true,
+		},
+		{
+			name: "valid_request",
+			request: &csi.NodePublishVolumeRequest{
+				VolumeId:         "vol-1",
+				TargetPath:       "/target",
+				VolumeCapability: validCapability,
+			},
+			expectError: false,
+		},
+	}
+
+	server := &nodeServer{}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := server.validateNodePublishVolumeRequest(testCase.request)
+			if testCase.expectError && err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !testCase.expectError && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestUnimplementedMethods(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	controller := &controllerServer{}
+
+	_, err := controller.ControllerPublishVolume(ctx, &csi.ControllerPublishVolumeRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("ControllerPublishVolume: expected Unimplemented, got %v", err)
+	}
+
+	_, err = controller.ControllerUnpublishVolume(ctx, &csi.ControllerUnpublishVolumeRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("ControllerUnpublishVolume: expected Unimplemented, got %v", err)
+	}
+
+	_, err = controller.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("CreateSnapshot: expected Unimplemented, got %v", err)
+	}
+
+	_, err = controller.DeleteSnapshot(ctx, &csi.DeleteSnapshotRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("DeleteSnapshot: expected Unimplemented, got %v", err)
+	}
+
+	_, err = controller.ListSnapshots(ctx, &csi.ListSnapshotsRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("ListSnapshots: expected Unimplemented, got %v", err)
+	}
+
+	_, err = controller.ControllerExpandVolume(ctx, &csi.ControllerExpandVolumeRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("ControllerExpandVolume: expected Unimplemented, got %v", err)
+	}
+
+	_, err = controller.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("ControllerModifyVolume: expected Unimplemented, got %v", err)
+	}
+
+	node := &nodeServer{}
+	_, err = node.NodeExpandVolume(ctx, &csi.NodeExpandVolumeRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("NodeExpandVolume: expected Unimplemented, got %v", err)
+	}
+}
+
+func TestCreateVolumeValidation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	controller := &controllerServer{}
+
+	// Empty name
+	_, err := controller.CreateVolume(ctx, &csi.CreateVolumeRequest{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty name: expected InvalidArgument, got %v", status.Code(err))
+	}
+
+	// Empty capabilities
+	_, err = controller.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "test-vol"})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty capabilities: expected InvalidArgument, got %v", status.Code(err))
+	}
+
+	// No capacity range
+	_, err = controller.CreateVolume(ctx, &csi.CreateVolumeRequest{
+		Name: "test-vol",
+		VolumeCapabilities: []*csi.VolumeCapability{
+			{
+				AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+				AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}},
+			},
+		},
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("no capacity range: expected InvalidArgument, got %v", status.Code(err))
+	}
+}
+
+func TestDeleteVolumeValidation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	controller := &controllerServer{}
+
+	_, err := controller.DeleteVolume(ctx, &csi.DeleteVolumeRequest{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty volume id: expected InvalidArgument, got %v", status.Code(err))
+	}
+}
+
+func TestValidateVolumeCapabilitiesValidation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	controller := &controllerServer{}
+
+	// Empty volume ID
+	_, err := controller.ValidateVolumeCapabilities(ctx, &csi.ValidateVolumeCapabilitiesRequest{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty volume id: expected InvalidArgument, got %v", status.Code(err))
+	}
+
+	// Empty capabilities
+	_, err = controller.ValidateVolumeCapabilities(ctx, &csi.ValidateVolumeCapabilitiesRequest{
+		VolumeId: "vol-1",
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty capabilities: expected InvalidArgument, got %v", status.Code(err))
+	}
+}
+
+func TestControllerGetVolumeValidation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	controller := &controllerServer{}
+
+	_, err := controller.ControllerGetVolume(ctx, &csi.ControllerGetVolumeRequest{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty volume id: expected InvalidArgument, got %v", status.Code(err))
+	}
+}
+
+func TestNodeUnstageVolumeValidation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	node := &nodeServer{}
+
+	// Empty volume ID
+	_, err := node.NodeUnstageVolume(ctx, &csi.NodeUnstageVolumeRequest{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty volume id: expected InvalidArgument, got %v", status.Code(err))
+	}
+
+	// Empty staging path
+	_, err = node.NodeUnstageVolume(ctx, &csi.NodeUnstageVolumeRequest{VolumeId: "vol-1"})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty staging path: expected InvalidArgument, got %v", status.Code(err))
+	}
+}
+
+func TestNodeUnpublishVolumeValidation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	node := &nodeServer{}
+
+	// Empty volume ID
+	_, err := node.NodeUnpublishVolume(ctx, &csi.NodeUnpublishVolumeRequest{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty volume id: expected InvalidArgument, got %v", status.Code(err))
+	}
+
+	// Empty target path
+	_, err = node.NodeUnpublishVolume(ctx, &csi.NodeUnpublishVolumeRequest{VolumeId: "vol-1"})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty target path: expected InvalidArgument, got %v", status.Code(err))
+	}
+}
+
+func TestNodeGetVolumeStatsValidation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	node := &nodeServer{}
+
+	// Empty volume ID
+	_, err := node.NodeGetVolumeStats(ctx, &csi.NodeGetVolumeStatsRequest{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty volume id: expected InvalidArgument, got %v", status.Code(err))
+	}
+
+	// Empty volume path
+	_, err = node.NodeGetVolumeStats(ctx, &csi.NodeGetVolumeStatsRequest{VolumeId: "vol-1"})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty volume path: expected InvalidArgument, got %v", status.Code(err))
+	}
+}
+
+func TestIdentityGetPluginInfo(t *testing.T) {
+	t.Parallel()
+
+	driver := &Driver{}
+	resp, err := driver.GetPluginInfo(context.Background(), &csi.GetPluginInfoRequest{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.GetName() != DriverName {
+		t.Fatalf("Name=%q, want %q", resp.GetName(), DriverName)
+	}
+}
+
+func TestIdentityGetPluginCapabilities(t *testing.T) {
+	t.Parallel()
+
+	driver := &Driver{}
+	resp, err := driver.GetPluginCapabilities(context.Background(), &csi.GetPluginCapabilitiesRequest{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resp.GetCapabilities()) != 1 {
+		t.Fatalf("got %d capabilities, want 1", len(resp.GetCapabilities()))
+	}
+	svc := resp.GetCapabilities()[0].GetService()
+	if svc == nil {
+		t.Fatal("expected service capability")
+	}
+	if svc.GetType() != csi.PluginCapability_Service_CONTROLLER_SERVICE {
+		t.Fatalf("type=%v, want CONTROLLER_SERVICE", svc.GetType())
+	}
+}
