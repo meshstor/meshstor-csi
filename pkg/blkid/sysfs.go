@@ -189,13 +189,18 @@ func isHidden(deviceName string) bool {
 	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "hidden")) == "1"
 }
 
+// getDeviceSize returns the device size in bytes.
+// The sysfs "size" file reports the number of 512-byte sectors, regardless of the device's
+// logical or physical sector size.
 func getDeviceSize(deviceName string) uint64 {
-	size, err := strconv.ParseUint(readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "size")), 10, 64)
+	sectorCount, err := strconv.ParseUint(readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "size")), 10, 64)
 	if err != nil {
 		return 0
 	}
 
-	return size
+	const sysfsSectorBytes = 512
+
+	return sectorCount * sysfsSectorBytes
 }
 
 // Thanks to util-linux lsblk(8) process_mq() code for inspiration.
