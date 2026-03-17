@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -189,6 +190,9 @@ func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) 
 	case DrivesPerCopyContextKey:
 		defaultValue = DrivesPerCopyDefaultValue
 		minimumValue = DrivesPerCopyMinimumValue
+	case MemberMissingTimeoutContextKey:
+		defaultValue = MemberMissingTimeoutDefaultValue
+		minimumValue = MemberMissingTimeoutMinimumValue
 	default:
 		return 0, fmt.Errorf("%w: %s", ErrInvalidFieldName, fieldName)
 	}
@@ -323,4 +327,16 @@ func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, 
 	}
 
 	return localPartitionUUID, remotePartitions
+}
+
+// GetMemberMissingTimeout returns the duration after which a Missing
+// partition triggers a replacement request on a new node,
+// reading the value in seconds from the volume CR spec.
+func GetMemberMissingTimeout(volumeCR *meshstorv1.MeshStorVolume) time.Duration {
+	timeoutSeconds := volumeCR.Spec.MemberMissingTimeout
+	if timeoutSeconds < MemberMissingTimeoutMinimumValue {
+		timeoutSeconds = MemberMissingTimeoutDefaultValue
+	}
+
+	return time.Duration(timeoutSeconds) * time.Second
 }

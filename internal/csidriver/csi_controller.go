@@ -55,6 +55,8 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 }
 
 // CreateVolume creates a volume.
+//
+//nolint:funlen // it is long, but still readable
 func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
 	if req.GetName() == "" {
 		csilog.LogErrorS(ctx, nil, "Volume Name cannot be empty")
@@ -76,6 +78,12 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to parse drives per copy")
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse drives per copy: %v", err)
+	}
+
+	memberMissingTimeout, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.MemberMissingTimeoutContextKey)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to parse member missing timeout")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse member missing timeout: %v", err)
 	}
 
 	capacityRange := req.GetCapacityRange()
@@ -100,7 +108,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
 	} else if status.Code(wrappedErr) == codes.NotFound {
-		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, numberOfCopies, drivesPerCopy)
+		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, numberOfCopies, drivesPerCopy, memberMissingTimeout)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create volume CR")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)

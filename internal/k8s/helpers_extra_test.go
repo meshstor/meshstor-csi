@@ -5,10 +5,12 @@ package k8s_test
 
 import (
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 )
 
@@ -349,5 +351,55 @@ func TestParseVolumeContextValue_DrivesPerCopy(t *testing.T) {
 	_, err = k8s.ParseVolumeContextValue(map[string]string{}, "invalidField")
 	if err == nil {
 		t.Fatal("expected error for invalid field name")
+	}
+}
+
+func TestParseVolumeContextValue_MemberMissingTimeout(t *testing.T) {
+	t.Parallel()
+
+	// Default value when missing
+	val, err := k8s.ParseVolumeContextValue(map[string]string{}, k8s.MemberMissingTimeoutContextKey)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if val != k8s.MemberMissingTimeoutDefaultValue {
+		t.Fatalf("default value=%d, want %d", val, k8s.MemberMissingTimeoutDefaultValue)
+	}
+
+	// Valid value
+	val, err = k8s.ParseVolumeContextValue(map[string]string{k8s.MemberMissingTimeoutContextKey: "120"}, k8s.MemberMissingTimeoutContextKey)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if val != 120 {
+		t.Fatalf("value=%d, want 120", val)
+	}
+
+	// Below minimum (less than 60 seconds)
+	_, err = k8s.ParseVolumeContextValue(map[string]string{k8s.MemberMissingTimeoutContextKey: "30"}, k8s.MemberMissingTimeoutContextKey)
+	if err == nil {
+		t.Fatal("expected error for below-minimum value")
+	}
+}
+
+func TestGetMemberMissingTimeout(t *testing.T) {
+	t.Parallel()
+
+	// Default value when spec value is below minimum.
+	volumeCR := &meshstorv1.MeshStorVolume{
+		Spec: meshstorv1.MeshStorVolumeSpec{MemberMissingTimeout: 0},
+	}
+	got := k8s.GetMemberMissingTimeout(volumeCR)
+	want := time.Duration(k8s.MemberMissingTimeoutDefaultValue) * time.Second
+	if got != want {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	// Custom value in seconds.
+	volumeCR.Spec.MemberMissingTimeout = 120
+	got = k8s.GetMemberMissingTimeout(volumeCR)
+	want = 120 * time.Second
+	if got != want {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

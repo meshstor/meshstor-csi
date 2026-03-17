@@ -36,7 +36,7 @@ import (
 //
 //nolint:interfacebloat // slightly big
 type Volumes interface {
-	CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int) error
+	CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int, memberMissingTimeout int) error
 	GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error)
 	DeleteVolume(ctx context.Context, name string) error
 	ListVolumes(ctx context.Context) ([]meshstorv1.MeshStorVolume, error)
@@ -53,7 +53,7 @@ type Volumes interface {
 
 // CreateVolume creates a new MeshStorVolume CR with the given parameters.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list;create
-func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int) error {
+func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int, memberMissingTimeout int) error {
 	volumeCRList := &meshstorv1.MeshStorVolumeList{}
 	err := c.inner.List(ctx, volumeCRList)
 	if err != nil {
@@ -70,10 +70,11 @@ func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityByte
 			Name: volumeID,
 		},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes:     capacityBytes,
-			NVMEoFNamespaceID: nvmeofNamespaceID,
-			NumberOfCopies:    numberOfCopies,
-			DrivesPerCopy:     drivesPerCopy,
+			CapacityBytes:        capacityBytes,
+			NVMEoFNamespaceID:    nvmeofNamespaceID,
+			NumberOfCopies:       numberOfCopies,
+			DrivesPerCopy:        drivesPerCopy,
+			MemberMissingTimeout: memberMissingTimeout,
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			Phase:      PhaseNew,
