@@ -5,6 +5,7 @@ package goparted
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -526,4 +528,88 @@ func GetBiggestGap(deviceName string) (uint64, error) {
 	}
 
 	return maxGapSectors * sectorSize, disk.Close()
+}
+
+// HasGPT returns true if the device has a GPT partition table.
+func HasGPT(deviceName string) bool {
+	devicePath := filepath.Join("/dev", deviceName)
+	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadOnly))
+	if err != nil {
+		return false
+	}
+	defer disk.Close() //nolint:errcheck // best-effort close
+
+	table, err := disk.GetPartitionTable()
+	if err != nil {
+		return false
+	}
+
+	_, ok := table.(*gpt.Table)
+
+	return ok
+}
+
+// InitializeGPT creates a new GPT partition table on the device using parted.
+func InitializeGPT(ctx context.Context, deviceName string) error {
+	devicePath := filepath.Join("/dev", deviceName)
+	commandArgs := []string{"parted", "--script", devicePath, "mklabel", "gpt"}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("parted mklabel gpt failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	return nil
+}
+
+// partedDisk represents the top-level JSON output of `parted --json print`.
+type partedDisk struct {
+	Disk partedDiskInfo `json:"disk"`
+}
+
+// partedDiskInfo contains disk-level fields from parted JSON output.
+type partedDiskInfo struct {
+	Partitions []partedPartition `json:"partitions"`
+}
+
+// partedPartition represents a single partition entry in parted JSON output.
+type partedPartition struct {
+	Number int `json:"number"`
+}
+
+// GetPartitionCount returns the number of partitions on the device using parted.
+// Returns 0 if the device has no partition table or no partitions.
+func GetPartitionCount(ctx context.Context, deviceName string) (int, error) {
+	devicePath := filepath.Join("/dev", deviceName)
+	commandArgs := []string{"parted", devicePath, "--script", "--json", "print"}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		//nolint:nilerr // parted exits with error when there is no partition table — treat as 0 partitions
+		return 0, nil
+	}
+
+	var result partedDisk
+	err = json.Unmarshal(output, &result)
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse parted JSON output for %s: %w", deviceName, err)
+	}
+
+	return len(result.Disk.Partitions), nil
+}
+
+// FormatNVMeNamespace formats the NVMe namespace to the specified block size (e.g. 4096).
+// This uses "nvme format" with --block-size to convert the namespace sector size.
+// WARNING: This destroys all data on the namespace.
+func FormatNVMeNamespace(ctx context.Context, deviceName string, blockSize uint16) error {
+	devicePath := filepath.Join("/dev", deviceName)
+	blockSizeStr := strconv.FormatUint(uint64(blockSize), 10)
+	commandArgs := []string{"nvme", "format", devicePath, "--block-size=" + blockSizeStr, "--force"}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("nvme format failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	return nil
 }

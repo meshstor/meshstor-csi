@@ -5,6 +5,7 @@ package nodeinfo
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -189,7 +190,7 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 
 		// check if it has enough space
 		freeSpaceBytes, err := goparted.GetBiggestGap(deviceName)
-		if err != nil {
+		if err != nil && !errors.Is(err, goparted.ErrDiskNotGPT) {
 			csilog.LogErrorS(ctx, err, "failed to get free space on device", "devicePath", deviceName)
 			continue
 		}
