@@ -472,3 +472,223 @@ ensure_workload() {
 write_count() {
 	echo "$1" | awk '{print $4}'
 }
+
+# ---------- volume helpers ----------
+
+# get_pv_from_pvc retrieves the PV name bound to a PVC.
+get_pv_from_pvc() {
+	local pvc="$1"
+	kubectl get pvc -n "${TEST_NAMESPACE}" "${pvc}" \
+		-o jsonpath='{.spec.volumeName}' 2>/dev/null || true
+}
+
+# get_msvol_field retrieves a single field from a MeshStorVolume CR using jsonpath.
+get_msvol_field() {
+	local vol_name="$1" jsonpath="$2"
+	kubectl get msvol "${vol_name}" -o jsonpath="${jsonpath}" 2>/dev/null || true
+}
+
+# wait_msvol_phase polls until the MeshStorVolume CR reaches the expected phase.
+wait_msvol_phase() {
+	local vol_name="$1" phase="$2" timeout="${3:-300}"
+	log "Waiting up to ${timeout}s for ${vol_name} phase=${phase}..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local current
+		current=$(get_msvol_field "${vol_name}" '{.status.phase}')
+		if [ "${current}" = "${phase}" ]; then
+			log "Volume ${vol_name} reached phase ${phase} (${elapsed}s)"
+			return 0
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	local current
+	current=$(get_msvol_field "${vol_name}" '{.status.phase}')
+	log "Timed out: volume ${vol_name} phase=${current}, expected=${phase} after ${timeout}s"
+	return 1
+}
+
+# wait_msvol_sync polls until the MeshStorVolume CR reaches the given sync percentage.
+wait_msvol_sync() {
+	local vol_name="$1" percentage="$2" timeout="${3:-300}"
+	log "Waiting up to ${timeout}s for ${vol_name} sync=${percentage}%..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local current
+		current=$(get_msvol_field "${vol_name}" '{.status.syncPercentage}')
+		if [ "${current}" = "${percentage}" ]; then
+			log "Volume ${vol_name} sync at ${percentage}% (${elapsed}s)"
+			return 0
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	local current
+	current=$(get_msvol_field "${vol_name}" '{.status.syncPercentage}')
+	log "Timed out: volume ${vol_name} sync=${current}%, expected=${percentage}% after ${timeout}s"
+	return 1
+}
+
+# wait_pvc_bound waits for a PVC to become Bound.
+wait_pvc_bound() {
+	local pvc="$1" timeout="${2:-300}"
+	log "Waiting up to ${timeout}s for PVC ${pvc} to be Bound..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local phase
+		phase=$(kubectl get pvc -n "${TEST_NAMESPACE}" "${pvc}" \
+			-o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
+		if [ "${phase}" = "Bound" ]; then
+			log "PVC ${pvc} is Bound (${elapsed}s)"
+			return 0
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	die "PVC ${pvc} not Bound after ${timeout}s"
+}
+
+# wait_msvol_deleted waits for a MeshStorVolume CR to be fully removed.
+wait_msvol_deleted() {
+	local vol_name="$1" timeout="${2:-120}"
+	log "Waiting up to ${timeout}s for msvol ${vol_name} deletion..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		if ! kubectl get msvol "${vol_name}" >/dev/null 2>&1; then
+			log "MeshStorVolume ${vol_name} deleted (${elapsed}s)"
+			return 0
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	log "Timed out: msvol ${vol_name} still exists after ${timeout}s"
+	return 1
+}
+
+# wait_pv_deleted waits for a PV to be fully removed.
+wait_pv_deleted() {
+	local pv_name="$1" timeout="${2:-120}"
+	log "Waiting up to ${timeout}s for PV ${pv_name} deletion..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		if ! kubectl get pv "${pv_name}" >/dev/null 2>&1; then
+			log "PV ${pv_name} deleted (${elapsed}s)"
+			return 0
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	log "Timed out: PV ${pv_name} still exists after ${timeout}s"
+	return 1
+}
+
+# count_msvol_crs counts all MeshStorVolume CRs in the cluster.
+count_msvol_crs() {
+	kubectl get msvol --no-headers 2>/dev/null | wc -l | tr -d ' '
+}
+
+# partition_exists_on_node checks if a partition UUID exists on a node.
+partition_exists_on_node() {
+	local node="$1" partition_uuid="$2"
+	exec_on_csi_pod "${node}" \
+		sh -c "ls /dev/disk/by-partuuid/${partition_uuid} 2>/dev/null" >/dev/null 2>&1
+}
+
+# count_nvmeof_subsystems counts meshstor NVMe-oF subsystems on a node.
+count_nvmeof_subsystems() {
+	local node="$1"
+	exec_on_csi_pod "${node}" \
+		sh -c 'cat /sys/class/nvme/*/subsysnqn 2>/dev/null | grep -c meshstor || echo 0'
+}
+
+# create_pvc creates a PVC without a workload deployment.
+create_pvc() {
+	local name="$1" size="${2:-${PVC_SIZE}}" sc="${3:-${STORAGE_CLASS}}"
+	log "Creating PVC: ${name} (size=${size}, sc=${sc})"
+	cat <<EOF | kubectl apply -n "${TEST_NAMESPACE}" -f - >&2
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ${name}
+  labels:
+    meshstor-e2e: workload
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ${sc}
+  resources:
+    requests:
+      storage: ${size}
+EOF
+}
+
+# delete_pvc deletes a PVC by name.
+delete_pvc() {
+	local name="$1"
+	log "Deleting PVC: ${name}"
+	kubectl delete pvc "${name}" -n "${TEST_NAMESPACE}" --ignore-not-found 2>/dev/null || true
+}
+
+# create_storageclass creates a StorageClass with custom parameters.
+create_storageclass() {
+	local name="$1" copies="$2" drives="${3:-1}"
+	log "Creating StorageClass ${name} (copies=${copies}, drives=${drives})"
+	cat <<EOF | kubectl apply -f -
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ${name}
+  labels:
+    app.kubernetes.io/managed-by: meshstor-e2e
+provisioner: ${PROVISIONER}
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+parameters:
+  numberOfCopies: "${copies}"
+  drivesPerCopy: "${drives}"
+EOF
+}
+
+# delete_storageclass deletes a StorageClass by name.
+delete_storageclass() {
+	local name="$1"
+	kubectl delete storageclass "${name}" --ignore-not-found 2>/dev/null || true
+}
+
+# cordon_node prevents new pods from being scheduled on a node.
+cordon_node() {
+	local node="$1"
+	log "Cordoning node ${node}"
+	kubectl cordon "${node}"
+}
+
+# uncordon_node re-enables scheduling on a node.
+uncordon_node() {
+	local node="$1"
+	log "Uncordoning node ${node}"
+	kubectl uncordon "${node}"
+}
+
+# wait_pod_on_different_node waits for a workload pod to run on a different node than the given one.
+wait_pod_on_different_node() {
+	local name="$1" original_node="$2" timeout="${3:-300}"
+	log "Waiting up to ${timeout}s for workload ${name} to run on a different node than ${original_node}..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local node
+		node=$(get_workload_node "${name}")
+		if [ -n "${node}" ] && [ "${node}" != "${original_node}" ]; then
+			log "Workload ${name} now on node ${node} (was ${original_node})"
+			return 0
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	die "Workload ${name} did not move off ${original_node} after ${timeout}s"
+}
