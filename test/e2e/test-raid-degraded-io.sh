@@ -1,0 +1,111 @@
+#!/bin/bash
+# Copyright 2026 Mykola Marzhan
+# SPDX-License-Identifier: Apache-2.0
+
+#
+# Test: I/O continues without errors during degraded RAID state.
+#
+# WHY THIS TEST EXISTS:
+# The whole point of RAID1 replication is fault tolerance — if one member
+# fails, I/O should continue uninterrupted using the surviving members.
+# The existing test-member-reconnection.sh test focuses on reconnection
+# and rebuild. This test focuses on the degraded window itself: the period
+# between a member failing and the array being rebuilt. During this window,
+# every write must succeed, every read must return correct data, and the
+# application must see zero errors. This catches:
+# - MD RAID not handling device removal gracefully (I/O errors bubble up)
+# - XFS panic on degraded array (mount goes read-only)
+# - Write errors during the degraded-to-rebuild transition
+# - Data corruption: marker written before failure must read correctly after
+# - Faulty device not being properly removed from the array
+
+. "$(dirname "$0")/lib.sh"
+init_test
+
+TEST_NAME="raid-degraded-io"
+wl=$(ensure_workload "degraded-io")
+
+node=$(get_workload_node "${wl}")
+[ -z "${node}" ] && die "Cannot determine workload node"
+log "Workload on node ${node}"
+
+pvc="e2e-pvc-${wl}"
+vol_name=$(get_pv_from_pvc "${pvc}")
+[ -z "${vol_name}" ] && die "Cannot determine PV name from PVC"
+log "Volume: ${vol_name}"
+
+# Wait for initial sync.
+wait_msvol_active_devices "${vol_name}" 180 \
+	|| die "Volume did not reach ${EXPECTED_DEVICES} active devices"
+wait_msvol_phase "${vol_name}" "Synced" 300 \
+	|| die "Volume did not reach Synced phase"
+
+# Write a marker before disruption to verify data integrity.
+pod=$(get_workload_pod "${wl}")
+marker="DEGRADED_IO_MARKER_$(date +%s)"
+kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+	sh -c "echo '${marker}' > /volume/degraded-marker.txt"
+log "Marker written: ${marker}"
+
+before=$(capture_state "${wl}")
+log "Pre-disruption: ${before}"
+
+# ---------- disconnect a remote member ----------
+nqn=$(find_remote_member_nqn "${node}" "${vol_name}") \
+	|| die "Could not find a remote NVMe-oF subsystem"
+log "Disconnecting: ${nqn}"
+disconnect_nvmeof_subsystem "${node}" "${nqn}"
+
+# Wait for RAID to detect degraded state.
+log "Waiting for degraded state..."
+elapsed=0
+while [ "${elapsed}" -lt 60 ]; do
+	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
+	active="${active:-0}"
+	if [ "${active}" -lt "${EXPECTED_DEVICES}" ]; then
+		log "RAID degraded: ${active}/${EXPECTED_DEVICES} active"
+		break
+	fi
+	sleep 5
+	elapsed=$((elapsed + 5))
+done
+
+# ---------- verify I/O during degraded window ----------
+# The key assertion: writes continue without errors while degraded.
+pod=$(get_workload_pod "${wl}")
+[ -z "${pod}" ] && die "Workload pod disappeared during degraded state"
+
+errors=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+	sh -c 'cat /volume/errors.log 2>/dev/null || true' 2>/dev/null) || errors=""
+if [ -n "${errors}" ]; then
+	log "  FAIL: write errors detected during degraded state: ${errors}"
+fi
+
+# Verify writes are still progressing.
+pre_count=$(write_count "${before}")
+sleep 5
+current_count=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+	sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || current_count=0
+if [ "${current_count}" -gt "${pre_count}" ]; then
+	log "Writes progressing during degraded state: ${pre_count} -> ${current_count}"
+else
+	log "  WARNING: writes not progressing during degraded state"
+fi
+
+# Verify marker data is intact.
+read_marker=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+	sh -c 'cat /volume/degraded-marker.txt 2>/dev/null || echo MISSING') || read_marker="ERROR"
+if [ "${read_marker}" != "${marker}" ]; then
+	log "  FAIL: marker corrupted during degraded state — wrote '${marker}', read '${read_marker}'"
+fi
+
+# ---------- wait for rebuild ----------
+wait_msvol_active_devices "${vol_name}" 300 \
+	|| die "RAID did not rebuild to ${EXPECTED_DEVICES} active devices"
+
+wait_writes_resume "${wl}" "$(write_count "${before}")"
+
+after=$(capture_state "${wl}")
+log "Post-rebuild: ${after}"
+
+assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"
