@@ -266,12 +266,23 @@ func (c *Client) UpdateVolumeNodeLabels(
 		volumeCR.Labels[label] = ""
 	}
 
+	// With DrivesPerCopy > 1, a node can have multiple partitions.
+	// Concatenate partition UUIDs with ".." separator (consistent with ParseSelectedBlockDevicesLabelValue).
+	nodePartitionUUIDs := make(map[string]string)
 	for _, partition := range volumeCR.Status.Partitions {
-		label, err := GetNodeLabelFromName(partition.NodeID)
+		existing, found := nodePartitionUUIDs[partition.NodeID]
+		if found {
+			nodePartitionUUIDs[partition.NodeID] = existing + ".." + partition.PartitionUUID
+		} else {
+			nodePartitionUUIDs[partition.NodeID] = partition.PartitionUUID
+		}
+	}
+	for nodeName, uuids := range nodePartitionUUIDs {
+		label, err := GetNodeLabelFromName(nodeName)
 		if err != nil {
 			return err
 		}
-		volumeCR.Labels[label] = partition.PartitionUUID
+		volumeCR.Labels[label] = uuids
 	}
 
 	return c.inner.Update(ctx, volumeCR)
