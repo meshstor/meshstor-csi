@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 set -o errexit
+set -o xtrace
 
 kubectl delete -n meshstor -f ./test/workload-image/test-replicated.yaml || :
 kubectl delete ns meshstor-e2e || :
