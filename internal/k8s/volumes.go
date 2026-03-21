@@ -276,7 +276,10 @@ func (c *Client) UpdateVolumeNodeLabels(
 	return c.inner.Update(ctx, volumeCR)
 }
 
-// UpdateVolumeLocalPartition updates the local partition entry in the volume status for the given node.
+// UpdateVolumeLocalPartition upserts a partition entry in the volume status.
+// If a partition with the same PartitionUUID exists, it is updated in place.
+// If partitionUUID is empty (new request), a new entry is appended for the node.
+// This preserves sibling partitions on the same node when DrivesPerCopy > 1.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 func (c *Client) UpdateVolumeLocalPartition(
 	ctx context.Context,
@@ -293,15 +296,26 @@ func (c *Client) UpdateVolumeLocalPartition(
 		return nil, err
 	}
 
-	latestVolumeCR.Status.Partitions = slices.DeleteFunc(latestVolumeCR.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
-		return partition.NodeID == nodeID
-	})
-	latestVolumeCR.Status.Partitions = append(latestVolumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
-		NodeID:        nodeID,
-		PartitionUUID: partitionUUID,
-		State:         state,
-		UpdatedAt:     &metav1.Time{Time: time.Now()},
-	})
+	updated := false
+	for index := range latestVolumeCR.Status.Partitions {
+		if latestVolumeCR.Status.Partitions[index].PartitionUUID != partitionUUID {
+			continue
+		}
+
+		latestVolumeCR.Status.Partitions[index].State = state
+		latestVolumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
+		updated = true
+
+		break
+	}
+	if !updated {
+		latestVolumeCR.Status.Partitions = append(latestVolumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+			NodeID:        nodeID,
+			PartitionUUID: partitionUUID,
+			State:         state,
+			UpdatedAt:     &metav1.Time{Time: time.Now()},
+		})
+	}
 
 	err = c.inner.Status().Update(ctx, latestVolumeCR)
 	if err != nil {
