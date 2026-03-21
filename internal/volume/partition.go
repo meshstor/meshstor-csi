@@ -111,16 +111,16 @@ func CleanupLocalVolumeCR(
 }
 
 func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, nodeID string, volumeCR *meshstorv1.MeshStorVolume) error {
-	// get correct local partition UUID from volume CR
-	var localCRPartitionUUID string
+	// get correct local partition UUIDs from volume CR
+	var localCRPartitionUUIDs []string
 	if nodeID != "" && volumeCR != nil {
-		localCRPartitionUUID, _ = k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID)
+		localCRPartitionUUIDs, _ = k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID)
 	}
 
 	// find local partition by volume ID
 	if partition == nil {
-		if localCRPartitionUUID != "" {
-			csilog.LogErrorS(ctx, nil, "no local partition found while CR has partition", "localCRPartitionUUID", localCRPartitionUUID)
+		if len(localCRPartitionUUIDs) > 0 {
+			csilog.LogErrorS(ctx, nil, "no local partition found while CR has partitions", "localCRPartitionUUIDs", localCRPartitionUUIDs)
 		} else {
 			csilog.LogInfoS(ctx, "no local partition found")
 		}
@@ -128,11 +128,11 @@ func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, node
 		return nil // it is ok if nothing to remove
 	}
 
-	// check if local partition UUID matches the one from volume CR
-	if localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
-		csilog.LogErrorS(ctx, nil, "local partition does not match CR partition", "localPartitionUUID", partition.PartitionUUID, "localCRPartitionUUID", localCRPartitionUUID)
+	// check if local partition UUID matches one of the UUIDs from volume CR
+	if len(localCRPartitionUUIDs) > 0 && !slices.Contains(localCRPartitionUUIDs, partition.PartitionUUID) {
+		csilog.LogErrorS(ctx, nil, "local partition does not match any CR partition", "localPartitionUUID", partition.PartitionUUID, "localCRPartitionUUIDs", localCRPartitionUUIDs)
 
-		return nil // skip removal when UUIDs don't match
+		return nil // skip removal when UUID doesn't match any CR partition
 	}
 
 	// remove local partition only if it matches the one from volume CR

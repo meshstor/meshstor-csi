@@ -119,9 +119,9 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// get expected partitions from volume CR
-	localCRPartitionUUID, remoteCRPartitions := k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID)
-	if partition != nil && localCRPartitionUUID != "" && localCRPartitionUUID != partition.PartitionUUID {
-		csilog.LogErrorS(ctx, nil, "local partition does not match CR partition", "localCRPartitionUUID", localCRPartitionUUID, "localPartitionUUID", partition.PartitionUUID)
+	localCRPartitionUUIDs, remoteCRPartitions := k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, n.nodeID)
+	if partition != nil && len(localCRPartitionUUIDs) > 0 && !slices.Contains(localCRPartitionUUIDs, partition.PartitionUUID) {
+		csilog.LogErrorS(ctx, nil, "local partition does not match any CR partition", "localCRPartitionUUIDs", localCRPartitionUUIDs, "localPartitionUUID", partition.PartitionUUID)
 	}
 
 	// connect remote partitions from expected partitions

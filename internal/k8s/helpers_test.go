@@ -464,9 +464,10 @@ func TestGetPartitionsFromVolumeCR(t *testing.T) {
 	}
 
 	namespaceID := uint16(7)
-	localPartitionUUID, remotePartitions := k8s.GetPartitionsFromVolumeCR(partitions, namespaceID, "local-node")
-	if localPartitionUUID != "local-partition-uuid" {
-		t.Fatalf("localPartitionUUID=%q, want %q", localPartitionUUID, "local-partition-uuid")
+	localPartitionUUIDs, remotePartitions := k8s.GetPartitionsFromVolumeCR(partitions, namespaceID, "local-node")
+	expectedLocalUUIDs := []string{"local-partition-uuid"}
+	if !reflect.DeepEqual(localPartitionUUIDs, expectedLocalUUIDs) {
+		t.Fatalf("localPartitionUUIDs=%v, want %v", localPartitionUUIDs, expectedLocalUUIDs)
 	}
 
 	expectedRemotePartitions := []k8s.RemotePartition{

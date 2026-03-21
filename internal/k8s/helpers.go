@@ -310,13 +310,14 @@ func calculateNVMEoFNamespaceID(existingVolumes []meshstorv1.MeshStorVolume, vol
 	return namespaceID, nil
 }
 
-// GetPartitionsFromVolumeCR extracts local partition UUID and remote partitions from volume CR partitions.
-func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string) (string, []RemotePartition) {
-	var localPartitionUUID string
+// GetPartitionsFromVolumeCR extracts local partition UUIDs and remote partitions from volume CR partitions.
+// With DrivesPerCopy > 1, a single node can have multiple local partitions for the same volume.
+func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string) ([]string, []RemotePartition) {
+	var localPartitionUUIDs []string
 	var remotePartitions []RemotePartition
 	for _, partition := range partitions {
 		if partition.NodeID == nodeID {
-			localPartitionUUID = partition.PartitionUUID
+			localPartitionUUIDs = append(localPartitionUUIDs, partition.PartitionUUID)
 		} else if slices.Contains(MountablePartitionStates, partition.State) {
 			remotePartitions = append(remotePartitions, RemotePartition{
 				RemoteNodeID:      partition.NodeID,
@@ -326,7 +327,7 @@ func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, 
 		}
 	}
 
-	return localPartitionUUID, remotePartitions
+	return localPartitionUUIDs, remotePartitions
 }
 
 // GetMemberMissingTimeout returns the duration after which a Missing
