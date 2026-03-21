@@ -46,7 +46,8 @@ type Volumes interface {
 	UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error
 	UpdateVolumeNodeLabels(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string) (*meshstorv1.MeshStorVolume, error)
-	RequestVolumePartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, availableNodeIDs []string, partition *blkid.DeviceInfo, numberOfCopies int) error
+	RequestVolumePartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume,
+		nodeID string, availableNodeIDs []string, localPartitions []blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) error
 	RequestVolumeAllPartitionsDeletion(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeStatus(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 }
@@ -326,6 +327,7 @@ func (c *Client) UpdateVolumeLocalPartition(
 }
 
 // RequestVolumePartitions requests partition allocation across available nodes for the volume.
+// Each node contributes drivesPerCopy partitions, and the total target is numberOfCopies * drivesPerCopy.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 //
 //nolint:funlen // it is just long, not complex
@@ -334,9 +336,11 @@ func (c *Client) RequestVolumePartitions(
 	volumeCR *meshstorv1.MeshStorVolume,
 	nodeID string,
 	availableNodeIDs []string,
-	partition *blkid.DeviceInfo,
+	localPartitions []blkid.DeviceInfo,
 	numberOfCopies int,
+	drivesPerCopy int,
 ) error {
+	totalPartitions := numberOfCopies * drivesPerCopy
 	nodesFromVolumeCR := GetNodesFromVolumeCRPartitions(volumeCR.Status.Partitions, nodeID)
 	nodesToRequest := slices.Clone(availableNodeIDs)
 	nodesToRequest = slices.DeleteFunc(nodesToRequest, func(node string) bool {
@@ -344,33 +348,44 @@ func (c *Client) RequestVolumePartitions(
 	})
 	partitions := slices.Clone(volumeCR.Status.Partitions)
 
-	if partition != nil {
+	if len(localPartitions) > 0 {
+		// Remove existing local node entries and re-add with current state
 		partitions = slices.DeleteFunc(partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
 			return partition.NodeID == nodeID
 		})
 
-		partitions = append([]meshstorv1.MeshStorVolumePartition{{
-			NodeID:        nodeID,
-			PartitionUUID: partition.PartitionUUID,
-			State:         StateCreated,
-			UpdatedAt:     &metav1.Time{Time: time.Now()},
-		}}, partitions...)
+		localEntries := make([]meshstorv1.MeshStorVolumePartition, 0, len(localPartitions))
+		for _, lp := range localPartitions {
+			localEntries = append(localEntries, meshstorv1.MeshStorVolumePartition{
+				NodeID:        nodeID,
+				PartitionUUID: lp.PartitionUUID,
+				State:         StateCreated,
+				UpdatedAt:     &metav1.Time{Time: time.Now()},
+			})
+		}
+		partitions = append(localEntries, partitions...)
 	}
 
 	for _, node := range nodesToRequest {
-		if len(partitions) >= numberOfCopies {
+		if len(partitions) >= totalPartitions {
 			break
 		}
-		partitions = append(partitions, meshstorv1.MeshStorVolumePartition{
-			NodeID:    node,
-			State:     StateRequested,
-			UpdatedAt: &metav1.Time{Time: time.Now()},
-		})
-		csilog.LogInfoS(ctx, "requested partition on node", "node", node, "CRpartitionsCount", len(partitions), "numberOfCopies", numberOfCopies)
+		// Request drivesPerCopy partitions per remote node
+		for range drivesPerCopy {
+			if len(partitions) >= totalPartitions {
+				break
+			}
+			partitions = append(partitions, meshstorv1.MeshStorVolumePartition{
+				NodeID:    node,
+				State:     StateRequested,
+				UpdatedAt: &metav1.Time{Time: time.Now()},
+			})
+		}
+		csilog.LogInfoS(ctx, "requested partitions on node", "node", node, "CRpartitionsCount", len(partitions), "totalPartitions", totalPartitions)
 	}
 
-	if len(partitions) < numberOfCopies {
-		csilog.LogErrorS(ctx, nil, "not enough nodes to request partitions", "CRpartitionsCount", len(partitions), "numberOfCopies", numberOfCopies)
+	if len(partitions) < totalPartitions {
+		csilog.LogErrorS(ctx, nil, "not enough nodes to request partitions", "CRpartitionsCount", len(partitions), "totalPartitions", totalPartitions)
 	}
 
 	volumeCR.Status.NodeName = nodeID
