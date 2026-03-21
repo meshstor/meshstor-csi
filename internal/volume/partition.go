@@ -23,7 +23,9 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-func CreateLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo) (*blkid.DeviceInfo, error) {
+// CreateLocalPartitions creates up to drivesPerCopy partitions for the volume on different local drives.
+// Returns nil slice when no drives with sufficient capacity are available (the volume will use remote-only storage).
+func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo) ([]*blkid.DeviceInfo, error) {
 	if localNode.NodeID == "" {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
 	}
@@ -45,21 +47,33 @@ func CreateLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 	deviceNames := lo.Map(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
 	csilog.LogInfoS(ctx, "selected block devices", "devices", deviceNames)
 
-	deviceName := selectedBlockDevices[0].Spec.Device
-	partitionUUID := volumeid.GetPartitionUUID(volumeCR.Name)
-	partitionLabel := volumeid.GetPartitionLabel(volumeCR.Name)
-	if partitionUUID == "" || partitionLabel == "" {
-		return nil, fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, volumeCR.Name)
+	drivesPerCopy := max(volumeCR.Spec.DrivesPerCopy, 1)
+	if drivesPerCopy > len(selectedBlockDevices) {
+		csilog.LogWarningS(ctx, "not enough local drives for drivesPerCopy",
+			"drivesPerCopy", drivesPerCopy, "availableDrives", len(selectedBlockDevices))
+
+		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 
-	partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionLabel, capacityBytes)
-	if err != nil {
-		return nil, err
-	}
-	devicecache.Invalidate(ctx)
-	csilog.LogInfoS(ctx, "created new partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID)
+	partitions := make([]*blkid.DeviceInfo, 0, drivesPerCopy)
+	for driveIndex := range drivesPerCopy {
+		deviceName := selectedBlockDevices[driveIndex].Spec.Device
+		partitionUUID := volumeid.GetPartitionUUID(volumeCR.Name)
+		partitionLabel := volumeid.GetPartitionLabel(volumeCR.Name)
+		if partitionUUID == "" || partitionLabel == "" {
+			return nil, fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, volumeCR.Name)
+		}
 
-	return partition, nil
+		partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionLabel, capacityBytes)
+		if err != nil {
+			return nil, err
+		}
+		devicecache.Invalidate(ctx)
+		csilog.LogInfoS(ctx, "created new partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID, "driveIndex", driveIndex)
+		partitions = append(partitions, partition)
+	}
+
+	return partitions, nil
 }
 
 func CleanupLocalVolumeCR(

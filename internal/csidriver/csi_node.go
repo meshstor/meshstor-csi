@@ -188,11 +188,18 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, status.Errorf(codes.Unavailable, "No connected block devices and local partition found, retry")
 		}
 
-		// create local partition if PV never was formatted or if there are remote partitions with data
-		partition, err = volume.CreateLocalPartition(ctx, volumeCR, nodes[n.nodeID])
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to create local partition")
-			return nil, status.Errorf(codes.Unavailable, "Failed to create local partition: %v", err)
+		// create local partitions if PV never was formatted or if there are remote partitions with data
+		createdPartitions, createErr := volume.CreateLocalPartitions(ctx, volumeCR, nodes[n.nodeID])
+		if createErr != nil {
+			csilog.LogErrorS(ctx, createErr, "failed to create local partitions")
+			return nil, status.Errorf(codes.Unavailable, "Failed to create local partitions: %v", createErr)
+		}
+		if len(createdPartitions) > 0 {
+			partition = createdPartitions[0]
+			localPartitions = make([]blkid.DeviceInfo, 0, len(createdPartitions))
+			for _, p := range createdPartitions {
+				localPartitions = append(localPartitions, *p)
+			}
 		}
 		// partitionMDEventsCounter = blkid.MDEventsCounterEmpty // TODO: uncomment this if it used in the code below
 	}

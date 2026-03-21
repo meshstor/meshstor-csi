@@ -70,7 +70,7 @@ func TestRemoveLocalPartition_PartitionUUIDMismatch(t *testing.T) {
 	}
 }
 
-func TestCreateLocalPartition_InvalidNode(t *testing.T) {
+func TestCreateLocalPartitions_InvalidNode(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -82,7 +82,7 @@ func TestCreateLocalPartition_InvalidNode(t *testing.T) {
 	}
 
 	// Empty node ID should fail
-	_, err := volume.CreateLocalPartition(ctx, volumeCR, nodeinfo.NodeInfo{})
+	_, err := volume.CreateLocalPartitions(ctx, volumeCR, nodeinfo.NodeInfo{})
 	if err == nil {
 		t.Fatal("expected error for empty node ID")
 	}

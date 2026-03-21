@@ -101,15 +101,16 @@ func CollectPartitionsForExporting(
 				continue
 			}
 
-			localPartition, err = volume.CreateLocalPartition(ctx, volumeCR, nodes[nodeID])
+			createdPartitions, createErr := volume.CreateLocalPartitions(ctx, volumeCR, nodes[nodeID])
 			volumeLock.Unlock(volumeCR.Name)
-			if err != nil || localPartition == nil {
+			if createErr != nil || len(createdPartitions) == 0 {
 				// we are in trouble here: local partition creation failed.
 				// TODO: need to increase failure count and retry
-				csilog.LogErrorS(ctx, err, "local partition creation failed", "pvc", volumeCR.Name)
+				csilog.LogErrorS(ctx, createErr, "local partition creation failed", "pvc", volumeCR.Name)
 
 				continue
 			}
+			localPartition = createdPartitions[0]
 		}
 		if state == k8s.StateRequested {
 			// Provider host can do transitions from Requested to Created.
