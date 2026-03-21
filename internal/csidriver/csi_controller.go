@@ -126,6 +126,8 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 }
 
 // DeleteVolume deletes a volume.
+//
+//nolint:funlen // it is long, but still readable
 func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
 		csilog.LogErrorS(ctx, nil, "Volume id not provided")
@@ -151,37 +153,45 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		csilog.LogErrorS(ctx, nil, "NODE_NAME environment variable not set")
 	}
 
-	// find local partition
-	localPartition, err := volumeid.FindPartitionByVolumeID(ctx, req.GetVolumeId())
+	// find local partitions
+	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}
 
-	// Only remove local partition when CR is missing or in sanity test (no node ID),
+	// Only remove local partitions when CR is missing or in sanity test (no node ID),
 	// otherwise the reconciler handles removal after remote disconnect.
 	cleanupNodeID := nodeID
-	var removedPartition *blkid.DeviceInfo
+	var removedPartitions []blkid.DeviceInfo
 	shouldRemoveLocally := !crFound || nodeID == ""
-	if localPartition != nil && shouldRemoveLocally {
+	if len(localPartitions) > 0 && shouldRemoveLocally {
 		wrappedErr = d.volumeLock.Lock(req.GetVolumeId())
 		if wrappedErr != nil {
 			csilog.LogErrorS(ctx, wrappedErr, "failed to lock volume")
 			return nil, wrappedErr
 		}
 
-		err := volume.RemoveLocalPartition(ctx, localPartition, nodeID, volumeCR)
-		d.volumeLock.Unlock(req.GetVolumeId())
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to remove local partition")
-			return nil, status.Errorf(codes.Unavailable, "Failed to remove local partition: %v", err)
+		for _, localPartition := range localPartitions {
+			err := volume.RemoveLocalPartition(ctx, &localPartition, nodeID, volumeCR)
+			if err != nil {
+				d.volumeLock.Unlock(req.GetVolumeId())
+				csilog.LogErrorS(ctx, err, "failed to remove local partition")
+
+				return nil, status.Errorf(codes.Unavailable, "Failed to remove local partition: %v", err)
+			}
+			removedPartitions = append(removedPartitions, localPartition)
 		}
-		removedPartition = localPartition
-	} else if localPartition != nil {
-		// partition exists but reconciler will handle it; don't clean up CR entry
+		d.volumeLock.Unlock(req.GetVolumeId())
+	} else if len(localPartitions) > 0 {
+		// partitions exist but reconciler will handle them; don't clean up CR entries
 		cleanupNodeID = ""
 	}
 
 	// cleanup volume CR
+	var removedPartition *blkid.DeviceInfo
+	if len(removedPartitions) > 0 {
+		removedPartition = &removedPartitions[0]
+	}
 	deleted, err := volume.CleanupLocalVolumeCR(ctx, d.k8sClient, req.GetVolumeId(), cleanupNodeID, volumeCR, removedPartition)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to cleanup local volume CR")

@@ -14,9 +14,8 @@ import (
 )
 
 var (
-	ErrInvalidVolumeID         = errors.New("invalid volume ID")
-	ErrMultiplePartitionsFound = errors.New("multiple partitions found for volume ID")
-	ErrDeviceNotFound          = errors.New("failed to find device by UUID")
+	ErrInvalidVolumeID = errors.New("invalid volume ID")
+	ErrDeviceNotFound  = errors.New("failed to find device by UUID")
 )
 
 //nolint:gochecknoglobals // it is constant, needed for mocking in tests

@@ -98,11 +98,15 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
 	}
 
-	// find local partition
-	partition, err := volumeid.FindPartitionByVolumeID(ctx, req.GetVolumeId())
+	// find local partitions (a node can host multiple partitions per volume when DrivesPerCopy > 1)
+	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to find partition by volume ID")
-		return nil, status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
+		csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID")
+		return nil, status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
+	}
+	var partition *blkid.DeviceInfo
+	if len(localPartitions) > 0 {
+		partition = &localPartitions[0]
 	}
 	partitionMDEventsCounter := blkid.MDEventsCounterUnknown
 	if partition != nil {
@@ -332,14 +336,14 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	// if volume CR is not found anymore, this controller was offline in the moment of deletion
 	// we will not have any other event for deletion of this volume
 	if volumeCRIndex == -1 {
-		partition, err := volumeid.FindPartitionByVolumeID(ctx, req.GetVolumeId())
+		localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, req.GetVolumeId())
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to find partition by volume ID")
-			return nil, status.Errorf(codes.Unavailable, "Failed to find partition by volume ID: %v", err)
+			csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID")
+			return nil, status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
 		}
-		if partition != nil {
+		for _, partition := range localPartitions {
 			csilog.LogInfoS(ctx, "found removed local partition", "partitionUUID", partition.PartitionUUID)
-			err = goparted.RemovePartition(ctx, partition)
+			err = goparted.RemovePartition(ctx, &partition)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to remove partition")
 				return nil, status.Errorf(codes.Unavailable, "Failed to remove partition: %v", err)

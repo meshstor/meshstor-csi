@@ -49,10 +49,14 @@ func AddImportedPartitions(
 	IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
 
 	for volumeID, partitions := range assembleMDDevices {
-		partition, err := volumeid.FindPartitionByVolumeID(ctx, volumeID)
+		localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeID)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeID)
+			csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID", "pvc", volumeID)
 			continue
+		}
+		var partition *blkid.DeviceInfo
+		if len(localPartitions) > 0 {
+			partition = &localPartitions[0]
 		}
 		_, err = AssembleMDDevice(ctx, localNodeID, volumeID, partition, partitions)
 		if err != nil {

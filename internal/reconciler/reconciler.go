@@ -85,11 +85,15 @@ func CollectPartitionsForExporting(
 			continue
 		}
 
-		localPartition, err := volumeid.FindPartitionByVolumeID(ctx, volumeCR.Name)
+		localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to find partition by volume ID", "pvc", volumeCR.Name)
+			csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID", "pvc", volumeCR.Name)
 
 			continue
+		}
+		var localPartition *blkid.DeviceInfo
+		if len(localPartitions) > 0 {
+			localPartition = &localPartitions[0]
 		}
 		if localPartition == nil {
 			err := volumeLock.Lock(volumeCR.Name)
@@ -167,20 +171,25 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			continue
 		}
 
-		localPartition, err := volumeid.FindPartitionByVolumeID(ctx, volumeCR.Name)
+		localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
 		if err != nil {
 			volumeLock.Unlock(volumeCR.Name)
 			continue
 		}
 
-		err = volume.RemoveLocalPartition(ctx, localPartition, nodeID, volumeCR)
-		volumeLock.Unlock(volumeCR.Name)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name)
-			continue
+		var firstPartition *blkid.DeviceInfo
+		for _, partition := range localPartitions {
+			err = volume.RemoveLocalPartition(ctx, &partition, nodeID, volumeCR)
+			if err != nil {
+				csilog.LogErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name, "partitionUUID", partition.PartitionUUID)
+			}
+			if firstPartition == nil {
+				firstPartition = &partition
+			}
 		}
+		volumeLock.Unlock(volumeCR.Name)
 
-		deleted, err := volume.CleanupLocalVolumeCR(ctx, k8sClient, volumeCR.Name, nodeID, volumeCR, localPartition)
+		deleted, err := volume.CleanupLocalVolumeCR(ctx, k8sClient, volumeCR.Name, nodeID, volumeCR, firstPartition)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to cleanup local volume", "pvc", volumeCR.Name)
 			continue

@@ -12,14 +12,17 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-func FindPartitionByVolumeID(ctx context.Context, volumeID string) (*blkid.DeviceInfo, error) {
+// FindPartitionsByVolumeID returns all local partitions that belong to the given volume.
+// With DrivesPerCopy > 1, a single node can host multiple partitions for the same volume
+// on different physical drives.
+func FindPartitionsByVolumeID(ctx context.Context, volumeID string) ([]blkid.DeviceInfo, error) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	suffix := GetVolumeIDSuffix(volumeID, 18, 40) //nolint:mnd // "pvc-" (4) + 8 hex + "-" (1) + 4 random hex + "-" (1) = 18 bytes to skip
-	var partition *blkid.DeviceInfo
+	var partitions []blkid.DeviceInfo
 	for _, device := range devices {
 		if !IsMeshstorPartition(device) {
 			continue
@@ -30,13 +33,10 @@ func FindPartitionByVolumeID(ctx context.Context, volumeID string) (*blkid.Devic
 		if IsMeshstorRemotePartition(device) {
 			continue
 		}
-		if partition != nil {
-			return nil, fmt.Errorf("%w: %s", ErrMultiplePartitionsFound, volumeID)
-		}
-		partition = &device
+		partitions = append(partitions, device)
 	}
 
-	return partition, nil
+	return partitions, nil
 }
 
 func GetNvmeDevices(ctx context.Context) ([]string, error) {

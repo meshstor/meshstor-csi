@@ -74,7 +74,7 @@ func TestIsMeshstorPartition(t *testing.T) {
 }
 
 //nolint:funlen // it is just many test cases here
-func TestFindPartitionByVolumeID(t *testing.T) {
+func TestFindPartitionsByVolumeID(t *testing.T) {
 	t.Parallel()
 
 	// Volume ID: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7
@@ -83,7 +83,7 @@ func TestFindPartitionByVolumeID(t *testing.T) {
 	theVolumeID := "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
 	matchingPartUUID := volumeid.PartitionPrefix + "ab73-44a4-9b2a-07d927c803a7"
 
-	t.Run("found", func(t *testing.T) {
+	t.Run("found_single", func(t *testing.T) {
 		t.Parallel()
 		ctx := preloadedContext([]blkid.DeviceInfo{
 			{Name: "nvme0n1", DeviceType: blkid.TypeDisk},
@@ -95,15 +95,15 @@ func TestFindPartitionByVolumeID(t *testing.T) {
 			{Name: "nvme1n1", DeviceType: blkid.TypeDisk},
 		})
 
-		partition, err := volumeid.FindPartitionByVolumeID(ctx, theVolumeID)
+		partitions, err := volumeid.FindPartitionsByVolumeID(ctx, theVolumeID)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if partition == nil {
-			t.Fatal("expected partition, got nil")
+		if len(partitions) != 1 {
+			t.Fatalf("expected 1 partition, got %d", len(partitions))
 		}
-		if partition.Name != "nvme0n1p1" {
-			t.Fatalf("got partition %q, want nvme0n1p1", partition.Name)
+		if partitions[0].Name != "nvme0n1p1" {
+			t.Fatalf("got partition %q, want nvme0n1p1", partitions[0].Name)
 		}
 	})
 
@@ -118,16 +118,16 @@ func TestFindPartitionByVolumeID(t *testing.T) {
 			},
 		})
 
-		partition, err := volumeid.FindPartitionByVolumeID(ctx, theVolumeID)
+		partitions, err := volumeid.FindPartitionsByVolumeID(ctx, theVolumeID)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if partition != nil {
-			t.Fatalf("expected nil partition, got %v", partition)
+		if len(partitions) != 0 {
+			t.Fatalf("expected 0 partitions, got %d", len(partitions))
 		}
 	})
 
-	t.Run("multiple_partitions_error", func(t *testing.T) {
+	t.Run("multiple_partitions_on_different_drives", func(t *testing.T) {
 		t.Parallel()
 		ctx := preloadedContext([]blkid.DeviceInfo{
 			{
@@ -142,12 +142,18 @@ func TestFindPartitionByVolumeID(t *testing.T) {
 			},
 		})
 
-		_, err := volumeid.FindPartitionByVolumeID(ctx, theVolumeID)
-		if err == nil {
-			t.Fatal("expected error for duplicate partitions")
+		partitions, err := volumeid.FindPartitionsByVolumeID(ctx, theVolumeID)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
-		if !errors.Is(err, volumeid.ErrMultiplePartitionsFound) {
-			t.Fatalf("expected ErrMultiplePartitionsFound, got: %v", err)
+		if len(partitions) != 2 {
+			t.Fatalf("expected 2 partitions, got %d", len(partitions))
+		}
+		if partitions[0].Name != "nvme0n1p1" {
+			t.Fatalf("got partition[0] %q, want nvme0n1p1", partitions[0].Name)
+		}
+		if partitions[1].Name != "nvme1n1p1" {
+			t.Fatalf("got partition[1] %q, want nvme1n1p1", partitions[1].Name)
 		}
 	})
 
@@ -155,12 +161,12 @@ func TestFindPartitionByVolumeID(t *testing.T) {
 		t.Parallel()
 		ctx := preloadedContext([]blkid.DeviceInfo{})
 
-		partition, err := volumeid.FindPartitionByVolumeID(ctx, theVolumeID)
+		partitions, err := volumeid.FindPartitionsByVolumeID(ctx, theVolumeID)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if partition != nil {
-			t.Fatalf("expected nil, got %v", partition)
+		if len(partitions) != 0 {
+			t.Fatalf("expected 0 partitions, got %d", len(partitions))
 		}
 	})
 }
