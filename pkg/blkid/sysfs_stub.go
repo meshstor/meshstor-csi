@@ -36,7 +36,7 @@ func getDeviceMajMin(deviceName string) string {
 	return ""
 }
 
-func getNVMEoFNamespaceID(deviceName string) uint16 {
+func getNVMEoFNamespaceID(deviceName string) uint32 {
 	return 0
 }
 

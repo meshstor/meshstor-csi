@@ -163,13 +163,13 @@ func getDeviceMajMin(deviceName string) string {
 	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "dev"))
 }
 
-func getNVMEoFNamespaceID(deviceName string) uint16 {
-	nvmeoFNamespaceID, err := strconv.ParseUint(readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "nsid")), 10, 16)
+func getNVMEoFNamespaceID(deviceName string) uint32 {
+	nvmeoFNamespaceID, err := strconv.ParseUint(readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "nsid")), 10, 32)
 	if err != nil {
 		return 0
 	}
 
-	return uint16(nvmeoFNamespaceID)
+	return uint32(nvmeoFNamespaceID)
 }
 
 func getNVMEoFGlobalID(deviceName string) string {
