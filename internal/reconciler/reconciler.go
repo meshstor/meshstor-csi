@@ -144,8 +144,14 @@ func CollectPartitionsForExporting(
 			continue
 		}
 
+		nsidMap := matchPartitionNSIDs(volumeCR.Status.Partitions, nodeID, localPartitions)
 		for _, lp := range localPartitions {
-			nsid := findPartitionNSID(volumeCR.Status.Partitions, nodeID, lp.PartitionUUID)
+			nsid := nsidMap[lp.PartitionUUID]
+			if nsid == 0 {
+				csilog.LogErrorS(ctx, nil, "no NSID found for partition, skipping export", "pvc", volumeCR.Name, "partitionUUID", lp.PartitionUUID)
+
+				continue
+			}
 			partitionsForExporting = append(partitionsForExporting, nvmeof.Partition{
 				RemoteNodeID:      volumeCR.Status.NodeName,
 				PartitionUUID:     lp.PartitionUUID,
@@ -160,22 +166,40 @@ func CollectPartitionsForExporting(
 	return partitionsForExporting
 }
 
-// findPartitionNSID looks up the NVMEoFNamespaceID for a partition from the CR status.
-// It first tries to match by partitionUUID, then falls back to the first entry for the nodeID.
-func findPartitionNSID(partitions []meshstorv1.MeshStorVolumePartition, nodeID string, partitionUUID string) uint32 {
-	for _, p := range partitions {
-		if p.NodeID == nodeID && p.PartitionUUID == partitionUUID {
-			return p.NVMEoFNamespaceID
-		}
-	}
-	// Fallback: match by nodeID with empty UUID (Requested entries not yet filled in)
-	for _, p := range partitions {
-		if p.NodeID == nodeID && p.PartitionUUID == "" {
-			return p.NVMEoFNamespaceID
+// matchPartitionNSIDs maps each local partition UUID to its NVMEoFNamespaceID from the CR status.
+// First pass: exact match by partitionUUID. Second pass: assigns unmatched local partitions to
+// Requested entries (empty UUID) in order, tracking used indices to avoid reuse.
+func matchPartitionNSIDs(crPartitions []meshstorv1.MeshStorVolumePartition, nodeID string, localPartitions []blkid.DeviceInfo) map[string]uint32 {
+	result := make(map[string]uint32, len(localPartitions))
+
+	// First pass: exact match by partitionUUID
+	for _, lp := range localPartitions {
+		for _, p := range crPartitions {
+			if p.NodeID == nodeID && p.PartitionUUID == lp.PartitionUUID {
+				result[lp.PartitionUUID] = p.NVMEoFNamespaceID
+
+				break
+			}
 		}
 	}
 
-	return 0
+	// Second pass: assign unmatched local partitions to Requested entries in order
+	usedIndices := make(map[int]bool)
+	for _, lp := range localPartitions {
+		if _, ok := result[lp.PartitionUUID]; ok {
+			continue
+		}
+		for idx, p := range crPartitions {
+			if p.NodeID == nodeID && p.PartitionUUID == "" && !usedIndices[idx] {
+				result[lp.PartitionUUID] = p.NVMEoFNamespaceID
+				usedIndices[idx] = true
+
+				break
+			}
+		}
+	}
+
+	return result
 }
 
 func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) {
