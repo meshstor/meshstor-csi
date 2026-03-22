@@ -177,11 +177,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 	}
 
-	// If local partition is not found, we need to create it locally in cases:
+	// If local partitions count does not match drivesPerCopy, we need to create them locally in cases:
 	// - If it is a brand new PV;
 	// - If there are remote partitions with data.
 	// We should not create a local partition if PV was formatted and we have not connected any remote partitions with data
-	if partition == nil {
+	if !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 		// we are in trouble here if we have formatted PV, but no ex-raid-members found
 		if !volumeCR.Spec.FormattedAt.IsZero() && mdDeviceName == "" {
 			csilog.LogErrorS(ctx, nil, "no connected block devices and local partition found, retry")

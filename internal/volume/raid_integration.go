@@ -55,7 +55,8 @@ func AddImportedPartitions(
 			continue
 		}
 		var partition *blkid.DeviceInfo
-		if len(localPartitions) > 0 {
+		volumeCRIndex := slices.IndexFunc(volumeCRs, func(v meshstorv1.MeshStorVolume) bool { return v.Name == volumeID })
+		if HasAllLocalPartitions(&volumeCRs[volumeCRIndex], localPartitions) {
 			partition = &localPartitions[0]
 		}
 		_, err = AssembleMDDevice(ctx, localNodeID, volumeID, partition, partitions)

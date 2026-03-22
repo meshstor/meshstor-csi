@@ -23,6 +23,12 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
+// HasAllLocalPartitions returns true when the number of local partitions
+// matches the volume's DrivesPerCopy spec (at least 1).
+func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions []blkid.DeviceInfo) bool {
+	return len(localPartitions) >= max(volumeCR.Spec.DrivesPerCopy, 1)
+}
+
 // CreateLocalPartitions creates up to drivesPerCopy partitions for the volume on different local drives.
 // Returns nil slice when no drives with sufficient capacity are available (the volume will use remote-only storage).
 func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo) ([]*blkid.DeviceInfo, error) {

@@ -95,7 +95,7 @@ func CollectPartitionsForExporting(
 		if len(localPartitions) > 0 {
 			localPartition = &localPartitions[0]
 		}
-		if localPartition == nil {
+		if !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 			err := volumeLock.Lock(volumeCR.Name)
 			if err != nil {
 				continue

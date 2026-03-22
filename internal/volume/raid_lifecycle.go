@@ -252,7 +252,7 @@ func FindOrAssembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID s
 		return "", status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
 	}
 	var partition *blkid.DeviceInfo
-	if len(localPartitions) > 0 {
+	if !HasAllLocalPartitions(volumeCR, localPartitions) {
 		partition = &localPartitions[0]
 	}
 
