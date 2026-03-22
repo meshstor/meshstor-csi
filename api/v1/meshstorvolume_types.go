@@ -16,7 +16,7 @@ type MeshStorVolumeSpec struct {
 	DrivesPerCopy        int          `json:"drivesPerCopy"`
 	MemberMissingTimeout int          `json:"memberMissingTimeout"`
 	FormattedAt          *metav1.Time `json:"formattedAt,omitempty"`
-	NVMEoFNamespaceIDs   []uint32     `json:"nvmeofNamespaceIDs"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name; CRD renders as int32 (OpenAPI limitation, values stay in [1, 8192])
+	NVMEoFNamespaceIDs   []uint32     `json:"nvmeofNamespaceIDs"` //nolint:tagliatelle // CRD renders as int32 (OpenAPI limit, values in [1,8192])
 }
 
 // MeshStorVolumeStatus defines the observed state of MeshStorVolume.
@@ -36,7 +36,7 @@ type MeshStorVolumeStatus struct {
 type MeshStorVolumePartition struct {
 	NodeID            string       `json:"nodeID"`                      //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
 	PartitionUUID     string       `json:"partitionUUID,omitempty"`     //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
-	NVMEoFNamespaceID uint32       `json:"nvmeofNamespaceID,omitempty"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name; CRD renders as int32 (OpenAPI limitation, values stay in [1, 8192])
+	NVMEoFNamespaceID uint32       `json:"nvmeofNamespaceID,omitempty"` //nolint:tagliatelle // CRD renders as int32 (OpenAPI limit, values in [1,8192])
 	State             string       `json:"state,omitempty"`
 	UpdatedAt         *metav1.Time `json:"updatedAt,omitempty"`
 }

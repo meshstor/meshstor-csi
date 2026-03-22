@@ -293,6 +293,8 @@ func (c *Client) UpdateVolumeNodeLabels(
 // If partitionUUID is empty (new request), a new entry is appended for the node.
 // This preserves sibling partitions on the same node when DrivesPerCopy > 1.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+//
+//nolint:funlen // it is just long, not complex
 func (c *Client) UpdateVolumeLocalPartition(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -323,11 +325,9 @@ func (c *Client) UpdateVolumeLocalPartition(
 				continue
 			}
 			entry.PartitionUUID = partitionUUID
-		} else {
+		} else if entry.State != StateRequested || entry.PartitionUUID != "" {
 			// Empty partitionUUID: match an existing Requested slot for this node (replacement request)
-			if entry.State != StateRequested || entry.PartitionUUID != "" {
-				continue
-			}
+			continue
 		}
 
 		entry.State = state

@@ -65,7 +65,7 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 	}
 }
 
-//nolint:funlen // it is long, but still readable
+//nolint:funlen,gocognit // it is long, but still readable
 func CollectPartitionsForExporting(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -113,10 +113,10 @@ func CollectPartitionsForExporting(
 		if state == k8s.StateRequested {
 			// Provider host can do transitions from Requested to Created.
 			// All other states are handled by consumer hosts.
-			for _, lp := range localPartitions {
-				updatedVolumeCR, updateErr := k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, nodeID, lp.PartitionUUID, k8s.StateCreated)
+			for _, localPartition := range localPartitions {
+				updatedVolumeCR, updateErr := k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, nodeID, localPartition.PartitionUUID, k8s.StateCreated)
 				if updateErr != nil {
-					csilog.LogErrorS(ctx, updateErr, "failed to update local partition status", "pvc", volumeCR.Name, "partitionUUID", lp.PartitionUUID)
+					csilog.LogErrorS(ctx, updateErr, "failed to update local partition status", "pvc", volumeCR.Name, "partitionUUID", localPartition.PartitionUUID)
 
 					continue
 				}
@@ -145,16 +145,16 @@ func CollectPartitionsForExporting(
 		}
 
 		nsidMap := matchPartitionNSIDs(volumeCR.Status.Partitions, nodeID, localPartitions)
-		for _, lp := range localPartitions {
-			nsid := nsidMap[lp.PartitionUUID]
+		for _, localPartition := range localPartitions {
+			nsid := nsidMap[localPartition.PartitionUUID]
 			if nsid == 0 {
-				csilog.LogErrorS(ctx, nil, "no NSID found for partition, skipping export", "pvc", volumeCR.Name, "partitionUUID", lp.PartitionUUID)
+				csilog.LogErrorS(ctx, nil, "no NSID found for partition, skipping export", "pvc", volumeCR.Name, "partitionUUID", localPartition.PartitionUUID)
 
 				continue
 			}
 			partitionsForExporting = append(partitionsForExporting, nvmeof.Partition{
 				RemoteNodeID:      volumeCR.Status.NodeName,
-				PartitionUUID:     lp.PartitionUUID,
+				PartitionUUID:     localPartition.PartitionUUID,
 				NVMEoFNamespaceID: nsid,
 				RemoteAddress:     remoteAddress,
 				LocalAddress:      localAddress,
@@ -173,10 +173,10 @@ func matchPartitionNSIDs(crPartitions []meshstorv1.MeshStorVolumePartition, node
 	result := make(map[string]uint32, len(localPartitions))
 
 	// First pass: exact match by partitionUUID
-	for _, lp := range localPartitions {
+	for _, localPartition := range localPartitions {
 		for _, p := range crPartitions {
-			if p.NodeID == nodeID && p.PartitionUUID == lp.PartitionUUID {
-				result[lp.PartitionUUID] = p.NVMEoFNamespaceID
+			if p.NodeID == nodeID && p.PartitionUUID == localPartition.PartitionUUID {
+				result[localPartition.PartitionUUID] = p.NVMEoFNamespaceID
 
 				break
 			}
@@ -185,13 +185,13 @@ func matchPartitionNSIDs(crPartitions []meshstorv1.MeshStorVolumePartition, node
 
 	// Second pass: assign unmatched local partitions to Requested entries in order
 	usedIndices := make(map[int]bool)
-	for _, lp := range localPartitions {
-		if _, ok := result[lp.PartitionUUID]; ok {
+	for _, localPartition := range localPartitions {
+		if _, ok := result[localPartition.PartitionUUID]; ok {
 			continue
 		}
 		for idx, p := range crPartitions {
 			if p.NodeID == nodeID && p.PartitionUUID == "" && !usedIndices[idx] {
-				result[lp.PartitionUUID] = p.NVMEoFNamespaceID
+				result[localPartition.PartitionUUID] = p.NVMEoFNamespaceID
 				usedIndices[idx] = true
 
 				break

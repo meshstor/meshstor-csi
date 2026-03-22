@@ -62,15 +62,15 @@ func CreateMDDevice(ctx context.Context, volumeID string, localPartitions []blki
 func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUUID string, mdDeviceName string, empty bool, localPartitions []blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
 	allPartitionPaths := make([]string, 0, len(partitions)+len(localPartitions))
 	allPartitionUUIDs := make([]string, 0, len(partitions)+len(localPartitions))
-	for _, lp := range localPartitions {
+	for _, localPartition := range localPartitions {
 		switch {
-		case volumeid.IsMDUUIDMismatch(lp.MDUUID, mdDeviceUUID):
-			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping local partition", "partitionMDUUID", lp.MDUUID, "mdDeviceUUID", mdDeviceUUID)
-		case len(lp.Holders) > 0:
-			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partitionName", lp.Name, "holders", lp.Holders)
+		case volumeid.IsMDUUIDMismatch(localPartition.MDUUID, mdDeviceUUID):
+			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping local partition", "partitionMDUUID", localPartition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
+		case len(localPartition.Holders) > 0:
+			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partitionName", localPartition.Name, "holders", localPartition.Holders)
 		default:
-			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", lp.Name))
-			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(lp, localNodeID))
+			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", localPartition.Name))
+			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(localPartition, localNodeID))
 		}
 	}
 	for _, partition := range partitions {
@@ -119,14 +119,14 @@ func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 	// add non-empty local partitions to assemble previously formatted MD device
 	allPartitionPaths := make([]string, 0, len(localPartitions)+len(nonEmptyPartitions))
 	allPartitionUUIDs := make([]string, 0, len(localPartitions)+len(nonEmptyPartitions))
-	for _, lp := range localPartitions {
-		eventsCounter, lpErr := lp.GetMDEventsCounter(ctx)
+	for _, localPartition := range localPartitions {
+		eventsCounter, lpErr := localPartition.GetMDEventsCounter(ctx)
 		if lpErr != nil {
 			return "", fmt.Errorf("%w: %w", ErrGetMDEventsCounterFailed, lpErr)
 		}
 		if eventsCounter != blkid.MDEventsCounterEmpty {
-			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", lp.Name))
-			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(lp, localNodeID))
+			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", localPartition.Name))
+			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(localPartition, localNodeID))
 		}
 	}
 
