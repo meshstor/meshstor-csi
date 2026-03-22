@@ -300,10 +300,6 @@ func (c *Client) UpdateVolumeLocalPartition(
 	partitionUUID string,
 	state string,
 ) (*meshstorv1.MeshStorVolume, error) {
-	if partitionUUID == "" {
-		csilog.LogErrorS(ctx, ErrInvalidVolumeValue, "partitionUUID is not provided", "pvc", volumeCR.Name)
-		return nil, ErrInvalidVolumeValue
-	}
 	// updateVolumeLocalPartition is called after long-running operations like createLocalPartition which
 	// can be run in parallel on multiple nodes, so we need to fetch new volume CR to avoid race condition
 	latestVolumeCR, err := c.GetVolume(ctx, volumeCR.Name)
@@ -320,11 +316,20 @@ func (c *Client) UpdateVolumeLocalPartition(
 			continue
 		}
 		nsidUsed[entry.NVMEoFNamespaceID] = true
-		if entry.PartitionUUID != "" && entry.PartitionUUID != partitionUUID {
-			continue
+
+		if partitionUUID != "" {
+			// Match by exact UUID or by empty-UUID slot (Requested entry not yet filled in)
+			if entry.PartitionUUID != "" && entry.PartitionUUID != partitionUUID {
+				continue
+			}
+			entry.PartitionUUID = partitionUUID
+		} else {
+			// Empty partitionUUID: match an existing Requested slot for this node (replacement request)
+			if entry.State != StateRequested || entry.PartitionUUID != "" {
+				continue
+			}
 		}
 
-		entry.PartitionUUID = partitionUUID
 		entry.State = state
 		entry.UpdatedAt = &metav1.Time{Time: time.Now()}
 		updated = true
