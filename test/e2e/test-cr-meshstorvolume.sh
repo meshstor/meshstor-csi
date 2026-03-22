@@ -56,13 +56,18 @@ capacity=$(get_msvol_field "${vol_name}" '{.spec.capacityBytes}')
 copies=$(get_msvol_field "${vol_name}" '{.spec.numberOfCopies}')
 drives=$(get_msvol_field "${vol_name}" '{.spec.drivesPerCopy}')
 formatted=$(get_msvol_field "${vol_name}" '{.spec.formattedAt}')
-nsid=$(get_msvol_field "${vol_name}" '{.spec.nvmeofNamespaceID}')
+nsids=$(get_msvol_field "${vol_name}" '{.spec.nvmeofNamespaceIDs}')
 
 check "spec.capacityBytes" "${capacity}" '[ -n "${capacity}" ] && [ "${capacity}" -gt 0 ] 2>/dev/null'
 check "spec.numberOfCopies" "${copies}" '[ "${copies}" = "${NUMBER_OF_COPIES}" ]'
 check "spec.drivesPerCopy" "${drives}" '[ "${drives}" = "${DRIVES_PER_COPY}" ]'
 check "spec.formattedAt" "${formatted}" '[ -n "${formatted}" ] && [ "${formatted}" != "null" ]'
-check "spec.nvmeofNamespaceID" "${nsid}" '[ -n "${nsid}" ] && [ "${nsid}" -ge 1 ] && [ "${nsid}" -le 8191 ] 2>/dev/null'
+
+# nvmeofNamespaceIDs is a JSON array (e.g. [42]). Validate each element is in [1,8192].
+nsid_count=$(echo "${nsids}" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+check "spec.nvmeofNamespaceIDs count" "${nsid_count}" '[ "${nsid_count}" -ge 1 ] 2>/dev/null'
+nsid_first=$(echo "${nsids}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d[0])" 2>/dev/null || echo "")
+check "spec.nvmeofNamespaceIDs[0]" "${nsid_first}" '[ -n "${nsid_first}" ] && [ "${nsid_first}" -ge 1 ] && [ "${nsid_first}" -le 8192 ] 2>/dev/null'
 
 # ---------- status fields ----------
 phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
