@@ -318,18 +318,24 @@ func calculateNVMEoFNamespaceIDs(existingVolumes []meshstorv1.MeshStorVolume, vo
 
 // hashNVMEoFNamespaceID hashes the input string to produce a unique namespace ID in [1, 8192].
 func hashNVMEoFNamespaceID(usedNSIDs map[uint32]bool, input string) (uint32, error) {
-	hasher := fnv.New32a()
-	_, err := hasher.Write([]byte(input))
-	if err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrHashVolumeID, err)
-	}
-	namespaceID := (hasher.Sum32() & 0x1FFF) + 1 //nolint:gosec,mnd // it is safe, result should be from 1 to 8192
+	const maxNSID = 8192
 
-	if usedNSIDs[namespaceID] {
-		return hashNVMEoFNamespaceID(usedNSIDs, input+"1")
+	candidate := input
+	for range maxNSID {
+		hasher := fnv.New32a()
+		_, err := hasher.Write([]byte(candidate))
+		if err != nil {
+			return 0, fmt.Errorf("%w: %w", ErrHashVolumeID, err)
+		}
+		namespaceID := (hasher.Sum32() & 0x1FFF) + 1 //nolint:gosec,mnd // it is safe, result should be from 1 to 8192
+
+		if !usedNSIDs[namespaceID] {
+			return namespaceID, nil
+		}
+		candidate += "1"
 	}
 
-	return namespaceID, nil
+	return 0, fmt.Errorf("%w: all %d namespace IDs are in use", ErrHashVolumeID, maxNSID)
 }
 
 // GetPartitionsFromVolumeCR extracts local partition UUIDs and remote partitions from volume CR partitions.
