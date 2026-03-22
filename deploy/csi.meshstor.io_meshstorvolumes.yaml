@@ -81,14 +81,17 @@ spec:
                 type: integer
               numberOfCopies:
                 type: integer
-              nvmeofNamespaceID:
-                type: integer
+              nvmeofNamespaceIDs:
+                items:
+                  format: int32
+                  type: integer
+                type: array
             required:
             - capacityBytes
             - drivesPerCopy
             - memberMissingTimeout
             - numberOfCopies
-            - nvmeofNamespaceID
+            - nvmeofNamespaceIDs
             type: object
           status:
             description: MeshStorVolumeStatus defines the observed state of MeshStorVolume.
@@ -113,6 +116,9 @@ spec:
                   properties:
                     nodeID:
                       type: string
+                    nvmeofNamespaceID:
+                      format: int32
+                      type: integer
                     partitionUUID:
                       type: string
                     state:

@@ -114,8 +114,8 @@ func EnsureSymlink(sourcePath string, targetPath string) (bool, error) {
 // ConfigureNamespace creates and configures an NVMe target namespace with the
 // given partition UUID and namespace ID. Returns the namespace path and whether
 // any config values were changed.
-func ConfigureNamespace(subsystemPath string, partitionUUID string, nvmeofNamespaceID uint16) (string, bool, error) {
-	nvmeNamespaceID := strconv.FormatInt(int64(nvmeofNamespaceID), 10)
+func ConfigureNamespace(subsystemPath string, partitionUUID string, nvmeofNamespaceID uint32) (string, bool, error) {
+	nvmeNamespaceID := strconv.FormatUint(uint64(nvmeofNamespaceID), 10)
 	namespacePath := filepath.Join(subsystemPath, "namespaces", nvmeNamespaceID)
 	err := os.MkdirAll(namespacePath, ConfigDirectoryPermission)
 	if err != nil {

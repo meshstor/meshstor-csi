@@ -292,19 +292,41 @@ func RunningContainers(pod *corev1.Pod) []string {
 	return runningContainerNames
 }
 
-// calculateNVMEoFNamespaceID computes a unique NVMEoF namespace ID for a volume.
-func calculateNVMEoFNamespaceID(existingVolumes []meshstorv1.MeshStorVolume, volumeID string) (uint16, error) {
+// calculateNVMEoFNamespaceIDs computes unique NVMEoF namespace IDs for a volume,
+// one per drive (drivesPerCopy). Each ID is in range [1, 8192] and does not collide
+// with any ID from existing volumes.
+func calculateNVMEoFNamespaceIDs(existingVolumes []meshstorv1.MeshStorVolume, volumeID string, drivesPerCopy int) ([]uint32, error) {
+	usedNSIDs := make(map[uint32]bool)
+	for _, volumeCR := range existingVolumes {
+		for _, nsid := range volumeCR.Spec.NVMEoFNamespaceIDs {
+			usedNSIDs[nsid] = true
+		}
+	}
+
+	result := make([]uint32, 0, drivesPerCopy)
+	for i := range drivesPerCopy {
+		nsid, err := hashNVMEoFNamespaceID(usedNSIDs, volumeID+strconv.Itoa(i))
+		if err != nil {
+			return nil, err
+		}
+		usedNSIDs[nsid] = true
+		result = append(result, nsid)
+	}
+
+	return result, nil
+}
+
+// hashNVMEoFNamespaceID hashes the input string to produce a unique namespace ID in [1, 8192].
+func hashNVMEoFNamespaceID(usedNSIDs map[uint32]bool, input string) (uint32, error) {
 	hasher := fnv.New32a()
-	_, err := hasher.Write([]byte(volumeID))
+	_, err := hasher.Write([]byte(input))
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrHashVolumeID, err)
 	}
-	namespaceID := (uint16(hasher.Sum32()) & 0x1FFF) + 1 //nolint:gosec,mnd // it is safe, result should be from 1 to 8192
+	namespaceID := (hasher.Sum32() & 0x1FFF) + 1 //nolint:gosec,mnd // it is safe, result should be from 1 to 8192
 
-	for _, volumeCR := range existingVolumes {
-		if volumeCR.Spec.NVMEoFNamespaceID == namespaceID {
-			return calculateNVMEoFNamespaceID(existingVolumes, volumeID+"1")
-		}
+	if usedNSIDs[namespaceID] {
+		return hashNVMEoFNamespaceID(usedNSIDs, input+"1")
 	}
 
 	return namespaceID, nil
@@ -312,7 +334,8 @@ func calculateNVMEoFNamespaceID(existingVolumes []meshstorv1.MeshStorVolume, vol
 
 // GetPartitionsFromVolumeCR extracts local partition UUIDs and remote partitions from volume CR partitions.
 // With DrivesPerCopy > 1, a single node can have multiple local partitions for the same volume.
-func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nvmeofNamespaceID uint16, nodeID string) ([]string, []RemotePartition) {
+// Each partition carries its own NVMEoFNamespaceID assigned at partition request time.
+func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) ([]string, []RemotePartition) {
 	var localPartitionUUIDs []string
 	var remotePartitions []RemotePartition
 	for _, partition := range partitions {
@@ -322,7 +345,7 @@ func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, 
 			remotePartitions = append(remotePartitions, RemotePartition{
 				RemoteNodeID:      partition.NodeID,
 				PartitionUUID:     partition.PartitionUUID,
-				NVMEoFNamespaceID: nvmeofNamespaceID,
+				NVMEoFNamespaceID: partition.NVMEoFNamespaceID,
 			})
 		}
 	}

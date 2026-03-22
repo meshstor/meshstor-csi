@@ -25,7 +25,7 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 			Name: "volume-one",
 		},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			NVMEoFNamespaceID: 7,
+			NVMEoFNamespaceIDs: []uint32{7},
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			NodeName: "local-node",

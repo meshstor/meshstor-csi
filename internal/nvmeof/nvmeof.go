@@ -36,7 +36,7 @@ var SysfsClassNVMEPath = "/sys/class/nvme"
 
 // Partition represents an NVMe-oF partition for import/export.
 type Partition struct {
-	NVMEoFNamespaceID uint16 `json:"nvmeofNamespaceID"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name
+	NVMEoFNamespaceID uint32 `json:"nvmeofNamespaceID"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name
 	PartitionUUID     string `json:"partitionUUID"`     //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
 	RemoteNodeID      string `json:"remoteNodeID"`      //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
 	RemoteAddress     string `json:"remoteAddress"`

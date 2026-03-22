@@ -37,7 +37,7 @@ type DeviceInfo struct {
 	MultiQueue             uint16
 	Model                  string
 	MajMin                 string
-	NVMEoFNamespaceID      uint16
+	NVMEoFNamespaceID      uint32
 	NVMEoFQualifiedName    string
 	mdEventsCounter        string
 	MDState                string

@@ -31,7 +31,7 @@ func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions 
 
 // CreateLocalPartitions creates up to drivesPerCopy partitions for the volume on different local drives.
 // Returns nil slice when no drives with sufficient capacity are available (the volume will use remote-only storage).
-func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo) ([]*blkid.DeviceInfo, error) {
+func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo) ([]blkid.DeviceInfo, error) {
 	if localNode.NodeID == "" {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
 	}
@@ -61,7 +61,7 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 
-	partitions := make([]*blkid.DeviceInfo, 0, drivesPerCopy)
+	partitions := make([]blkid.DeviceInfo, 0, drivesPerCopy)
 	for driveIndex := range drivesPerCopy {
 		deviceName := selectedBlockDevices[driveIndex].Spec.Device
 		partitionUUID := volumeid.GetPartitionUUID(volumeCR.Name)
@@ -76,7 +76,7 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		}
 		devicecache.Invalidate(ctx)
 		csilog.LogInfoS(ctx, "created new partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID, "driveIndex", driveIndex)
-		partitions = append(partitions, partition)
+		partitions = append(partitions, *partition)
 	}
 
 	return partitions, nil
@@ -141,7 +141,7 @@ func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, node
 	// get correct local partition UUIDs from volume CR
 	var localCRPartitionUUIDs []string
 	if nodeID != "" && volumeCR != nil {
-		localCRPartitionUUIDs, _ = k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, volumeCR.Spec.NVMEoFNamespaceID, nodeID)
+		localCRPartitionUUIDs, _ = k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, nodeID)
 	}
 
 	// find local partition by volume ID

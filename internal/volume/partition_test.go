@@ -50,7 +50,7 @@ func TestRemoveLocalPartition_PartitionUUIDMismatch(t *testing.T) {
 	}
 	volumeCR := &meshstorv1.MeshStorVolume{
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			NVMEoFNamespaceID: 1,
+			NVMEoFNamespaceIDs: []uint32{1},
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			Partitions: []meshstorv1.MeshStorVolumePartition{

@@ -15,6 +15,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -49,6 +50,8 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to add imported partitions")
 	}
+
+	ProcessMemberReplacements(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
 
 	localNode := nodes[nodeID]
 	selectedDevices, err := localNode.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, 0)
@@ -91,36 +94,34 @@ func CollectPartitionsForExporting(
 
 			continue
 		}
-		var localPartition *blkid.DeviceInfo
-		if len(localPartitions) > 0 {
-			localPartition = &localPartitions[0]
-		}
 		if !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 			err := volumeLock.Lock(volumeCR.Name)
 			if err != nil {
 				continue
 			}
 
-			createdPartitions, createErr := volume.CreateLocalPartitions(ctx, volumeCR, nodes[nodeID])
+			localPartitions, createErr := volume.CreateLocalPartitions(ctx, volumeCR, nodes[nodeID])
 			volumeLock.Unlock(volumeCR.Name)
-			if createErr != nil || len(createdPartitions) == 0 {
+			if createErr != nil || !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 				// we are in trouble here: local partition creation failed.
 				// TODO: need to increase failure count and retry
 				csilog.LogErrorS(ctx, createErr, "local partition creation failed", "pvc", volumeCR.Name)
-
 				continue
 			}
-			localPartition = createdPartitions[0]
 		}
+
 		if state == k8s.StateRequested {
 			// Provider host can do transitions from Requested to Created.
 			// All other states are handled by consumer hosts.
-			updatedVolumeCR, err := k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, nodeID, localPartition.PartitionUUID, k8s.StateCreated)
-			if err != nil {
-				csilog.LogErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name)
-				continue
+			for _, lp := range localPartitions {
+				updatedVolumeCR, updateErr := k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, nodeID, lp.PartitionUUID, k8s.StateCreated)
+				if updateErr != nil {
+					csilog.LogErrorS(ctx, updateErr, "failed to update local partition status", "pvc", volumeCR.Name, "partitionUUID", lp.PartitionUUID)
+
+					continue
+				}
+				*volumeCR = *updatedVolumeCR
 			}
-			*volumeCR = *updatedVolumeCR
 			csilog.LogInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", k8s.StateCreated)
 		}
 
@@ -143,17 +144,38 @@ func CollectPartitionsForExporting(
 			continue
 		}
 
-		partitionsForExporting = append(partitionsForExporting, nvmeof.Partition{
-			RemoteNodeID:      volumeCR.Status.NodeName,
-			PartitionUUID:     localPartition.PartitionUUID,
-			NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
-			RemoteAddress:     remoteAddress,
-			LocalAddress:      localAddress,
-			NVMEoFTransport:   transport,
-		})
+		for _, lp := range localPartitions {
+			nsid := findPartitionNSID(volumeCR.Status.Partitions, nodeID, lp.PartitionUUID)
+			partitionsForExporting = append(partitionsForExporting, nvmeof.Partition{
+				RemoteNodeID:      volumeCR.Status.NodeName,
+				PartitionUUID:     lp.PartitionUUID,
+				NVMEoFNamespaceID: nsid,
+				RemoteAddress:     remoteAddress,
+				LocalAddress:      localAddress,
+				NVMEoFTransport:   transport,
+			})
+		}
 	}
 
 	return partitionsForExporting
+}
+
+// findPartitionNSID looks up the NVMEoFNamespaceID for a partition from the CR status.
+// It first tries to match by partitionUUID, then falls back to the first entry for the nodeID.
+func findPartitionNSID(partitions []meshstorv1.MeshStorVolumePartition, nodeID string, partitionUUID string) uint32 {
+	for _, p := range partitions {
+		if p.NodeID == nodeID && p.PartitionUUID == partitionUUID {
+			return p.NVMEoFNamespaceID
+		}
+	}
+	// Fallback: match by nodeID with empty UUID (Requested entries not yet filled in)
+	for _, p := range partitions {
+		if p.NodeID == nodeID && p.PartitionUUID == "" {
+			return p.NVMEoFNamespaceID
+		}
+	}
+
+	return 0
 }
 
 func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) {
@@ -199,3 +221,4 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 		}
 	}
 }
+

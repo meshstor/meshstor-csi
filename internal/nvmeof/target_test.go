@@ -196,7 +196,7 @@ func TestConfigureNamespace(t *testing.T) {
 	require.NoError(t, err)
 
 	partitionUUID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-	var namespaceID uint16 = 1
+	var namespaceID uint32 = 1
 
 	namespacePath, changed, err := nvmeof.ConfigureNamespace(subsystemPath, partitionUUID, namespaceID)
 	require.NoError(t, err)

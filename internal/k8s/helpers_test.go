@@ -440,31 +440,36 @@ func TestGetStartIndexFromStartingToken(t *testing.T) {
 func TestGetPartitionsFromVolumeCR(t *testing.T) {
 	t.Parallel()
 
+	namespaceID := uint32(7)
+	namespaceID2 := uint32(42)
 	partitions := []meshstorv1.MeshStorVolumePartition{
 		{
-			NodeID:        "local-node",
-			PartitionUUID: "local-partition-uuid",
-			State:         "Created",
+			NodeID:            "local-node",
+			PartitionUUID:     "local-partition-uuid",
+			NVMEoFNamespaceID: namespaceID,
+			State:             "Created",
 		},
 		{
-			NodeID:        "remote-node-one",
-			PartitionUUID: "remote-partition-uuid-one",
-			State:         "Created",
+			NodeID:            "remote-node-one",
+			PartitionUUID:     "remote-partition-uuid-one",
+			NVMEoFNamespaceID: namespaceID,
+			State:             "Created",
 		},
 		{
-			NodeID:        "remote-node-two",
-			PartitionUUID: "remote-partition-uuid-two",
-			State:         "Deleting",
+			NodeID:            "remote-node-two",
+			PartitionUUID:     "remote-partition-uuid-two",
+			NVMEoFNamespaceID: namespaceID2,
+			State:             "Deleting",
 		},
 		{
-			NodeID:        "remote-node-three",
-			PartitionUUID: "remote-partition-uuid-three",
-			State:         "Syncing",
+			NodeID:            "remote-node-three",
+			PartitionUUID:     "remote-partition-uuid-three",
+			NVMEoFNamespaceID: namespaceID2,
+			State:             "Syncing",
 		},
 	}
 
-	namespaceID := uint16(7)
-	localPartitionUUIDs, remotePartitions := k8s.GetPartitionsFromVolumeCR(partitions, namespaceID, "local-node")
+	localPartitionUUIDs, remotePartitions := k8s.GetPartitionsFromVolumeCR(partitions, "local-node")
 	expectedLocalUUIDs := []string{"local-partition-uuid"}
 	if !reflect.DeepEqual(localPartitionUUIDs, expectedLocalUUIDs) {
 		t.Fatalf("localPartitionUUIDs=%v, want %v", localPartitionUUIDs, expectedLocalUUIDs)
@@ -479,7 +484,7 @@ func TestGetPartitionsFromVolumeCR(t *testing.T) {
 		{
 			RemoteNodeID:      "remote-node-three",
 			PartitionUUID:     "remote-partition-uuid-three",
-			NVMEoFNamespaceID: namespaceID,
+			NVMEoFNamespaceID: namespaceID2,
 		},
 	}
 	if !reflect.DeepEqual(remotePartitions, expectedRemotePartitions) {

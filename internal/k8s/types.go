@@ -54,7 +54,7 @@ var (
 type RemotePartition struct {
 	RemoteNodeID      string
 	PartitionUUID     string
-	NVMEoFNamespaceID uint16
+	NVMEoFNamespaceID uint32
 }
 
 // Partition represents a volume partition on a node.

@@ -31,7 +31,7 @@ func ConnectRemotePartitions(
 	}
 	devicecache.Invalidate(ctx)
 
-	crPartitionsByNamespaceID := make(map[uint16][]meshstorv1.MeshStorVolumePartition, 0)
+	crPartitionsByNamespaceID := make(map[uint32][]meshstorv1.MeshStorVolumePartition, 0)
 	for _, volumeCR := range volumeCRs {
 		if volumeCR.Status.NodeName != localNodeID {
 			continue
@@ -40,7 +40,7 @@ func ConnectRemotePartitions(
 			if !slices.Contains(k8s.MountablePartitionStates, remotePartition.State) {
 				continue
 			}
-			crPartitionsByNamespaceID[volumeCR.Spec.NVMEoFNamespaceID] = append(crPartitionsByNamespaceID[volumeCR.Spec.NVMEoFNamespaceID], remotePartition)
+			crPartitionsByNamespaceID[remotePartition.NVMEoFNamespaceID] = append(crPartitionsByNamespaceID[remotePartition.NVMEoFNamespaceID], remotePartition)
 		}
 	}
 
@@ -142,7 +142,7 @@ func ImportPartitions(
 			partitionsForImporting = append(partitionsForImporting, nvmeof.Partition{
 				RemoteNodeID:      remotePartition.NodeID,
 				PartitionUUID:     remotePartition.PartitionUUID,
-				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceID,
+				NVMEoFNamespaceID: remotePartition.NVMEoFNamespaceID,
 				NVMEoFTransport:   transport,
 				RemoteAddress:     remoteAddress,
 				LocalAddress:      localAddress,

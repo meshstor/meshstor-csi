@@ -61,7 +61,7 @@ func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityByte
 		return err
 	}
 
-	nvmeofNamespaceID, err := calculateNVMEoFNamespaceID(volumeCRList.Items, volumeID)
+	nvmeofNamespaceIDs, err := calculateNVMEoFNamespaceIDs(volumeCRList.Items, volumeID, max(drivesPerCopy, 1))
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityByte
 		},
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes:        capacityBytes,
-			NVMEoFNamespaceID:    nvmeofNamespaceID,
+			NVMEoFNamespaceIDs:   nvmeofNamespaceIDs,
 			NumberOfCopies:       numberOfCopies,
 			DrivesPerCopy:        drivesPerCopy,
 			MemberMissingTimeout: memberMissingTimeout,
@@ -300,6 +300,10 @@ func (c *Client) UpdateVolumeLocalPartition(
 	partitionUUID string,
 	state string,
 ) (*meshstorv1.MeshStorVolume, error) {
+	if partitionUUID == "" {
+		csilog.LogErrorS(ctx, ErrInvalidVolumeValue, "partitionUUID is not provided", "pvc", volumeCR.Name)
+		return nil, ErrInvalidVolumeValue
+	}
 	// updateVolumeLocalPartition is called after long-running operations like createLocalPartition which
 	// can be run in parallel on multiple nodes, so we need to fetch new volume CR to avoid race condition
 	latestVolumeCR, err := c.GetVolume(ctx, volumeCR.Name)
@@ -309,23 +313,40 @@ func (c *Client) UpdateVolumeLocalPartition(
 	}
 
 	updated := false
+	nsidUsed := make(map[uint32]bool)
 	for index := range latestVolumeCR.Status.Partitions {
-		if latestVolumeCR.Status.Partitions[index].PartitionUUID != partitionUUID {
+		entry := &latestVolumeCR.Status.Partitions[index]
+		if entry.NodeID != nodeID {
+			continue
+		}
+		nsidUsed[entry.NVMEoFNamespaceID] = true
+		if entry.PartitionUUID != "" && entry.PartitionUUID != partitionUUID {
 			continue
 		}
 
-		latestVolumeCR.Status.Partitions[index].State = state
-		latestVolumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
+		entry.PartitionUUID = partitionUUID
+		entry.State = state
+		entry.UpdatedAt = &metav1.Time{Time: time.Now()}
 		updated = true
 
 		break
 	}
 	if !updated {
+		var newNSID uint32
+		for _, nsid := range volumeCR.Spec.NVMEoFNamespaceIDs {
+			if nsidUsed[nsid] {
+				continue
+			}
+			newNSID = nsid
+
+			break
+		}
 		latestVolumeCR.Status.Partitions = append(latestVolumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
-			NodeID:        nodeID,
-			PartitionUUID: partitionUUID,
-			State:         state,
-			UpdatedAt:     &metav1.Time{Time: time.Now()},
+			NodeID:            nodeID,
+			PartitionUUID:     partitionUUID,
+			NVMEoFNamespaceID: newNSID,
+			State:             state,
+			UpdatedAt:         &metav1.Time{Time: time.Now()},
 		})
 	}
 
@@ -366,12 +387,13 @@ func (c *Client) RequestVolumePartitions(
 		})
 
 		localEntries := make([]meshstorv1.MeshStorVolumePartition, 0, len(localPartitions))
-		for _, lp := range localPartitions {
+		for driveIndex, localPartition := range localPartitions {
 			localEntries = append(localEntries, meshstorv1.MeshStorVolumePartition{
-				NodeID:        nodeID,
-				PartitionUUID: lp.PartitionUUID,
-				State:         StateCreated,
-				UpdatedAt:     &metav1.Time{Time: time.Now()},
+				NodeID:            nodeID,
+				PartitionUUID:     localPartition.PartitionUUID,
+				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
+				State:             StateCreated,
+				UpdatedAt:         &metav1.Time{Time: time.Now()},
 			})
 		}
 		partitions = append(localEntries, partitions...)
@@ -381,15 +403,16 @@ func (c *Client) RequestVolumePartitions(
 		if len(partitions) >= totalPartitions {
 			break
 		}
-		// Request drivesPerCopy partitions per remote node
-		for range drivesPerCopy {
+		// Request drivesPerCopy partitions per remote node, each with its own NSID
+		for driveIndex := range drivesPerCopy {
 			if len(partitions) >= totalPartitions {
 				break
 			}
 			partitions = append(partitions, meshstorv1.MeshStorVolumePartition{
-				NodeID:    node,
-				State:     StateRequested,
-				UpdatedAt: &metav1.Time{Time: time.Now()},
+				NodeID:            node,
+				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
+				State:             StateRequested,
+				UpdatedAt:         &metav1.Time{Time: time.Now()},
 			})
 		}
 		csilog.LogInfoS(ctx, "requested partitions on node", "node", node, "CRpartitionsCount", len(partitions), "totalPartitions", totalPartitions)

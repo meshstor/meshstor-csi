@@ -186,7 +186,7 @@ func IntegrateEmptyPartitions(
 
 func FindVolumeCRByPartitionUUID(partition blkid.DeviceInfo, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) (*meshstorv1.MeshStorVolume, error) {
 	for _, volumeCR := range volumeCRs {
-		if volumeCR.Status.NodeName != nodeID || volumeCR.Spec.NVMEoFNamespaceID != partition.NVMEoFNamespaceID {
+		if volumeCR.Status.NodeName != nodeID {
 			continue
 		}
 		remoteNodeID := nvmeof.ParseRemoteNodeIDFromNQN(partition.NVMEoFQualifiedName)

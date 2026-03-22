@@ -16,7 +16,7 @@ type MeshStorVolumeSpec struct {
 	DrivesPerCopy        int          `json:"drivesPerCopy"`
 	MemberMissingTimeout int          `json:"memberMissingTimeout"`
 	FormattedAt          *metav1.Time `json:"formattedAt,omitempty"`
-	NVMEoFNamespaceID    uint16       `json:"nvmeofNamespaceID"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name
+	NVMEoFNamespaceIDs   []uint32     `json:"nvmeofNamespaceIDs"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name
 }
 
 // MeshStorVolumeStatus defines the observed state of MeshStorVolume.
@@ -34,10 +34,11 @@ type MeshStorVolumeStatus struct {
 
 // MeshStorVolumePartition defines the status of a particular partition of the volume.
 type MeshStorVolumePartition struct {
-	NodeID        string       `json:"nodeID"`                  //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
-	PartitionUUID string       `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
-	State         string       `json:"state,omitempty"`
-	UpdatedAt     *metav1.Time `json:"updatedAt,omitempty"`
+	NodeID            string       `json:"nodeID"`                      //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
+	PartitionUUID     string       `json:"partitionUUID,omitempty"`     //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
+	NVMEoFNamespaceID uint32       `json:"nvmeofNamespaceID,omitempty"` //nolint:tagliatelle // NVME tools consistently uses "nsid" as field name
+	State             string       `json:"state,omitempty"`
+	UpdatedAt         *metav1.Time `json:"updatedAt,omitempty"`
 }
 
 // +kubebuilder:resource:scope=Cluster,shortName=msvol
