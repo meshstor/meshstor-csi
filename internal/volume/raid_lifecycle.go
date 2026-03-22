@@ -251,18 +251,13 @@ func FindOrAssembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID s
 		csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID")
 		return "", status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
 	}
-	var partition *blkid.DeviceInfo
-	if !HasAllLocalPartitions(volumeCR, localPartitions) {
-		partition = &localPartitions[0]
-	}
-
 	_, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, nodeID, nodes)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to connect remote partitions")
 		return "", status.Errorf(codes.Unavailable, "Failed to connect remote partitions: %v", err)
 	}
 
-	mdDeviceName, err := AssembleMDDevice(ctx, nodeID, volumeID, partition, nonEmptyPartitions)
+	mdDeviceName, err := AssembleMDDevice(ctx, nodeID, volumeID, localPartitions, nonEmptyPartitions)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to assemble MD device")
 		return "", status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)

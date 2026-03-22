@@ -54,12 +54,12 @@ func AddImportedPartitions(
 			csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID", "pvc", volumeID)
 			continue
 		}
-		var partition *blkid.DeviceInfo
 		volumeCRIndex := slices.IndexFunc(volumeCRs, func(v meshstorv1.MeshStorVolume) bool { return v.Name == volumeID })
-		if HasAllLocalPartitions(&volumeCRs[volumeCRIndex], localPartitions) {
-			partition = &localPartitions[0]
+		if volumeCRIndex >= 0 && len(localPartitions) > 0 && !HasAllLocalPartitions(&volumeCRs[volumeCRIndex], localPartitions) {
+			csilog.LogWarningS(ctx, "local partitions count does not match drivesPerCopy",
+				"pvc", volumeID, "localPartitions", len(localPartitions), "drivesPerCopy", max(volumeCRs[volumeCRIndex].Spec.DrivesPerCopy, 1))
 		}
-		_, err = AssembleMDDevice(ctx, localNodeID, volumeID, partition, partitions)
+		_, err = AssembleMDDevice(ctx, localNodeID, volumeID, localPartitions, partitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to assemble MD device", "pvc", volumeID)
 			continue

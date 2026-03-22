@@ -104,23 +104,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID")
 		return nil, status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
 	}
-	var partition *blkid.DeviceInfo
-	if len(localPartitions) > 0 {
-		partition = &localPartitions[0]
-	}
 	isLocalPartitionsMDEventsCounterEmpty, err := volume.IsLocalPartitionsMDEventsCounterEmpty(ctx, volumeCR, localPartitions)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check partition MD events counter")
 		return nil, status.Errorf(codes.Unavailable, "Failed to check partition MD events counter: %v", err)
 	}
 
-	// get expected partitions from volume CR
-	localCRPartitionUUIDs, remoteCRPartitions := k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, n.nodeID)
-	if partition != nil && len(localCRPartitionUUIDs) > 0 && !slices.Contains(localCRPartitionUUIDs, partition.PartitionUUID) {
-		csilog.LogErrorS(ctx, nil, "local partition does not match any CR partition", "localCRPartitionUUIDs", localCRPartitionUUIDs, "localPartitionUUID", partition.PartitionUUID)
-	}
-
 	// connect remote partitions from expected partitions
+	_, remoteCRPartitions := k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, n.nodeID)
 	var emptyPartitions []blkid.DeviceInfo
 	var nonEmptyPartitions []blkid.DeviceInfo
 	//nolint:nestif // yes, it needs refactoring
@@ -166,7 +157,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// assemble MD device if there are ex-raid-members to assemble
 	var mdDeviceName string
 	if len(nonEmptyPartitions) > 0 || (volume.HasAllLocalPartitions(volumeCR, localPartitions) && !isLocalPartitionsMDEventsCounterEmpty) {
-		mdDeviceName, err = volume.AssembleMDDevice(ctx, n.nodeID, req.GetVolumeId(), partition, nonEmptyPartitions)
+		mdDeviceName, err = volume.AssembleMDDevice(ctx, n.nodeID, req.GetVolumeId(), localPartitions, nonEmptyPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to assemble MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)
@@ -189,9 +180,6 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create local partitions")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create local partitions: %v", err)
-		}
-		if volume.HasAllLocalPartitions(volumeCR, localPartitions) {
-			partition = &localPartitions[0]
 		}
 	}
 
@@ -265,14 +253,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, status.Errorf(codes.Unavailable, "No partitions ready, skipping MD device creation")
 		}
 
-		mdDeviceName, err = volume.CreateMDDevice(ctx, req.GetVolumeId(), partition, emptyPartitions)
+		mdDeviceName, err = volume.CreateMDDevice(ctx, req.GetVolumeId(), localPartitions, emptyPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create MD device: %v", err)
 		}
 	} else {
 		mdDeviceUUID := volumeid.GetMDDeviceUUID(req.GetVolumeId())
-		err = volume.AddPartitionsToMDDevice(ctx, n.nodeID, mdDeviceUUID, mdDeviceName, true, partition, emptyPartitions)
+		err = volume.AddPartitionsToMDDevice(ctx, n.nodeID, mdDeviceUUID, mdDeviceName, true, localPartitions, emptyPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to add partitions to MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to add partitions to MD device: %v", err)
