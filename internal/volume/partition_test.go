@@ -21,7 +21,7 @@ func TestCleanupLocalVolumeCR_NilVolumeCR(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	deleted, err := volume.CleanupLocalVolumeCR(ctx, nil, "vol-1", "node-1", nil, nil)
+	deleted, err := volume.CleanupLocalVolumeCR(ctx, nil, "vol-1", "node-1", nil, nil) //nolint:staticcheck // nil is valid for removedPartitions
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

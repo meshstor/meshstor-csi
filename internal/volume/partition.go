@@ -76,24 +76,31 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 	return partitions, nil
 }
 
+// CleanupLocalVolumeCR removes local partition entries from the volume CR and deletes
+// the CR if no partitions remain. With DrivesPerCopy > 1, multiple partitions may
+// need to be removed for the same node.
 func CleanupLocalVolumeCR(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	volumeID string,
 	nodeID string,
 	volumeCR *meshstorv1.MeshStorVolume,
-	partition *blkid.DeviceInfo,
+	removedPartitions []blkid.DeviceInfo,
 ) (bool, error) {
 	if volumeCR == nil {
 		return true, nil
 	}
 
-	if partition != nil {
+	if len(removedPartitions) > 0 {
+		removedUUIDs := make(map[string]bool, len(removedPartitions))
+		for _, p := range removedPartitions {
+			removedUUIDs[p.PartitionUUID] = true
+		}
 		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartition) bool {
-			return partitionCR.PartitionUUID == partition.PartitionUUID
+			return removedUUIDs[partitionCR.PartitionUUID]
 		})
 	} else {
-		// partition is already deleted or never existed, remove it from the list
+		// partitions are already deleted or never existed, remove all entries for this node
 		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartition) bool {
 			return partitionCR.NodeID == nodeID
 		})

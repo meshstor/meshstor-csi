@@ -188,11 +188,7 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 	}
 
 	// cleanup volume CR
-	var removedPartition *blkid.DeviceInfo
-	if len(removedPartitions) > 0 {
-		removedPartition = &removedPartitions[0]
-	}
-	deleted, err := volume.CleanupLocalVolumeCR(ctx, d.k8sClient, req.GetVolumeId(), cleanupNodeID, volumeCR, removedPartition)
+	deleted, err := volume.CleanupLocalVolumeCR(ctx, d.k8sClient, req.GetVolumeId(), cleanupNodeID, volumeCR, removedPartitions)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to cleanup local volume CR")
 		return nil, status.Errorf(codes.Unavailable, "Failed to cleanup local volume CR: %v", err)

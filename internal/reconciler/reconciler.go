@@ -178,19 +178,18 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			continue
 		}
 
-		var firstPartition *blkid.DeviceInfo
+		var removedPartitions []blkid.DeviceInfo
 		for _, partition := range localPartitions {
 			err = volume.RemoveLocalPartition(ctx, &partition, nodeID, volumeCR)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name, "partitionUUID", partition.PartitionUUID)
-			}
-			if firstPartition == nil {
-				firstPartition = &partition
+			} else {
+				removedPartitions = append(removedPartitions, partition)
 			}
 		}
 		volumeLock.Unlock(volumeCR.Name)
 
-		deleted, err := volume.CleanupLocalVolumeCR(ctx, k8sClient, volumeCR.Name, nodeID, volumeCR, firstPartition)
+		deleted, err := volume.CleanupLocalVolumeCR(ctx, k8sClient, volumeCR.Name, nodeID, volumeCR, removedPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to cleanup local volume", "pvc", volumeCR.Name)
 			continue
