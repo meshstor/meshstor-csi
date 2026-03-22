@@ -5,8 +5,14 @@
 
 package blkid
 
+import "context"
+
 // to check this stub, run:
 // grep "^func " pkg/blkid/sysfs.go pkg/blkid/sysfs_stub.go | cut -d : -f 2 | sort | uniq -c
+
+func readSysfsFile(path string) string {
+	return ""
+}
 
 func getDeviceTransport(deviceName string) string {
 	return ""
@@ -64,15 +70,19 @@ func getDeviceModel(deviceName string) string {
 	return ""
 }
 
-func getDeviceLogicalSectorSize(deviceName string) uint16 {
+func GetDeviceLogicalSectorSize(deviceName string) uint16 {
 	return 0
 }
 
-func ProcessAllDevices() ([]DeviceInfo, error) {
+func ProcessAllDevices(ctx context.Context) ([]DeviceInfo, error) {
 	return nil, ErrUnsupported
 }
 
-func ProcessDependencies(parentName string) []DeviceInfo {
+func ProcessDependencies(ctx context.Context, parentName string) []DeviceInfo {
+	return processDependencies(ctx, parentName, make(map[string]struct{}))
+}
+
+func processDependencies(ctx context.Context, parentName string, processed map[string]struct{}) []DeviceInfo {
 	return nil
 }
 
@@ -80,18 +90,31 @@ func getDeviceTransportAddress(deviceName string) string {
 	return ""
 }
 
-func getMDDeviceUUID(mdDeviceName string) string {
+func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 	return ""
 }
 
-func getMDDeviceState(mdDeviceName string) string {
+func getMDDeviceState(deviceName string, holders []string) string {
 	return ""
 }
 
-func GetDeviceHolders(deviceName string) []string {
-	return nil
+func getMDDeviceMembers(mdDeviceName string) map[string]string {
+	mdMembers := make(map[string]string)
+	return mdMembers
 }
 
-func getDeviceInfo(deviceName string, parentName string) DeviceInfo {
+func readSymlinkDir(dirPath string, includeHidden bool) []string {
+	return []string{}
+}
+
+func GetDeviceHolders(deviceName string, includeHidden bool) []string {
+	return []string{}
+}
+
+func getDeviceDependencies(deviceName string, includeHidden bool) []string {
+	return []string{}
+}
+
+func getDeviceInfo(ctx context.Context, deviceName string, parentName string) DeviceInfo {
 	return DeviceInfo{}
 }
