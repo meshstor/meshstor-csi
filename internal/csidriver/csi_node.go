@@ -108,14 +108,10 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if len(localPartitions) > 0 {
 		partition = &localPartitions[0]
 	}
-	partitionMDEventsCounter := blkid.MDEventsCounterUnknown
-	if partition != nil {
-		csilog.LogInfoS(ctx, "existing local partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID)
-		partitionMDEventsCounter, err = partition.GetMDEventsCounter(ctx)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to get partition MD events counter")
-			return nil, status.Errorf(codes.Unavailable, "Failed to get partition MD events counter: %v", err)
-		}
+	isLocalPartitionsMDEventsCounterEmpty, err := volume.IsLocalPartitionsMDEventsCounterEmpty(ctx, volumeCR, localPartitions)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to check partition MD events counter")
+		return nil, status.Errorf(codes.Unavailable, "Failed to check partition MD events counter: %v", err)
 	}
 
 	// get expected partitions from volume CR
@@ -154,7 +150,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// if PV was formatted, but no ex-raid-members found, we are in trouble
-	if !volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) == 0 && (partition == nil || partitionMDEventsCounter == blkid.MDEventsCounterEmpty) {
+	if !volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) == 0 && (!volume.HasAllLocalPartitions(volumeCR, localPartitions) || isLocalPartitionsMDEventsCounterEmpty) {
 		if volumeCR.Status.NodeName != n.nodeID {
 			volumeCR.Status.NodeName = n.nodeID
 			err = n.k8sClient.UpdateVolumeStatus(ctx, volumeCR)
@@ -169,7 +165,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// assemble MD device if there are ex-raid-members to assemble
 	var mdDeviceName string
-	if len(nonEmptyPartitions) > 0 || (partition != nil && partitionMDEventsCounter != blkid.MDEventsCounterEmpty) {
+	if len(nonEmptyPartitions) > 0 || (volume.HasAllLocalPartitions(volumeCR, localPartitions) && !isLocalPartitionsMDEventsCounterEmpty) {
 		mdDeviceName, err = volume.AssembleMDDevice(ctx, n.nodeID, req.GetVolumeId(), partition, nonEmptyPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to assemble MD device")
@@ -197,7 +193,6 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		if volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 			partition = &localPartitions[0]
 		}
-		// partitionMDEventsCounter = blkid.MDEventsCounterEmpty // TODO: uncomment this if it used in the code below
 	}
 
 	// Without a local partition, the driver cannot evict an unmanaged pod after a network connection loss.
@@ -208,7 +203,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.Unavailable, "Failed to check pod ownerReferences: %v", err)
 	}
 	if !podManaged {
-		if partition == nil {
+		if !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 			csilog.LogErrorS(
 				ctx, nil,
 				"no local partition created, and the pod has no managing controller; "+
@@ -265,7 +260,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// add empty partitions to MD device
 	if mdDeviceName == "" {
-		if len(emptyPartitions) == 0 && partition == nil {
+		if len(emptyPartitions) == 0 && !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 			csilog.LogWarningS(ctx, "no partitions ready, skipping MD device creation")
 			return nil, status.Errorf(codes.Unavailable, "No partitions ready, skipping MD device creation")
 		}

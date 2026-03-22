@@ -29,6 +29,23 @@ func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions 
 	return len(localPartitions) >= max(volumeCR.Spec.DrivesPerCopy, 1)
 }
 
+func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localPartitions []blkid.DeviceInfo) (bool, error) {
+	if !HasAllLocalPartitions(volumeCR, localPartitions) {
+		return true, nil
+	}
+	for _, partition := range localPartitions {
+		eventsCounter, err := partition.GetMDEventsCounter(ctx)
+		if err != nil {
+			return true, err
+		}
+		if eventsCounter == blkid.MDEventsCounterEmpty {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
 // CreateLocalPartitions creates up to drivesPerCopy partitions for the volume on different local drives.
 // Returns nil slice when no drives with sufficient capacity are available (the volume will use remote-only storage).
 func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo) ([]blkid.DeviceInfo, error) {
