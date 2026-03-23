@@ -519,7 +519,7 @@ wait_msvol_sync() {
 	while [ "${elapsed}" -lt "${timeout}" ]; do
 		local current
 		current=$(get_msvol_field "${vol_name}" '{.status.syncPercentage}')
-		if [ "${current}" = "${percentage}" ]; then
+		if [ "${current}" = "${percentage}%" ]; then
 			log "Volume ${vol_name} sync at ${percentage}% (${elapsed}s)"
 			return 0
 		fi

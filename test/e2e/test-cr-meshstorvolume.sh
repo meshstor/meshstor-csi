@@ -84,7 +84,7 @@ check "status.activeDevices" "${active}" '[ "${active}" = "${EXPECTED_DEVICES}" 
 check "status.totalDevices" "${total}" '[ "${total}" = "${EXPECTED_DEVICES}" ]'
 check "status.failedDevices" "${failed}" '[ "${failed:-0}" = "0" ]'
 check "status.downDevices" "${down}" '[ "${down:-0}" = "0" ]'
-check "status.syncPercentage" "${sync}" '[ "${sync}" = "100" ]'
+check "status.syncPercentage" "${sync}" '[ "${sync}" = "100%" ]'
 
 # ---------- partitions ----------
 partition_count=$(kubectl get msvol "${vol_name}" \
