@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -59,16 +60,63 @@ func GetPartitionUUID(volumeID string) string {
 	return PartitionPrefix + randomHexSegment + "-" + GetVolumeIDSuffix(volumeID, 18, 40) //nolint:mnd // yes, magic numbers
 }
 
-// GetPartitionLabel returns the partition label for the volume.
-// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> meshstor-pvc-00b37c01-6223-44a4.
-func GetPartitionLabel(volumeID string) string {
+// GetPartitionLabel returns a unique partition label for the volume.
+// It scans existingLabels for sequence numbers already in use and returns
+// the label with the minimal unused number (starting at 1).
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> meshstor-0001-pvc-00b37c01-6223.
+// Format: "meshstor-" (9) + "NNNN-" (5) + 17 bytes (volume ID prefix) = 31 bytes length.
+func GetPartitionLabel(volumeID string, existingLabels []string) string {
 	if !IsValidVolumeID(volumeID) {
 		return ""
 	}
 
-	// "meshstor-" (9) + 22 bytes (volume ID prefix) = 31 bytes length
-	// not a 32, becase we don't want to add "-" (dash) at the end of the label
-	return "meshstor-" + GetVolumeIDSuffix(volumeID, 0, 22) //nolint:mnd // yes, magic numbers
+	// "meshstor-" (9) + "NNNN-" (5) + 17 bytes (volume ID prefix) = 31 bytes length
+	volumeSuffix := GetVolumeIDSuffix(volumeID, 0, 17) //nolint:mnd // yes, magic numbers
+
+	// Collect used sequence numbers from existing labels matching this volume.
+	usedNumbers := make(map[int]bool)
+	for _, label := range existingLabels {
+		num := parsePartitionLabelNumber(label, volumeSuffix)
+		if num > 0 {
+			usedNumbers[num] = true
+		}
+	}
+
+	// Find the minimal unused sequence number starting at 1.
+	seqNum := 1
+	for usedNumbers[seqNum] {
+		seqNum++
+	}
+
+	return fmt.Sprintf("meshstor-%04d-%s", seqNum, volumeSuffix) //nolint:mnd // yes, magic numbers
+}
+
+// parsePartitionLabelNumber extracts the sequence number from a partition label
+// if it matches the format "meshstor-NNNN-<volumeSuffix>". Returns 0 if no match.
+func parsePartitionLabelNumber(label string, volumeSuffix string) int {
+	// Expected format: "meshstor-NNNN-<volumeSuffix>"
+	prefix := "meshstor-"
+	if !strings.HasPrefix(label, prefix) {
+		return 0
+	}
+
+	rest := label[len(prefix):]
+	// rest should be "NNNN-<volumeSuffix>"
+	if len(rest) < 5 || rest[4] != '-' { //nolint:mnd // "NNNN-" is 5 chars
+		return 0
+	}
+
+	numStr := rest[:4] //nolint:mnd // 4-digit sequence number
+	if !strings.HasSuffix(rest, volumeSuffix) {
+		return 0
+	}
+
+	num, err := strconv.Atoi(numStr)
+	if err != nil || num <= 0 {
+		return 0
+	}
+
+	return num
 }
 
 // GetMDDeviceUUID returns the MD UUID for the software RAID device.

@@ -96,12 +96,20 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 
+	// Collect existing partition labels so GetPartitionLabel can find the minimal unused number.
+	existingLabels := make([]string, 0, drivesPerCopy)
+	for _, p := range localPartitions {
+		if p.PartitionLabel != "" {
+			existingLabels = append(existingLabels, p.PartitionLabel)
+		}
+	}
+
 	partitions := make([]blkid.DeviceInfo, 0, drivesPerCopy)
 	partitions = append(partitions, localPartitions...)
 	for driveIndex := range remainingCount {
 		deviceName := availableDevices[driveIndex].Spec.Device
 		partitionUUID := volumeid.GetPartitionUUID(volumeCR.Name)
-		partitionLabel := volumeid.GetPartitionLabel(volumeCR.Name)
+		partitionLabel := volumeid.GetPartitionLabel(volumeCR.Name, existingLabels)
 		if partitionUUID == "" || partitionLabel == "" {
 			return nil, fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, volumeCR.Name)
 		}
@@ -110,6 +118,7 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		if err != nil {
 			return nil, err
 		}
+		existingLabels = append(existingLabels, partitionLabel)
 		devicecache.Invalidate(ctx)
 		csilog.LogInfoS(ctx, "created new partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID, "driveIndex", driveIndex)
 		partitions = append(partitions, *partition)

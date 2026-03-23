@@ -31,6 +31,7 @@ type DeviceInfo struct {
 	FSUUID                 string
 	MDUUID                 string
 	PartitionUUID          string
+	PartitionLabel         string
 	ParentName             string
 	Serial                 string
 	Size                   uint64
@@ -49,6 +50,7 @@ type DeviceInfo struct {
 const (
 	FSUUID                 = "UUID"
 	PARTUUID               = "PART_ENTRY_UUID"
+	PARTNAME               = "PART_ENTRY_NAME"
 	TypeDisk               = "disk"
 	TypeMD                 = "md"
 	TypeMD1                = "raid1"

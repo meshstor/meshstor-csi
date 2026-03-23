@@ -464,6 +464,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 	var fsUUID string
 	var mdUUID string
 	var partitionUUID string
+	var partitionLabel string
 
 	devicePath := filepath.Join("/dev", filepath.Base(deviceName))
 	cmd := exec.CommandContext(ctx, "blkid", "-o", "export", "-p", devicePath) //nolint:gosec // it should be safe with filepath.Base
@@ -471,6 +472,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 	if err == nil { // we intentionally ignore errors here
 		fsUUID = findKeyValue(output, FSUUID)
 		partitionUUID = findKeyValue(output, PARTUUID)
+		partitionLabel = findKeyValue(output, PARTNAME)
 	}
 
 	mdMembers := make(map[string]string)
@@ -507,6 +509,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		FSUUID:                 fsUUID,
 		MDUUID:                 mdUUID,
 		PartitionUUID:          partitionUUID,
+		PartitionLabel:         partitionLabel,
 		DeviceTransport:        deviceTransport,
 		DeviceType:             deviceType,
 		MDMembers:              mdMembers,

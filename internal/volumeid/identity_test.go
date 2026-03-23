@@ -157,42 +157,81 @@ func TestGetPartitionUUID(t *testing.T) {
 	}
 }
 
+//nolint:funlen // it is just long, not complex
 func TestGetPartitionLabel(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		in   string
-		want string
+		name           string
+		in             string
+		existingLabels []string
+		want           string
 	}{
 		{
-			name: "valid_example",
-			in:   "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			want: "meshstor-pvc-00b37c01-6223-44a4",
+			name:           "valid_first_partition",
+			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
+			existingLabels: nil,
+			want:           "meshstor-0001-pvc-00b37c01-6223",
 		},
 		{
-			name: "valid_another",
-			in:   "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
-			want: "meshstor-pvc-f8ed0ca4-7ec5-4f9d",
+			name:           "valid_second_partition",
+			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
+			existingLabels: []string{"meshstor-0001-pvc-00b37c01-6223"},
+			want:           "meshstor-0002-pvc-00b37c01-6223",
 		},
 		{
-			name: "invalid_empty",
-			in:   "",
-			want: "",
+			name:           "valid_gap_fills_first",
+			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
+			existingLabels: []string{"meshstor-0002-pvc-00b37c01-6223", "meshstor-0003-pvc-00b37c01-6223"},
+			want:           "meshstor-0001-pvc-00b37c01-6223",
 		},
 		{
-			name: "invalid_format",
-			in:   "pvc-invalid",
-			want: "",
+			name:           "valid_gap_in_middle",
+			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
+			existingLabels: []string{"meshstor-0001-pvc-00b37c01-6223", "meshstor-0003-pvc-00b37c01-6223"},
+			want:           "meshstor-0002-pvc-00b37c01-6223",
+		},
+		{
+			name:           "valid_another_volume",
+			in:             "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
+			existingLabels: nil,
+			want:           "meshstor-0001-pvc-f8ed0ca4-7ec5",
+		},
+		{
+			name:           "ignores_labels_from_different_volume",
+			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
+			existingLabels: []string{"meshstor-0001-pvc-f8ed0ca4-7ec5"},
+			want:           "meshstor-0001-pvc-00b37c01-6223",
+		},
+		{
+			name:           "label_is_31_bytes",
+			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
+			existingLabels: nil,
+			want:           "meshstor-0001-pvc-00b37c01-6223",
+		},
+		{
+			name:           "invalid_empty",
+			in:             "",
+			existingLabels: nil,
+			want:           "",
+		},
+		{
+			name:           "invalid_format",
+			in:             "pvc-invalid",
+			existingLabels: nil,
+			want:           "",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := volumeid.GetPartitionLabel(tt.in)
+			got := volumeid.GetPartitionLabel(tt.in, tt.existingLabels)
 			if got != tt.want {
 				t.Errorf("GetPartitionLabel(%q)=%q, want %q", tt.in, got, tt.want)
+			}
+			if tt.want != "" && len(got) != 31 {
+				t.Errorf("GetPartitionLabel(%q) length=%d, want 31", tt.in, len(got))
 			}
 		})
 	}
