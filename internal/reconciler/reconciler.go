@@ -207,6 +207,12 @@ func ensureLocalPartitions(
 // transitionRequestedToCreated updates partition states from Requested to Created
 // only for partitions that are currently in StateRequested. Provider host performs
 // this transition; consumer hosts handle all other state transitions.
+//
+// Handles two cases:
+//   - Exact UUID match: the CR entry already has a PartitionUUID that matches a local partition.
+//   - Empty UUID match: the CR entry has an empty PartitionUUID (newly requested partition).
+//     In this case, unmatched local partitions are assigned to empty-UUID Requested entries
+//     in order, and UpdateVolumeLocalPartition fills in the real UUID.
 func transitionRequestedToCreated(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -215,17 +221,23 @@ func transitionRequestedToCreated(
 	localPartitions []blkid.DeviceInfo,
 ) {
 	requestedUUIDs := make(map[string]bool)
+	hasEmptyUUID := false
 	for _, p := range volumeCR.Status.Partitions {
 		if p.NodeID == nodeID && p.State == k8s.StateRequested {
-			requestedUUIDs[p.PartitionUUID] = true
+			if p.PartitionUUID == "" {
+				hasEmptyUUID = true
+			} else {
+				requestedUUIDs[p.PartitionUUID] = true
+			}
 		}
 	}
-	if len(requestedUUIDs) == 0 {
+	if len(requestedUUIDs) == 0 && !hasEmptyUUID {
 		return
 	}
 
+	updated := false
 	for _, localPartition := range localPartitions {
-		if !requestedUUIDs[localPartition.PartitionUUID] {
+		if !requestedUUIDs[localPartition.PartitionUUID] && !hasEmptyUUID {
 			continue
 		}
 		updatedVolumeCR, updateErr := k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, nodeID, localPartition.PartitionUUID, k8s.StateCreated)
@@ -235,8 +247,11 @@ func transitionRequestedToCreated(
 			continue
 		}
 		*volumeCR = *updatedVolumeCR
+		updated = true
 	}
-	csilog.LogInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", k8s.StateCreated)
+	if updated {
+		csilog.LogInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", k8s.StateCreated)
+	}
 }
 
 // matchPartitionNSIDs maps each local partition UUID to its NVMEoFNamespaceID from the CR status.
