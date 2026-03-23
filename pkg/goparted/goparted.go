@@ -490,7 +490,7 @@ func GetBiggestGap(deviceName string) (uint64, error) {
 
 	table, err := disk.GetPartitionTable()
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %w", ErrDiskNotGPT, err)
 	}
 
 	gptTable, ok := table.(*gpt.Table)
