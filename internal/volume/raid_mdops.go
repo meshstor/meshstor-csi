@@ -16,7 +16,7 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-func CreateMDDevice(ctx context.Context, volumeID string, localPartitions []blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
+func CreateMDDevice(ctx context.Context, volumeID string, numberOfCopies int, drivesPerCopy int, localPartitions []blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
 	mdDeviceName := mdraid.CalculateNextDeviceName()
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
@@ -40,11 +40,9 @@ func CreateMDDevice(ctx context.Context, volumeID string, localPartitions []blki
 	}
 	if len(allPartitionPaths) == 0 {
 		return "", ErrNoPartitionsFound
-	} else if len(allPartitionPaths) == 1 {
-		allPartitionPaths = append(allPartitionPaths, "missing")
 	}
 
-	err := mdraid.Create(ctx, mdDeviceName, mdDeviceUUID, allPartitionPaths)
+	err := mdraid.Create(ctx, mdDeviceName, mdDeviceUUID, numberOfCopies, drivesPerCopy, allPartitionPaths)
 	if err != nil {
 		return "", err
 	}

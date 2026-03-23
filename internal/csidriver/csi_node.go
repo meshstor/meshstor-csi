@@ -253,7 +253,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, status.Errorf(codes.Unavailable, "No partitions ready, skipping MD device creation")
 		}
 
-		mdDeviceName, err = volume.CreateMDDevice(ctx, req.GetVolumeId(), localPartitions, emptyPartitions)
+		mdDeviceName, err = volume.CreateMDDevice(ctx, req.GetVolumeId(), numberOfCopies, drivesPerCopy, localPartitions, emptyPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create MD device: %v", err)

@@ -8,19 +8,45 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 )
 
-// Create runs `mdadm --create` to create a new RAID1 device with the given
-// partitions. partitionPaths must be absolute paths (e.g. /dev/nvme0n1p1).
-func Create(ctx context.Context, deviceName string, uuid string, partitionPaths []string) error {
-	commandArgs := make([]string, 0, 12+len(partitionPaths)) //nolint:mnd // mdadm CLI arguments plus partitions
-	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level=1", "--bitmap=internal", "--raid-devices=2", "--metadata=1.2", "--homehost=any", "--assume-clean")
+// Create runs `mdadm --create` to create a new MD RAID device with the given
+// partitions. The RAID level is determined by numberOfCopies and drivesPerCopy:
+//
+//   - drivesPerCopy=1              → RAID1 (mirror)
+//   - numberOfCopies=1, drivesPerCopy≥2 → RAID10 (striped mirror, degraded)
+//   - numberOfCopies≥2, drivesPerCopy≥2 → RAID10 (striped mirror)
+//
+// partitionPaths must be absolute paths (e.g. /dev/nvme0n1p1). If fewer
+// partitions are provided than the RAID level requires, the remaining slots
+// are filled with "missing" placeholders automatically.
+func Create(ctx context.Context, deviceName string, uuid string, numberOfCopies int, drivesPerCopy int, partitionPaths []string) error {
+	level, layout, raidDevices, err := DetermineRAIDLevel(numberOfCopies, drivesPerCopy)
+	if err != nil {
+		return err
+	}
+
+	// Pad with "missing" placeholders up to the effective raid-devices count
+	// (e.g. RAID10 degraded with numberOfCopies=1, drivesPerCopy=2 needs 4
+	// devices but the caller may supply only 2 real partitions).
+	allPaths := partitionPaths
+	for len(allPaths) < raidDevices {
+		allPaths = append(allPaths, "missing")
+	}
+
+	commandArgs := make([]string, 0, 14+len(allPaths)) //nolint:mnd // mdadm CLI arguments plus partitions
+	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level="+level, "--bitmap=internal")
+	commandArgs = append(commandArgs, "--raid-devices="+strconv.Itoa(raidDevices), "--metadata=1.2", "--homehost=any", "--assume-clean")
+	if layout != "" {
+		commandArgs = append(commandArgs, "--layout="+layout)
+	}
 	commandArgs = append(commandArgs, "--uuid", uuid)
 	commandArgs = append(commandArgs, filepath.Join("/dev", deviceName))
-	commandArgs = append(commandArgs, partitionPaths...)
+	commandArgs = append(commandArgs, allPaths...)
 
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
