@@ -73,39 +73,6 @@ func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
 	}
 }
 
-func TestGetPartitionState(t *testing.T) {
-	t.Parallel()
-
-	partitions := []meshstorv1.MeshStorVolumePartition{
-		{
-			NodeID:        "node-one",
-			PartitionUUID: "partition-one",
-			State:         k8s.StateCreated,
-		},
-		{
-			NodeID:        "node-two",
-			PartitionUUID: "partition-two",
-			State:         k8s.StateSyncing,
-		},
-	}
-
-	state, found := k8s.GetPartitionState(partitions, "node-two")
-	if !found {
-		t.Fatal("GetPartitionState returned found=false, want true")
-	}
-	if state != k8s.StateSyncing {
-		t.Fatalf("GetPartitionState state=%q, want %q", state, k8s.StateSyncing)
-	}
-
-	state, found = k8s.GetPartitionState(partitions, "node-three")
-	if found {
-		t.Fatal("GetPartitionState returned found=true, want false")
-	}
-	if state != "" {
-		t.Fatalf("GetPartitionState state=%q, want empty string", state)
-	}
-}
-
 func TestGetVolumeCapacityBytes(t *testing.T) {
 	t.Parallel()
 

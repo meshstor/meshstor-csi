@@ -80,11 +80,15 @@ func CollectPartitionsForExporting(
 		if volumeCR.Status.NodeName == nodeID || volumeCR.Status.NodeName == "" {
 			continue
 		}
-		state, ok := k8s.GetPartitionState(volumeCR.Status.Partitions, nodeID)
-		if !ok {
-			continue
+		hasExportablePartition := false
+		for _, p := range volumeCR.Status.Partitions {
+			if p.NodeID == nodeID && (p.State == k8s.StateRequested || slices.Contains(k8s.MountablePartitionStates, p.State)) {
+				hasExportablePartition = true
+
+				break
+			}
 		}
-		if state != k8s.StateRequested && !slices.Contains(k8s.MountablePartitionStates, state) {
+		if !hasExportablePartition {
 			continue
 		}
 
@@ -110,7 +114,15 @@ func CollectPartitionsForExporting(
 			}
 		}
 
-		if state == k8s.StateRequested {
+		hasRequestedPartition := false
+		for _, p := range volumeCR.Status.Partitions {
+			if p.NodeID == nodeID && p.State == k8s.StateRequested {
+				hasRequestedPartition = true
+
+				break
+			}
+		}
+		if hasRequestedPartition {
 			// Provider host can do transitions from Requested to Created.
 			// All other states are handled by consumer hosts.
 			for _, localPartition := range localPartitions {
@@ -144,8 +156,18 @@ func CollectPartitionsForExporting(
 			continue
 		}
 
+		exportableUUIDs := make(map[string]bool)
+		for _, p := range volumeCR.Status.Partitions {
+			if p.NodeID == nodeID && p.PartitionUUID != "" && (p.State == k8s.StateRequested || slices.Contains(k8s.MountablePartitionStates, p.State)) {
+				exportableUUIDs[p.PartitionUUID] = true
+			}
+		}
+
 		nsidMap := matchPartitionNSIDs(volumeCR.Status.Partitions, nodeID, localPartitions)
 		for _, localPartition := range localPartitions {
+			if !exportableUUIDs[lp.PartitionUUID] {
+				continue
+			}
 			nsid := nsidMap[localPartition.PartitionUUID]
 			if nsid == 0 {
 				csilog.LogErrorS(ctx, nil, "no NSID found for partition, skipping export", "pvc", volumeCR.Name, "partitionUUID", localPartition.PartitionUUID)
@@ -208,8 +230,13 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 		if volumeCR.Status.NodeName == nodeID {
 			continue
 		}
-		state, ok := k8s.GetPartitionState(volumeCR.Status.Partitions, nodeID)
-		if !ok || state != k8s.StateDeleting {
+		deletingUUIDs := make(map[string]bool)
+		for _, p := range volumeCR.Status.Partitions {
+			if p.NodeID == nodeID && p.State == k8s.StateDeleting {
+				deletingUUIDs[p.PartitionUUID] = true
+			}
+		}
+		if len(deletingUUIDs) == 0 {
 			continue
 		}
 
@@ -226,6 +253,9 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 
 		var removedPartitions []blkid.DeviceInfo
 		for _, partition := range localPartitions {
+			if !deletingUUIDs[partition.PartitionUUID] {
+				continue
+			}
 			err = volume.RemoveLocalPartition(ctx, &partition, nodeID, volumeCR)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name, "partitionUUID", partition.PartitionUUID)

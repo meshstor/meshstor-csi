@@ -21,17 +21,6 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/network"
 )
 
-// GetPartitionState returns the state of a partition for the given node.
-func GetPartitionState(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) (string, bool) {
-	for _, partition := range partitions {
-		if partition.NodeID == nodeID {
-			return partition.State, true
-		}
-	}
-
-	return "", false
-}
-
 // IsNodeReady checks if a node has a Ready condition with a status of True.
 func IsNodeReady(node corev1.Node) bool {
 	for _, condition := range node.Status.Conditions {
