@@ -46,11 +46,18 @@ func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshst
 	return false, nil
 }
 
-// CreateLocalPartitions creates up to drivesPerCopy partitions for the volume on different local drives.
+// CreateLocalPartitions creates partitions for the volume on local drives that don't already have one.
+// It skips drives that already hold a partition from localPartitions, creating only the remaining
+// partitions needed to reach drivesPerCopy. Returns all local partitions (existing + newly created).
 // Returns nil slice when no drives with sufficient capacity are available (the volume will use remote-only storage).
-func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo) ([]blkid.DeviceInfo, error) {
+func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo, localPartitions []blkid.DeviceInfo) ([]blkid.DeviceInfo, error) {
 	if localNode.NodeID == "" {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
+	}
+
+	drivesPerCopy := max(volumeCR.Spec.DrivesPerCopy, 1)
+	if len(localPartitions) >= drivesPerCopy {
+		return localPartitions, nil
 	}
 
 	capacityBytes, err := k8s.GetVolumeCapacityBytes(volumeCR)
@@ -67,20 +74,32 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		csilog.LogWarningS(ctx, "no selected block devices found, using remote block devices")
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
-	deviceNames := lo.Map(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
+
+	// Exclude drives that already have a local partition for this volume.
+	occupiedDrives := make(map[string]bool, len(localPartitions))
+	for _, p := range localPartitions {
+		occupiedDrives[p.ParentName] = true
+	}
+	availableDevices := lo.Filter(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) bool {
+		return !occupiedDrives[device.Spec.Device]
+	})
+
+	deviceNames := lo.Map(availableDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
 	csilog.LogInfoS(ctx, "selected block devices", "devices", deviceNames)
 
-	drivesPerCopy := max(volumeCR.Spec.DrivesPerCopy, 1)
-	if drivesPerCopy > len(selectedBlockDevices) {
+	remainingCount := drivesPerCopy - len(localPartitions)
+	if remainingCount > len(availableDevices) {
 		csilog.LogWarningS(ctx, "not enough local drives for drivesPerCopy",
-			"drivesPerCopy", drivesPerCopy, "availableDrives", len(selectedBlockDevices))
+			"drivesPerCopy", drivesPerCopy, "existingPartitions", len(localPartitions),
+			"remainingCount", remainingCount, "availableDrives", len(availableDevices))
 
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 
 	partitions := make([]blkid.DeviceInfo, 0, drivesPerCopy)
-	for driveIndex := range drivesPerCopy {
-		deviceName := selectedBlockDevices[driveIndex].Spec.Device
+	partitions = append(partitions, localPartitions...)
+	for driveIndex := range remainingCount {
+		deviceName := availableDevices[driveIndex].Spec.Device
 		partitionUUID := volumeid.GetPartitionUUID(volumeCR.Name)
 		partitionLabel := volumeid.GetPartitionLabel(volumeCR.Name)
 		if partitionUUID == "" || partitionLabel == "" {

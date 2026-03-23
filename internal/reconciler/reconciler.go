@@ -192,7 +192,7 @@ func ensureLocalPartitions(
 		return nil
 	}
 
-	localPartitions, createErr := volume.CreateLocalPartitions(ctx, volumeCR, nodes[nodeID])
+	localPartitions, createErr := volume.CreateLocalPartitions(ctx, volumeCR, nodes[nodeID], localPartitions)
 	volumeLock.Unlock(volumeCR.Name)
 	if createErr != nil || !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 		// TODO: need to increase failure count and retry

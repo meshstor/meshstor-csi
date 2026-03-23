@@ -82,7 +82,7 @@ func TestCreateLocalPartitions_InvalidNode(t *testing.T) {
 	}
 
 	// Empty node ID should fail
-	_, err := volume.CreateLocalPartitions(ctx, volumeCR, nodeinfo.NodeInfo{})
+	_, err := volume.CreateLocalPartitions(ctx, volumeCR, nodeinfo.NodeInfo{}, nil)
 	if err == nil {
 		t.Fatal("expected error for empty node ID")
 	}

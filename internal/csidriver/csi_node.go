@@ -176,7 +176,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 
 		// create local partitions if PV never was formatted or if there are remote partitions with data
-		localPartitions, err = volume.CreateLocalPartitions(ctx, volumeCR, nodes[n.nodeID])
+		localPartitions, err = volume.CreateLocalPartitions(ctx, volumeCR, nodes[n.nodeID], localPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create local partitions")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create local partitions: %v", err)
