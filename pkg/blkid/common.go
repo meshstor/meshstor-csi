@@ -53,6 +53,7 @@ const (
 	PARTNAME               = "PART_ENTRY_NAME"
 	TypeDisk               = "disk"
 	TypeMD                 = "md"
+	TypeMD0                = "raid0"
 	TypeMD1                = "raid1"
 	TypeMD10               = "raid10"
 	TypeLoop               = "loop"
@@ -89,7 +90,7 @@ func findKeyValue(output []byte, key string) string {
 
 // IsMDDevice returns true if the device is an MD (software RAID) device of any level.
 func (di *DeviceInfo) IsMDDevice() bool {
-	return di.DeviceType == TypeMD || di.DeviceType == TypeMD1 || di.DeviceType == TypeMD10
+	return di.DeviceType == TypeMD || di.DeviceType == TypeMD0 || di.DeviceType == TypeMD1 || di.DeviceType == TypeMD10
 }
 
 func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {

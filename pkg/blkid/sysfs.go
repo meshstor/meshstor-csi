@@ -485,7 +485,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		partitionUUID = getNVMEoFGlobalID(deviceName)
 		mdUUID = fsUUID
 		fsUUID = ""
-	} else if deviceType == TypeMD || deviceType == TypeMD1 || deviceType == TypeMD10 {
+	} else if deviceType == TypeMD || deviceType == TypeMD0 || deviceType == TypeMD1 || deviceType == TypeMD10 {
 		// md device has no PART_ENTRY_UUID in blkid output
 		// /dev/md101: UUID="77777772-3f1b-437d-a954-8235423f6c49"
 		// /sys/class/block/md101/md/uuid:77777771-3f1b-437d-a954-8235423f6c49

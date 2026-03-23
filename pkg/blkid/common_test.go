@@ -75,6 +75,7 @@ func TestIsMDDevice(t *testing.T) {
 		expected   bool
 	}{
 		{"md_type", TypeMD, true},
+		{"raid0_type", TypeMD0, true},
 		{"raid1_type", TypeMD1, true},
 		{"raid10_type", TypeMD10, true},
 		{"disk_type", TypeDisk, false},
