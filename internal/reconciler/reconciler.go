@@ -65,7 +65,7 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 	}
 }
 
-//nolint:funlen,gocognit // it is long, but still readable
+//nolint:funlen // it is long, but still readable
 func CollectPartitionsForExporting(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -80,66 +80,26 @@ func CollectPartitionsForExporting(
 		if volumeCR.Status.NodeName == nodeID || volumeCR.Status.NodeName == "" {
 			continue
 		}
-		hasExportablePartition := false
-		for _, p := range volumeCR.Status.Partitions {
-			if p.NodeID == nodeID && (p.State == k8s.StateRequested || slices.Contains(k8s.MountablePartitionStates, p.State)) {
-				hasExportablePartition = true
 
-				break
-			}
-		}
-		if !hasExportablePartition {
+		exportableUUIDs := collectExportableUUIDs(volumeCR.Status.Partitions, nodeID)
+		// "continue" only when there are no exportable partitions at all.
+		// don't do "len(exportableUUIDs) == 0" because some partitions may don't have assigned UUID yet
+		if exportableUUIDs == nil {
 			continue
 		}
 
-		localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID", "pvc", volumeCR.Name)
-
+		localPartitions := ensureLocalPartitions(ctx, volumeCR, nodeID, volumeLock, nodes)
+		if localPartitions == nil {
 			continue
 		}
-		if !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
-			err := volumeLock.Lock(volumeCR.Name)
-			if err != nil {
-				continue
-			}
 
-			localPartitions, createErr := volume.CreateLocalPartitions(ctx, volumeCR, nodes[nodeID])
-			volumeLock.Unlock(volumeCR.Name)
-			if createErr != nil || !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
-				// we are in trouble here: local partition creation failed.
-				// TODO: need to increase failure count and retry
-				csilog.LogErrorS(ctx, createErr, "local partition creation failed", "pvc", volumeCR.Name)
-				continue
-			}
-		}
+		transitionRequestedToCreated(ctx, k8sClient, volumeCR, nodeID, localPartitions)
 
-		hasRequestedPartition := false
-		for _, p := range volumeCR.Status.Partitions {
-			if p.NodeID == nodeID && p.State == k8s.StateRequested {
-				hasRequestedPartition = true
-
-				break
-			}
-		}
-		if hasRequestedPartition {
-			// Provider host can do transitions from Requested to Created.
-			// All other states are handled by consumer hosts.
-			for _, localPartition := range localPartitions {
-				updatedVolumeCR, updateErr := k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, nodeID, localPartition.PartitionUUID, k8s.StateCreated)
-				if updateErr != nil {
-					csilog.LogErrorS(ctx, updateErr, "failed to update local partition status", "pvc", volumeCR.Name, "partitionUUID", localPartition.PartitionUUID)
-
-					continue
-				}
-				*volumeCR = *updatedVolumeCR
-			}
-			csilog.LogInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", k8s.StateCreated)
-		}
-
+		localNode := nodes[nodeID]
+		remoteNode := nodes[volumeCR.Status.NodeName]
 		transport, localAddress, remoteAddress, found := network.GetTransportAndAddresses(
-			nodes[nodeID].RDMAAddresses, nodes[volumeCR.Status.NodeName].RDMAAddresses,
-			nodes[nodeID].TCPAddresses, nodes[volumeCR.Status.NodeName].TCPAddresses,
+			localNode.RDMAAddresses, remoteNode.RDMAAddresses,
+			localNode.TCPAddresses, remoteNode.TCPAddresses,
 		)
 		if !found {
 			csilog.LogErrorS(
@@ -147,25 +107,18 @@ func CollectPartitionsForExporting(
 				"pvc", volumeCR.Name,
 				"localNodeID", nodeID,
 				"remoteNodeID", volumeCR.Status.NodeName,
-				"localNodeRDMAAddresses", nodes[nodeID].RDMAAddresses,
-				"remoteNodeRDMAAddresses", nodes[volumeCR.Status.NodeName].RDMAAddresses,
-				"localNodeTCPAddresses", nodes[nodeID].TCPAddresses,
-				"remoteNodeTCPAddresses", nodes[volumeCR.Status.NodeName].TCPAddresses,
+				"localNodeRDMAAddresses", localNode.RDMAAddresses,
+				"remoteNodeRDMAAddresses", remoteNode.RDMAAddresses,
+				"localNodeTCPAddresses", localNode.TCPAddresses,
+				"remoteNodeTCPAddresses", remoteNode.TCPAddresses,
 			)
 
 			continue
 		}
 
-		exportableUUIDs := make(map[string]bool)
-		for _, p := range volumeCR.Status.Partitions {
-			if p.NodeID == nodeID && p.PartitionUUID != "" && (p.State == k8s.StateRequested || slices.Contains(k8s.MountablePartitionStates, p.State)) {
-				exportableUUIDs[p.PartitionUUID] = true
-			}
-		}
-
 		nsidMap := matchPartitionNSIDs(volumeCR.Status.Partitions, nodeID, localPartitions)
 		for _, localPartition := range localPartitions {
-			if !exportableUUIDs[lp.PartitionUUID] {
+			if !exportableUUIDs[localPartition.PartitionUUID] {
 				continue
 			}
 			nsid := nsidMap[localPartition.PartitionUUID]
@@ -186,6 +139,104 @@ func CollectPartitionsForExporting(
 	}
 
 	return partitionsForExporting
+}
+
+// collectExportableUUIDs returns a set of partition UUIDs on nodeID that are in
+// an exportable state (Requested or any mountable state). Partitions without a
+// UUID yet (Requested with empty UUID) contribute to the set being non-empty
+// (the caller uses len > 0 as a gate) but are not added to the map.
+func collectExportableUUIDs(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) map[string]bool {
+	result := make(map[string]bool)
+	hasExportable := false
+	for _, partition := range partitions {
+		if partition.NodeID != nodeID {
+			continue
+		}
+		if partition.State != k8s.StateRequested && !slices.Contains(k8s.MountablePartitionStates, partition.State) {
+			continue
+		}
+		hasExportable = true
+		if partition.PartitionUUID != "" {
+			result[partition.PartitionUUID] = true
+		}
+	}
+	if !hasExportable {
+		return nil // we report nil when there are no exportable partitions at all
+	}
+
+	return result // we report empty map when there are exportable partitions which don't have UUIDs assigned yet
+}
+
+// ensureLocalPartitions finds existing local partitions for a volume, creating
+// them if needed. Returns nil when partitions cannot be obtained.
+func ensureLocalPartitions(
+	ctx context.Context,
+	volumeCR *meshstorv1.MeshStorVolume,
+	nodeID string,
+	volumeLock *volumelock.Map,
+	nodes map[string]nodeinfo.NodeInfo,
+) []blkid.DeviceInfo {
+	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID", "pvc", volumeCR.Name)
+
+		return nil
+	}
+
+	if volume.HasAllLocalPartitions(volumeCR, localPartitions) {
+		return localPartitions
+	}
+
+	err = volumeLock.Lock(volumeCR.Name)
+	if err != nil {
+		return nil
+	}
+
+	localPartitions, createErr := volume.CreateLocalPartitions(ctx, volumeCR, nodes[nodeID])
+	volumeLock.Unlock(volumeCR.Name)
+	if createErr != nil || !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
+		// TODO: need to increase failure count and retry
+		csilog.LogErrorS(ctx, createErr, "local partition creation failed", "pvc", volumeCR.Name)
+
+		return nil
+	}
+
+	return localPartitions
+}
+
+// transitionRequestedToCreated updates partition states from Requested to Created
+// only for partitions that are currently in StateRequested. Provider host performs
+// this transition; consumer hosts handle all other state transitions.
+func transitionRequestedToCreated(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	nodeID string,
+	localPartitions []blkid.DeviceInfo,
+) {
+	requestedUUIDs := make(map[string]bool)
+	for _, p := range volumeCR.Status.Partitions {
+		if p.NodeID == nodeID && p.State == k8s.StateRequested {
+			requestedUUIDs[p.PartitionUUID] = true
+		}
+	}
+	if len(requestedUUIDs) == 0 {
+		return
+	}
+
+	for _, localPartition := range localPartitions {
+		if !requestedUUIDs[localPartition.PartitionUUID] {
+			continue
+		}
+		updatedVolumeCR, updateErr := k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, nodeID, localPartition.PartitionUUID, k8s.StateCreated)
+		if updateErr != nil {
+			csilog.LogErrorS(ctx, updateErr, "failed to update local partition status", "pvc", volumeCR.Name, "partitionUUID", localPartition.PartitionUUID)
+
+			continue
+		}
+		*volumeCR = *updatedVolumeCR
+	}
+	csilog.LogInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", k8s.StateCreated)
 }
 
 // matchPartitionNSIDs maps each local partition UUID to its NVMEoFNamespaceID from the CR status.
