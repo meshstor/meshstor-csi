@@ -455,17 +455,22 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 	return nil
 }
 
-func FormatXFS(ctx context.Context, deviceName string, fsUUID string) error {
+func FormatXFS(ctx context.Context, deviceName string, fsUUID string, drivesPerCopy int) error {
 	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html#formatting-options
 	devicePath := filepath.Join("/dev", deviceName)
 	commandArgs := []string{
 		"mkfs.xfs", "-f",
 		"-i", "size=512",
 		"-s", "size=4k",
-		// TODO: "-d", "agcount=32", // for raid10 use: "-d", "agcount=32,su=512k,sw=2",
-		"-l", "version=2", // for raid10 use: "-l", "version=2,su=512k",
-		"-m", "uuid=" + fsUUID, devicePath,
 	}
+	if drivesPerCopy >= 2 { //nolint:mnd // magic number to detect raid1 or raid10
+		// RAID10: align XFS allocation groups and log to stripe geometry
+		commandArgs = append(commandArgs, "-d", fmt.Sprintf("agcount=32,su=512k,sw=%d", drivesPerCopy))
+		commandArgs = append(commandArgs, "-l", "version=2,su=512k")
+	} else {
+		commandArgs = append(commandArgs, "-l", "version=2")
+	}
+	commandArgs = append(commandArgs, "-m", "uuid="+fsUUID, devicePath)
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {

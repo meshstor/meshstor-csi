@@ -269,7 +269,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	if volumeCR.Spec.FormattedAt.IsZero() {
 		fsUUID := volumeid.GetFilesystemUUID(req.GetVolumeId())
-		err = goparted.FormatXFS(ctx, mdDeviceName, fsUUID)
+		err = goparted.FormatXFS(ctx, mdDeviceName, fsUUID, drivesPerCopy)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to format MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to format MD device: %v", err)
