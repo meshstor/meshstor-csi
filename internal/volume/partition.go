@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
@@ -123,6 +124,10 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		csilog.LogInfoS(ctx, "created new partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID, "driveIndex", driveIndex)
 		partitions = append(partitions, *partition)
 	}
+
+	slices.SortFunc(partitions, func(a, b blkid.DeviceInfo) int {
+		return strings.Compare(a.PartitionUUID, b.PartitionUUID)
+	})
 
 	return partitions, nil
 }

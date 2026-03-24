@@ -6,6 +6,7 @@ package volumeid
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -14,7 +15,9 @@ import (
 
 // FindPartitionsByVolumeID returns all local partitions that belong to the given volume.
 // With DrivesPerCopy > 1, a single node can host multiple partitions for the same volume
-// on different physical drives.
+// on different physical drives. Results are sorted by PartitionUUID to ensure stable
+// positional indexing into Spec.NVMEoFNamespaceIDs across reboots, regardless of
+// device enumeration order in /sys/block.
 func FindPartitionsByVolumeID(ctx context.Context, volumeID string) ([]blkid.DeviceInfo, error) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
@@ -35,6 +38,10 @@ func FindPartitionsByVolumeID(ctx context.Context, volumeID string) ([]blkid.Dev
 		}
 		partitions = append(partitions, device)
 	}
+
+	slices.SortFunc(partitions, func(a, b blkid.DeviceInfo) int {
+		return strings.Compare(a.PartitionUUID, b.PartitionUUID)
+	})
 
 	return partitions, nil
 }
