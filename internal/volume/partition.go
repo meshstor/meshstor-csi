@@ -51,6 +51,8 @@ func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshst
 // It skips drives that already hold a partition from localPartitions, creating only the remaining
 // partitions needed to reach drivesPerCopy. Returns all local partitions (existing + newly created).
 // Returns nil slice when no drives with sufficient capacity are available (the volume will use remote-only storage).
+//
+//nolint:funlen // it is just long, not complex
 func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo, localPartitions []blkid.DeviceInfo) ([]blkid.DeviceInfo, error) {
 	if localNode.NodeID == "" {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
