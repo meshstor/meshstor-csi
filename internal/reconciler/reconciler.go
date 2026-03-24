@@ -204,15 +204,10 @@ func ensureLocalPartitions(
 	return localPartitions
 }
 
-// transitionRequestedToCreated updates partition states from Requested to Created
-// only for partitions that are currently in StateRequested. Provider host performs
-// this transition; consumer hosts handle all other state transitions.
-//
-// Handles two cases:
-//   - Exact UUID match: the CR entry already has a PartitionUUID that matches a local partition.
-//   - Empty UUID match: the CR entry has an empty PartitionUUID (newly requested partition).
-//     In this case, unmatched local partitions are assigned to empty-UUID Requested entries
-//     in order, and UpdateVolumeLocalPartition fills in the real UUID.
+// transitionRequestedToCreated updates partition states from Requested to Created.
+// Provider host performs this transition; consumer hosts handle all other state transitions.
+// Requested partitions always have an empty PartitionUUID. UpdateVolumeLocalPartition
+// matches each local partition to an empty-UUID Requested slot and fills in the real UUID.
 func transitionRequestedToCreated(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -220,37 +215,32 @@ func transitionRequestedToCreated(
 	nodeID string,
 	localPartitions []blkid.DeviceInfo,
 ) {
-	requestedUUIDs := make(map[string]bool)
-	hasEmptyUUID := false
+	hasRequested := false
+	nonRequestedUUIDs := make(map[string]bool)
 	for _, p := range volumeCR.Status.Partitions {
-		if p.NodeID == nodeID && p.State == k8s.StateRequested {
-			if p.PartitionUUID == "" {
-				hasEmptyUUID = true
+		if p.NodeID == nodeID {
+			if p.State == k8s.StateRequested {
+				hasRequested = true
 			} else {
-				requestedUUIDs[p.PartitionUUID] = true
+				nonRequestedUUIDs[p.PartitionUUID] = true
 			}
 		}
 	}
-	if len(requestedUUIDs) == 0 && !hasEmptyUUID {
+	if !hasRequested {
 		return
 	}
 
-	updated := false
 	for _, localPartition := range localPartitions {
-		if !requestedUUIDs[localPartition.PartitionUUID] && !hasEmptyUUID {
+		if nonRequestedUUIDs[localPartition.PartitionUUID] {
 			continue
 		}
-		updatedVolumeCR, updateErr := k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, nodeID, localPartition.PartitionUUID, k8s.StateCreated)
-		if updateErr != nil {
-			csilog.LogErrorS(ctx, updateErr, "failed to update local partition status", "pvc", volumeCR.Name, "partitionUUID", localPartition.PartitionUUID)
-
+		updatedVolumeCR, err := k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, nodeID, localPartition.PartitionUUID, k8s.StateCreated)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name, "partitionUUID", localPartition.PartitionUUID)
 			continue
 		}
-		*volumeCR = *updatedVolumeCR
-		updated = true
-	}
-	if updated {
 		csilog.LogInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", k8s.StateCreated)
+		*volumeCR = *updatedVolumeCR
 	}
 }
 
