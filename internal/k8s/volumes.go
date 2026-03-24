@@ -252,7 +252,7 @@ func (c *Client) UpdateVolumeNodeLabels(
 	}
 
 	for label := range volumeCR.Labels {
-		if strings.HasPrefix(label, NodeLabelPrefix) {
+		if !strings.HasPrefix(label, NodeLabelPrefix) {
 			continue
 		}
 		delete(volumeCR.Labels, label)
