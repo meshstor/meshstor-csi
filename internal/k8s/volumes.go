@@ -268,6 +268,7 @@ func (c *Client) UpdateVolumeNodeLabels(
 
 	// With DrivesPerCopy > 1, a node can have multiple partitions.
 	// Concatenate partition UUIDs with ".." separator (consistent with ParseSelectedBlockDevicesLabelValue).
+	// Truncate to maxLabelValueLength (Kubernetes label value limit is 63 characters).
 	nodePartitionUUIDs := make(map[string]string)
 	for _, partition := range volumeCR.Status.Partitions {
 		existing, found := nodePartitionUUIDs[partition.NodeID]
@@ -281,6 +282,9 @@ func (c *Client) UpdateVolumeNodeLabels(
 		label, err := GetNodeLabelFromName(nodeName)
 		if err != nil {
 			return err
+		}
+		if len(uuids) > maxLabelValueLength {
+			uuids = uuids[:maxLabelValueLength]
 		}
 		volumeCR.Labels[label] = uuids
 	}

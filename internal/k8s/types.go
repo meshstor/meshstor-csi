@@ -65,7 +65,11 @@ type Partition struct {
 	UpdatedAt     string `json:"updatedAt,omitempty"`
 }
 
-const DefaultGracePeriodSeconds = int64(10)
+const (
+	DefaultGracePeriodSeconds = int64(10)
+	// maxLabelValueLength is the Kubernetes label value length limit.
+	maxLabelValueLength = 63
+)
 
 var (
 	ErrPodNotFoundOnNode                = errors.New("pod not found")
