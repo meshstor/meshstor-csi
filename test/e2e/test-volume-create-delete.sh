@@ -31,7 +31,7 @@ cleanup_lifecycle() {
 }
 if [ -z "${E2E_ENV_READY:-}" ]; then
 	# shellcheck disable=SC2154
-	trap 'cleanup_lifecycle; cleanup_all' EXIT
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_lifecycle; cleanup_all; exit "$_e"' EXIT
 fi
 
 # ---------- create ----------

@@ -34,7 +34,7 @@ cleanup_test() {
 	delete_pvc "${pvc}" 2>/dev/null || true
 }
 if [ -z "${E2E_ENV_READY:-}" ]; then
-	trap 'cleanup_test; cleanup_all' EXIT
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_test; cleanup_all; exit "$_e"' EXIT
 fi
 
 # ---------- create and sync ----------

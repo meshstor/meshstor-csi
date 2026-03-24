@@ -35,7 +35,7 @@ cleanup_multi() {
 	done
 }
 if [ -z "${E2E_ENV_READY:-}" ]; then
-	trap 'cleanup_multi; cleanup_all' EXIT
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_multi; cleanup_all; exit "$_e"' EXIT
 fi
 
 # ---------- create all PVCs and workloads concurrently ----------

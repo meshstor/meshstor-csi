@@ -28,6 +28,7 @@ STS_NAME="meshstor-csi-controller"
 E2E_PASS=0
 E2E_FAIL=0
 E2E_ERRORS=""
+E2E_LOG_BASE="${E2E_LOG_BASE:-}"
 
 # ---------- logging ----------
 
@@ -44,6 +45,110 @@ fail() {
 die() {
 	log "FATAL: $*"
 	exit 1
+}
+
+# ---------- pod log collection ----------
+
+_TEST_LOG_DIR=""
+_LOG_PIDS=""
+_LOG_START_TIME=""
+
+# start_log_collection creates a temporary directory and tails logs from
+# the controller and all node pods into separate files. Call this at the
+# beginning of each test.
+start_log_collection() {
+	local test_name="$1"
+
+	if [ -z "${E2E_LOG_BASE}" ]; then
+		E2E_LOG_BASE=$(mktemp -d /tmp/meshstor-e2e-logs-XXXXXX)
+	fi
+
+	_TEST_LOG_DIR="${E2E_LOG_BASE}/${test_name}"
+	mkdir -p "${_TEST_LOG_DIR}"
+	_LOG_PIDS=""
+	_LOG_START_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+	local controller_pods node_pods
+	controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${STS_NAME}" \
+		-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
+	node_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}" \
+		-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
+
+	for pod in ${controller_pods}; do
+		kubectl logs -f -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
+			--since-time="${_LOG_START_TIME}" \
+			>"${_TEST_LOG_DIR}/controller-${pod}.log" 2>&1 &
+		_LOG_PIDS="${_LOG_PIDS} $!"
+	done
+
+	for pod in ${node_pods}; do
+		kubectl logs -f -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
+			--since-time="${_LOG_START_TIME}" \
+			>"${_TEST_LOG_DIR}/node-${pod}.log" 2>&1 &
+		_LOG_PIDS="${_LOG_PIDS} $!"
+	done
+
+	local count
+	count=$(echo ${_LOG_PIDS} | wc -w)
+	log "Log collection started in ${_TEST_LOG_DIR} (${count} tailers)"
+}
+
+# stop_log_collection kills all background log tailers and captures a final
+# snapshot for pods that may have restarted during the test. If exit_code is
+# non-zero the logs are preserved; otherwise they are removed.
+stop_log_collection() {
+	local exit_code="${1:-0}"
+
+	# Kill all log tailers.
+	for pid in ${_LOG_PIDS}; do
+		kill "${pid}" 2>/dev/null || true
+		wait "${pid}" 2>/dev/null || true
+	done
+	_LOG_PIDS=""
+
+	if [ -z "${_TEST_LOG_DIR}" ] || [ ! -d "${_TEST_LOG_DIR}" ]; then
+		return
+	fi
+
+	# Capture a final snapshot to cover pods that restarted mid-test.
+	if [ -n "${_LOG_START_TIME}" ]; then
+		local controller_pods node_pods
+		controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${STS_NAME}" \
+			-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
+		node_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}" \
+			-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
+
+		for pod in ${controller_pods}; do
+			kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
+				--since-time="${_LOG_START_TIME}" \
+				>"${_TEST_LOG_DIR}/controller-${pod}-final.log" 2>/dev/null || true
+			kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
+				--previous \
+				>"${_TEST_LOG_DIR}/controller-${pod}-previous.log" 2>/dev/null || true
+		done
+
+		for pod in ${node_pods}; do
+			kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
+				--since-time="${_LOG_START_TIME}" \
+				>"${_TEST_LOG_DIR}/node-${pod}-final.log" 2>/dev/null || true
+			kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
+				--previous \
+				>"${_TEST_LOG_DIR}/node-${pod}-previous.log" 2>/dev/null || true
+		done
+	fi
+
+	# Remove empty log files to reduce noise.
+	find "${_TEST_LOG_DIR}" -maxdepth 1 -type f -empty -delete 2>/dev/null || true
+
+	if [ "${exit_code}" -ne 0 ]; then
+		log "Test FAILED — logs preserved in ${_TEST_LOG_DIR}"
+	else
+		rm -rf "${_TEST_LOG_DIR}"
+		# Remove base dir if now empty (standalone mode cleanup).
+		rmdir "${E2E_LOG_BASE}" 2>/dev/null || true
+		log "Test passed — logs cleaned up"
+	fi
+	_TEST_LOG_DIR=""
 }
 
 # ---------- cluster setup / teardown ----------
@@ -97,15 +202,24 @@ cleanup_all() {
 	kubectl delete storageclass "${STORAGE_CLASS}" --ignore-not-found 2>/dev/null || true
 }
 
-# init_test sets up the environment and trap for individual test scripts.
-# When run from all.sh (E2E_ENV_READY=true), only workloads are cleaned up.
-# When run standalone, the full environment is created and torn down.
+# init_test sets up the environment, starts log collection, and registers a
+# trap for individual test scripts. When run from all.sh (E2E_ENV_READY=true),
+# only workloads are cleaned up. When run standalone, the full environment is
+# created and torn down. Logs are preserved on failure and removed on success.
 init_test() {
+	local test_name
+	test_name=$(basename "$0" .sh)
+	test_name="${test_name#test-}"
+
 	if [ "${E2E_ENV_READY:-}" = "true" ]; then
-		trap : EXIT
+		start_log_collection "${test_name}"
+		# shellcheck disable=SC2154
+		trap '_e=$?; stop_log_collection "$_e"; exit "$_e"' EXIT
 	else
-		trap cleanup_all EXIT
 		setup_test_env
+		start_log_collection "${test_name}"
+		# shellcheck disable=SC2154
+		trap '_e=$?; stop_log_collection "$_e"; cleanup_all; exit "$_e"' EXIT
 	fi
 }
 
