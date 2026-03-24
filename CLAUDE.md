@@ -63,7 +63,7 @@ The driver runs as a single binary (`cmd/main.go`) in two roles, auto-detected b
 5. Node imports remote partitions, assembles MD RAID array, formats XFS
 6. Node mounts the MD device at the target path
 
-## Code Style (from .cursorrules)
+## Code Style
 
 - Use idiomatic Go naming; avoid abbreviations except: `ctx`, `err`, `req`, `resp`, `md/MD`, `fs/FS`, `id/ID`, `uuid/UUID`, `csi/CSI`, `k8s/K8s`, `api/API`, `cr/CR`, `nvmeof/NVMeoF`, `stats/Stats`
 - Use early returns; avoid `else` after `return`
@@ -82,6 +82,10 @@ golangci-lint v2 with nearly all linters enabled. Key settings:
 - Local import prefix: `github.com/meshstor/meshstor-csi`
 - Formatters: gofmt, gofumpt, goimports, golines
 - `spec/` directory is excluded from linting
+
+## Other
+
+- Do NOT create pull requests unless explicitly asked by the user.
 
 ## License
 
