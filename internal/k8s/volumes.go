@@ -159,6 +159,8 @@ func (c *Client) UpdateVolumeFormattedAt(
 }
 
 // UpdateVolumeMDStats updates MD RAID statistics in the volume status.
+// The caller is expected to pass corrected MDStat values (via mdraid.CorrectedMDStat)
+// that exclude the expected "missing" placeholder slots for numberOfCopies=1 arrays.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 func (c *Client) UpdateVolumeMDStats(
 	ctx context.Context,

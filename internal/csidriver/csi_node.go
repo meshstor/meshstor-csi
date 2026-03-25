@@ -497,12 +497,17 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, wrappedErr
 	}
 
-	mdStat, err := mdraid.GetMDStat(mdDevice.Name)
+	rawMDStat, err := mdraid.GetMDStat(mdDevice.Name)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get volume condition")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume condition: %v", err)
 	}
-	volumeCondition := volume.GetVolumeConditionFromMDStat(ctx, mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy, mdDevice.MDMembers)
+
+	// Correct MDStat values for external reporting: subtract the expected
+	// "missing" placeholder slots that exist when numberOfCopies=1.
+	// Internal checks (IsSyncInProgress, AreExpectedMembersSynced) use raw values.
+	correctedMDStat := mdraid.CorrectedMDStat(rawMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy)
+	volumeCondition := volume.GetVolumeConditionFromMDStat(ctx, correctedMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy, mdDevice.MDMembers)
 
 	usage, err := volume.GetVolumeUsage(req.GetVolumePath())
 	if err != nil {
@@ -510,14 +515,14 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume usage: %v", err)
 	}
 
-	if mdraid.IsSyncInProgress(mdStat) {
+	if mdraid.IsSyncInProgress(rawMDStat) {
 		volumeCR.Status.Phase = k8s.PhaseSyncing
-	} else if mdraid.AreExpectedMembersSynced(mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+	} else if mdraid.AreExpectedMembersSynced(rawMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
 		volumeCR.Status.Phase = k8s.PhaseSynced
-		mdStat.BlocksSyncedPct = 100
+		correctedMDStat.BlocksSyncedPct = 100
 	}
 
-	err = n.k8sClient.UpdateVolumeMDStats(ctx, volumeCR, mdStat)
+	err = n.k8sClient.UpdateVolumeMDStats(ctx, volumeCR, correctedMDStat)
 	if err != nil {
 		csilog.LogWarningS(ctx, fmt.Sprintf("failed to update volume CR with volume stats: %v", err))
 	}

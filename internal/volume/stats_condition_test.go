@@ -53,6 +53,22 @@ func TestGetVolumeConditionFromVolumeCR(t *testing.T) {
 			expectedAbnormal: false,
 		},
 		{
+			// numberOfCopies=1: CR stores corrected values (TotalDevices=1, DownDevices=0)
+			name: "single_copy_healthy_corrected",
+			volumeCR: &meshstorv1.MeshStorVolume{
+				Spec: meshstorv1.MeshStorVolumeSpec{
+					NumberOfCopies: 1,
+					DrivesPerCopy:  1,
+				},
+				Status: meshstorv1.MeshStorVolumeStatus{
+					MDState:       "clean",
+					ActiveDevices: 1,
+					TotalDevices:  1,
+				},
+			},
+			expectedAbnormal: false,
+		},
+		{
 			name: "recovering_abnormal",
 			volumeCR: &meshstorv1.MeshStorVolume{
 				Spec: meshstorv1.MeshStorVolumeSpec{

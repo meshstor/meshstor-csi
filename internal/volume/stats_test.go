@@ -34,7 +34,10 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 			expectedMessage:  "Volume is not found in mdstat",
 		},
 		{
-			name: "healthy_status",
+			// Corrected values: for numberOfCopies=1, drivesPerCopy=2, raw procfs would show
+			// DisksTotal=4, DisksDown=2, but CorrectedMDStat subtracts the 2 expected missing
+			// slots before this function is called.
+			name: "healthy_status_corrected",
 			mdStatus: &procfs.MDStat{
 				ActivityState: "active",
 				DisksActive:   2,
@@ -44,6 +47,20 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 			},
 			numberOfCopies:   1,
 			drivesPerCopy:    2,
+			expectedAbnormal: false,
+			expectedMessage:  "State: active, Partitions: 2/2",
+		},
+		{
+			name: "two_copies_healthy",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   2,
+				DisksTotal:    2,
+				DisksFailed:   0,
+				DisksDown:     0,
+			},
+			numberOfCopies:   2,
+			drivesPerCopy:    1,
 			expectedAbnormal: false,
 			expectedMessage:  "State: active, Partitions: 2/2",
 		},
@@ -68,8 +85,8 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 				DisksFailed:   1,
 				DisksDown:     1,
 			},
-			numberOfCopies:   1,
-			drivesPerCopy:    2,
+			numberOfCopies:   2,
+			drivesPerCopy:    1,
 			expectedAbnormal: true,
 			expectedMessage:  "State: degraded, Partitions: 1/2, Failed: 1, Down: 1",
 		},

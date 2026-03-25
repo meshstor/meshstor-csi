@@ -161,6 +161,19 @@ func TestHasAllMembers(t *testing.T) {
 			want:           false,
 		},
 		{
+			// numberOfCopies=1, drivesPerCopy=1: sysfs only has the 1 real device
+			// (mdadm "missing" placeholders do NOT create dev-* sysfs entries)
+			name: "single_copy_single_drive_all_present",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{
+					"/dev/nvme0n1p1": "in_sync",
+				},
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  1,
+			want:           true,
+		},
+		{
 			name: "zero_total_zero_present",
 			mdDevice: blkid.DeviceInfo{
 				MDMembers: map[string]string{},
@@ -384,5 +397,135 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 				t.Fatalf("AreExpectedMembersSynced()=%v, want %v", actual, testCase.expected)
 			}
 		})
+	}
+}
+
+func TestExpectedMissingMembers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		numberOfCopies int
+		drivesPerCopy  int
+		want           int64
+	}{
+		{name: "single_copy_single_drive", numberOfCopies: 1, drivesPerCopy: 1, want: 1},
+		{name: "single_copy_two_drives", numberOfCopies: 1, drivesPerCopy: 2, want: 2},
+		{name: "two_copies_single_drive", numberOfCopies: 2, drivesPerCopy: 1, want: 0},
+		{name: "two_copies_two_drives", numberOfCopies: 2, drivesPerCopy: 2, want: 0},
+		{name: "three_copies", numberOfCopies: 3, drivesPerCopy: 1, want: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := mdraid.ExpectedMissingMembers(tt.numberOfCopies, tt.drivesPerCopy)
+			if got != tt.want {
+				t.Fatalf("ExpectedMissingMembers(%d, %d)=%d, want %d", tt.numberOfCopies, tt.drivesPerCopy, got, tt.want)
+			}
+		})
+	}
+}
+
+//nolint:funlen // it is just many test cases here
+func TestCorrectedMDStat(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		mdStat         *procfs.MDStat
+		numberOfCopies int
+		drivesPerCopy  int
+		wantTotal      int64
+		wantActive     int64
+		wantDown       int64
+		wantFailed     int64
+	}{
+		{
+			name: "single_copy_healthy",
+			mdStat: &procfs.MDStat{
+				ActivityState: "clean",
+				DisksTotal:    2,
+				DisksActive:   1,
+				DisksDown:     1,
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  1,
+			wantTotal:      1,
+			wantActive:     1,
+			wantDown:       0,
+		},
+		{
+			name: "single_copy_two_drives_healthy",
+			mdStat: &procfs.MDStat{
+				ActivityState: "clean",
+				DisksTotal:    4,
+				DisksActive:   2,
+				DisksDown:     2,
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			wantTotal:      2,
+			wantActive:     2,
+			wantDown:       0,
+		},
+		{
+			name: "two_copies_no_correction_needed",
+			mdStat: &procfs.MDStat{
+				ActivityState: "active",
+				DisksTotal:    2,
+				DisksActive:   2,
+				DisksDown:     0,
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			wantTotal:      2,
+			wantActive:     2,
+			wantDown:       0,
+		},
+		{
+			name: "single_copy_with_real_failure",
+			mdStat: &procfs.MDStat{
+				ActivityState: "active",
+				DisksTotal:    2,
+				DisksActive:   0,
+				DisksDown:     2,
+				DisksFailed:   1,
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  1,
+			wantTotal:      1,
+			wantActive:     0,
+			wantDown:       1,
+			wantFailed:     1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := mdraid.CorrectedMDStat(tt.mdStat, tt.numberOfCopies, tt.drivesPerCopy)
+			if got.DisksTotal != tt.wantTotal {
+				t.Fatalf("DisksTotal=%d, want %d", got.DisksTotal, tt.wantTotal)
+			}
+			if got.DisksActive != tt.wantActive {
+				t.Fatalf("DisksActive=%d, want %d", got.DisksActive, tt.wantActive)
+			}
+			if got.DisksDown != tt.wantDown {
+				t.Fatalf("DisksDown=%d, want %d", got.DisksDown, tt.wantDown)
+			}
+			if got.DisksFailed != tt.wantFailed {
+				t.Fatalf("DisksFailed=%d, want %d", got.DisksFailed, tt.wantFailed)
+			}
+		})
+	}
+}
+
+func TestCorrectedMDStatNil(t *testing.T) {
+	t.Parallel()
+
+	got := mdraid.CorrectedMDStat(nil, 1, 1)
+	if got != nil {
+		t.Fatal("CorrectedMDStat(nil) should return nil")
 	}
 }
