@@ -8,6 +8,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"k8s.io/klog/v2"
 
@@ -50,8 +52,39 @@ func main() {
 		os.Exit(0)
 	}
 
-	err := csidriver.NewDriver(*endpoint, *nodeID, *role).Run()
+	driver := csidriver.NewDriver(*endpoint, *nodeID, *role)
+
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan)
+
+	go handleSignals(sigChan, driver)
+
+	err := driver.Run()
 	if err != nil {
 		klog.Fatalln(err)
+	}
+}
+
+func handleSignals(sigChan <-chan os.Signal, driver *csidriver.Driver) {
+	for sig := range sigChan {
+		klog.InfoS("Received signal", "signal", sig)
+
+		if !isTerminationSignal(sig) {
+			continue
+		}
+
+		klog.InfoS("Initiating graceful shutdown, waiting for in-flight gRPC calls to complete", "signal", sig)
+		driver.Stop()
+
+		return
+	}
+}
+
+func isTerminationSignal(sig os.Signal) bool {
+	switch sig {
+	case syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT:
+		return true
+	default:
+		return false
 	}
 }
