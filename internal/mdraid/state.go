@@ -89,9 +89,14 @@ func IsSyncInProgress(mdStat *procfs.MDStat) bool {
 
 // AreExpectedMembersSynced checks if the MD device has all expected members
 // synced and is in a healthy active/clean state.
+//
+// When numberOfCopies=1, the MD array is created with effectiveCopies=2
+// (1 real device + 1 "missing" slot) to support future volume relocation.
+// The function accounts for this by checking that real partitions are active,
+// while allowing the expected "missing" slots in DisksTotal and DisksDown.
 func AreExpectedMembersSynced(mdStat *procfs.MDStat, numberOfCopies int, drivesPerCopy int) bool {
-	expectedMembers := int64(numberOfCopies * drivesPerCopy)
-	if mdStat == nil || expectedMembers <= 0 {
+	realMembers := int64(numberOfCopies * drivesPerCopy)
+	if mdStat == nil || realMembers <= 0 {
 		return false
 	}
 	if IsSyncInProgress(mdStat) {
@@ -101,11 +106,17 @@ func AreExpectedMembersSynced(mdStat *procfs.MDStat, numberOfCopies int, drivesP
 		return false
 	}
 
-	if mdStat.DisksActive < expectedMembers || mdStat.DisksTotal < expectedMembers {
+	// effectiveCopies mirrors DetermineRAIDLevel: at least 2 copies so the
+	// array can resync data when a volume relocates to another node.
+	//nolint:mnd // mirrors DetermineRAIDLevel logic
+	effectiveMembers := int64(max(numberOfCopies, 2) * drivesPerCopy)
+	expectedDown := effectiveMembers - realMembers
+
+	if mdStat.DisksActive < realMembers || mdStat.DisksTotal != effectiveMembers {
 		return false
 	}
 
-	if mdStat.DisksFailed > 0 || mdStat.DisksDown > 0 {
+	if mdStat.DisksFailed > 0 || mdStat.DisksDown > expectedDown {
 		return false
 	}
 

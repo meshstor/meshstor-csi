@@ -265,71 +265,102 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 		expected       bool
 	}{
 		{
-			name: "fully_synced_expected_members",
+			name: "two_copies_fully_synced",
 			mdStatus: &procfs.MDStat{
 				ActivityState: "active",
 				DisksActive:   2,
 				DisksTotal:    2,
 			},
-			numberOfCopies: 1,
-			drivesPerCopy:  2,
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
 			expected:       true,
 		},
 		{
-			name: "fully_synced_clean_state",
+			name: "two_copies_clean_state",
 			mdStatus: &procfs.MDStat{
 				ActivityState: "clean",
 				DisksActive:   2,
 				DisksTotal:    2,
 			},
-			numberOfCopies: 1,
-			drivesPerCopy:  2,
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
 			expected:       true,
 		},
 		{
-			name: "sync_in_progress",
+			name: "two_copies_sync_in_progress",
 			mdStatus: &procfs.MDStat{
 				ActivityState: "resyncing",
 				DisksActive:   2,
 				DisksTotal:    2,
 			},
-			numberOfCopies: 1,
-			drivesPerCopy:  2,
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
 			expected:       false,
 		},
 		{
-			name: "missing_expected_member",
+			name: "two_copies_missing_member",
 			mdStatus: &procfs.MDStat{
 				ActivityState: "active",
 				DisksActive:   1,
 				DisksTotal:    2,
+				DisksDown:     1,
 			},
-			numberOfCopies: 1,
-			drivesPerCopy:  2,
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
 			expected:       false,
 		},
 		{
-			name: "failed_member",
+			name: "two_copies_failed_member",
 			mdStatus: &procfs.MDStat{
 				ActivityState: "active",
 				DisksActive:   2,
 				DisksTotal:    2,
 				DisksFailed:   1,
 			},
-			numberOfCopies: 1,
-			drivesPerCopy:  2,
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
 			expected:       false,
 		},
 		{
-			name: "disks_down",
+			// numberOfCopies=1, drivesPerCopy=1: RAID1 with effectiveCopies=2
+			// (1 real device + 1 "missing" slot for future relocation)
+			name: "single_copy_healthy_degraded",
 			mdStatus: &procfs.MDStat{
-				ActivityState: "active",
-				DisksActive:   2,
+				ActivityState: "clean",
+				DisksActive:   1,
 				DisksTotal:    2,
 				DisksDown:     1,
 			},
 			numberOfCopies: 1,
+			drivesPerCopy:  1,
+			expected:       true,
+		},
+		{
+			// numberOfCopies=1, drivesPerCopy=2: RAID10 with effectiveCopies=2
+			// (2 real devices + 2 "missing" slots)
+			name: "single_copy_two_drives_healthy_degraded",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "clean",
+				DisksActive:   2,
+				DisksTotal:    4,
+				DisksDown:     2,
+			},
+			numberOfCopies: 1,
 			drivesPerCopy:  2,
+			expected:       true,
+		},
+		{
+			// single-copy with a failed real device is not healthy
+			name: "single_copy_failed_real_device",
+			mdStatus: &procfs.MDStat{
+				ActivityState: "active",
+				DisksActive:   0,
+				DisksTotal:    2,
+				DisksFailed:   1,
+				DisksDown:     2,
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  1,
 			expected:       false,
 		},
 		{
