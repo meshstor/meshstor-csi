@@ -17,6 +17,7 @@ const (
 	PhaseRequested = "Requested"
 	PhaseSyncing   = "Syncing"
 	PhaseSynced    = "Synced"
+	PhaseExpanding = "Expanding"
 	PhaseReplacing = "Replacing"
 	PhaseDeleting  = "Deleting"
 

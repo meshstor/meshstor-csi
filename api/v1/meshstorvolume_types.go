@@ -38,6 +38,7 @@ type MeshStorVolumePartition struct {
 	PartitionUUID     string       `json:"partitionUUID,omitempty"`     //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
 	NVMEoFNamespaceID uint32       `json:"nvmeofNamespaceID,omitempty"` //nolint:tagliatelle // CRD renders as int32 (OpenAPI limit, values in [1,8192])
 	State             string       `json:"state,omitempty"`
+	SizeBytes         int64        `json:"sizeBytes,omitempty"`
 	UpdatedAt         *metav1.Time `json:"updatedAt,omitempty"`
 }
 

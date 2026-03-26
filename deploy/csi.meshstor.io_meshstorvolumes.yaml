@@ -121,6 +121,9 @@ spec:
                       type: integer
                     partitionUUID:
                       type: string
+                    sizeBytes:
+                      format: int64
+                      type: integer
                     state:
                       type: string
                     updatedAt:
