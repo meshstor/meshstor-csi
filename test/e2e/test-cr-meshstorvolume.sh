@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: MeshStorVolume CR field completeness and correctness.
+# Test: MeshStorVolume CR field completeness, correctness, and RAID sync health.
 #
 # WHY THIS TEST EXISTS:
 # The MeshStorVolume custom resource is the single source of truth for volume
@@ -21,9 +21,11 @@
 # - Partition entries missing nodeID or partitionUUID (breaks remote operations)
 # - Wrong partition count (doesn't match numberOfCopies)
 # - State fields not being set (phase, nodeName stuck empty)
-#
-# Unlike test-raid-sync-completion which checks numeric RAID health,
-# this test validates the full CR schema to catch structural regressions.
+# - RAID assembly failures (mdadm --create not working correctly)
+# - Stalled resync (blocked I/O, missing kernel worker threads)
+# - Incorrect device count (fewer mirrors than requested)
+# - Status reporting bugs (syncPercentage stuck at 0 or not updated)
+# - Faulty or down devices after what should be a clean creation
 
 . "$(dirname "$0")/lib.sh"
 init_test
@@ -36,7 +38,9 @@ vol_name=$(get_pv_from_pvc "${pvc}")
 [ -z "${vol_name}" ] && die "Cannot determine PV name from PVC"
 log "Volume: ${vol_name}"
 
-# Wait for full sync before validating.
+# Wait for RAID sync to complete and phase to settle.
+wait_msvol_sync "${vol_name}" "100" 300 \
+	|| die "Sync did not reach 100%"
 wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
 
@@ -82,6 +86,7 @@ check "status.phase" "${phase}" '[ "${phase}" = "Synced" ]'
 check "status.nodeName" "${node_name}" '[ -n "${node_name}" ]'
 check "status.activeDevices" "${active}" '[ "${active}" = "${EXPECTED_DEVICES}" ]'
 check "status.totalDevices" "${total}" '[ "${total}" = "${EXPECTED_DEVICES}" ]'
+check "status.activeDevices==totalDevices" "${active}==${total}" '[ "${active}" = "${total}" ]'
 check "status.failedDevices" "${failed}" '[ "${failed:-0}" = "0" ]'
 check "status.downDevices" "${down}" '[ "${down:-0}" = "0" ]'
 check "status.syncPercentage" "${sync}" '[ "${sync}" = "100%" ]'
@@ -119,6 +124,7 @@ if [ "${partition_count}" -gt 1 ]; then
 fi
 
 if [ "${ok}" = true ]; then
+	log "  phase=${phase}, active=${active}/${total}, failed=${failed}, down=${down}, sync=${sync}"
 	pass "${TEST_NAME}"
 else
 	fail "${TEST_NAME}"
