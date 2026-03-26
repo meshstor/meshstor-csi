@@ -12,6 +12,7 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -31,6 +32,8 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
+
+var errNotEnoughNodesToRequestPartitions = errors.New("not enough nodes to request partitions")
 
 // Volumes defines operations on MeshStorVolume custom resources.
 //
@@ -430,7 +433,7 @@ func (c *Client) RequestVolumePartitions(
 	}
 
 	if len(partitions) < totalPartitions {
-		csilog.LogErrorS(ctx, nil, "not enough nodes to request partitions", "CRpartitionsCount", len(partitions), "totalPartitions", totalPartitions)
+		return fmt.Errorf("%w: have %d partitions, need %d", errNotEnoughNodesToRequestPartitions, len(partitions), totalPartitions)
 	}
 
 	volumeCR.Status.NodeName = nodeID
