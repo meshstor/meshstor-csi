@@ -47,6 +47,41 @@ die() {
 	exit 1
 }
 
+# ---------- device helpers ----------
+
+# get_total_volume_count sums numberOfVolumes across all MeshStorNodeDevice CRs.
+get_total_volume_count() {
+	kubectl get msnd -o jsonpath='{range .items[*]}{.status.numberOfVolumes}{"\n"}{end}' 2>/dev/null \
+		| awk '{s+=$1} END{print s+0}'
+}
+
+# get_msnd_free_space outputs "name freeSpace" lines for all MeshStorNodeDevice CRs.
+get_msnd_free_space() {
+	kubectl get msnd -o jsonpath='{range .items[*]}{.metadata.name} {.status.biggestUsableFreeSpace}{"\n"}{end}' 2>/dev/null
+}
+
+# ---------- size parsing ----------
+
+# parse_human_size converts a human-readable size (e.g. "5Gi", "1.5Ti") to bytes.
+parse_human_size() {
+	local input="$1"
+
+	local units="Ei:1152921504606846976 Pi:1125899906842624 Ti:1099511627776 Gi:1073741824 Mi:1048576 Ki:1024 B:1"
+	for entry in ${units}; do
+		local suffix="${entry%%:*}" multiplier="${entry#*:}"
+		case "${input}" in
+		*"${suffix}")
+			local number="${input%"${suffix}"}"
+			awk "BEGIN { printf \"%.0f\", ${number} * ${multiplier} }"
+			return 0
+			;;
+		esac
+	done
+
+	echo 0
+	return 1
+}
+
 # ---------- pod log collection ----------
 
 _TEST_LOG_DIR=""
