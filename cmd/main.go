@@ -65,8 +65,21 @@ func main() {
 	}
 }
 
+func isIgnoredSignal(sig os.Signal) bool {
+	switch sig {
+	case syscall.SIGCHLD, syscall.SIGURG:
+		return true
+	default:
+		return false
+	}
+}
+
 func handleSignals(sigChan <-chan os.Signal, driver *csidriver.Driver) {
 	for sig := range sigChan {
+		if isIgnoredSignal(sig) {
+			continue
+		}
+
 		klog.InfoS("Received signal", "signal", sig)
 
 		if !isTerminationSignal(sig) {
