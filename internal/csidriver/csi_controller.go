@@ -102,12 +102,19 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Errorf(codes.OutOfRange, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)
 	}
 
-	// Create volume CR if needed.
+	// Check if volume CR already exists.
 	volumeCR, wrappedErr := d.k8sClient.GetVolume(ctx, req.GetName())
 	if wrappedErr != nil && status.Code(wrappedErr) != codes.NotFound { //nolint:gocritic // prefer else-if here
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
 	} else if status.Code(wrappedErr) == codes.NotFound {
+		// Pre-flight: verify enough nodes have drives with sufficient free space
+		err = d.k8sClient.CheckCapacity(ctx, "", numberOfCopies, drivesPerCopy, alignedCapacityBytes)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "not enough space to create volume")
+			return nil, err
+		}
+
 		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, numberOfCopies, drivesPerCopy, memberMissingTimeout)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create volume CR")
