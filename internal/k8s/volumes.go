@@ -52,6 +52,9 @@ type Volumes interface {
 	RequestVolumePartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume,
 		nodeID string, availableNodeIDs []string, localPartitions []blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) error
 	RequestVolumeAllPartitionsDeletion(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
+	RequestVolumePartitionStateUpdate(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, partitionUUID string, state string) error
+	UpdateVolumeCapacity(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, newCapacityBytes int64) error
+	UpdatePartitionSize(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, partitionUUID string, sizeBytes int64) error
 	UpdateVolumeStatus(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 }
 
@@ -407,6 +410,7 @@ func (c *Client) RequestVolumePartitions(
 				PartitionUUID:     localPartition.PartitionUUID,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
 				State:             StateCreated,
+				SizeBytes:         volumeCR.Spec.CapacityBytes,
 				UpdatedAt:         &metav1.Time{Time: time.Now()},
 			})
 		}
@@ -426,6 +430,7 @@ func (c *Client) RequestVolumePartitions(
 				NodeID:            node,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
 				State:             StateRequested,
+				SizeBytes:         volumeCR.Spec.CapacityBytes,
 				UpdatedAt:         &metav1.Time{Time: time.Now()},
 			})
 		}
@@ -460,6 +465,63 @@ func (c *Client) RequestVolumeAllPartitionsDeletion(
 	}
 
 	return c.inner.Status().Update(ctx, volumeCR)
+}
+
+func (c *Client) RequestVolumePartitionStateUpdate(
+	ctx context.Context,
+	volumeCR *meshstorv1.MeshStorVolume,
+	partitionUUID string,
+	state string,
+) error {
+	for index := range volumeCR.Status.Partitions {
+		if volumeCR.Status.Partitions[index].PartitionUUID != partitionUUID {
+			continue
+		}
+		if volumeCR.Status.Partitions[index].State == state {
+			continue
+		}
+		volumeCR.Status.Partitions[index].State = state
+		volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
+	}
+
+	return c.inner.Status().Update(ctx, volumeCR)
+}
+
+// UpdateVolumeCapacity updates the capacity of a volume CR spec and sets the
+// phase to Expanding. Called by ControllerExpandVolume to persist the new
+// target capacity.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
+func (c *Client) UpdateVolumeCapacity(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, newCapacityBytes int64) error {
+	volumeCR.Spec.CapacityBytes = newCapacityBytes
+	err := c.inner.Update(ctx, volumeCR)
+	if err != nil {
+		return err
+	}
+
+	volumeCR.Status.Phase = PhaseExpanding
+
+	return c.inner.Status().Update(ctx, volumeCR)
+}
+
+// UpdatePartitionSize updates the SizeBytes field for a specific partition
+// in the volume CR status. Called after a partition has been grown in-place.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+func (c *Client) UpdatePartitionSize(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, partitionUUID string, sizeBytes int64) error {
+	latestVolumeCR, err := c.GetVolume(ctx, volumeCR.Name)
+	if err != nil {
+		return err
+	}
+
+	for index := range latestVolumeCR.Status.Partitions {
+		if latestVolumeCR.Status.Partitions[index].PartitionUUID == partitionUUID {
+			latestVolumeCR.Status.Partitions[index].SizeBytes = sizeBytes
+			latestVolumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
+
+			break
+		}
+	}
+
+	return c.inner.Status().Update(ctx, latestVolumeCR)
 }
 
 // UpdateVolumeStatus performs a status sub-resource update on the volume CR.

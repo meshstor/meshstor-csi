@@ -97,6 +97,54 @@ func (c *Client) GetDeviceCapacity(ctx context.Context, numberOfCopies int, driv
 	return availableCapacity, allNodesMaxCapacity[numberOfCopies-1], nil
 }
 
+// CheckCapacity verifies that enough free space exists across nodes for the
+// requested volume capacity. It checks that at least numberOfCopies nodes
+// each have drivesPerCopy drives with BiggestUsableFreeSpace >= capacityBytes.
+// When ownerNodeID is non-empty, the owner node is required to be among
+// the qualifying nodes (used for expansion where the volume is already
+// attached). When ownerNodeID is empty, any qualifying nodes are accepted
+// (used for volume creation before a node is assigned).
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
+func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, numberOfCopies int, drivesPerCopy int, capacityBytes int64) error {
+	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
+	err := c.inner.List(ctx, nodeDeviceList)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "Failed to list node devices: %v", err)
+	}
+
+	// Group drives by node, counting how many have enough free space
+	nodeDrivesWithSpace := make(map[string]int)
+	for _, nodeDevice := range nodeDeviceList.Items {
+		freeSpaceBytes, parseErr := ParseHumanReadableSize(nodeDevice.Status.BiggestUsableFreeSpace)
+		if parseErr != nil || freeSpaceBytes < capacityBytes {
+			continue
+		}
+		nodeDrivesWithSpace[nodeDevice.Spec.Node]++
+	}
+
+	// When an owner node is specified, verify it has enough drives
+	if ownerNodeID != "" && nodeDrivesWithSpace[ownerNodeID] < drivesPerCopy {
+		return status.Errorf(codes.FailedPrecondition,
+			"Owner node %s does not have enough drives with %d bytes free space (has %d, need %d)",
+			ownerNodeID, capacityBytes, nodeDrivesWithSpace[ownerNodeID], drivesPerCopy)
+	}
+
+	// Count nodes with enough drives
+	nodesWithSpace := 0
+	for _, driveCount := range nodeDrivesWithSpace {
+		if driveCount >= drivesPerCopy {
+			nodesWithSpace++
+		}
+	}
+	if nodesWithSpace < numberOfCopies {
+		return status.Errorf(codes.FailedPrecondition,
+			"Not enough nodes with %d bytes free space for %d copies (have %d nodes, need %d)",
+			capacityBytes, numberOfCopies, nodesWithSpace, numberOfCopies)
+	}
+
+	return nil
+}
+
 // UpdateDeviceStats reconciles MeshStorNodeDevice CRs for the given node.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list;delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
