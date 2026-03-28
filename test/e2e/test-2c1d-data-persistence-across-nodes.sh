@@ -3,20 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: data persists when a workload is rescheduled to a different node.
+# Test: data persists when a workload is rescheduled to a node that holds
+#       NO partitions for this volume (all RAID members are remote imports).
 #
 # WHY THIS TEST EXISTS:
 # MeshStor volumes are network-attached via NVMe-oF — they are not tied to
-# a single node. When a pod moves to a different node (due to node failure,
-# drain, or scaling), the volume must be unstaged from the old node and
-# restaged on the new one. This involves stopping the local MD array,
-# disconnecting NVMe-oF imports, then re-importing on the new node,
-# re-assembling RAID, and mounting XFS. If any step fails or if the RAID
-# reassembly picks up stale state, data is lost.
-#
-# The data-persistence test only validates same-node restarts. This test
-# validates the critical cross-node path that exercises the full
-# unstage → restage lifecycle across different machines, catching:
+# a single node. When a pod moves to a node that has no local partition for
+# the volume, all RAID members must be imported remotely. This is the hardest
+# cross-node path because the new node has no prior state for this volume.
+# This test catches:
 # - NodeUnstageVolume not properly stopping MD array (blocks restage)
 # - NVMe-oF connections not transferred to new node
 # - RAID assembly failure on a node that never held this volume before
@@ -54,8 +49,19 @@ original_node=$(get_workload_node "${wl_name}")
 [ -z "${original_node}" ] && die "Cannot determine workload node"
 log "Workload running on node ${original_node}"
 
+# Get the volume name and partition nodes.
+vol_name=$(get_pv_from_pvc "${pvc}")
+[ -z "${vol_name}" ] && die "Cannot determine PV name from PVC"
+log "Volume: ${vol_name}"
+
+wait_msvol_phase "${vol_name}" "Synced" 300 \
+	|| die "Volume did not reach Synced phase"
+
+partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
+log "Partition nodes: ${partition_nodes}"
+
 pod=$(get_workload_pod "${wl_name}")
-marker="CROSS_NODE_PERSIST_$(date +%s)"
+marker="CROSS_NODE_NO_PART_$(date +%s)"
 log "Writing marker: ${marker}"
 kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 	sh -c "echo '${marker}' > /volume/marker.txt"
@@ -65,9 +71,33 @@ pre_writes=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 	sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || pre_writes=0
 log "Writes before reschedule: ${pre_writes}"
 
-# ---------- force reschedule to a different node ----------
-log "Cordoning node ${original_node} to force reschedule"
-cordon_node "${original_node}"
+# ---------- force reschedule to a node WITHOUT any partitions ----------
+# Cordon the original node + all partition nodes so the pod lands on a
+# node that has no local partition for this volume.
+nodes_to_cordon="${original_node}"
+for pn in ${partition_nodes}; do
+	# Avoid duplicates (original_node might already be a partition node).
+	case " ${nodes_to_cordon} " in
+	*" ${pn} "*) ;;
+	*) nodes_to_cordon="${nodes_to_cordon} ${pn}" ;;
+	esac
+done
+
+# Verify there is at least one schedulable node left.
+all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}')
+remaining=""
+for n in ${all_nodes}; do
+	case " ${nodes_to_cordon} " in
+	*" ${n} "*) ;;
+	*) remaining="${remaining} ${n}" ;;
+	esac
+done
+[ -z "${remaining}" ] && die "No schedulable nodes would remain after cordoning — need at least 1 node without partitions"
+
+log "Cordoning nodes: ${nodes_to_cordon}"
+for n in ${nodes_to_cordon}; do
+	cordon_node "${n}"
+done
 
 log "Deleting pod to trigger reschedule"
 kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
@@ -79,6 +109,18 @@ wait_workload_ready "${wl_name}" 300
 new_node=$(get_workload_node "${wl_name}")
 log "Workload rescheduled to node ${new_node}"
 
+# Verify the new node has no partition for this volume.
+has_partition=false
+for pn in ${partition_nodes}; do
+	if [ "${pn}" = "${new_node}" ]; then
+		has_partition=true
+		break
+	fi
+done
+if [ "${has_partition}" = "true" ]; then
+	fail "${TEST_NAME}: pod landed on partition node ${new_node} — expected a non-partition node"
+fi
+
 # ---------- verify data ----------
 new_pod=$(get_workload_pod "${wl_name}")
 [ -z "${new_pod}" ] && die "No running pod on new node"
@@ -87,7 +129,7 @@ read_marker=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
 	sh -c 'cat /volume/marker.txt 2>/dev/null || echo MISSING') || read_marker="ERROR"
 
 if [ "${read_marker}" = "${marker}" ]; then
-	pass "${TEST_NAME}: marker intact after cross-node reschedule"
+	pass "${TEST_NAME}: marker intact after reschedule to non-partition node"
 else
 	fail "${TEST_NAME}: marker mismatch — wrote '${marker}', read '${read_marker}'"
 fi
@@ -102,6 +144,8 @@ else
 fi
 
 # ---------- cleanup ----------
-uncordon_node "${original_node}"
+for n in ${nodes_to_cordon}; do
+	uncordon_node "${n}"
+done
 delete_workload "${wl_name}"
 delete_pvc "${pvc}"

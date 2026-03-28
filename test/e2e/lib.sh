@@ -610,6 +610,15 @@ wait_msvol_active_devices() {
 	return 1
 }
 
+# ---------- replacement helpers ----------
+
+# get_msvol_partition_nodes returns all partition node IDs for a volume.
+get_msvol_partition_nodes() {
+	local vol_name="$1"
+	kubectl get msvol "${vol_name}" \
+		-o jsonpath='{.status.partitions[*].nodeID}' 2>/dev/null
+}
+
 # ---------- workload helpers ----------
 
 # ensure_workload sets up the workload, reusing the shared one in orchestrated
