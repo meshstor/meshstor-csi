@@ -191,6 +191,12 @@ stop_log_collection() {
 setup_namespace() {
 	log "Creating test namespace ${TEST_NAMESPACE}"
 	kubectl create namespace "${TEST_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
+	# Copy image pull secret from CSI namespace so workload images can be pulled on all nodes.
+	if kubectl get secret -n "${CSI_NAMESPACE}" ghcr.io >/dev/null 2>&1; then
+		kubectl get secret -n "${CSI_NAMESPACE}" ghcr.io -o json \
+			| jq 'del(.metadata.namespace,.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp)' \
+			| kubectl apply -n "${TEST_NAMESPACE}" -f - >&2
+	fi
 }
 
 setup_storageclass() {
