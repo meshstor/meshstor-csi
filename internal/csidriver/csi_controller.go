@@ -92,10 +92,13 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Error(codes.InvalidArgument, "CapacityRange cannot be empty")
 	}
 
-	// align size up to 1 MiB
+	// Align per-partition size up to 1 MiB, then derive total capacity.
+	// When drivesPerCopy > 1 the volume is striped across multiple drives,
+	// so each partition holds requiredBytes/drivesPerCopy (aligned to MiB).
 	requiredBytes := capacityRange.GetRequiredBytes()
 	limitBytes := capacityRange.GetLimitBytes()
-	alignedCapacityBytes := k8s.AlignToMiB(requiredBytes)
+	alignedPartitionSize := k8s.AlignToMiB(requiredBytes / int64(drivesPerCopy))
+	alignedCapacityBytes := alignedPartitionSize * int64(drivesPerCopy)
 	if requiredBytes <= 0 || limitBytes < 0 || alignedCapacityBytes < 0 || (limitBytes > 0 && alignedCapacityBytes > limitBytes) {
 		csilog.LogErrorS(ctx, nil, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)
 		return nil, status.Errorf(codes.OutOfRange, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)
@@ -107,8 +110,8 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
 	} else if status.Code(wrappedErr) == codes.NotFound {
-		// Pre-flight: verify enough nodes have drives with sufficient free space
-		err = d.k8sClient.CheckCapacity(ctx, "", numberOfCopies, drivesPerCopy, alignedCapacityBytes)
+		// Pre-flight: verify enough nodes have drives with sufficient free space per partition
+		err = d.k8sClient.CheckCapacity(ctx, "", numberOfCopies, drivesPerCopy, alignedPartitionSize)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "not enough space to create volume")
 			return nil, err
