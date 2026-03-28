@@ -16,6 +16,63 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 )
 
+func TestAlignToMiB(t *testing.T) {
+	t.Parallel()
+
+	const mib = int64(1024 * 1024)
+	testCases := []struct {
+		name     string
+		input    int64
+		expected int64
+	}{
+		{name: "one_byte", input: 1, expected: mib},
+		{name: "exact_mib", input: mib, expected: mib},
+		{name: "mib_plus_one", input: mib + 1, expected: 2 * mib},
+		{name: "half_mib", input: mib / 2, expected: mib},
+		{name: "two_mib", input: 2 * mib, expected: 2 * mib},
+		{name: "large_unaligned", input: 100*mib + 1, expected: 101 * mib},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			actual := k8s.AlignToMiB(testCase.input)
+			if actual != testCase.expected {
+				t.Fatalf("AlignToMiB(%d)=%d, want %d", testCase.input, actual, testCase.expected)
+			}
+		})
+	}
+}
+
+func TestPartitionSizeBytes(t *testing.T) {
+	t.Parallel()
+
+	const mib = int64(1024 * 1024)
+	testCases := []struct {
+		name          string
+		totalCapacity int64
+		drivesPerCopy int
+		expected      int64
+	}{
+		{name: "single_drive", totalCapacity: 100 * mib, drivesPerCopy: 1, expected: 100 * mib},
+		{name: "two_drives", totalCapacity: 100 * mib, drivesPerCopy: 2, expected: 50 * mib},
+		{name: "three_drives", totalCapacity: 102 * mib, drivesPerCopy: 3, expected: 34 * mib},
+		{name: "zero_dpc_defaults_to_one", totalCapacity: 100 * mib, drivesPerCopy: 0, expected: 100 * mib},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			actual := k8s.PartitionSizeBytes(testCase.totalCapacity, testCase.drivesPerCopy)
+			if actual != testCase.expected {
+				t.Fatalf("PartitionSizeBytes(%d, %d)=%d, want %d", testCase.totalCapacity, testCase.drivesPerCopy, actual, testCase.expected)
+			}
+		})
+	}
+}
+
 func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
 	t.Parallel()
 

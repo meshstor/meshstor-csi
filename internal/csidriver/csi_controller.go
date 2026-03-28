@@ -95,8 +95,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	// align size up to 1 MiB
 	requiredBytes := capacityRange.GetRequiredBytes()
 	limitBytes := capacityRange.GetLimitBytes()
-	const MiB int64 = 1024 * 1024 //nolint:revive //skip uppercase check
-	alignedCapacityBytes := ((requiredBytes + MiB - 1) / MiB) * MiB
+	alignedCapacityBytes := k8s.AlignToMiB(requiredBytes)
 	if requiredBytes <= 0 || limitBytes < 0 || alignedCapacityBytes < 0 || (limitBytes > 0 && alignedCapacityBytes > limitBytes) {
 		csilog.LogErrorS(ctx, nil, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)
 		return nil, status.Errorf(codes.OutOfRange, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)

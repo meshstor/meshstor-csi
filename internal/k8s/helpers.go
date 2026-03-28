@@ -32,6 +32,20 @@ func IsNodeReady(node corev1.Node) bool {
 	return false
 }
 
+const mib int64 = 1024 * 1024
+
+// AlignToMiB rounds the given byte count up to the nearest 1 MiB boundary.
+func AlignToMiB(bytes int64) int64 {
+	return ((bytes + mib - 1) / mib) * mib
+}
+
+// PartitionSizeBytes returns the per-partition size for a volume by dividing
+// the total capacity evenly across drivesPerCopy drives. The total capacity
+// is expected to be pre-aligned so that the division yields a clean MiB value.
+func PartitionSizeBytes(totalCapacityBytes int64, drivesPerCopy int) int64 {
+	return totalCapacityBytes / int64(max(drivesPerCopy, 1))
+}
+
 // GetVolumeCapacityBytes returns the capacity of a volume CR as uint64.
 func GetVolumeCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
 	if volumeCR.Spec.CapacityBytes < 0 {
