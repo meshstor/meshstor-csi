@@ -390,6 +390,7 @@ func (c *Client) RequestVolumePartitions(
 	drivesPerCopy int,
 ) error {
 	totalPartitions := numberOfCopies * drivesPerCopy
+	partitionSize := PartitionSizeBytes(volumeCR.Spec.CapacityBytes, drivesPerCopy)
 	nodesFromVolumeCR := GetNodesFromVolumeCRPartitions(volumeCR.Status.Partitions, nodeID)
 	nodesToRequest := slices.Clone(availableNodeIDs)
 	nodesToRequest = slices.DeleteFunc(nodesToRequest, func(node string) bool {
@@ -410,7 +411,7 @@ func (c *Client) RequestVolumePartitions(
 				PartitionUUID:     localPartition.PartitionUUID,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
 				State:             StateCreated,
-				SizeBytes:         volumeCR.Spec.CapacityBytes,
+				SizeBytes:         partitionSize,
 				UpdatedAt:         &metav1.Time{Time: time.Now()},
 			})
 		}
@@ -430,7 +431,7 @@ func (c *Client) RequestVolumePartitions(
 				NodeID:            node,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
 				State:             StateRequested,
-				SizeBytes:         volumeCR.Spec.CapacityBytes,
+				SizeBytes:         partitionSize,
 				UpdatedAt:         &metav1.Time{Time: time.Now()},
 			})
 		}
