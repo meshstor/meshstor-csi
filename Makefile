@@ -99,7 +99,7 @@ cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
 lint: go-licenses copywrite golangci-lint ## Run golangci-lint linter
 	$(GO_LICENSES) check --include_tests ./... \
 		--allowed_licenses Apache-2.0,MIT,BSD-3-Clause,BSD-2-Clause,ISC \
-		--ignore github.com/modern-go/reflect2,github.com/klauspost/compress,github.com/pierrec/lz4,golang.org/x/sys/unix
+		--ignore github.com/modern-go/reflect2,github.com/klauspost/compress,github.com/pierrec/lz4,golang.org/x/sys/unix,github.com/agiledragon/gomonkey/v2
 	$(COPYWRITE) headers
 	$(GOLANGCI_LINT) run
 
