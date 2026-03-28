@@ -98,25 +98,28 @@ func (c *Client) GetDeviceCapacity(ctx context.Context, numberOfCopies int, driv
 }
 
 // CheckCapacity verifies that enough free space exists across nodes for the
-// requested volume capacity. It checks that at least numberOfCopies nodes
-// each have drivesPerCopy drives with BiggestUsableFreeSpace >= capacityBytes.
-// When ownerNodeID is non-empty, the owner node is required to be among
-// the qualifying nodes (used for expansion where the volume is already
-// attached). When ownerNodeID is empty, any qualifying nodes are accepted
-// (used for volume creation before a node is assigned).
+// requested volume capacity. It computes the per-partition size
+// (capacityBytes / drivesPerCopy) and checks that at least numberOfCopies
+// nodes each have drivesPerCopy drives with BiggestUsableFreeSpace >=
+// that per-partition size. When ownerNodeID is non-empty, the owner node
+// is required to be among the qualifying nodes (used for expansion where
+// the volume is already attached). When ownerNodeID is empty, any qualifying
+// nodes are accepted (used for volume creation before a node is assigned).
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
 func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, numberOfCopies int, drivesPerCopy int, capacityBytes int64) error {
+	partitionSize := PartitionSizeBytes(capacityBytes, drivesPerCopy)
+
 	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
 	err := c.inner.List(ctx, nodeDeviceList)
 	if err != nil {
 		return status.Errorf(codes.Unavailable, "Failed to list node devices: %v", err)
 	}
 
-	// Group drives by node, counting how many have enough free space
+	// Group drives by node, counting how many have enough free space for one partition
 	nodeDrivesWithSpace := make(map[string]int)
 	for _, nodeDevice := range nodeDeviceList.Items {
 		freeSpaceBytes, parseErr := ParseHumanReadableSize(nodeDevice.Status.BiggestUsableFreeSpace)
-		if parseErr != nil || freeSpaceBytes < capacityBytes {
+		if parseErr != nil || freeSpaceBytes < partitionSize {
 			continue
 		}
 		nodeDrivesWithSpace[nodeDevice.Spec.Node]++
@@ -126,7 +129,7 @@ func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, numberOf
 	if ownerNodeID != "" && nodeDrivesWithSpace[ownerNodeID] < drivesPerCopy {
 		return status.Errorf(codes.FailedPrecondition,
 			"Owner node %s does not have enough drives with %d bytes free space (has %d, need %d)",
-			ownerNodeID, capacityBytes, nodeDrivesWithSpace[ownerNodeID], drivesPerCopy)
+			ownerNodeID, partitionSize, nodeDrivesWithSpace[ownerNodeID], drivesPerCopy)
 	}
 
 	// Count nodes with enough drives
@@ -139,7 +142,7 @@ func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, numberOf
 	if nodesWithSpace < numberOfCopies {
 		return status.Errorf(codes.FailedPrecondition,
 			"Not enough nodes with %d bytes free space for %d copies (have %d nodes, need %d)",
-			capacityBytes, numberOfCopies, nodesWithSpace, numberOfCopies)
+			partitionSize, numberOfCopies, nodesWithSpace, numberOfCopies)
 	}
 
 	return nil
