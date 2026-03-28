@@ -67,8 +67,9 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 	if err != nil {
 		return nil, err
 	}
+	partitionSize := uint64(k8s.PartitionSizeBytes(int64(capacityBytes), drivesPerCopy)) //nolint:gosec // capacityBytes is checked above
 
-	selectedBlockDevices, err := localNode.GetSelectedDevices(ctx, capacityBytes)
+	selectedBlockDevices, err := localNode.GetSelectedDevices(ctx, partitionSize)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +118,7 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 			return nil, fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, volumeCR.Name)
 		}
 
-		partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionLabel, capacityBytes)
+		partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionLabel, partitionSize)
 		if err != nil {
 			return nil, err
 		}
