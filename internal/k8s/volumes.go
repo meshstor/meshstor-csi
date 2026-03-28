@@ -50,7 +50,7 @@ type Volumes interface {
 	UpdateVolumeNodeLabels(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string) (*meshstorv1.MeshStorVolume, error)
 	RequestVolumePartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume,
-		nodeID string, availableNodeIDs []string, localPartitions []blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) error
+		nodeID string, availableNodeIDs []string, localPartitions []blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) (int, error)
 	RequestVolumeAllPartitionsDeletion(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	RequestVolumePartitionStateUpdate(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, partitionUUID string, state string) error
 	UpdateVolumeCapacity(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, newCapacityBytes int64) error
@@ -388,7 +388,7 @@ func (c *Client) RequestVolumePartitions(
 	localPartitions []blkid.DeviceInfo,
 	numberOfCopies int,
 	drivesPerCopy int,
-) error {
+) (int, error) {
 	totalPartitions := numberOfCopies * drivesPerCopy
 	partitionSize := PartitionSizeBytes(volumeCR.Spec.CapacityBytes, drivesPerCopy)
 	nodesFromVolumeCR := GetNodesFromVolumeCRPartitions(volumeCR.Status.Partitions, nodeID)
@@ -418,6 +418,7 @@ func (c *Client) RequestVolumePartitions(
 		partitions = append(localEntries, partitions...)
 	}
 
+	requestedCount := 0
 	for _, node := range nodesToRequest {
 		if len(partitions) >= totalPartitions {
 			break
@@ -434,12 +435,13 @@ func (c *Client) RequestVolumePartitions(
 				SizeBytes:         partitionSize,
 				UpdatedAt:         &metav1.Time{Time: time.Now()},
 			})
+			requestedCount++
 		}
 		csilog.LogInfoS(ctx, "requested partitions on node", "node", node, "CRpartitionsCount", len(partitions), "totalPartitions", totalPartitions)
 	}
 
 	if len(partitions) < totalPartitions {
-		return fmt.Errorf("%w: have %d partitions, need %d", errNotEnoughNodesToRequestPartitions, len(partitions), totalPartitions)
+		return 0, fmt.Errorf("%w: have %d partitions, need %d", errNotEnoughNodesToRequestPartitions, len(partitions), totalPartitions)
 	}
 
 	volumeCR.Status.NodeName = nodeID
@@ -447,10 +449,10 @@ func (c *Client) RequestVolumePartitions(
 	volumeCR.Status.Phase = PhaseRequested
 	err := c.inner.Status().Update(ctx, volumeCR)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	return c.UpdateVolumeNodeLabels(ctx, volumeCR)
+	return requestedCount, c.UpdateVolumeNodeLabels(ctx, volumeCR)
 }
 
 // RequestVolumeAllPartitionsDeletion marks all partitions and the volume as deleting.
