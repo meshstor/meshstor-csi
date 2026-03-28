@@ -241,10 +241,16 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	rankedNodeIDs := nodeinfo.RankedNodeIDs(nodeScores)
 	csilog.LogInfoS(ctx, "ranked remote nodes for partition placement", "rankedNodeIDs", rankedNodeIDs)
 
-	_, err = n.k8sClient.RequestVolumePartitions(ctx, volumeCR, n.nodeID, rankedNodeIDs, localPartitions, numberOfCopies, drivesPerCopy)
+	requestedPartitionCount, err := n.k8sClient.RequestVolumePartitions(ctx, volumeCR, n.nodeID, rankedNodeIDs, localPartitions, numberOfCopies, drivesPerCopy)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to request volume CR partitions")
 		return nil, status.Errorf(codes.Unavailable, "Failed to request volume CR partitions: %v", err)
+	}
+
+	// Wait for newly requested remote partitions to be created and connected
+	if requestedPartitionCount > 0 {
+		//nolint:ineffassign,staticcheck,wastedassign // even though emptyPartitions is not used, we need to assign it to avoid losing nonEmptyPartitions during future refactoring
+		emptyPartitions, nonEmptyPartitions = volume.WaitForRequestedPartitions(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes)
 	}
 
 	// add empty partitions to MD device
