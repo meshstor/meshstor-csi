@@ -14,7 +14,7 @@
 #
 # The reconciler periodically updates MeshStorNodeDevice CRs with current
 # disk usage. This test verifies that after creating a volume, the reported
-# free space actually decreases — proving the feedback loop between volume
+# free space actually decreases - proving the feedback loop between volume
 # creation and capacity reporting works. Without this test, capacity
 # reporting could silently drift from reality, causing hard-to-debug
 # scheduling failures in production.

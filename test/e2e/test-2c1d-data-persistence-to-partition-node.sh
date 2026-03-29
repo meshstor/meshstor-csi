@@ -60,7 +60,7 @@ wait_msvol_phase "${vol_name}" "Synced" 300 \
 partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
 log "Partition nodes: ${partition_nodes}"
 
-# Find the "other" partition node — the one that is NOT the original node.
+# Find the "other" partition node - the one that is NOT the original node.
 target_node=""
 for pn in ${partition_nodes}; do
 	if [ "${pn}" != "${original_node}" ]; then
@@ -108,7 +108,7 @@ new_node=$(get_workload_node "${wl_name}")
 log "Workload rescheduled to node ${new_node}"
 
 if [ "${new_node}" != "${target_node}" ]; then
-	fail "${TEST_NAME}: pod landed on ${new_node} — expected partition node ${target_node}"
+	fail "${TEST_NAME}: pod landed on ${new_node} - expected partition node ${target_node}"
 fi
 
 # ---------- verify data ----------
@@ -121,7 +121,7 @@ read_marker=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
 if [ "${read_marker}" = "${marker}" ]; then
 	pass "${TEST_NAME}: marker intact after reschedule to partition node"
 else
-	fail "${TEST_NAME}: marker mismatch — wrote '${marker}', read '${read_marker}'"
+	fail "${TEST_NAME}: marker mismatch - wrote '${marker}', read '${read_marker}'"
 fi
 
 # Verify old writes survived.
@@ -130,7 +130,7 @@ post_writes=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
 if [ "${post_writes}" -ge "${pre_writes}" ]; then
 	pass "${TEST_NAME}: writes.log preserved across nodes (${pre_writes} -> ${post_writes})"
 else
-	fail "${TEST_NAME}: writes.log lost — ${pre_writes} before, ${post_writes} after"
+	fail "${TEST_NAME}: writes.log lost - ${pre_writes} before, ${post_writes} after"
 fi
 
 # ---------- cleanup ----------

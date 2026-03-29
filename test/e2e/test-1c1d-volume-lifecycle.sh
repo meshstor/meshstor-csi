@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: full volume lifecycle for numberOfCopies=1 — create, CR validation,
+# Test: full volume lifecycle for numberOfCopies=1 - create, CR validation,
 #       RAID placeholder inspection, delete, physical cleanup.
 #
 # WHY THIS TEST EXISTS:
@@ -13,7 +13,7 @@
 #
 # 1. Create: RAID1 is created with effectiveCopies=2 (1 real + 1 "missing"
 #    placeholder slot for future volume relocation). All partitions are local
-#    — no NVMe-oF cross-node replication is needed.
+#    - no NVMe-oF cross-node replication is needed.
 # 2. CR validation: corrected device counts must hide the placeholder
 #    (activeDevices=1, downDevices=0 despite raw RAID having 2 member slots).
 #    Exactly 1 partition on the staging node, not spread across nodes.

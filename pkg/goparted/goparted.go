@@ -590,7 +590,7 @@ func GetPartitionCount(ctx context.Context, deviceName string) (int, error) {
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		//nolint:nilerr // parted exits with error when there is no partition table — treat as 0 partitions
+		//nolint:nilerr // parted exits with error when there is no partition table - treat as 0 partitions
 		return 0, nil
 	}
 

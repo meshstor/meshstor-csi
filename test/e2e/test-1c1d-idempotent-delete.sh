@@ -117,7 +117,7 @@ EOF
 
 	vol_name=$(get_pv_from_pvc "${pvc}")
 	if [ -z "${vol_name}" ]; then
-		log "  FAIL: cycle ${i} — PVC has no PV"
+		log "  FAIL: cycle ${i} - PVC has no PV"
 		ok=false
 		i=$((i + 1))
 		continue
@@ -125,7 +125,7 @@ EOF
 
 	wait_msvol_phase "${vol_name}" "Synced" 300
 	if [ $? -ne 0 ]; then
-		log "  FAIL: cycle ${i} — volume did not reach Synced"
+		log "  FAIL: cycle ${i} - volume did not reach Synced"
 		ok=false
 		i=$((i + 1))
 		continue
@@ -133,7 +133,7 @@ EOF
 
 	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
 	if [ "${active}" != "1" ]; then
-		log "  FAIL: cycle ${i} — activeDevices=${active}, expected 1"
+		log "  FAIL: cycle ${i} - activeDevices=${active}, expected 1"
 		ok=false
 	fi
 
@@ -141,7 +141,7 @@ EOF
 	count=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 		sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || count=0
 	if [ "${count}" -le 0 ]; then
-		log "  FAIL: cycle ${i} — no writes"
+		log "  FAIL: cycle ${i} - no writes"
 		ok=false
 	fi
 	log "Cycle ${i}: volume synced, writes=${count}"
@@ -151,7 +151,7 @@ EOF
 
 	wait_msvol_deleted "${vol_name}" 120
 	if [ $? -ne 0 ]; then
-		log "  FAIL: cycle ${i} — CR not deleted"
+		log "  FAIL: cycle ${i} - CR not deleted"
 		ok=false
 	else
 		log "Cycle ${i}: volume deleted cleanly"

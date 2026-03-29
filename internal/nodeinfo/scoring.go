@@ -46,10 +46,10 @@ func ScoreNodes(
 			DrivesPerCopy: drivesPerCopy,
 		}
 
-		// Check RDMA reachability — prefer RDMA-capable nodes
+		// Check RDMA reachability - prefer RDMA-capable nodes
 		score.HasRDMA = node.IsRDMAReachable
 
-		// Check connectivity — node must be reachable via at least one transport
+		// Check connectivity - node must be reachable via at least one transport
 		if !node.IsTCPReachable && !node.IsRDMAReachable {
 			csilog.LogWarningS(ctx, "node is not reachable via any transport, skipping", "nodeID", nodeID)
 			continue

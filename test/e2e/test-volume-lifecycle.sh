@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: full volume lifecycle — create, CR validation, delete, physical cleanup.
+# Test: full volume lifecycle - create, CR validation, delete, physical cleanup.
 #
 # WHY THIS TEST EXISTS:
 # This is the comprehensive volume lifecycle test. It exercises every phase a

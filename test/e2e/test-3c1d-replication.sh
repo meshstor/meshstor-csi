@@ -15,7 +15,7 @@
 # discover the bug when upgrading their production StorageClass.
 #
 # This test also validates that with 3 copies, the volume can survive a
-# single member disconnection — the core availability promise of 3-way
+# single member disconnection - the core availability promise of 3-way
 # replication. This catches:
 # - RAID1 creation failing with 3 members (mdadm argument errors)
 # - Partition placement unable to find 3 distinct nodes
@@ -176,7 +176,7 @@ if [ -n "${nqn}" ]; then
 	log "Disconnecting 1 of 3 members to test degradation tolerance"
 	disconnect_nvmeof_subsystem "${node}" "${nqn}"
 
-	# With 3 copies, losing 1 should leave 2 active — still operational.
+	# With 3 copies, losing 1 should leave 2 active - still operational.
 	sleep 15
 	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
 	log "Active devices after disconnect: ${active}/3"

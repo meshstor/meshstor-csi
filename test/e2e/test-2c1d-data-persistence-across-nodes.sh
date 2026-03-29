@@ -7,7 +7,7 @@
 #       NO partitions for this volume (all RAID members are remote imports).
 #
 # WHY THIS TEST EXISTS:
-# MeshStor volumes are network-attached via NVMe-oF — they are not tied to
+# MeshStor volumes are network-attached via NVMe-oF - they are not tied to
 # a single node. When a pod moves to a node that has no local partition for
 # the volume, all RAID members must be imported remotely. This is the hardest
 # cross-node path because the new node has no prior state for this volume.
@@ -92,7 +92,7 @@ for n in ${all_nodes}; do
 	*) remaining="${remaining} ${n}" ;;
 	esac
 done
-[ -z "${remaining}" ] && die "No schedulable nodes would remain after cordoning — need at least 1 node without partitions"
+[ -z "${remaining}" ] && die "No schedulable nodes would remain after cordoning - need at least 1 node without partitions"
 
 log "Cordoning nodes: ${nodes_to_cordon}"
 for n in ${nodes_to_cordon}; do
@@ -118,7 +118,7 @@ for pn in ${partition_nodes}; do
 	fi
 done
 if [ "${has_partition}" = "true" ]; then
-	fail "${TEST_NAME}: pod landed on partition node ${new_node} — expected a non-partition node"
+	fail "${TEST_NAME}: pod landed on partition node ${new_node} - expected a non-partition node"
 fi
 
 # ---------- verify data ----------
@@ -131,7 +131,7 @@ read_marker=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
 if [ "${read_marker}" = "${marker}" ]; then
 	pass "${TEST_NAME}: marker intact after reschedule to non-partition node"
 else
-	fail "${TEST_NAME}: marker mismatch — wrote '${marker}', read '${read_marker}'"
+	fail "${TEST_NAME}: marker mismatch - wrote '${marker}', read '${read_marker}'"
 fi
 
 # Verify old writes survived.
@@ -140,7 +140,7 @@ post_writes=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
 if [ "${post_writes}" -ge "${pre_writes}" ]; then
 	pass "${TEST_NAME}: writes.log preserved across nodes (${pre_writes} -> ${post_writes})"
 else
-	fail "${TEST_NAME}: writes.log lost — ${pre_writes} before, ${post_writes} after"
+	fail "${TEST_NAME}: writes.log lost - ${pre_writes} before, ${post_writes} after"
 fi
 
 # ---------- cleanup ----------

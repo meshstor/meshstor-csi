@@ -20,7 +20,7 @@
 # syscall. A code change that modifies the option list or the mount path
 # could silently drop options. This test reads /proc/mounts inside the
 # workload pod to verify the options are actually in effect at the kernel
-# level — not just configured in code.
+# level - not just configured in code.
 
 . "$(dirname "$0")/lib.sh"
 init_test

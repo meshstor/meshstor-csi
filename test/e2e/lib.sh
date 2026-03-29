@@ -176,12 +176,12 @@ stop_log_collection() {
 	find "${_TEST_LOG_DIR}" -maxdepth 1 -type f -empty -delete 2>/dev/null || true
 
 	if [ "${exit_code}" -ne 0 ]; then
-		log "Test FAILED — logs preserved in ${_TEST_LOG_DIR}"
+		log "Test FAILED - logs preserved in ${_TEST_LOG_DIR}"
 	else
 		rm -rf "${_TEST_LOG_DIR}"
 		# Remove base dir if now empty (standalone mode cleanup).
 		rmdir "${E2E_LOG_BASE}" 2>/dev/null || true
-		log "Test passed — logs cleaned up"
+		log "Test passed - logs cleaned up"
 	fi
 	_TEST_LOG_DIR=""
 }

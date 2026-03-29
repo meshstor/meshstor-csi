@@ -165,7 +165,7 @@ func WaitForRequestedPartitions(
 		return emptyPartitions, nonEmptyPartitions
 	}
 
-	// Timeout reached — attempt one final connection with whatever partitions are available
+	// Timeout reached - attempt one final connection with whatever partitions are available
 	csilog.LogWarningS(ctx, "timed out waiting for remote partitions, proceeding with available partitions", "expectedMemberCount", expectedMemberCount)
 	volumeCR, err = k8sClient.GetVolume(ctx, volumeID)
 	if err != nil {

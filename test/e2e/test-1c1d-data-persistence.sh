@@ -23,7 +23,7 @@
 # - XFS mount failing because the RAID is in an unexpected state
 #
 # This test writes a marker file, kills the pod, and verifies the marker
-# survives — proving the single-copy RAID re-assembly and remount works.
+# survives - proving the single-copy RAID re-assembly and remount works.
 
 . "$(dirname "$0")/lib.sh"
 init_test
@@ -127,7 +127,7 @@ wait_workload_ready "${wl_name}" 300
 
 new_pod=$(get_workload_pod "${wl_name}")
 [ -z "${new_pod}" ] && die "No running pod found after restart"
-[ "${new_pod}" = "${pod}" ] && die "Same pod name — pod was not actually replaced"
+[ "${new_pod}" = "${pod}" ] && die "Same pod name - pod was not actually replaced"
 log "New pod: ${new_pod}"
 
 # ---------- verify marker survived ----------
@@ -137,7 +137,7 @@ read_marker=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
 if [ "${read_marker}" = "${marker}" ]; then
 	pass "${TEST_NAME}: marker file intact after pod restart"
 else
-	fail "${TEST_NAME}: marker mismatch — wrote '${marker}', read '${read_marker}'"
+	fail "${TEST_NAME}: marker mismatch - wrote '${marker}', read '${read_marker}'"
 fi
 
 # Verify writes.log from the old pod still exists.
@@ -148,7 +148,7 @@ log "Writes after restart: ${post_writes} (before: ${pre_writes})"
 if [ "${post_writes}" -ge "${pre_writes}" ]; then
 	pass "${TEST_NAME}: writes.log preserved and continuing"
 else
-	fail "${TEST_NAME}: writes.log lost data — ${pre_writes} lines before, ${post_writes} after"
+	fail "${TEST_NAME}: writes.log lost data - ${pre_writes} lines before, ${post_writes} after"
 fi
 
 # ---------- cleanup ----------

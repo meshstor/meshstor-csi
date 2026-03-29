@@ -6,7 +6,7 @@
 # Test: I/O continues without errors during degraded RAID state.
 #
 # WHY THIS TEST EXISTS:
-# The whole point of RAID1 replication is fault tolerance — if one member
+# The whole point of RAID1 replication is fault tolerance - if one member
 # fails, I/O should continue uninterrupted using the surviving members.
 # The existing test-member-reconnection.sh test focuses on reconnection
 # and rebuild. This test focuses on the degraded window itself: the period
@@ -96,7 +96,7 @@ fi
 read_marker=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 	sh -c 'cat /volume/degraded-marker.txt 2>/dev/null || echo MISSING') || read_marker="ERROR"
 if [ "${read_marker}" != "${marker}" ]; then
-	log "  FAIL: marker corrupted during degraded state — wrote '${marker}', read '${read_marker}'"
+	log "  FAIL: marker corrupted during degraded state - wrote '${marker}', read '${read_marker}'"
 fi
 
 # ---------- wait for rebuild ----------

@@ -9,7 +9,7 @@
 # numberOfCopies=1 is a fundamentally different code path than replicated
 # volumes. With a single copy, there are no remote partitions, no NVMe-oF
 # exports/imports, no RAID mirror sync, and the MD array has exactly one
-# member. Many MeshStor components assume at least 2 copies — the NVMe-oF
+# member. Many MeshStor components assume at least 2 copies - the NVMe-oF
 # subsystem finder, the RAID degradation detector, the reconciler's export
 # logic. If any of them hard-codes >1 assumptions, single-copy volumes break.
 #

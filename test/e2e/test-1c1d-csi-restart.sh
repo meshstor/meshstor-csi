@@ -9,7 +9,7 @@
 # The existing test-csi-restart.sh validates CSI node restart with
 # numberOfCopies=2, where the RAID1 array has remote NVMe-oF members
 # that stay connected through the restart. But numberOfCopies=1 has no
-# remote members — the entire RAID is local with a placeholder slot.
+# remote members - the entire RAID is local with a placeholder slot.
 # When the CSI node pod restarts, the local MD device must remain active
 # because it is managed by the kernel, not the CSI pod process. However,
 # if the CSI pod's startup reconciliation incorrectly tries to

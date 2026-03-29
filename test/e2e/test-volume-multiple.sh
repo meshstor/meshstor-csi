@@ -11,7 +11,7 @@
 # never touches: NVMe-oF namespace ID allocation (must be unique per volume),
 # partition placement scoring across shared disks, MD device naming conflicts,
 # and controller-side locking under concurrent CreateVolume RPCs. Real
-# clusters run dozens of volumes — this test ensures the fundamentals hold
+# clusters run dozens of volumes - this test ensures the fundamentals hold
 # under concurrency. This catches:
 # - NVMe-oF namespace ID collisions (two volumes get the same ID)
 # - Partition placement failures when disk space is split across volumes

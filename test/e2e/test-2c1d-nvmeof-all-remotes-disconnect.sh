@@ -7,8 +7,8 @@
 #
 # WHY THIS TEST EXISTS:
 # In a RAID1 array with numberOfCopies=2, one partition is local and one is
-# remote (imported via NVMe-oF). If the remote member is lost — due to
-# network partition, remote node crash, or NVMe-oF transport failure — the
+# remote (imported via NVMe-oF). If the remote member is lost - due to
+# network partition, remote node crash, or NVMe-oF transport failure - the
 # array must continue serving I/O from the single local partition alone.
 # This is the worst-case degradation for a 2-copy volume: running on bare
 # minimum with zero redundancy. The driver must:

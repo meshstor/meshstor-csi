@@ -6,7 +6,7 @@
 # Test: data persists across pod restarts.
 #
 # WHY THIS TEST EXISTS:
-# A storage driver's core promise is durability — data written by one pod
+# A storage driver's core promise is durability - data written by one pod
 # instance must survive that pod's termination and be readable by its
 # replacement. This is the fundamental difference between a PersistentVolume
 # and an emptyDir. If this test fails, the driver is not providing persistent
@@ -60,7 +60,7 @@ wait_workload_ready "${wl_name}" 300
 
 new_pod=$(get_workload_pod "${wl_name}")
 [ -z "${new_pod}" ] && die "No running pod found after restart"
-[ "${new_pod}" = "${pod}" ] && die "Same pod name — pod was not actually replaced"
+[ "${new_pod}" = "${pod}" ] && die "Same pod name - pod was not actually replaced"
 log "New pod: ${new_pod}"
 
 # ---------- verify marker survived ----------
@@ -70,7 +70,7 @@ read_marker=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
 if [ "${read_marker}" = "${marker}" ]; then
 	pass "${TEST_NAME}: marker file intact after pod restart"
 else
-	fail "${TEST_NAME}: marker mismatch — wrote '${marker}', read '${read_marker}'"
+	fail "${TEST_NAME}: marker mismatch - wrote '${marker}', read '${read_marker}'"
 fi
 
 # Verify the writes.log from the old pod still exists (it should, since the
@@ -82,7 +82,7 @@ log "Writes after restart: ${post_writes} (before: ${pre_writes})"
 if [ "${post_writes}" -ge "${pre_writes}" ]; then
 	pass "${TEST_NAME}: writes.log preserved and continuing"
 else
-	fail "${TEST_NAME}: writes.log lost data — ${pre_writes} lines before, ${post_writes} after"
+	fail "${TEST_NAME}: writes.log lost data - ${pre_writes} lines before, ${post_writes} after"
 fi
 
 # ---------- cleanup ----------

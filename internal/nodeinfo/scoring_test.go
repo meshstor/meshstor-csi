@@ -139,7 +139,7 @@ func TestScoreNodes(t *testing.T) {
 		t.Parallel()
 
 		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
-		// Request 2 drives per copy — tcp-node only has 1 drive
+		// Request 2 drives per copy - tcp-node only has 1 drive
 		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 2)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 
@@ -158,7 +158,7 @@ func TestScoreNodes(t *testing.T) {
 	t.Run("returns_empty_for_no_eligible_nodes", func(t *testing.T) {
 		t.Parallel()
 
-		capacityBytes := uint64(100 * 1024 * 1024 * 1024) // 100Gi — larger than any node
+		capacityBytes := uint64(100 * 1024 * 1024 * 1024) // 100Gi - larger than any node
 		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 

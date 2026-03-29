@@ -15,7 +15,7 @@
 # - Available space may not change when files are written or deleted
 # - Monitoring dashboards show garbage data, alerts never fire
 #
-# MeshStor uses XFS on top of MD RAID on top of NVMe-oF partitions — a
+# MeshStor uses XFS on top of MD RAID on top of NVMe-oF partitions - a
 # deep stack where any layer could corrupt stat reporting. This test
 # verifies the full stack produces sane numbers by checking df output
 # inside the workload pod and validating that writes increase usage.
@@ -95,7 +95,7 @@ if [ "${used_after}" -gt "${used_kb}" ]; then
 	log "  OK: usage increased ${used_kb}KB -> ${used_after}KB after write"
 	pass "${TEST_NAME}: stats track usage changes"
 else
-	log "  FAIL: usage did not increase — ${used_kb}KB -> ${used_after}KB"
+	log "  FAIL: usage did not increase - ${used_kb}KB -> ${used_after}KB"
 	fail "${TEST_NAME}: stats not tracking writes"
 	ok=false
 fi
