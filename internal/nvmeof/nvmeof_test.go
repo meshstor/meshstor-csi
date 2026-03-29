@@ -211,6 +211,47 @@ func TestListConnectedSubsystems(t *testing.T) {
 	assert.Equal(t, "nvme0", connected[blkid.NVMEoFSubsystemPrefix+":test-subsystem"])
 }
 
+//nolint:paralleltest // test modify SysfsClassNVMEPath global
+func TestListConnectedSubsystemsWithSymlinks(t *testing.T) {
+	// Create temporary directory structure that mirrors real sysfs where
+	// /sys/class/nvme/ entries are symlinks to device directories.
+	tmpDir := t.TempDir()
+
+	// Override SysfsClassNVMEPath
+	originalPath := nvmeof.SysfsClassNVMEPath
+	nvmeof.SysfsClassNVMEPath = tmpDir
+	defer func() { nvmeof.SysfsClassNVMEPath = originalPath }()
+
+	// Create actual device directories outside the sysfs class path
+	// (simulating /sys/devices/.../nvme/nvme0, separate from /sys/class/nvme/)
+	devicesDir := t.TempDir()
+
+	deviceDir := filepath.Join(devicesDir, "nvme0")
+	err := os.Mkdir(deviceDir, 0o755) //nolint:gosec // test file
+	require.NoError(t, err)
+	err = os.WriteFile(filepath.Join(deviceDir, "subsysnqn"), []byte(blkid.NVMEoFSubsystemPrefix+":tcp:remote-node:local-node\n"), 0o644) //nolint:gosec // test file
+	require.NoError(t, err)
+
+	// Create symlink (simulating /sys/class/nvme/nvme0 -> ../../devices/nvme0)
+	err = os.Symlink(deviceDir, filepath.Join(tmpDir, "nvme0"))
+	require.NoError(t, err)
+
+	// Create unrelated device directory with symlink
+	unrelatedDeviceDir := filepath.Join(devicesDir, "nvme1")
+	err = os.Mkdir(unrelatedDeviceDir, 0o755) //nolint:gosec // test file
+	require.NoError(t, err)
+	err = os.WriteFile(filepath.Join(unrelatedDeviceDir, "subsysnqn"), []byte("nqn.2014-08.org.nvmexpress:uuid:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n"), 0o644) //nolint:gosec // test file
+	require.NoError(t, err)
+	err = os.Symlink(unrelatedDeviceDir, filepath.Join(tmpDir, "nvme1"))
+	require.NoError(t, err)
+
+	// Test listing — symlinks must be followed correctly
+	connected, err := nvmeof.ListConnectedSubsystems()
+	require.NoError(t, err)
+	assert.Len(t, connected, 1)
+	assert.Equal(t, "nvme0", connected[blkid.NVMEoFSubsystemPrefix+":tcp:remote-node:local-node"])
+}
+
 //nolint:gosec,paralleltest // paralleltest is flaky because of changing sysfs
 func TestRescanSubsystem(t *testing.T) {
 	// Create temporary directory for sysfs

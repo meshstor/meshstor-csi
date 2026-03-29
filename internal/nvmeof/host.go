@@ -25,7 +25,7 @@ func ListConnectedSubsystems() (map[string]string, error) {
 
 	connectedSubsystems := make(map[string]string, 0)
 	for _, file := range files {
-		if !file.IsDir() {
+		if !file.IsDir() && file.Type()&os.ModeSymlink == 0 {
 			continue
 		}
 		subsysnqn, err := os.ReadFile(filepath.Join(SysfsClassNVMEPath, file.Name(), "subsysnqn"))
