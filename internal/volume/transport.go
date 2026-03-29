@@ -238,13 +238,19 @@ func ImportPartitions(
 		}
 	}
 
+	// List connected subsystems
+	connectedSubsystems, err := nvmeof.ListConnectedSubsystems()
+	if err != nil {
+		return err
+	}
+
 	// Get mounted partitions
 	mountedPartitions, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return err
 	}
 
-	// Extract connected node IDs from mounted partitions
+	// Extract connected node IDs from mounted partitions and connected subsystems
 	connectedNodeIDs := make([]string, 0, len(mountedPartitions))
 	for _, mountedPartition := range mountedPartitions {
 		if !volumeid.IsMeshstorRemotePartition(mountedPartition) {
@@ -252,6 +258,16 @@ func ImportPartitions(
 		}
 		connectedNodeID := nvmeof.ParseRemoteNodeIDFromNQN(mountedPartition.NVMEoFQualifiedName)
 		if connectedNodeID == "" {
+			continue
+		}
+		connectedNodeIDs = append(connectedNodeIDs, connectedNodeID)
+	}
+	for subsystemNQN := range connectedSubsystems {
+		connectedNodeID := nvmeof.ParseRemoteNodeIDFromNQN(subsystemNQN)
+		if connectedNodeID == "" {
+			continue
+		}
+		if slices.Contains(connectedNodeIDs, connectedNodeID) {
 			continue
 		}
 		connectedNodeIDs = append(connectedNodeIDs, connectedNodeID)
@@ -271,12 +287,6 @@ func ImportPartitions(
 		return nil
 	}
 	csilog.LogInfoS(ctx, "partitions to connect", "partitionsToConnect", partitionsNamesToConnect)
-
-	// List connected subsystems
-	connectedSubsystems, err := nvmeof.ListConnectedSubsystems()
-	if err != nil {
-		return err
-	}
 
 	// Connect partitions
 	for _, partitionForImporting := range partitionsToConnect {
