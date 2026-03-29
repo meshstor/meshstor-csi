@@ -67,7 +67,7 @@ func main() {
 
 func isIgnoredSignal(sig os.Signal) bool {
 	switch sig {
-	case syscall.SIGCHLD, syscall.SIGURG:
+	case syscall.SIGCHLD, syscall.SIGURG, syscall.SIGPIPE:
 		return true
 	default:
 		return false
