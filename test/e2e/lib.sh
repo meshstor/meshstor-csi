@@ -16,7 +16,7 @@ STORAGE_CLASS="${STORAGE_CLASS:-mesh-tcp-replicated-e2e}"
 WORKLOAD_IMAGE="${WORKLOAD_IMAGE:-ghcr.io/meshstor/meshstor-test:edge}"
 PVC_SIZE="${PVC_SIZE:-50Gi}"
 SETTLE_TIMEOUT="${SETTLE_TIMEOUT:-30}"
-SETTLE_WRITES="${SETTLE_WRITES:-10}"
+SETTLE_WRITES="${SETTLE_WRITES:-5}"
 SKIP_CLEANUP="${SKIP_CLEANUP:-false}"
 NUMBER_OF_COPIES="${NUMBER_OF_COPIES:-2}"
 DRIVES_PER_COPY="${DRIVES_PER_COPY:-1}"
@@ -334,17 +334,8 @@ spec:
       containers:
       - name: writer
         image: ${WORKLOAD_IMAGE}
-        command: ["/bin/sh", "-c"]
-        args:
-        - |
-          i=0
-          while true; do
-            i=\$((i+1))
-            if ! printf '%d %s\n' "\$i" "\$(date +%s%N)" >> /volume/writes.log; then
-              printf 'WRITE_ERROR %d %s\n' "\$i" "\$(date +%s%N)" >> /volume/errors.log
-            fi
-            sleep 0.1
-          done
+        command: ["/usr/local/bin/timestamp-writer"]
+        args: ["/volume/writes.log"]
         volumeMounts:
         - name: data
           mountPath: /volume
@@ -446,8 +437,15 @@ capture_state() {
 	write_count=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 		sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || write_count=0
 
-	errors=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
-		sh -c 'cat /volume/errors.log 2>/dev/null || true' 2>/dev/null) || errors=""
+	errors=$(kubectl logs -n "${TEST_NAMESPACE}" "${pod}" -c writer 2>/dev/null \
+		| grep -c "write failed" 2>/dev/null) || errors=0
+	# Also check previous container logs in case the container was restarted
+	# after hitting persistent write errors. Without --previous, those errors
+	# would be lost and only the restartCount change would signal the problem.
+	prev_errors=$(kubectl logs -n "${TEST_NAMESPACE}" "${pod}" -c writer --previous 2>/dev/null \
+		| grep -c "write failed" 2>/dev/null) || prev_errors=0
+	errors=$((errors + prev_errors))
+	[ "${errors}" -eq 0 ] && errors=""
 
 	echo "${pod} ${uid} ${restart_count} ${write_count} ${errors:+HAS_ERRORS}"
 }

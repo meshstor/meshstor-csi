@@ -87,8 +87,18 @@ sleep 5
 pod=$(get_workload_pod "${wl}")
 [ -z "${pod}" ] && die "Workload pod disappeared"
 
-errors=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
-	sh -c 'cat /volume/errors.log 2>/dev/null || true' 2>/dev/null) || errors=""
+local_ok=true
+
+error_count=$(kubectl logs -n "${TEST_NAMESPACE}" "${pod}" -c writer 2>/dev/null \
+	| grep -c "write failed" 2>/dev/null) || error_count=0
+prev_errors=$(kubectl logs -n "${TEST_NAMESPACE}" "${pod}" -c writer --previous 2>/dev/null \
+	| grep -c "write failed" 2>/dev/null) || prev_errors=0
+error_count=$((error_count + prev_errors))
+if [ "${error_count}" -gt 0 ]; then
+	log "  FAIL: ${error_count} persistent write failure(s) on local-only array"
+	local_ok=false
+fi
+
 pre_count=$(write_count "${before}")
 current_count=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 	sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || current_count=0
@@ -96,7 +106,14 @@ current_count=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 if [ "${current_count}" -gt "${pre_count}" ]; then
 	log "Writes progressing on local partition: ${pre_count} -> ${current_count}"
 else
-	log "  WARNING: writes stalled on local-only array"
+	log "  FAIL: writes stalled on local-only array"
+	local_ok=false
+fi
+
+if [ "${local_ok}" = true ]; then
+	pass "${TEST_NAME}: I/O continues on local partition alone"
+else
+	fail "${TEST_NAME}: I/O errors on local-only array"
 fi
 
 # ---------- wait for auto-reconnect and rebuild ----------

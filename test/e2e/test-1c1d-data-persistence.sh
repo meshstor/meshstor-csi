@@ -84,17 +84,8 @@ spec:
       containers:
       - name: writer
         image: ${WORKLOAD_IMAGE}
-        command: ["/bin/sh", "-c"]
-        args:
-        - |
-          i=0
-          while true; do
-            i=\$((i+1))
-            if ! printf '%d %s\n' "\$i" "\$(date +%s%N)" >> /volume/writes.log; then
-              printf 'WRITE_ERROR %d %s\n' "\$i" "\$(date +%s%N)" >> /volume/errors.log
-            fi
-            sleep 0.1
-          done
+        command: ["/usr/local/bin/timestamp-writer"]
+        args: ["/volume/writes.log"]
         volumeMounts:
         - name: data
           mountPath: /volume

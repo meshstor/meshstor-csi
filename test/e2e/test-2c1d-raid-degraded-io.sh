@@ -75,10 +75,16 @@ done
 pod=$(get_workload_pod "${wl}")
 [ -z "${pod}" ] && die "Workload pod disappeared during degraded state"
 
-errors=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
-	sh -c 'cat /volume/errors.log 2>/dev/null || true' 2>/dev/null) || errors=""
-if [ -n "${errors}" ]; then
-	log "  FAIL: write errors detected during degraded state: ${errors}"
+degraded_ok=true
+
+error_count=$(kubectl logs -n "${TEST_NAMESPACE}" "${pod}" -c writer 2>/dev/null \
+	| grep -c "write failed" 2>/dev/null) || error_count=0
+prev_errors=$(kubectl logs -n "${TEST_NAMESPACE}" "${pod}" -c writer --previous 2>/dev/null \
+	| grep -c "write failed" 2>/dev/null) || prev_errors=0
+error_count=$((error_count + prev_errors))
+if [ "${error_count}" -gt 0 ]; then
+	log "  FAIL: ${error_count} persistent write failure(s) detected during degraded state"
+	degraded_ok=false
 fi
 
 # Verify writes are still progressing.
@@ -89,7 +95,8 @@ current_count=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 if [ "${current_count}" -gt "${pre_count}" ]; then
 	log "Writes progressing during degraded state: ${pre_count} -> ${current_count}"
 else
-	log "  WARNING: writes not progressing during degraded state"
+	log "  FAIL: writes not progressing during degraded state"
+	degraded_ok=false
 fi
 
 # Verify marker data is intact.
@@ -97,6 +104,13 @@ read_marker=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 	sh -c 'cat /volume/degraded-marker.txt 2>/dev/null || echo MISSING') || read_marker="ERROR"
 if [ "${read_marker}" != "${marker}" ]; then
 	log "  FAIL: marker corrupted during degraded state - wrote '${marker}', read '${read_marker}'"
+	degraded_ok=false
+fi
+
+if [ "${degraded_ok}" = true ]; then
+	pass "${TEST_NAME}: I/O uninterrupted during degraded state"
+else
+	fail "${TEST_NAME}: I/O errors during degraded state"
 fi
 
 # ---------- wait for rebuild ----------
