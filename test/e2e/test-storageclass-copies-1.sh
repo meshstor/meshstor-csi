@@ -37,9 +37,9 @@ cleanup_single() {
 	delete_storageclass "${SC_NAME}" 2>/dev/null || true
 }
 if [ -z "${E2E_ENV_READY:-}" ]; then
-	trap 'cleanup_single; cleanup_all' EXIT
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_single; cleanup_all; exit "$_e"' EXIT
 else
-	trap 'cleanup_single' EXIT
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_single; exit "$_e"' EXIT
 fi
 
 # ---------- create single-copy StorageClass ----------

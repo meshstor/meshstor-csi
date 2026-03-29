@@ -43,7 +43,7 @@ if [ -z "${E2E_ENV_READY:-}" ]; then
 	# shellcheck disable=SC2154
 	trap '_e=$?; stop_log_collection "$_e"; cleanup_persist; cleanup_all; exit "$_e"' EXIT
 else
-	trap 'cleanup_persist' EXIT
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_persist; exit "$_e"' EXIT
 fi
 
 # ---------- create single-copy volume ----------

@@ -36,9 +36,9 @@ cleanup_cross_node() {
 	delete_pvc "${pvc}" 2>/dev/null || true
 }
 if [ -z "${E2E_ENV_READY:-}" ]; then
-	trap 'cleanup_cross_node; cleanup_all' EXIT
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_cross_node; cleanup_all; exit "$_e"' EXIT
 else
-	trap 'cleanup_cross_node' EXIT
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_cross_node; exit "$_e"' EXIT
 fi
 
 # ---------- create workload and write marker ----------
