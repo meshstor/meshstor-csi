@@ -47,12 +47,96 @@ func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshst
 	return false, nil
 }
 
+// selectAvailableDevices returns block devices suitable for partition creation.
+// When excludeOccupied is true, drives that already hold a partition listed in
+// existingPartitions are filtered out.
+//
+//nolint:revive // yes, excludeOccupied is control flag
+func selectAvailableDevices(
+	ctx context.Context,
+	localNode nodeinfo.NodeInfo,
+	partitionSize uint64,
+	existingPartitions []blkid.DeviceInfo,
+	excludeOccupied bool,
+) ([]meshstorv1.MeshStorNodeDevice, error) {
+	selectedBlockDevices, err := localNode.GetSelectedDevices(ctx, partitionSize)
+	if err != nil {
+		return nil, err
+	}
+
+	if !excludeOccupied {
+		return selectedBlockDevices, nil
+	}
+
+	occupiedDrives := make(map[string]bool, len(existingPartitions))
+	for _, p := range existingPartitions {
+		occupiedDrives[p.ParentName] = true
+	}
+
+	return lo.Filter(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) bool {
+		return !occupiedDrives[device.Spec.Device]
+	}), nil
+}
+
+// createPartitionsOnDevices creates up to maxCount partitions of the given size
+// on the provided devices. When tolerateErrors is true, individual CreatePartition
+// failures are logged and the next device is tried; when false, the first error
+// is fatal. Returns only the newly created partitions.
+//
+//nolint:revive // yes, tolerateErrors is control flag
+func createPartitionsOnDevices(
+	ctx context.Context,
+	volumeName string,
+	devices []meshstorv1.MeshStorNodeDevice,
+	partitionSize uint64,
+	existingPartitions []blkid.DeviceInfo,
+	maxCount int,
+	tolerateErrors bool,
+) ([]blkid.DeviceInfo, error) {
+	existingLabels := make([]string, 0, len(existingPartitions))
+	for _, p := range existingPartitions {
+		if p.PartitionLabel != "" {
+			existingLabels = append(existingLabels, p.PartitionLabel)
+		}
+	}
+
+	created := make([]blkid.DeviceInfo, 0, maxCount)
+	for deviceIndex, device := range devices {
+		if len(created) >= maxCount {
+			break
+		}
+
+		partitionUUID := volumeid.GetPartitionUUID(volumeName)
+		partitionLabel := volumeid.GetPartitionLabel(volumeName, existingLabels)
+		if partitionUUID == "" || partitionLabel == "" {
+			return nil, fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, volumeName)
+		}
+
+		partition, err := goparted.CreatePartition(ctx, device.Spec.Device, partitionUUID, partitionLabel, partitionSize)
+		if err != nil {
+			if tolerateErrors {
+				csilog.LogWarningS(ctx, "failed to create partition on device, trying next",
+					"device", device.Spec.Device, "error", err.Error())
+
+				continue
+			}
+
+			return nil, err
+		}
+		existingLabels = append(existingLabels, partitionLabel)
+		devicecache.Invalidate(ctx)
+		csilog.LogInfoS(ctx, "created new partition",
+			"partitionName", partition.Name, "partitionUUID", partition.PartitionUUID, "driveIndex", deviceIndex)
+		created = append(created, *partition)
+	}
+
+	return created, nil
+}
+
 // CreateLocalPartitions creates partitions for the volume on local drives that don't already have one.
 // It skips drives that already hold a partition from localPartitions, creating only the remaining
 // partitions needed to reach drivesPerCopy. Returns all local partitions (existing + newly created).
 // Returns nil slice when no drives with sufficient capacity are available (the volume will use remote-only storage).
-//
-//nolint:funlen // it is just long, not complex
 func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo, localPartitions []blkid.DeviceInfo) ([]blkid.DeviceInfo, error) {
 	if localNode.NodeID == "" {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
@@ -69,24 +153,15 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 	}
 	partitionSize := uint64(k8s.PartitionSizeBytes(int64(capacityBytes), drivesPerCopy)) //nolint:gosec // capacityBytes is checked above
 
-	selectedBlockDevices, err := localNode.GetSelectedDevices(ctx, partitionSize)
+	availableDevices, err := selectAvailableDevices(ctx, localNode, partitionSize, localPartitions, true)
 	if err != nil {
 		return nil, err
 	}
 
-	if len(selectedBlockDevices) == 0 {
+	if len(availableDevices) == 0 {
 		csilog.LogWarningS(ctx, "no selected block devices found, using remote block devices")
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
-
-	// Exclude drives that already have a local partition for this volume.
-	occupiedDrives := make(map[string]bool, len(localPartitions))
-	for _, p := range localPartitions {
-		occupiedDrives[p.ParentName] = true
-	}
-	availableDevices := lo.Filter(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) bool {
-		return !occupiedDrives[device.Spec.Device]
-	})
 
 	deviceNames := lo.Map(availableDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
 	csilog.LogInfoS(ctx, "selected block devices", "devices", deviceNames)
@@ -100,33 +175,14 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 
-	// Collect existing partition labels so GetPartitionLabel can find the minimal unused number.
-	existingLabels := make([]string, 0, drivesPerCopy)
-	for _, p := range localPartitions {
-		if p.PartitionLabel != "" {
-			existingLabels = append(existingLabels, p.PartitionLabel)
-		}
+	newPartitions, err := createPartitionsOnDevices(ctx, volumeCR.Name, availableDevices[:remainingCount], partitionSize, localPartitions, remainingCount, false)
+	if err != nil {
+		return nil, err
 	}
 
 	partitions := make([]blkid.DeviceInfo, 0, drivesPerCopy)
 	partitions = append(partitions, localPartitions...)
-	for driveIndex := range remainingCount {
-		deviceName := availableDevices[driveIndex].Spec.Device
-		partitionUUID := volumeid.GetPartitionUUID(volumeCR.Name)
-		partitionLabel := volumeid.GetPartitionLabel(volumeCR.Name, existingLabels)
-		if partitionUUID == "" || partitionLabel == "" {
-			return nil, fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, volumeCR.Name)
-		}
-
-		partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionLabel, partitionSize)
-		if err != nil {
-			return nil, err
-		}
-		existingLabels = append(existingLabels, partitionLabel)
-		devicecache.Invalidate(ctx)
-		csilog.LogInfoS(ctx, "created new partition", "partitionName", partition.Name, "partitionUUID", partition.PartitionUUID, "driveIndex", driveIndex)
-		partitions = append(partitions, *partition)
-	}
+	partitions = append(partitions, newPartitions...)
 
 	slices.SortFunc(partitions, func(a, b blkid.DeviceInfo) int {
 		return strings.Compare(a.PartitionUUID, b.PartitionUUID)
