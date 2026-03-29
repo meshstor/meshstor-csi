@@ -250,7 +250,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// Wait for newly requested remote partitions to be created and connected
 	if requestedPartitionCount > 0 {
 		//nolint:ineffassign,staticcheck,wastedassign // even though emptyPartitions is not used, we need to assign it to avoid losing nonEmptyPartitions during future refactoring
-		emptyPartitions, nonEmptyPartitions = volume.WaitForRequestedPartitions(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes)
+		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForRequestedPartitions(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes)
+		if volumeCR == nil {
+			csilog.LogErrorS(ctx, nil, "failed to get volume CR after waiting for requested partitions")
+			return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR after waiting for requested partitions")
+		}
 	}
 
 	// add empty partitions to MD device

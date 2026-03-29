@@ -109,7 +109,8 @@ func ConnectRemotePartitions(
 // WaitForRequestedPartitions polls for up to 60 seconds waiting for all remote
 // partitions to transition from StateRequested to a mountable state and become
 // connected via NVMe-oF. It returns all connected remote partitions (empty and
-// non-empty). If the timeout expires, it returns whatever partitions are connected.
+// non-empty) and the latest fetched volume CR. If the timeout expires, it returns
+// whatever partitions are connected.
 // The expected member count is derived from the volume CR spec (numberOfCopies * drivesPerCopy).
 //
 //nolint:funlen // it is long, but still readable
@@ -119,11 +120,11 @@ func WaitForRequestedPartitions(
 	volumeID string,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
-) ([]blkid.DeviceInfo, []blkid.DeviceInfo) {
+) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
 	volumeCR, err := k8sClient.GetVolume(ctx, volumeID)
 	if err != nil {
 		csilog.LogWarningS(ctx, "failed to get volume CR for partition connection wait", "error", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	expectedMemberCount := volumeCR.Spec.NumberOfCopies * volumeCR.Spec.DrivesPerCopy
 	csilog.LogInfoS(ctx, "waiting for requested remote partitions to connect", "expectedMemberCount", expectedMemberCount)
@@ -132,7 +133,7 @@ func WaitForRequestedPartitions(
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			csilog.LogWarningS(ctx, "context cancelled while waiting for remote partitions")
-			return nil, nil
+			return nil, nil, nil
 		}
 
 		time.Sleep(partitionConnectionPollInterval)
@@ -159,10 +160,10 @@ func WaitForRequestedPartitions(
 		emptyPartitions, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, localNodeID, nodes)
 		if err != nil {
 			csilog.LogWarningS(ctx, "failed to connect remote partitions after wait", "error", err)
-			return nil, nil
+			return nil, nil, nil
 		}
 
-		return emptyPartitions, nonEmptyPartitions
+		return emptyPartitions, nonEmptyPartitions, volumeCR
 	}
 
 	// Timeout reached - attempt one final connection with whatever partitions are available
@@ -170,16 +171,16 @@ func WaitForRequestedPartitions(
 	volumeCR, err = k8sClient.GetVolume(ctx, volumeID)
 	if err != nil {
 		csilog.LogWarningS(ctx, "failed to re-fetch volume CR after timeout", "error", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	devicecache.Invalidate(ctx)
 	emptyPartitions, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, localNodeID, nodes)
 	if err != nil {
 		csilog.LogWarningS(ctx, "failed to connect remote partitions after timeout", "error", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 
-	return emptyPartitions, nonEmptyPartitions
+	return emptyPartitions, nonEmptyPartitions, volumeCR
 }
 
 //nolint:funlen,gocognit // it is long, but still readable
