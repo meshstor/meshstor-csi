@@ -46,7 +46,17 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 
 	ProcessDeletingPartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs)
 
-	err = volume.AddImportedPartitions(ctx, volumeCRs, nodeID, nodes)
+	// Filter out volumes that are currently locked by NodeStageVolume
+	// to avoid concurrent NVMe-oF connect/disconnect operations on the same subsystem.
+	unlockedVolumeCRs := make([]meshstorv1.MeshStorVolume, 0, len(volumeCRs))
+	for _, volumeCR := range volumeCRs {
+		if volumeLock.IsLocked(volumeCR.Name) {
+			continue
+		}
+		unlockedVolumeCRs = append(unlockedVolumeCRs, volumeCR)
+	}
+
+	err = volume.AddImportedPartitions(ctx, unlockedVolumeCRs, nodeID, nodes)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to add imported partitions")
 	}

@@ -31,3 +31,10 @@ func (m *Map) Lock(volumeID string) error {
 func (m *Map) Unlock(volumeID string) {
 	m.locks.Delete(volumeID)
 }
+
+// IsLocked returns true if the given volume ID is currently locked.
+func (m *Map) IsLocked(volumeID string) bool {
+	_, exists := m.locks.Load(volumeID)
+
+	return exists
+}

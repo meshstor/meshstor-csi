@@ -23,6 +23,7 @@ import (
 const (
 	partitionConnectionTimeout      = 60 * time.Second
 	partitionConnectionPollInterval = 1 * time.Second
+	staleDisconnectSettleTime       = 1 * time.Second
 )
 
 // K8sVolumeGetter is the subset of k8s.Client needed by WaitForRequestedPartitions.
@@ -379,6 +380,10 @@ func rescanSubsystemForNode(
 
 		return nil
 	}
+
+	// Give the kernel time to fully release the controller after disconnect
+	// before attempting to reconnect.
+	time.Sleep(staleDisconnectSettleTime)
 
 	return nvmeof.Connect(ctx, transport, subsystemNQN, hostNQN, remoteAddress, port)
 }
