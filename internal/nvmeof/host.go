@@ -69,6 +69,19 @@ func MeasureControllerLatency(ctx context.Context, deviceName string) (time.Dura
 	return duration, nil
 }
 
+// Disconnect runs `nvme disconnect` to tear down an existing NVMe-oF connection
+// identified by its subsystem NQN. This is used to clean up stale connections
+// where the kernel reports "already connected" but the subsystem is not visible in sysfs.
+func Disconnect(ctx context.Context, subsystemNQN string) error {
+	cmd := exec.CommandContext(ctx, "nvme", "disconnect", "--nqn", subsystemNQN) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("nvme disconnect failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	return nil
+}
+
 // Connect runs `nvme connect` to establish a connection to a remote NVMe-oF target.
 func Connect(ctx context.Context, transport, subsystemNQN, hostNQN, remoteAddress, port string) error {
 	commandArgs := []string{

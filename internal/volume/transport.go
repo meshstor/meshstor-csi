@@ -318,7 +318,8 @@ func ImportPartitions(
 		if err != nil {
 			if strings.Contains(err.Error(), "already connected") {
 				csilog.LogInfoS(ctx, "node already connected, rescanning subsystems", "nodeID", partitionForImporting.RemoteNodeID)
-				rescanErr := rescanSubsystemForNode(ctx, subsystemQualifiedName)
+				rescanErr := rescanSubsystemForNode(ctx, subsystemQualifiedName,
+					partitionForImporting.NVMEoFTransport, hostNQN, partitionForImporting.RemoteAddress, nvmePort)
 				if rescanErr != nil {
 					csilog.LogErrorS(ctx, rescanErr, "failed to rescan already-connected subsystem", "nodeID", partitionForImporting.RemoteNodeID)
 				}
@@ -352,16 +353,32 @@ func countLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localNodeID strin
 // matching the given subsystem NQN. This handles the case where a subsystem is
 // already connected at the kernel level but wasn't detected earlier (e.g. due
 // to a race between ListConnectedSubsystems and nvme connect).
-func rescanSubsystemForNode(ctx context.Context, subsystemNQN string) error {
+// If the subsystem is not found in sysfs despite the kernel reporting "already
+// connected", it disconnects the stale controller and reconnects.
+func rescanSubsystemForNode(
+	ctx context.Context, subsystemNQN string,
+	transport, hostNQN, remoteAddress, port string,
+) error {
 	refreshedSubsystems, err := nvmeof.ListConnectedSubsystems()
 	if err != nil {
 		return err
 	}
 	deviceName, found := refreshedSubsystems[subsystemNQN]
-	if !found {
-		csilog.LogWarningS(ctx, "subsystem not found after already-connected error, skipping rescan", "subsystemNQN", subsystemNQN)
+	if found {
+		return nvmeof.RescanSubsystem(deviceName)
+	}
+
+	// Stale connection: kernel says "already connected" but subsystem not in sysfs.
+	// Disconnect the ghost controller and reconnect.
+	csilog.LogWarningS(ctx, "subsystem not found after already-connected error, disconnecting stale connection",
+		"subsystemNQN", subsystemNQN)
+	disconnectErr := nvmeof.Disconnect(ctx, subsystemNQN)
+	if disconnectErr != nil {
+		csilog.LogWarningS(ctx, "failed to disconnect stale subsystem, will retry connect on next cycle",
+			"subsystemNQN", subsystemNQN, "error", disconnectErr)
+
 		return nil
 	}
 
-	return nvmeof.RescanSubsystem(deviceName)
+	return nvmeof.Connect(ctx, transport, subsystemNQN, hostNQN, remoteAddress, port)
 }
