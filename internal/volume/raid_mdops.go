@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
@@ -23,21 +24,7 @@ func CreateMDDevice(ctx context.Context, volumeID string, numberOfCopies int, dr
 		return "", ErrGetMDUUIDFailed
 	}
 
-	allPartitionPaths := make([]string, 0, len(connectedPartitions)+len(localPartitions))
-	for _, partition := range connectedPartitions {
-		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
-			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
-			continue
-		}
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
-	}
-	for _, lp := range localPartitions {
-		if volumeid.IsMDUUIDMismatch(lp.MDUUID, mdDeviceUUID) {
-			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping local partition", "partitionMDUUID", lp.MDUUID, "mdDeviceUUID", mdDeviceUUID)
-			continue
-		}
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", lp.Name))
-	}
+	allPartitionPaths := InterleaveMDPartitions(ctx, numberOfCopies, drivesPerCopy, localPartitions, connectedPartitions, mdDeviceUUID)
 	if len(allPartitionPaths) == 0 {
 		return "", ErrNoPartitionsFound
 	}
@@ -54,6 +41,76 @@ func CreateMDDevice(ctx context.Context, volumeID string, numberOfCopies int, dr
 	csilog.LogInfoS(ctx, "created MD device", "mdDeviceName", mdDeviceName)
 
 	return mdDeviceName, nil
+}
+
+// InterleaveMDPartitions orders partitions so that each RAID10 mirror group
+// contains drives from different nodes. For layout n{effectiveCopies},
+// consecutive effectiveCopies devices form a mirror group. Local partitions
+// are placed first in each group for lower read latency.
+//
+// Without interleaving, all remote partitions come first followed by all local
+// ones, which puts same-node drives into the same mirror pair — losing an
+// entire mirror group if that node fails.
+func InterleaveMDPartitions(ctx context.Context, numberOfCopies int, drivesPerCopy int, localPartitions []blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo, mdDeviceUUID string) []string {
+	effectiveCopies := max(numberOfCopies, 2) //nolint:mnd // match DetermineRAIDLevel: at least 2 copies for resync support
+
+	// Filter and group connected partitions by NVMEoFNamespaceID (= drive index).
+	connectedByNSID := make(map[uint32][]string, drivesPerCopy)
+	for _, partition := range connectedPartitions {
+		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
+			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
+			continue
+		}
+		connectedByNSID[partition.NVMEoFNamespaceID] = append(connectedByNSID[partition.NVMEoFNamespaceID], filepath.Join("/dev", partition.Name))
+	}
+
+	// Collect and sort unique NSIDs to get a stable drive-index ordering.
+	nsids := make([]uint32, 0, len(connectedByNSID))
+	for nsid := range connectedByNSID {
+		nsids = append(nsids, nsid)
+	}
+	slices.Sort(nsids)
+
+	// Filter local partitions (sorted by PartitionUUID = positional drive index).
+	validLocalPaths := make([]string, 0, len(localPartitions))
+	for _, lp := range localPartitions {
+		if volumeid.IsMDUUIDMismatch(lp.MDUUID, mdDeviceUUID) {
+			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping local partition", "partitionMDUUID", lp.MDUUID, "mdDeviceUUID", mdDeviceUUID)
+			continue
+		}
+		validLocalPaths = append(validLocalPaths, filepath.Join("/dev", lp.Name))
+	}
+
+	// Return early if no real partitions survived filtering.
+	if len(validLocalPaths) == 0 && len(connectedByNSID) == 0 {
+		return nil
+	}
+
+	// Build interleaved list: for each drive index, local partition first,
+	// then connected partitions, padded with "missing" to effectiveCopies.
+	raidDevices := effectiveCopies * drivesPerCopy
+	allPaths := make([]string, 0, raidDevices)
+	for driveIndex := range drivesPerCopy {
+		group := make([]string, 0, effectiveCopies)
+
+		// Local partition first (position in sorted slice = drive index).
+		if driveIndex < len(validLocalPaths) {
+			group = append(group, validLocalPaths[driveIndex])
+		}
+
+		// Connected partitions for this drive index (by NSID).
+		if driveIndex < len(nsids) {
+			group = append(group, connectedByNSID[nsids[driveIndex]]...)
+		}
+
+		// Pad to effectiveCopies with "missing" placeholders.
+		for len(group) < effectiveCopies {
+			group = append(group, "missing")
+		}
+		allPaths = append(allPaths, group...)
+	}
+
+	return allPaths
 }
 
 //nolint:revive // empty is not control flag
