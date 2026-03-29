@@ -6,6 +6,7 @@ package volume
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -163,6 +164,15 @@ func WaitForRequestedPartitions(
 			return nil, nil, nil
 		}
 
+		connectedCount := len(emptyPartitions) + len(nonEmptyPartitions)
+		expectedRemoteCount := expectedMemberCount - countLocalPartitions(volumeCR, localNodeID)
+		if connectedCount < expectedRemoteCount {
+			csilog.LogWarningS(ctx, "not all remote partitions connected, retrying",
+				"connectedCount", connectedCount, "expectedRemoteCount", expectedRemoteCount)
+
+			continue
+		}
+
 		return emptyPartitions, nonEmptyPartitions, volumeCR
 	}
 
@@ -306,11 +316,52 @@ func ImportPartitions(
 		hostNQN := nvmeof.HostQualifiedName(localNodeID)
 		err = nvmeof.Connect(ctx, partitionForImporting.NVMEoFTransport, subsystemQualifiedName, hostNQN, partitionForImporting.RemoteAddress, nvmePort)
 		if err != nil {
+			if strings.Contains(err.Error(), "already connected") {
+				csilog.LogInfoS(ctx, "node already connected, rescanning subsystems", "nodeID", partitionForImporting.RemoteNodeID)
+				rescanErr := rescanSubsystemForNode(ctx, subsystemQualifiedName)
+				if rescanErr != nil {
+					csilog.LogErrorS(ctx, rescanErr, "failed to rescan already-connected subsystem", "nodeID", partitionForImporting.RemoteNodeID)
+				}
+
+				continue
+			}
 			csilog.LogErrorS(ctx, err, "failed to connect to node", "nodeID", partitionForImporting.RemoteNodeID)
+
 			continue
 		}
 		csilog.LogInfoS(ctx, "connected node", "nodeID", partitionForImporting.RemoteNodeID)
 	}
 
 	return nil
+}
+
+// countLocalPartitions returns the number of partitions in the volume CR that
+// belong to the given local node.
+func countLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localNodeID string) int {
+	count := 0
+	for _, partition := range volumeCR.Status.Partitions {
+		if partition.NodeID == localNodeID {
+			count++
+		}
+	}
+
+	return count
+}
+
+// rescanSubsystemForNode re-lists connected subsystems and rescans the one
+// matching the given subsystem NQN. This handles the case where a subsystem is
+// already connected at the kernel level but wasn't detected earlier (e.g. due
+// to a race between ListConnectedSubsystems and nvme connect).
+func rescanSubsystemForNode(ctx context.Context, subsystemNQN string) error {
+	refreshedSubsystems, err := nvmeof.ListConnectedSubsystems()
+	if err != nil {
+		return err
+	}
+	deviceName, found := refreshedSubsystems[subsystemNQN]
+	if !found {
+		csilog.LogWarningS(ctx, "subsystem not found after already-connected error, skipping rescan", "subsystemNQN", subsystemNQN)
+		return nil
+	}
+
+	return nvmeof.RescanSubsystem(deviceName)
 }
