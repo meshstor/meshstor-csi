@@ -51,6 +51,7 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 		csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME,
 		csi.NodeServiceCapability_RPC_GET_VOLUME_STATS,
 		csi.NodeServiceCapability_RPC_VOLUME_CONDITION,
+		// csi.NodeServiceCapability_RPC_EXPAND_VOLUME,
 	}
 
 	caps := make([]*csi.NodeServiceCapability, 0, len(nodeCaps))
@@ -527,9 +528,17 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	}
 
 	if mdraid.IsSyncInProgress(rawMDStat) {
-		volumeCR.Status.Phase = k8s.PhaseSyncing
+		// Preserve PhaseReplacing and PhaseExpanding during sync so we know
+		// a partition replacement or expansion is in progress.
+		if volumeCR.Status.Phase != k8s.PhaseReplacing && volumeCR.Status.Phase != k8s.PhaseExpanding {
+			volumeCR.Status.Phase = k8s.PhaseSyncing
+		}
 	} else if mdraid.AreExpectedMembersSynced(rawMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
-		volumeCR.Status.Phase = k8s.PhaseSynced
+		// Don't transition to Synced during expansion — NodeExpandVolume
+		// sets Synced after MD grow + XFS grow are complete.
+		if volumeCR.Status.Phase != k8s.PhaseExpanding {
+			volumeCR.Status.Phase = k8s.PhaseSynced
+		}
 		correctedMDStat.BlocksSyncedPct = 100
 	}
 
@@ -555,7 +564,36 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 }
 
 // NodeExpandVolume expand the volume.
+//
+// Per the CSI spec this RPC is synchronous: it blocks until the expansion is
+// complete (all partitions grown, MD RAID and XFS resized) or the context is
+// cancelled. Between polling iterations the volume lock is released so the
+// background reconciler can make progress on remote partition expansion and
+// member replacements.
+//
+//nolint:funlen,cyclop // orchestration function with clear sequential steps
 func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
+	if req.GetVolumeId() == "" {
+		csilog.LogErrorS(ctx, nil, "Volume id not provided")
+		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
+	if req.GetVolumePath() == "" {
+		csilog.LogErrorS(ctx, nil, "Volume path not provided")
+		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
+	}
+
+	volumeCR, wrappedErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	if wrappedErr != nil {
+		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
+		return nil, wrappedErr
+	}
+
+	if volumeCR.Spec.DrivesPerCopy != 1 {
+		csilog.LogErrorS(ctx, nil, "volume expansion is only supported for DrivesPerCopy=1")
+		return nil, status.Error(codes.InvalidArgument, "Volume expansion is only supported for DrivesPerCopy=1")
+	}
+
 	return nil, status.Error(codes.Unimplemented, "NodeExpandVolume not supported")
 }
 

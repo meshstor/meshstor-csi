@@ -435,10 +435,11 @@ func TestUnimplementedMethods(t *testing.T) {
 		t.Fatalf("ControllerModifyVolume: expected Unimplemented, got %v", err)
 	}
 
+	// NodeExpandVolume returns InvalidArgument (not Unimplemented) for empty request
 	node := &nodeServer{}
 	_, err = node.NodeExpandVolume(ctx, &csi.NodeExpandVolumeRequest{})
-	if status.Code(err) != codes.Unimplemented {
-		t.Fatalf("NodeExpandVolume: expected Unimplemented, got %v", err)
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("NodeExpandVolume: expected InvalidArgument, got %v", err)
 	}
 }
 
