@@ -16,32 +16,38 @@ import (
 	"time"
 )
 
-const retryTimeout = 30 * time.Second
+const (
+	retryTimeout   = 30 * time.Second
+	expectedArgs   = 2
+	initialBackoff = 100 * time.Millisecond
+)
 
 func openFile(path string) *os.File {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644) //nolint:gosec,mnd // path is from CLI arg, not user-controlled input
 	if err != nil {
+		//nolint:revive // it is not very deep
 		log.Fatal(err)
 	}
-	return f
+
+	return file
 }
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintf(os.Stderr, "usage: %s <path>\n", os.Args[0])
+	if len(os.Args) != expectedArgs {
+		_, _ = fmt.Fprintf(os.Stderr, "usage: %s <path>\n", os.Args[0])
 		os.Exit(1)
 	}
 
 	path := os.Args[1]
-	f := openFile(path)
+	file := openFile(path)
 
 	for {
 		line := fmt.Sprintf("%d\n", time.Now().Unix())
-		written, err := writeWithRetry(f, line)
+		written, err := writeWithRetry(file, line)
 		if !written {
 			log.Printf("write failed after %s of retries, reopening file: %v", retryTimeout, err)
-			f.Close()
-			f = openFile(path)
+			_ = file.Close()
+			file = openFile(path)
 		}
 		time.Sleep(time.Second)
 	}
@@ -49,14 +55,14 @@ func main() {
 
 // writeWithRetry writes data and fsyncs, retrying on transient errors.
 // Returns true if the write+fsync succeeded, false if retries were exhausted.
-func writeWithRetry(f *os.File, data string) (bool, error) {
+func writeWithRetry(file *os.File, data string) (bool, error) {
 	deadline := time.Now().Add(retryTimeout)
-	backoff := 100 * time.Millisecond
+	backoff := initialBackoff
 
 	for {
-		_, err := fmt.Fprint(f, data)
+		_, err := fmt.Fprint(file, data)
 		if err == nil {
-			err = f.Sync()
+			err = file.Sync()
 		}
 		if err == nil {
 			return true, nil
