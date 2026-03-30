@@ -4,6 +4,8 @@
 package mdraid
 
 import (
+	"strings"
+
 	"github.com/prometheus/procfs"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -28,9 +30,49 @@ const (
 	MemberStateMissing = blkid.MDMemberStateMissing
 )
 
+// HasMemberStateFlag checks if a comma-separated member state string contains
+// a specific flag. The kernel exposes MD member state via sysfs as a
+// comma-separated list of flags (e.g. "in_sync,want_replacement").
+// https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L2984-L3024
+func HasMemberStateFlag(memberState, flag string) bool {
+	for f := range strings.SplitSeq(memberState, ",") {
+		if f == flag {
+			return true
+		}
+	}
+
+	return false
+}
+
 // IsMemberFaulty checks if a member state indicates a faulty or missing device.
 func IsMemberFaulty(memberState string) bool {
-	return memberState == MemberStateFaulty || memberState == MemberStateMissing
+	return HasMemberStateFlag(memberState, MemberStateFaulty) || memberState == MemberStateMissing
+}
+
+// IsMemberBeingReplaced checks if an MD RAID member is marked for decommission
+// during a replacement operation (mdadm --manage --replace).
+//
+// The kernel sets the WantReplacement flag on the original device that is being
+// replaced. The flag persists in the sysfs state as "want_replacement" until
+// the replacement sync completes and the old device is removed from the array.
+//
+// Typical state during replacement: "in_sync,want_replacement".
+func IsMemberBeingReplaced(memberState string) bool {
+	return HasMemberStateFlag(memberState, MemberStateWantReplacement)
+}
+
+// IsUnsyncedReplacementMember checks if an MD RAID member is a new replacement
+// partition that has not yet finished syncing.
+//
+// The kernel sets the Replacement flag on the new device added to replace an
+// existing member. While syncing, the device lacks the In_sync flag and appears
+// as a spare. Once sync completes, the kernel clears the Replacement flag and
+// sets In_sync, promoting the device to a regular active member.
+//
+// Typical state while syncing: "spare,replacement".
+func IsUnsyncedReplacementMember(memberState string) bool {
+	return HasMemberStateFlag(memberState, MemberStateReplacement) &&
+		!HasMemberStateFlag(memberState, MemberStateInSync)
 }
 
 // HasActiveMembers checks if an MD device has at least one non-faulty member.

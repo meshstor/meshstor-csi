@@ -21,10 +21,13 @@ func TestIsMemberFaulty(t *testing.T) {
 		want  bool
 	}{
 		{name: "faulty", state: "faulty", want: true},
+		{name: "faulty_blocked", state: "faulty,blocked", want: true},
+		{name: "faulty_want_replacement", state: "faulty,want_replacement", want: true},
 		{name: "missing", state: "missing", want: true},
 		{name: "active", state: "active", want: false},
 		{name: "spare", state: "spare", want: false},
-		{name: "rebuilding", state: "rebuilding", want: false},
+		{name: "in_sync", state: "in_sync", want: false},
+		{name: "in_sync_want_replacement", state: "in_sync,want_replacement", want: false},
 		{name: "empty_string", state: "", want: false},
 	}
 
@@ -34,6 +37,72 @@ func TestIsMemberFaulty(t *testing.T) {
 			got := mdraid.IsMemberFaulty(tt.state)
 			if got != tt.want {
 				t.Fatalf("IsMemberFaulty(%q)=%v, want %v", tt.state, got, tt.want)
+			}
+		})
+	}
+}
+
+//nolint:dupl // table-driven tests for different functions look similar by design
+func TestIsMemberBeingReplaced(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		state string
+		want  bool
+	}{
+		{name: "want_replacement_only", state: "want_replacement", want: true},
+		{name: "in_sync_want_replacement", state: "in_sync,want_replacement", want: true},
+		{name: "in_sync_want_replacement_failfast", state: "in_sync,want_replacement,failfast", want: true},
+		{name: "faulty_want_replacement", state: "faulty,want_replacement", want: true},
+		{name: "replacement_not_want", state: "replacement", want: false},
+		{name: "spare_replacement", state: "spare,replacement", want: false},
+		{name: "in_sync", state: "in_sync", want: false},
+		{name: "faulty", state: "faulty", want: false},
+		{name: "spare", state: "spare", want: false},
+		{name: "missing", state: "missing", want: false},
+		{name: "empty_string", state: "", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := mdraid.IsMemberBeingReplaced(tt.state)
+			if got != tt.want {
+				t.Fatalf("IsMemberBeingReplaced(%q)=%v, want %v", tt.state, got, tt.want)
+			}
+		})
+	}
+}
+
+//nolint:dupl // table-driven tests for different functions look similar by design
+func TestIsUnsyncedReplacementMember(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		state string
+		want  bool
+	}{
+		{name: "spare_replacement", state: "spare,replacement", want: true},
+		{name: "replacement_only", state: "replacement", want: true},
+		{name: "replacement_write_mostly", state: "replacement,write_mostly", want: true},
+		{name: "in_sync_replacement_completed", state: "in_sync,replacement", want: false},
+		{name: "want_replacement_not_replacement", state: "want_replacement", want: false},
+		{name: "in_sync_want_replacement", state: "in_sync,want_replacement", want: false},
+		{name: "in_sync", state: "in_sync", want: false},
+		{name: "faulty", state: "faulty", want: false},
+		{name: "spare", state: "spare", want: false},
+		{name: "missing", state: "missing", want: false},
+		{name: "empty_string", state: "", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := mdraid.IsUnsyncedReplacementMember(tt.state)
+			if got != tt.want {
+				t.Fatalf("IsUnsyncedReplacementMember(%q)=%v, want %v", tt.state, got, tt.want)
 			}
 		})
 	}
