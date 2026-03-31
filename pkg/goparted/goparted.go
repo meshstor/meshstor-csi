@@ -463,10 +463,10 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, drivesPerC
 		"-i", "size=512",
 		"-s", "size=4k",
 	}
-	if drivesPerCopy >= 2 { //nolint:mnd // magic number to detect raid1 or raid10
+	if drivesPerCopy >= 2 { //nolint:mnd,revive,gocritic // magic number to detect raid1 or raid10
 		// RAID10: align XFS allocation groups and log to stripe geometry
-		commandArgs = append(commandArgs, "-d", fmt.Sprintf("agcount=32,su=512k,sw=%d", drivesPerCopy))
-		commandArgs = append(commandArgs, "-l", "version=2,su=512k")
+		// commandArgs = append(commandArgs, "-d", fmt.Sprintf("agcount=32,su=512k,sw=%d", drivesPerCopy))
+		commandArgs = append(commandArgs, "-l", "version=2") // su=512k
 	} else {
 		commandArgs = append(commandArgs, "-l", "version=2")
 	}
