@@ -172,9 +172,9 @@ partition_data=$(kubectl get msvol "${vol_name}" \
 
 [ -z "${partition_data}" ] && die "No partition data in CR"
 log "Partition map before deletion:"
-echo "${partition_data}" | while read -r node uuid; do
+while read -r node uuid; do
 	log "  node=${node} uuid=${uuid}"
-done
+done <<<"${partition_data}"
 
 nodes_and_uuids="${partition_data}"
 log "Volume has ${partition_count} partitions before deletion"
@@ -249,21 +249,16 @@ fi
 sleep 10
 
 log "Verifying partitions removed from all nodes..."
-echo "${nodes_and_uuids}" | while read -r node uuid; do
+while read -r node uuid; do
 	[ -z "${node}" ] || [ -z "${uuid}" ] && continue
 
 	if partition_exists_on_node "${node}" "${uuid}"; then
 		log "  FAIL: partition ${uuid} still exists on node ${node}"
-		echo "FAIL" >/tmp/e2e-cleanup-fail 2>/dev/null || true
+		ok=false
 	else
 		log "  OK: partition ${uuid} gone from node ${node}"
 	fi
-done
-
-if [ -f /tmp/e2e-cleanup-fail ]; then
-	rm -f /tmp/e2e-cleanup-fail
-	ok=false
-fi
+done <<<"${nodes_and_uuids}"
 
 # Verify CSI pods are still healthy on all nodes.
 all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
