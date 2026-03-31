@@ -17,6 +17,7 @@ WORKLOAD_IMAGE="${WORKLOAD_IMAGE:-ghcr.io/meshstor/meshstor-test:edge}"
 PVC_SIZE="${PVC_SIZE:-50Gi}"
 SETTLE_TIMEOUT="${SETTLE_TIMEOUT:-30}"
 SETTLE_WRITES="${SETTLE_WRITES:-5}"
+GAP_THRESHOLD="${GAP_THRESHOLD:-5}"
 SKIP_CLEANUP="${SKIP_CLEANUP:-false}"
 NUMBER_OF_COPIES="${NUMBER_OF_COPIES:-2}"
 DRIVES_PER_COPY="${DRIVES_PER_COPY:-1}"
@@ -420,6 +421,46 @@ wait_writes_resume() {
 	return 0
 }
 
+# ---------- write gap detection ----------
+
+# detect_write_gaps checks for timestamp gaps in the write log.
+# It reads lines from start_line+1 to end_line and reports any consecutive
+# pair whose difference exceeds GAP_THRESHOLD seconds.
+# Returns 0 if no gaps found, 1 if gaps detected.
+# Output: one line per gap in the format "gap=Ns at line L (T1 -> T2)"
+detect_write_gaps() {
+	local pod="$1" start_line="$2" end_line="$3"
+	local range_start=$((start_line + 1))
+
+	# Nothing to check if fewer than 2 lines in range.
+	if [ "${end_line}" -le "${range_start}" ]; then
+		return 0
+	fi
+
+	local timestamps
+	timestamps=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+		sh -c "sed -n '${range_start},${end_line}p' /volume/writes.log" 2>/dev/null) || return 0
+
+	local gaps
+	gaps=$(echo "${timestamps}" | awk -v threshold="${GAP_THRESHOLD}" -v start="${start_line}" '
+		NR == 1 { prev = $1; prev_nr = NR; next }
+		{
+			diff = $1 - prev
+			if (diff > threshold) {
+				printf "gap=%ds at line %d (%d -> %d)\n", diff, prev_nr + start, prev, $1
+			}
+			prev = $1
+			prev_nr = NR
+		}
+	')
+
+	if [ -n "${gaps}" ]; then
+		echo "${gaps}"
+		return 1
+	fi
+	return 0
+}
+
 # ---------- state capture & assertion ----------
 
 capture_state() {
@@ -495,6 +536,18 @@ assert_no_interruption() {
 		log "  FAIL: write errors detected"
 		ok=false
 	fi
+	if [ "${a_writes}" -gt "${b_writes}" ]; then
+		local gap_output
+		if gap_output=$(detect_write_gaps "${a_pod}" "${b_writes}" "${a_writes}"); then
+			: # no gaps
+		else
+			log "  FAIL: write gaps detected during disruption window:"
+			echo "${gap_output}" | while IFS= read -r line; do
+				log "    ${line}"
+			done
+			ok=false
+		fi
+	fi
 	if [ -n "${vol_name}" ]; then
 		local failed
 		failed=$(kubectl get msvol "${vol_name}" \
@@ -506,7 +559,7 @@ assert_no_interruption() {
 	fi
 
 	if [ "${ok}" = true ]; then
-		log "  writes progressed ${b_writes} -> ${a_writes}, restarts unchanged at ${a_restarts}"
+		log "  writes progressed ${b_writes} -> ${a_writes} (no gaps >${GAP_THRESHOLD}s), restarts unchanged at ${a_restarts}"
 		pass "${test_name}"
 		return 0
 	else
