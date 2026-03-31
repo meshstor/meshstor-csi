@@ -123,43 +123,7 @@ delete_pvc "e2e-pvc-data-persist"
 log "=== Scenario 2: numberOfCopies=1 ==="
 
 create_storageclass "${SC_NAME_1C}" 1 1
-create_pvc "e2e-pvc-data-persist-1c" "${PVC_SIZE}" "${SC_NAME_1C}"
-wait_pvc_bound "e2e-pvc-data-persist-1c"
-
-# Create deployment for the existing PVC.
-deploy="e2e-workload-data-persist-1c"
-cat <<EOF | kubectl apply -n "${TEST_NAMESPACE}" -f - >&2
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: ${deploy}
-  labels:
-    app: ${deploy}
-    meshstor-e2e: workload
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: ${deploy}
-  template:
-    metadata:
-      labels:
-        app: ${deploy}
-        meshstor-e2e: workload
-    spec:
-      containers:
-      - name: writer
-        image: ${WORKLOAD_IMAGE}
-        command: ["/usr/local/bin/timestamp-writer"]
-        args: ["/volume/writes.log"]
-        volumeMounts:
-        - name: data
-          mountPath: /volume
-      volumes:
-      - name: data
-        persistentVolumeClaim:
-          claimName: e2e-pvc-data-persist-1c
-EOF
+create_workload "data-persist-1c" "${SC_NAME_1C}"
 wait_workload_ready "data-persist-1c"
 
 verify_persistence "data-persist-1c" "1c1d"

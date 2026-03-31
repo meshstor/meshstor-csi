@@ -51,60 +51,7 @@ fi
 # ---------- create single-copy, 2 drives-per-copy ----------
 create_storageclass "${SC_NAME}" 1 2
 
-cat <<EOF | kubectl apply -n "${TEST_NAMESPACE}" -f - >&2
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: ${pvc}
-  labels:
-    meshstor-e2e: workload
-spec:
-  accessModes: [ReadWriteOnce]
-  storageClassName: ${SC_NAME}
-  resources:
-    requests:
-      storage: ${PVC_SIZE}
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: e2e-workload-${wl_name}
-  labels:
-    app: e2e-workload-${wl_name}
-    meshstor-e2e: workload
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: e2e-workload-${wl_name}
-  template:
-    metadata:
-      labels:
-        app: e2e-workload-${wl_name}
-        meshstor-e2e: workload
-    spec:
-      containers:
-      - name: writer
-        image: ${WORKLOAD_IMAGE}
-        command: ["/bin/sh", "-c"]
-        args:
-        - |
-          i=0
-          while true; do
-            i=\$((i+1))
-            if ! printf '%d %s\n' "\$i" "\$(date +%s%N)" >> /volume/writes.log; then
-              printf 'WRITE_ERROR %d %s\n' "\$i" "\$(date +%s%N)" >> /volume/errors.log
-            fi
-            sleep 0.1
-          done
-        volumeMounts:
-        - name: data
-          mountPath: /volume
-      volumes:
-      - name: data
-        persistentVolumeClaim:
-          claimName: ${pvc}
-EOF
+create_workload "${wl_name}" "${SC_NAME}"
 
 # drivesPerCopy=2 may need more time if drives are scarce.
 wait_workload_ready "${wl_name}" 360
@@ -175,22 +122,33 @@ else
 	log "  OK: found raid10 array(s)"
 fi
 
-# ---------- verify writes work ----------
+# ---------- verify writes work and no errors ----------
 pod=$(get_workload_pod "${wl_name}")
-count=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
-	sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || count=0
-if [ "${count}" -gt 5 ]; then
-	log "  OK: writes working (${count} lines)"
+count1=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+	sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || count1=0
+sleep 3
+count2=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+	sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || count2=0
+if [ "${count2}" -gt "${count1}" ] && [ "${count1}" -gt 5 ]; then
+	log "  OK: writes progressing (${count1} -> ${count2})"
 else
-	log "  FAIL: writes not progressing (${count} lines)"
+	log "  FAIL: writes not progressing (${count1} -> ${count2})"
 	ok=false
 fi
 
-# Verify no write errors.
-errors=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
-	sh -c 'cat /volume/errors.log 2>/dev/null || true' 2>/dev/null) || errors=""
-if [ -n "${errors}" ]; then
-	log "  FAIL: write errors detected: ${errors}"
+# Verify volume condition is healthy (no I/O errors visible to the driver).
+condition=$(get_msvol_field "${vol_name}" '{.status.condition}')
+if echo "${condition}" | grep -qi "error"; then
+	log "  FAIL: volume condition reports error: ${condition}"
+	ok=false
+fi
+
+# Verify no write gaps in the log.
+if gap_output=$(detect_write_gaps "${pod}" "0" "${count2}"); then
+	log "  OK: no write gaps detected"
+else
+	log "  FAIL: write gaps detected:"
+	echo "${gap_output}" | while read -r line; do log "    ${line}"; done
 	ok=false
 fi
 

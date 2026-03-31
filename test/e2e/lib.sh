@@ -212,6 +212,7 @@ metadata:
 provisioner: ${PROVISIONER}
 reclaimPolicy: Delete
 volumeBindingMode: Immediate
+allowVolumeExpansion: true
 parameters:
   numberOfCopies: "${NUMBER_OF_COPIES}"
   drivesPerCopy: "${DRIVES_PER_COPY}"
@@ -296,6 +297,8 @@ wait_csi_ready() {
 
 create_workload() {
 	local name="$1"
+	local sc="${2:-${STORAGE_CLASS}}"
+	local size="${3:-${PVC_SIZE}}"
 	local pvc="e2e-pvc-${name}"
 	local deploy="e2e-workload-${name}"
 
@@ -309,10 +312,10 @@ metadata:
     meshstor-e2e: workload
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: ${STORAGE_CLASS}
+  storageClassName: ${sc}
   resources:
     requests:
-      storage: ${PVC_SIZE}
+      storage: ${size}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -863,6 +866,7 @@ metadata:
 provisioner: ${PROVISIONER}
 reclaimPolicy: Delete
 volumeBindingMode: Immediate
+allowVolumeExpansion: true
 parameters:
   numberOfCopies: "${copies}"
   drivesPerCopy: "${drives}"
@@ -873,6 +877,59 @@ EOF
 delete_storageclass() {
 	local name="$1"
 	kubectl delete storageclass "${name}" --ignore-not-found 2>/dev/null || true
+}
+
+# resize_pvc patches a PVC to request a new size.
+resize_pvc() {
+	local name="$1" new_size="$2"
+	log "Resizing PVC ${name} to ${new_size}"
+	kubectl patch pvc "${name}" -n "${TEST_NAMESPACE}" \
+		--type merge -p "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"${new_size}\"}}}}"
+}
+
+# wait_pvc_capacity polls until PVC .status.capacity.storage equals the expected size.
+# This signals that both controller and node expansion have completed.
+wait_pvc_capacity() {
+	local name="$1" expected="$2" timeout="${3:-600}"
+	log "Waiting up to ${timeout}s for PVC ${name} capacity=${expected}..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local current
+		current=$(kubectl get pvc -n "${TEST_NAMESPACE}" "${name}" \
+			-o jsonpath='{.status.capacity.storage}' 2>/dev/null) || current=""
+		if [ "${current}" = "${expected}" ]; then
+			log "PVC ${name} capacity is ${expected} (${elapsed}s)"
+			return 0
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	local current
+	current=$(kubectl get pvc -n "${TEST_NAMESPACE}" "${name}" \
+		-o jsonpath='{.status.capacity.storage}' 2>/dev/null) || current=""
+	log "Timed out: PVC ${name} capacity=${current}, expected=${expected} after ${timeout}s"
+	return 1
+}
+
+# get_pod_fs_size returns the filesystem size in bytes for a mount path inside the workload pod.
+get_pod_fs_size() {
+	local name="$1" mount_path="$2"
+	local pod
+	pod=$(get_workload_pod "${name}")
+	[ -z "${pod}" ] && die "No running pod found for ${name}"
+	kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+		df -B1 "${mount_path}" 2>/dev/null | awk 'NR==2 {print $2}'
+}
+
+# get_write_count returns the number of lines written to the data file in the workload pod.
+get_write_count() {
+	local name="$1"
+	local pod
+	pod=$(get_workload_pod "${name}")
+	[ -z "${pod}" ] && die "No running pod found for ${name}"
+	kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+		sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null
 }
 
 # cordon_node prevents new pods from being scheduled on a node.

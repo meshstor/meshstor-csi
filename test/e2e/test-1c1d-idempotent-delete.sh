@@ -58,51 +58,7 @@ while [ "${i}" -le "${CYCLES}" ]; do
 	wl_name="${wl_name_prefix}-${i}"
 	pvc="e2e-pvc-${wl_name}"
 
-	cat <<EOF | kubectl apply -n "${TEST_NAMESPACE}" -f - >&2
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: ${pvc}
-  labels:
-    meshstor-e2e: workload
-spec:
-  accessModes: [ReadWriteOnce]
-  storageClassName: ${SC_NAME}
-  resources:
-    requests:
-      storage: ${PVC_SIZE}
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: e2e-workload-${wl_name}
-  labels:
-    app: e2e-workload-${wl_name}
-    meshstor-e2e: workload
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: e2e-workload-${wl_name}
-  template:
-    metadata:
-      labels:
-        app: e2e-workload-${wl_name}
-        meshstor-e2e: workload
-    spec:
-      containers:
-      - name: writer
-        image: ${WORKLOAD_IMAGE}
-        command: ["/usr/local/bin/timestamp-writer"]
-        args: ["/volume/writes.log"]
-        volumeMounts:
-        - name: data
-          mountPath: /volume
-      volumes:
-      - name: data
-        persistentVolumeClaim:
-          claimName: ${pvc}
-EOF
+	create_workload "${wl_name}" "${SC_NAME}"
 
 	wait_workload_ready "${wl_name}" 300
 

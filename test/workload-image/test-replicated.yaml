@@ -11,6 +11,7 @@ parameters:
   drivesPerCopy: "1"
 provisioner: io.meshstor.csi.mesh
 reclaimPolicy: Delete
+allowVolumeExpansion: true
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
