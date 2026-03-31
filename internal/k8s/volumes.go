@@ -203,6 +203,14 @@ func (c *Client) UpdateVolumeMDStats(
 // UpdateVolumePartitionStatesByMDName updates partition states in the volume status based on the MD device.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
 func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error {
+	// Re-fetch the CR to get the latest ResourceVersion. A preceding update
+	// to the main object (e.g. UpdateVolumeNodeLabels) changes the RV without
+	// propagating it back to the caller's pointer.
+	volumeCR, err := c.GetVolume(ctx, volumeCR.Name)
+	if err != nil {
+		return fmt.Errorf("failed to get fresh volume CR: %w", err)
+	}
+
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return err
