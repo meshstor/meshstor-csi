@@ -1,0 +1,40 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "Bash(./test/e2e/:*)",
+      "Bash(bash test/e2e/:*)",
+      "Bash(./hack/redeploy.sh)",
+      "Bash(bash hack/redeploy.sh)",
+      "Bash(GIT_CONFIG_NOSYSTEM=1 git:*)",
+      "Bash(/home/mykola/meshstor-csi/test/e2e/:*)",
+      "Bash(bash /home/mykola/meshstor-csi/test/e2e/:*)",
+      "Bash(sudo TEST_DEVICE=/dev/loop777 go test:*)",
+      "Bash(go:*)",
+      "Bash(ls:*)",
+      "Bash(git:*)",
+      "Bash(grep:*)",
+      "Bash(cat:*)",
+      "Bash(echo:*)",
+      "Bash(curl:*)",
+      "Bash(make:*)",
+      "Bash(shfmt:*)",
+      "Bash(chmod:*)",
+      "Bash(go mod:*)",
+      "Bash(kubectl:*)",
+      "Bash(bash -n:*)",
+      "Bash(shellcheck:*)",
+      "Bash(python3 -c:*)",
+      "Bash(sudo make test:*)"
+    ]
+  },
+  "extraKnownMarketplaces": {
+    "superpowers-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "obra/superpowers-marketplace"
+      }
+    }
+  }
+}
