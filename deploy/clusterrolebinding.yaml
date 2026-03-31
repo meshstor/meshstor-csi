@@ -24,6 +24,6 @@ roleRef:
   kind: ClusterRole
   name: meshstor-csi-controller
 subjects:
-  - kind: ServiceAccount
-    name: meshstor-csi-controller
-    namespace: meshstor
+- kind: ServiceAccount
+  name: meshstor-csi-controller
+  namespace: meshstor

@@ -83,7 +83,7 @@ spec:
               value: /csi/csi.sock
             - name: DRIVER_REG_SOCK_PATH
               value: /var/lib/kubelet/plugins/io.meshstor.csi.mesh/csi.sock
-          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.15.0
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.16.0
           name: node-driver-registrar
           volumeMounts:
             - mountPath: /csi
@@ -98,7 +98,7 @@ spec:
               value: /csi/csi.sock
             - name: HEALTH_PORT
               value: "9909"
-          image: registry.k8s.io/sig-storage/livenessprobe:v2.17.0
+          image: registry.k8s.io/sig-storage/livenessprobe:v2.18.0
           name: liveness-probe
           volumeMounts:
             - mountPath: /csi

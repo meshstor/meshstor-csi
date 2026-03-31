@@ -67,10 +67,22 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - pods
+  verbs:
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - persistentvolumeclaims
   verbs:
   - list
   - watch
+- apiGroups:
+  - ""
+  resources:
+  - persistentvolumeclaims/status
+  verbs:
+  - patch
 - apiGroups:
   - storage.k8s.io
   resources:
