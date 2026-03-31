@@ -348,21 +348,16 @@ fi
 sleep 10
 
 log "Verifying partitions removed..."
-echo "${nodes_and_uuids}" | while read -r pnode puuid; do
+while read -r pnode puuid; do
 	[ -z "${pnode}" ] || [ -z "${puuid}" ] && continue
 
 	if partition_exists_on_node "${pnode}" "${puuid}"; then
 		log "  FAIL: partition ${puuid} still exists on node ${pnode}"
-		echo "FAIL" >/tmp/e2e-cleanup-fail 2>/dev/null || true
+		ok=false
 	else
 		log "  OK: partition ${puuid} gone from node ${pnode}"
 	fi
-done
-
-if [ -f /tmp/e2e-cleanup-fail ]; then
-	rm -f /tmp/e2e-cleanup-fail
-	ok=false
-fi
+done <<<"${nodes_and_uuids}"
 
 if [ "${ok}" = true ]; then
 	pass "${TEST_NAME}: partition cleanup"
