@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
+
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -157,7 +159,6 @@ func WaitForRequestedPartitions(
 			continue
 		}
 
-		csilog.LogInfoS(ctx, "all partitions are mountable, connecting", "mountableCount", mountableCount)
 		devicecache.Invalidate(ctx)
 		emptyPartitions, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, localNodeID, nodes)
 		if err != nil {
@@ -168,10 +169,16 @@ func WaitForRequestedPartitions(
 		connectedCount := len(emptyPartitions) + len(nonEmptyPartitions)
 		expectedRemoteCount := expectedMemberCount - countLocalPartitions(volumeCR, localNodeID)
 		if connectedCount < expectedRemoteCount {
-			csilog.LogWarningS(ctx, "not all remote partitions connected, retrying",
-				"connectedCount", connectedCount, "expectedRemoteCount", expectedRemoteCount)
-
 			continue
+		}
+
+		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, localNodeID) })
+		if len(emptyPartitionNames) > 0 {
+			csilog.LogInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
+		}
+		nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, localNodeID) })
+		if len(nonEmptyPartitionNames) > 0 {
+			csilog.LogInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyPartitionNames)
 		}
 
 		return emptyPartitions, nonEmptyPartitions, volumeCR
