@@ -153,15 +153,28 @@ func (c *Client) ListVolumesByNodeID(ctx context.Context, nodeID string) ([]mesh
 	return volumeCRs.Items, nil
 }
 
-// UpdateVolumeFormattedAt sets the FormattedAt timestamp on the volume spec.
+// UpdateVolumeFormattedAt re-fetches the volume CR and sets the FormattedAt timestamp on the volume spec.
+// It fetches the latest CR to avoid conflicts from concurrent updates.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 func (c *Client) UpdateVolumeFormattedAt(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 ) error {
-	volumeCR.Spec.FormattedAt = &metav1.Time{Time: time.Now()}
+	freshCR, err := c.GetVolume(ctx, volumeCR.Name)
+	if err != nil {
+		return fmt.Errorf("failed to get fresh volume CR: %w", err)
+	}
 
-	return c.inner.Update(ctx, volumeCR)
+	freshCR.Spec.FormattedAt = &metav1.Time{Time: time.Now()}
+
+	err = c.inner.Update(ctx, freshCR)
+	if err != nil {
+		return err
+	}
+
+	*volumeCR = *freshCR
+
+	return nil
 }
 
 // UpdateVolumeMDStats updates MD RAID statistics in the volume status.
@@ -250,12 +263,21 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 	return c.inner.Status().Update(ctx, volumeCR)
 }
 
-// UpdateVolumeNodeLabels updates the node labels on the volume CR based on its partitions.
+// UpdateVolumeNodeLabels re-fetches the volume CR and updates the node labels based on its partitions.
+// It fetches the latest CR to avoid conflicts from concurrent updates to the status subresource.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 func (c *Client) UpdateVolumeNodeLabels(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 ) error {
+	// Re-fetch the CR to get the latest ResourceVersion. The passed-in volumeCR
+	// may be stale after a preceding status subresource update or concurrent
+	// modifications by other nodes.
+	volumeCR, err := c.GetVolume(ctx, volumeCR.Name)
+	if err != nil {
+		return fmt.Errorf("failed to get fresh volume CR: %w", err)
+	}
+
 	if volumeCR.Labels == nil {
 		volumeCR.Labels = make(map[string]string)
 	}

@@ -206,6 +206,14 @@ func CleanupLocalVolumeCR(
 		return true, nil
 	}
 
+	// Re-fetch the CR to get the latest ResourceVersion. The passed-in volumeCR
+	// was read at the start of the reconcile loop and may be stale by now because
+	// other operations (e.g. NodeUnstageVolume) could have updated it concurrently.
+	volumeCR, err := k8sClient.GetVolume(ctx, volumeID)
+	if err != nil {
+		return false, fmt.Errorf("failed to get fresh volume CR: %w", err)
+	}
+
 	if len(removedPartitions) > 0 {
 		removedUUIDs := make(map[string]bool, len(removedPartitions))
 		for _, p := range removedPartitions {
@@ -222,7 +230,7 @@ func CleanupLocalVolumeCR(
 	}
 
 	if len(volumeCR.Status.Partitions) == 0 {
-		err := k8sClient.DeleteVolume(ctx, volumeID)
+		err = k8sClient.DeleteVolume(ctx, volumeID)
 		if err != nil {
 			return false, err
 		}
@@ -233,7 +241,7 @@ func CleanupLocalVolumeCR(
 
 	remoteNodeNames := lo.Map(volumeCR.Status.Partitions, func(p meshstorv1.MeshStorVolumePartition, _ int) string { return p.NodeID })
 	csilog.LogInfoS(ctx, "partitions to be deleted on remote nodes", "nodes", remoteNodeNames)
-	err := k8sClient.RequestVolumeAllPartitionsDeletion(ctx, volumeCR)
+	err = k8sClient.RequestVolumeAllPartitionsDeletion(ctx, volumeCR)
 	if err != nil {
 		return false, err
 	}
