@@ -36,4 +36,5 @@ go.work.sum
 *.swo
 *~
 spec/
+docs/
 .worktrees/
