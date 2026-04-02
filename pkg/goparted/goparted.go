@@ -199,12 +199,21 @@ func CreatePartition(ctx context.Context, deviceName string, partitionUUID strin
 		return nil, err
 	}
 
+	// go-diskfs v1.9+ requires a 1-based Index on every partition entry.
+	nextIndex := 1
+	for _, p := range gptTable.Partitions {
+		if p.GetIndex() >= nextIndex {
+			nextIndex = p.GetIndex() + 1
+		}
+	}
+
 	gptTable.Partitions = append(gptTable.Partitions, &gpt.Partition{
 		Start: start,
 		End:   end,
 		Type:  gpt.LinuxRAID,
 		Name:  partitionName,
 		GUID:  partitionUUID,
+		Index: nextIndex,
 	})
 
 	err = disk.Partition(gptTable)
