@@ -266,17 +266,19 @@ func FindOrAssembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID s
 	return mdDeviceName, nil
 }
 
-func RemoveFaultyMembers(ctx context.Context, k8sClient *k8s.Client, volumeCR *meshstorv1.MeshStorVolume, mdDevice blkid.DeviceInfo) {
+func RemoveFaultyMembers(ctx context.Context, k8sClient *k8s.Client, volumeCR *meshstorv1.MeshStorVolume, mdDevice blkid.DeviceInfo) bool {
 	expectedMembers := volumeCR.Spec.NumberOfCopies * volumeCR.Spec.DrivesPerCopy
 	membersToRemove := len(mdDevice.MDMembers) - expectedMembers
 	if membersToRemove <= 0 {
-		return
+		return false
 	}
 
+	foundFaulty := false
 	for memberName, memberState := range mdDevice.MDMembers {
 		if !mdraid.IsMemberFaulty(memberState) {
 			continue
 		}
+		foundFaulty = true
 		err := mdraid.RemoveMember(ctx, mdDevice.Name, memberName)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", mdDevice.Name, "memberName", memberName)
@@ -300,4 +302,6 @@ func RemoveFaultyMembers(ctx context.Context, k8sClient *k8s.Client, volumeCR *m
 			break
 		}
 	}
+
+	return foundFaulty
 }
