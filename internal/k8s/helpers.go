@@ -46,13 +46,15 @@ func PartitionSizeBytes(totalCapacityBytes int64, drivesPerCopy int) int64 {
 	return totalCapacityBytes / int64(max(drivesPerCopy, 1))
 }
 
-// GetVolumeCapacityBytes returns the capacity of a volume CR as uint64.
-func GetVolumeCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
+// GetPartitionCapacityBytes returns the per-partition capacity for a volume CR
+// by dividing the total capacity by drivesPerCopy. Returns an error if the
+// total capacity is negative.
+func GetPartitionCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
 	if volumeCR.Spec.CapacityBytes < 0 {
 		return 0, fmt.Errorf("%w: %d", ErrInvalidVolumeCapacityBytes, volumeCR.Spec.CapacityBytes)
 	}
 
-	return uint64(volumeCR.Spec.CapacityBytes), nil //nolint:gosec // we checked value above
+	return uint64(PartitionSizeBytes(volumeCR.Spec.CapacityBytes, volumeCR.Spec.DrivesPerCopy)), nil //nolint:gosec // we checked value above
 }
 
 // GetHumanReadableSize converts a byte value to a human-readable string (e.g., "1.5Gi").

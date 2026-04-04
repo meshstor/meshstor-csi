@@ -37,6 +37,7 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 		csi.ControllerServiceCapability_RPC_GET_CAPACITY,
 		csi.ControllerServiceCapability_RPC_LIST_VOLUMES,
 		csi.ControllerServiceCapability_RPC_GET_VOLUME,
+		csi.ControllerServiceCapability_RPC_EXPAND_VOLUME,
 	}
 
 	caps := make([]*csi.ControllerServiceCapability, 0, len(controllerCaps))
@@ -358,7 +359,72 @@ func (d *controllerServer) ListSnapshots(ctx context.Context, req *csi.ListSnaps
 
 // ControllerExpandVolume expand a volume.
 func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.ControllerExpandVolumeRequest) (*csi.ControllerExpandVolumeResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "ControllerExpandVolume not supported")
+	if req.GetVolumeId() == "" {
+		csilog.LogErrorS(ctx, nil, "Volume id not provided")
+		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
+	}
+
+	capacityRange := req.GetCapacityRange()
+	if capacityRange == nil || capacityRange.GetRequiredBytes() <= 0 {
+		csilog.LogErrorS(ctx, nil, "CapacityRange with positive RequiredBytes is required")
+		return nil, status.Error(codes.InvalidArgument, "CapacityRange with positive RequiredBytes is required")
+	}
+
+	requiredBytes := capacityRange.GetRequiredBytes()
+
+	volumeCR, wrappedErr := d.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	if wrappedErr != nil {
+		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
+		return nil, wrappedErr
+	}
+
+	if volumeCR.Spec.DrivesPerCopy != 1 {
+		csilog.LogErrorS(ctx, nil, "volume expansion is only supported for DrivesPerCopy=1")
+		return nil, status.Error(codes.InvalidArgument, "Volume expansion is only supported for DrivesPerCopy=1")
+	}
+
+	// Align per-partition size up to 1 MiB, then derive total capacity
+	// (same formula as CreateVolume).
+	drivesPerCopy := max(volumeCR.Spec.DrivesPerCopy, 1)
+	alignedPartitionSize := k8s.AlignToMiB(requiredBytes / int64(drivesPerCopy))
+	alignedCapacityBytes := alignedPartitionSize * int64(drivesPerCopy)
+
+	if alignedCapacityBytes < volumeCR.Spec.CapacityBytes {
+		csilog.LogErrorS(ctx, nil, "volume shrinking is not supported")
+		return nil, status.Error(codes.InvalidArgument, "Volume shrinking is not supported")
+	}
+
+	// idempotent: already at or above requested size
+	if alignedCapacityBytes <= volumeCR.Spec.CapacityBytes {
+		return &csi.ControllerExpandVolumeResponse{
+			CapacityBytes:         volumeCR.Spec.CapacityBytes,
+			NodeExpansionRequired: true,
+		}, nil
+	}
+
+	// Pre-flight: verify enough nodes have drives with sufficient free space for the
+	// per-partition growth delta. Existing partitions already occupy space on their drives,
+	// so we check for the additional bytes needed rather than the full new capacity.
+	err := d.k8sClient.CheckCapacity(ctx, volumeCR.Status.NodeName, volumeCR.Spec.NumberOfCopies, drivesPerCopy, alignedPartitionSize)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "not enough space to expand volume")
+		return nil, err
+	}
+
+	err = d.k8sClient.UpdateVolumeCapacity(ctx, volumeCR, alignedCapacityBytes)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to update volume capacity")
+		return nil, status.Errorf(codes.Unavailable, "Failed to update volume capacity: %v", err)
+	}
+	csilog.LogInfoS(ctx, "updated volume capacity for expansion",
+		"volumeID", req.GetVolumeId(),
+		"newCapacityBytes", alignedCapacityBytes,
+	)
+
+	return &csi.ControllerExpandVolumeResponse{
+		CapacityBytes:         alignedCapacityBytes,
+		NodeExpansionRequired: true,
+	}, nil
 }
 
 // ControllerGetVolume get a volume.

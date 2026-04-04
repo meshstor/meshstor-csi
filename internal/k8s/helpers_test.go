@@ -130,20 +130,35 @@ func TestParseSelectedBlockDevicesLabelValue(t *testing.T) {
 	}
 }
 
-func TestGetVolumeCapacityBytes(t *testing.T) {
+func TestGetPartitionCapacityBytes(t *testing.T) {
 	t.Parallel()
 
 	volumeResource := &meshstorv1.MeshStorVolume{
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes: 2048,
+			DrivesPerCopy: 1,
 		},
 	}
-	capacityBytes, err := k8s.GetVolumeCapacityBytes(volumeResource)
+	partitionBytes, err := k8s.GetPartitionCapacityBytes(volumeResource)
 	if err != nil {
-		t.Fatalf("GetVolumeCapacityBytes returned error: %v", err)
+		t.Fatalf("GetPartitionCapacityBytes returned error: %v", err)
 	}
-	if capacityBytes != 2048 {
-		t.Fatalf("capacityBytes=%d, want %d", capacityBytes, 2048)
+	if partitionBytes != 2048 {
+		t.Fatalf("partitionBytes=%d, want %d", partitionBytes, 2048)
+	}
+
+	stripedVolume := &meshstorv1.MeshStorVolume{
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			CapacityBytes: 4096,
+			DrivesPerCopy: 2,
+		},
+	}
+	partitionBytes, err = k8s.GetPartitionCapacityBytes(stripedVolume)
+	if err != nil {
+		t.Fatalf("GetPartitionCapacityBytes returned error: %v", err)
+	}
+	if partitionBytes != 2048 {
+		t.Fatalf("partitionBytes=%d, want %d", partitionBytes, 2048)
 	}
 
 	negativeVolumeResource := &meshstorv1.MeshStorVolume{
@@ -151,15 +166,15 @@ func TestGetVolumeCapacityBytes(t *testing.T) {
 			CapacityBytes: -1,
 		},
 	}
-	capacityBytes, err = k8s.GetVolumeCapacityBytes(negativeVolumeResource)
+	partitionBytes, err = k8s.GetPartitionCapacityBytes(negativeVolumeResource)
 	if err == nil {
-		t.Fatal("GetVolumeCapacityBytes expected error, got nil")
+		t.Fatal("GetPartitionCapacityBytes expected error, got nil")
 	}
 	if !errors.Is(err, k8s.ErrInvalidVolumeCapacityBytes) {
 		t.Fatalf("error=%v, want ErrInvalidVolumeCapacityBytes", err)
 	}
-	if capacityBytes != 0 {
-		t.Fatalf("capacityBytes=%d, want %d", capacityBytes, 0)
+	if partitionBytes != 0 {
+		t.Fatalf("partitionBytes=%d, want %d", partitionBytes, 0)
 	}
 }
 

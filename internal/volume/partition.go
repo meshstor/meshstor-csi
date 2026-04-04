@@ -147,11 +147,10 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		return localPartitions, nil
 	}
 
-	capacityBytes, err := k8s.GetVolumeCapacityBytes(volumeCR)
+	partitionSize, err := k8s.GetPartitionCapacityBytes(volumeCR)
 	if err != nil {
 		return nil, err
 	}
-	partitionSize := uint64(k8s.PartitionSizeBytes(int64(capacityBytes), drivesPerCopy)) //nolint:gosec // capacityBytes is checked above
 
 	availableDevices, err := selectAvailableDevices(ctx, localNode, partitionSize, localPartitions, true)
 	if err != nil {

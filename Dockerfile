@@ -41,7 +41,7 @@ FROM alpine:latest
 LABEL org.opencontainers.image.source=https://github.com/meshstor/meshstor-csi
 WORKDIR /
 
-RUN apk add --no-cache nvme-cli parted xfsprogs eudev eudev-libs blkid wipefs iproute2-rdma
+RUN apk add --no-cache nvme-cli parted xfsprogs xfsprogs-extra eudev eudev-libs blkid wipefs iproute2-rdma
 COPY --from=builder /workspace/manager .
 COPY --from=builder /workspace/mdadm/mdadm /sbin/mdadm
 USER 65532:65532

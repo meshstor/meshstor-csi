@@ -60,7 +60,7 @@ func TestSanity(t *testing.T) {
 		return newVolumeID[offset:end]
 	})
 	// make loop777 device smaller
-	patches.ApplyFunc(k8s.GetVolumeCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(512 * 1024 * 1024), nil })
+	patches.ApplyFunc(k8s.GetPartitionCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(512 * 1024 * 1024), nil })
 	// force pod to be managed
 	patches.ApplyFunc(k8s.IsPodManaged, func(*corev1.Pod) bool { return true })
 	patches.ApplyMethodFunc(&k8s.Client{}, "IsPodManagedByVolumeID", func(context.Context, string, string) (bool, error) { return true, nil })

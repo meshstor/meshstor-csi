@@ -229,12 +229,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse drives per copy: %v", err)
 	}
 
-	capacityBytes, err := k8s.GetVolumeCapacityBytes(volumeCR)
+	partitionSize, err := k8s.GetPartitionCapacityBytes(volumeCR)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to get volume capacity bytes")
-		return nil, status.Errorf(codes.InvalidArgument, "Failed to get volume capacity bytes: %v", err)
+		csilog.LogErrorS(ctx, err, "failed to get partition capacity bytes")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to get partition capacity bytes: %v", err)
 	}
-	partitionSize := uint64(k8s.PartitionSizeBytes(int64(capacityBytes), drivesPerCopy)) //nolint:gosec // capacityBytes is checked above
 
 	// Score and rank remote nodes: prefer nodes with enough drivesPerCopy,
 	// enough space, RDMA connectivity, and lowest latency.
