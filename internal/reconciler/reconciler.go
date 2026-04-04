@@ -244,7 +244,14 @@ func transitionRequestedToCreated(
 		if nonRequestedUUIDs[localPartition.PartitionUUID] {
 			continue
 		}
-		updatedVolumeCR, err := k8sClient.UpdateVolumeLocalPartition(ctx, volumeCR, nodeID, localPartition.PartitionUUID, k8s.StateCreated)
+		updatedVolumeCR, err := k8sClient.UpdateVolumeLocalPartition(
+			ctx,
+			volumeCR,
+			nodeID,
+			localPartition.PartitionUUID,
+			k8s.StateCreated,
+			int64(localPartition.Size), //nolint:gosec // size is always positive
+		)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name, "partitionUUID", localPartition.PartitionUUID)
 			continue

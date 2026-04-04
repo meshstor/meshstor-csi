@@ -48,7 +48,7 @@ type Volumes interface {
 	UpdateVolumeMDStats(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdStat *procfs.MDStat) error
 	UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error
 	UpdateVolumeNodeLabels(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
-	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string) (*meshstorv1.MeshStorVolume, error)
+	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error)
 	RequestVolumePartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume,
 		nodeID string, availableNodeIDs []string, localPartitions []blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) (int, error)
 	RequestVolumeAllPartitionsDeletion(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
@@ -252,7 +252,6 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 				state = StateUnknown
 			}
 			partitionIsFound = true
-			volumeCR.Status.Partitions[index].SizeBytes = int64(device.Size) //nolint:gosec // device.Size fits in int64
 
 			if state == StateUnknown || state == volumeCR.Status.Partitions[index].State {
 				continue
@@ -344,6 +343,7 @@ func (c *Client) UpdateVolumeLocalPartition(
 	nodeID string,
 	partitionUUID string,
 	state string,
+	sizeBytes int64,
 ) (*meshstorv1.MeshStorVolume, error) {
 	// updateVolumeLocalPartition is called after long-running operations like createLocalPartition which
 	// can be run in parallel on multiple nodes, so we need to fetch new volume CR to avoid race condition
@@ -374,6 +374,7 @@ func (c *Client) UpdateVolumeLocalPartition(
 		}
 
 		entry.State = state
+		entry.SizeBytes = sizeBytes
 		entry.UpdatedAt = &metav1.Time{Time: time.Now()}
 		updated = true
 
@@ -393,6 +394,7 @@ func (c *Client) UpdateVolumeLocalPartition(
 			NodeID:            nodeID,
 			PartitionUUID:     partitionUUID,
 			NVMEoFNamespaceID: newNSID,
+			SizeBytes:         sizeBytes,
 			State:             state,
 			UpdatedAt:         &metav1.Time{Time: time.Now()},
 		})
@@ -440,6 +442,7 @@ func (c *Client) RequestVolumePartitions(
 				NodeID:            nodeID,
 				PartitionUUID:     localPartition.PartitionUUID,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
+				SizeBytes:         int64(localPartition.Size), //nolint:gosec // size is always positive
 				State:             StateCreated,
 				UpdatedAt:         &metav1.Time{Time: time.Now()},
 			})
