@@ -192,6 +192,26 @@ func isHidden(deviceName string) bool {
 // getDeviceSize returns the device size in bytes.
 // The sysfs "size" file reports the number of 512-byte sectors, regardless of the device's
 // logical or physical sector size.
+// resolvePhysicalParent determines the physical parent disk of a partition
+// using the sysfs directory hierarchy. In sysfs, partition entries are nested
+// under their parent disk (e.g. /sys/class/block/nvme0n1p4 symlinks to
+// .../nvme0n1/nvme0n1p4), so resolving the symlink and taking the parent
+// directory gives the actual disk device. Falls back to the caller-provided
+// parentName if sysfs resolution fails (e.g. stub builds, missing symlinks).
+func resolvePhysicalParent(deviceName string, fallbackParent string) string {
+	realPath, err := filepath.EvalSymlinks(filepath.Join(SysfsClassPath, filepath.Base(deviceName)))
+	if err != nil {
+		return fallbackParent
+	}
+
+	parent := filepath.Base(filepath.Dir(realPath))
+	if parent == "" || parent == "." || parent == "block" {
+		return fallbackParent
+	}
+
+	return parent
+}
+
 func getDeviceSize(deviceName string) uint64 {
 	sectorCount, err := strconv.ParseUint(readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "size")), 10, 64)
 	if err != nil {
@@ -505,7 +525,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 
 	return DeviceInfo{
 		Name:                   deviceName,
-		ParentName:             parentName,
+		ParentName:             resolvePhysicalParent(deviceName, parentName),
 		FSUUID:                 fsUUID,
 		MDUUID:                 mdUUID,
 		PartitionUUID:          partitionUUID,
