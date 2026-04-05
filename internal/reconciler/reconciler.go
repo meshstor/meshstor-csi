@@ -61,7 +61,15 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 		csilog.LogErrorS(ctx, err, "failed to add imported partitions")
 	}
 
-	ProcessMemberReplacements(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
+	// Re-read volumeCRs to include any partitions created during this reconcile cycle
+	// (by CollectPartitionsForExporting).
+	// Without this, GetSelectedBlockDevicesWithStatus compares fresh disk state against a stale
+	// snapshot and logs "found partition without corresponding MeshStorVolume CR" for new partitions.
+	volumeCRs, err = k8sClient.ListVolumesByNodeID(ctx, nodeID)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to refresh volume CRs for device stats")
+		return
+	}
 
 	localNode := nodes[nodeID]
 	selectedDevices, err := localNode.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, 0)
@@ -342,5 +350,6 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 		}
 	}
 }
+
 
 

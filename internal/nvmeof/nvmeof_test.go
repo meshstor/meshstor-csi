@@ -74,7 +74,7 @@ func TestNicePartitionName(t *testing.T) {
 				PartitionUUID: "abcd-1234",
 			},
 			localNodeID: "local-node",
-			expected:    "local-node",
+			expected:    "abcd-1234@local-node",
 		},
 		{
 			name: "invalid_nqn_falls_back_to_local",
@@ -83,7 +83,7 @@ func TestNicePartitionName(t *testing.T) {
 				NVMEoFQualifiedName: "invalid:nqn",
 			},
 			localNodeID: "local-node",
-			expected:    "local-node",
+			expected:    "abcd-1234@local-node",
 		},
 	}
 

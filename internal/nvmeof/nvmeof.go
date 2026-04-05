@@ -72,11 +72,11 @@ func ParseRemoteNodeIDFromNQN(nqn string) string {
 }
 
 // NicePartitionName returns a human-readable name for a partition device,
-// formatted as "partitionUUID@remoteNodeID" or just the localNodeID.
+// formatted as "partitionUUID@NodeID".
 func NicePartitionName(partition blkid.DeviceInfo, localNodeID string) string {
 	remoteNodeID := ParseRemoteNodeIDFromNQN(partition.NVMEoFQualifiedName)
 	if remoteNodeID == "" {
-		return localNodeID
+		remoteNodeID = localNodeID
 	}
 
 	return partition.PartitionUUID + "@" + remoteNodeID
