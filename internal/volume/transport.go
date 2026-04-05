@@ -150,7 +150,7 @@ func WaitForRequestedPartitions(
 
 		mountableCount := 0
 		for _, partition := range volumeCR.Status.Partitions {
-			if slices.Contains(k8s.MountablePartitionStates, partition.State) {
+			if slices.Contains(k8s.MountablePartitionStates, partition.State) && partition.State != k8s.StateReplacing {
 				mountableCount++
 			}
 		}

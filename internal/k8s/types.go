@@ -47,7 +47,7 @@ const (
 //nolint:gochecknoglobals // it is constant...
 var (
 	MountedPartitionStates   = []string{StateSyncing, StateSynced, StateFaulty}
-	MountablePartitionStates = []string{StateCreated, StateMissing, StateSyncing, StateSynced, StateFaulty}
+	MountablePartitionStates = []string{StateCreated, StateMissing, StateSyncing, StateSynced, StateFaulty, StateReplacing}
 	ReplacedPartitionStates  = []string{StateReplacing, StateDeleting}
 )
 

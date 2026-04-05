@@ -204,7 +204,21 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		return nil, status.Errorf(codes.Unavailable, "Failed to cleanup local volume CR: %v", err)
 	}
 	if !deleted {
+		// Mark all remaining partitions as Deleting so remote nodes' reconcilers
+		// pick them up for cleanup. Re-fetch the CR since CleanupLocalVolumeCR
+		// may have modified it.
+		volumeCR, wrappedErr = d.k8sClient.GetVolume(ctx, req.GetVolumeId())
+		if wrappedErr != nil {
+			csilog.LogErrorS(ctx, wrappedErr, "failed to re-fetch volume CR for deletion cascade")
+			return nil, wrappedErr
+		}
+		cascadeErr := d.k8sClient.RequestVolumeAllPartitionsDeletion(ctx, volumeCR)
+		if cascadeErr != nil {
+			csilog.LogErrorS(ctx, cascadeErr, "failed to mark all partitions as deleting")
+			return nil, status.Errorf(codes.Unavailable, "Failed to mark partitions as deleting: %v", cascadeErr)
+		}
 		csilog.LogErrorS(ctx, nil, "Not all partitions were deleted for volume")
+
 		return nil, status.Errorf(codes.Unavailable, "Not all partitions were deleted for volume %s", req.GetVolumeId())
 	}
 

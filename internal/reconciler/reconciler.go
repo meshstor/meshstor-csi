@@ -300,9 +300,6 @@ func matchPartitionNSIDs(crPartitions []meshstorv1.MeshStorVolumePartition, node
 func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
-		if volumeCR.Status.NodeName == nodeID {
-			continue
-		}
 		deletingUUIDs := make(map[string]bool)
 		for _, p := range volumeCR.Status.Partitions {
 			if p.NodeID == nodeID && p.State == k8s.StateDeleting {
@@ -338,14 +335,12 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 		}
 		volumeLock.Unlock(volumeCR.Name)
 
-		deleted, err := volume.CleanupLocalVolumeCR(ctx, k8sClient, volumeCR.Name, nodeID, volumeCR, removedPartitions)
+		_, err = volume.CleanupLocalVolumeCR(ctx, k8sClient, volumeCR.Name, nodeID, volumeCR, removedPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to cleanup local volume", "pvc", volumeCR.Name)
 			continue
 		}
-		if !deleted {
-			csilog.LogInfoS(ctx, "waiting for remote partitions deletion", "pvc", volumeCR.Name)
-		}
 	}
 }
+
 

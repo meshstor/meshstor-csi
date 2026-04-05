@@ -202,6 +202,8 @@ func CleanupLocalVolumeCR(
 	removedPartitions []blkid.DeviceInfo,
 ) (bool, error) {
 	if volumeCR == nil {
+		csilog.LogInfoS(ctx, "volume CR already deleted")
+
 		return true, nil
 	}
 
@@ -238,9 +240,7 @@ func CleanupLocalVolumeCR(
 		return true, nil
 	}
 
-	remoteNodeNames := lo.Map(volumeCR.Status.Partitions, func(p meshstorv1.MeshStorVolumePartition, _ int) string { return p.NodeID })
-	csilog.LogInfoS(ctx, "partitions to be deleted on remote nodes", "nodes", remoteNodeNames)
-	err = k8sClient.RequestVolumeAllPartitionsDeletion(ctx, volumeCR)
+	err = k8sClient.UpdateVolumeStatus(ctx, volumeCR)
 	if err != nil {
 		return false, err
 	}
