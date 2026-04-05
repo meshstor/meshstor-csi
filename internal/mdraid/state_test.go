@@ -263,6 +263,19 @@ func TestHasAllMembers(t *testing.T) {
 			drivesPerCopy:  2,
 			want:           true,
 		},
+		{
+			name: "excess_members_during_replacement",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{
+					"/dev/nvme0n1p5": "in_sync",
+					"/dev/nvme1n1":   "in_sync",
+					"/dev/nvme1n2":   "spare",
+				},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           true,
+		},
 	}
 
 	for _, tt := range tests {

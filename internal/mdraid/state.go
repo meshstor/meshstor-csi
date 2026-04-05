@@ -106,7 +106,7 @@ func ExpectedMissingMembers(numberOfCopies, drivesPerCopy int) int64 {
 // effective count that includes placeholders.
 func HasAllMembers(mdDevice blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) bool {
 	expectedMembers := numberOfCopies * drivesPerCopy
-	return len(mdDevice.MDMembers) == expectedMembers
+	return len(mdDevice.MDMembers) >= expectedMembers
 }
 
 // GetMDStat reads /proc/mdstat and returns the stats for a specific MD device.
