@@ -297,9 +297,10 @@ func RunningContainers(pod *corev1.Pod) []string {
 	return runningContainerNames
 }
 
-// calculateNVMEoFNamespaceIDs computes unique NVMEoF namespace IDs for a volume,
-// one per drive (drivesPerCopy). Each ID is in range [1, 8192] and does not collide
-// with any ID from existing volumes.
+// calculateNVMEoFNamespaceIDs computes unique NVMEoF namespace IDs for a volume.
+// Allocates 2x drivesPerCopy IDs so that replacement partitions created during
+// expansion can coexist with old partitions on the same node.
+// Each ID is in range [1, 8192] and does not collide with any ID from existing volumes.
 func calculateNVMEoFNamespaceIDs(existingVolumes []meshstorv1.MeshStorVolume, volumeID string, drivesPerCopy int) ([]uint32, error) {
 	usedNSIDs := make(map[uint32]bool)
 	for _, volumeCR := range existingVolumes {
@@ -308,8 +309,9 @@ func calculateNVMEoFNamespaceIDs(existingVolumes []meshstorv1.MeshStorVolume, vo
 		}
 	}
 
-	result := make([]uint32, 0, drivesPerCopy)
-	for i := range drivesPerCopy {
+	nsidsPerNode := drivesPerCopy * 2 //nolint:mnd // yes, magic number
+	result := make([]uint32, 0, nsidsPerNode)
+	for i := range nsidsPerNode {
 		nsid, err := hashNVMEoFNamespaceID(usedNSIDs, volumeID+strconv.Itoa(i))
 		if err != nil {
 			return nil, err
