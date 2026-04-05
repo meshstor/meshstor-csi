@@ -137,9 +137,9 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 			}
 			err = mdraid.RemoveMember(ctx, device.Name, memberName)
 			if err != nil {
-				csilog.LogErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
+				csilog.LogErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "member", nvmeof.NicePartitionName(*partition, nodeID))
 			} else {
-				csilog.LogInfoS(ctx, "removed faulty MD device member", "mdDeviceName", device.Name, "memberName", memberName)
+				csilog.LogInfoS(ctx, "removed faulty MD device member", "mdDeviceName", device.Name, "member", nvmeof.NicePartitionName(*partition, nodeID))
 			}
 		}
 	}
