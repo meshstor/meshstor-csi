@@ -228,6 +228,9 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 			// valid states from https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L2984-L3024
 			var state string
 			switch {
+			case slices.Contains(ReplacedPartitionStates, volumeCR.Status.Partitions[index].State):
+				// Partitions being phased out (Replacing/Deleting) are managed by the
+				// reconciler — don't let periodic stats updates overwrite their state.
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateInSync):
 				state = StateSynced
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateSpare):
@@ -238,9 +241,6 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 				state = StateSyncing
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateFaulty):
 				state = StateFaulty
-				if volumeCR.Status.Phase == PhaseReplacing {
-					state = StateDeleting
-				}
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateBlocked),
 				mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateWriteError),
 				mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateExternalBBL):
@@ -253,14 +253,14 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 			}
 			partitionIsFound = true
 
-			if state == StateUnknown || state == volumeCR.Status.Partitions[index].State {
+			if state == "" || state == StateUnknown || state == volumeCR.Status.Partitions[index].State {
 				continue
 			}
 			volumeCR.Status.Partitions[index].State = state
 			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
 			csilog.LogInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", state)
 		}
-		if !partitionIsFound && slices.Contains(MountedPartitionStates, volumeCR.Status.Partitions[index].State) {
+		if !partitionIsFound && slices.Contains(MountedPartitionStates, volumeCR.Status.Partitions[index].State) && !slices.Contains(ReplacedPartitionStates, volumeCR.Status.Partitions[index].State) {
 			volumeCR.Status.Partitions[index].State = StateMissing
 			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
 			csilog.LogInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", StateMissing)

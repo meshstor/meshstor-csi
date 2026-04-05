@@ -72,12 +72,12 @@ func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDev
 }
 
 func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) error {
-	mdVolumeCR := make(map[string]string, 0)
+	mdVolumeCR := make(map[string]meshstorv1.MeshStorVolume, 0)
 	for _, volumeCR := range volumeCRs {
 		if volumeCR.Status.NodeName != nodeID {
 			continue
 		}
-		mdVolumeCR[volumeid.GetMDDeviceUUID(volumeCR.GetName())] = volumeCR.GetName()
+		mdVolumeCR[volumeid.GetMDDeviceUUID(volumeCR.GetName())] = volumeCR
 	}
 
 	devices, err := devicecache.GetDevices(ctx)
@@ -101,20 +101,20 @@ func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vo
 // ProcessMDDevice handles a single MD device: removes faulty members, stops
 // or evicts pods as needed. Extracted from the loop in StopMDDevices so that
 // defer correctly scopes the volume lock to one device iteration.
-func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *volumelock.Map, nodeID string, device blkid.DeviceInfo, mdVolumeCR map[string]string) {
+func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *volumelock.Map, nodeID string, device blkid.DeviceInfo, mdVolumeCR map[string]meshstorv1.MeshStorVolume) {
 	mountPath, err := IsMountedDevice(device.Name)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check if MD device is mounted", "mdDeviceName", device.Name)
 		return
 	}
 
-	volumeCRName, crAssociated := mdVolumeCR[device.MDUUID]
+	volumeCR, crAssociated := mdVolumeCR[device.MDUUID]
 	if crAssociated {
-		err = volumeLock.Lock(volumeCRName)
+		err = volumeLock.Lock(volumeCR.Name)
 		if err != nil {
 			return
 		}
-		defer volumeLock.Unlock(volumeCRName)
+		defer volumeLock.Unlock(volumeCR.Name)
 	}
 
 	faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
@@ -123,7 +123,15 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 	hasActiveMembers := len(faultyMembersToRemove) < len(device.MDMembers)
 	// remove faulty members only if there are healthy members left
 	if hasActiveMembers {
+		// Build a set of partition UUIDs in ReplacedPartitionStates so we can
+		// skip members that the reconciler's RemoveFaultyMembers should handle
+		// (it also transitions the CR state to StateDeleting).
+		replacedPartitionUUIDs := getReplacedPartitionUUIDs(volumeCR, crAssociated)
 		for memberName := range faultyMembersToRemove {
+			partition, _ := volumeid.FindPartitionByDeviceName(ctx, memberName)
+			if partition != nil && replacedPartitionUUIDs[partition.PartitionUUID] {
+				continue
+			}
 			if mountPath != "" {
 				WriteFakeFile(ctx, mountPath)
 			}
@@ -304,4 +312,24 @@ func RemoveFaultyMembers(ctx context.Context, k8sClient *k8s.Client, volumeCR *m
 	}
 
 	return foundFaulty
+}
+
+// getReplacedPartitionUUIDs returns the set of partition UUIDs in
+// ReplacedPartitionStates for the given volume CR. These partitions are being
+// phased out and should not be removed from MD by the Probe — the reconciler
+// handles their removal and CR state transition.
+//
+//nolint:revive // yes, crAssociated is a control flag
+func getReplacedPartitionUUIDs(volumeCR meshstorv1.MeshStorVolume, crAssociated bool) map[string]bool {
+	if !crAssociated {
+		return nil
+	}
+	result := make(map[string]bool)
+	for _, partition := range volumeCR.Status.Partitions {
+		if slices.Contains(k8s.ReplacedPartitionStates, partition.State) {
+			result[partition.PartitionUUID] = true
+		}
+	}
+
+	return result
 }

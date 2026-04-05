@@ -27,6 +27,7 @@ const (
 	StateSynced    = "Synced"    // partition is mounted and synced
 	StateFaulty    = "Faulty"    // partition is mounted and faulty
 	StateMissing   = "Missing"   // partition exsists, was mounted but is not mounted anymore
+	StateReplacing = "Replacing" // partition is being replaced
 	StateDeleting  = "Deleting"  // partition is going to be deleted
 	StateUnknown   = "Unknown"   // partition state is unknown
 )
@@ -47,6 +48,7 @@ const (
 var (
 	MountedPartitionStates   = []string{StateSyncing, StateSynced, StateFaulty}
 	MountablePartitionStates = []string{StateCreated, StateMissing, StateSyncing, StateSynced, StateFaulty}
+	ReplacedPartitionStates  = []string{StateReplacing, StateDeleting}
 )
 
 // RemotePartition holds the minimal info for a remote partition extracted from
