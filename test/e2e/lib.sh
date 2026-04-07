@@ -14,7 +14,7 @@ CSI_NAMESPACE="${CSI_NAMESPACE:-meshstor}"
 TEST_NAMESPACE="${TEST_NAMESPACE:-meshstor-e2e}"
 STORAGE_CLASS="${STORAGE_CLASS:-mesh-tcp-replicated-e2e}"
 WORKLOAD_IMAGE="${WORKLOAD_IMAGE:-ghcr.io/meshstor/meshstor-test:edge}"
-PVC_SIZE="${PVC_SIZE:-50Gi}"
+PVC_SIZE="${PVC_SIZE:-5Gi}"
 SETTLE_TIMEOUT="${SETTLE_TIMEOUT:-30}"
 SETTLE_WRITES="${SETTLE_WRITES:-5}"
 GAP_THRESHOLD="${GAP_THRESHOLD:-5}"
@@ -947,18 +947,25 @@ uncordon_node() {
 }
 
 # wait_pod_on_different_node waits for a workload pod to run on a different node than the given one.
+# It checks ALL Running pods (not just items[0]) because the old terminating pod
+# may still show status.phase=Running while the new pod is already Running elsewhere.
 wait_pod_on_different_node() {
 	local name="$1" original_node="$2" timeout="${3:-300}"
 	log "Waiting up to ${timeout}s for workload ${name} to run on a different node than ${original_node}..."
 
 	local elapsed=0
 	while [ "${elapsed}" -lt "${timeout}" ]; do
-		local node
-		node=$(get_workload_node "${name}")
-		if [ -n "${node}" ] && [ "${node}" != "${original_node}" ]; then
-			log "Workload ${name} now on node ${node} (was ${original_node})"
-			return 0
-		fi
+		local nodes
+		nodes=$(kubectl get pods -n "${TEST_NAMESPACE}" -l "app=e2e-workload-${name}" \
+			--field-selector=status.phase=Running \
+			-o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' 2>/dev/null) || nodes=""
+		local n
+		for n in ${nodes}; do
+			if [ -n "${n}" ] && [ "${n}" != "${original_node}" ]; then
+				log "Workload ${name} now on node ${n} (was ${original_node})"
+				return 0
+			fi
+		done
 		sleep 5
 		elapsed=$((elapsed + 5))
 	done
