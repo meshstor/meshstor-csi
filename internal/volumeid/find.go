@@ -96,3 +96,17 @@ func FindDeviceByMajMin(ctx context.Context, majMin string) (string, error) {
 
 	return "", fmt.Errorf("%w: %s", ErrDeviceNotFound, majMin)
 }
+
+func FindPartitionByDeviceName(ctx context.Context, deviceName string) (*blkid.DeviceInfo, error) {
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, device := range devices {
+		if device.Name == deviceName {
+			return &device, nil
+		}
+	}
+
+	return nil, fmt.Errorf("%w: %s", ErrDeviceNotFound, deviceName)
+}
