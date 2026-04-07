@@ -206,6 +206,7 @@ func TestControllerGetCapabilities(t *testing.T) {
 		csi.ControllerServiceCapability_RPC_GET_CAPACITY:         true,
 		csi.ControllerServiceCapability_RPC_LIST_VOLUMES:         true,
 		csi.ControllerServiceCapability_RPC_GET_VOLUME:           true,
+		csi.ControllerServiceCapability_RPC_EXPAND_VOLUME:        true,
 	}
 
 	if len(resp.GetCapabilities()) != len(expectedCaps) {
@@ -425,9 +426,10 @@ func TestUnimplementedMethods(t *testing.T) {
 		t.Fatalf("ListSnapshots: expected Unimplemented, got %v", err)
 	}
 
+	// ControllerExpandVolume returns InvalidArgument (not Unimplemented) for empty request
 	_, err = controller.ControllerExpandVolume(ctx, &csi.ControllerExpandVolumeRequest{})
-	if status.Code(err) != codes.Unimplemented {
-		t.Fatalf("ControllerExpandVolume: expected Unimplemented, got %v", err)
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("ControllerExpandVolume: expected InvalidArgument, got %v", err)
 	}
 
 	_, err = controller.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{})
