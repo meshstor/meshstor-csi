@@ -80,7 +80,7 @@ func TestSanity(t *testing.T) {
 			Node:   testNodeID,
 		},
 		Status: meshstorv1.MeshStorNodeDeviceStatus{
-			BiggestUsableFreeSpace: "10Gi",
+			BiggestUsableFreeSpace: "11Gi",
 		},
 	}
 	nodeCR := &corev1.Node{
