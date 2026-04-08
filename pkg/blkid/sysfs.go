@@ -418,6 +418,10 @@ func getMDDeviceState(deviceName string, holders []string) string {
 	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, "md", "dev-"+filepath.Base(deviceName), "state"))
 }
 
+func getMDDeviceAction(mdDeviceName string) string {
+	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", "sync_action"))
+}
+
 func getMDDeviceMembers(mdDeviceName string) map[string]string {
 	mdMembers := make(map[string]string)
 	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md"))
@@ -496,6 +500,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 	}
 
 	mdMembers := make(map[string]string)
+	mdAction := ""
 	deviceType := GetDeviceType(deviceName)
 	deviceTransport := getDeviceTransport(deviceName)
 	if deviceTransport == TransportNVMEoF { //nolint:gocritic // it is intentionally if-else for readability
@@ -513,6 +518,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		mdUUID = getMDDeviceUUID(ctx, deviceName)
 		// fsUUID = fsUUID
 		mdMembers = getMDDeviceMembers(deviceName)
+		mdAction = getMDDeviceAction(deviceName)
 	} else {
 		// regular partition
 		// /dev/nvme1n1p1: UUID="77777771-3f1b-437d-a954-8235423f6c49" PART_ENTRY_UUID="77777770-f9ea-437d-a954-8235423f6c49"
@@ -542,6 +548,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		NVMEoFNamespaceID:      getNVMEoFNamespaceID(deviceName),
 		NVMEoFQualifiedName:    getNVMEoFQualifiedName(deviceName),
 		MDState:                getMDDeviceState(deviceName, holders),
+		MDAction:               mdAction,
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
 		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),
 		mdEventsCounter:        MDEventsCounterUnknown,

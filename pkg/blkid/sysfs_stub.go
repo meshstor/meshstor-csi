@@ -98,6 +98,10 @@ func getMDDeviceState(deviceName string, holders []string) string {
 	return ""
 }
 
+func getMDDeviceAction(mdDeviceName string) string {
+	return ""
+}
+
 func getMDDeviceMembers(mdDeviceName string) map[string]string {
 	mdMembers := make(map[string]string)
 	return mdMembers
