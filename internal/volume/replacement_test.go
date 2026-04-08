@@ -1,0 +1,414 @@
+// Copyright 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package volume //nolint:testpackage // tests unexported functions
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/agiledragon/gomonkey/v2"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+)
+
+//nolint:funlen // table-driven test
+func TestFindReplacingPartition(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		partitions []meshstorv1.MeshStorVolumePartition
+		wantUUID   string
+	}{
+		{
+			name:       "no_partitions",
+			partitions: nil,
+			wantUUID:   "",
+		},
+		{
+			name: "no_replacing",
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				{PartitionUUID: "uuid-1", State: k8s.StateSynced},
+				{PartitionUUID: "uuid-2", State: k8s.StateSynced},
+			},
+			wantUUID: "",
+		},
+		{
+			name: "one_replacing",
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				{PartitionUUID: "uuid-1", State: k8s.StateSynced},
+				{PartitionUUID: "uuid-2", State: k8s.StateReplacing},
+			},
+			wantUUID: "uuid-2",
+		},
+		{
+			name: "deleting_not_matched",
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				{PartitionUUID: "uuid-1", State: k8s.StateDeleting},
+			},
+			wantUUID: "",
+		},
+		{
+			name: "first_replacing_returned",
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				{PartitionUUID: "uuid-1", State: k8s.StateReplacing},
+				{PartitionUUID: "uuid-2", State: k8s.StateReplacing},
+			},
+			wantUUID: "uuid-1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := findReplacingPartition(tt.partitions)
+			if tt.wantUUID == "" {
+				if got != nil {
+					t.Fatalf("findReplacingPartition() = %v, want nil", got)
+				}
+			} else {
+				if got == nil {
+					t.Fatal("findReplacingPartition() = nil, want non-nil")
+				}
+				if got.PartitionUUID != tt.wantUUID {
+					t.Fatalf("findReplacingPartition().PartitionUUID = %q, want %q", got.PartitionUUID, tt.wantUUID)
+				}
+			}
+		})
+	}
+}
+
+//nolint:funlen // table-driven test
+func TestFindMDMemberByUUIDMap(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		mdMembers     map[string]string
+		uuidByDevice  map[string]string
+		partitionUUID string
+		wantName      string
+		wantState     string
+	}{
+		{
+			name:          "found",
+			mdMembers:     map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare"},
+			uuidByDevice:  map[string]string{"nvme0n1p1": "uuid-1", "nvme1n1p1": "uuid-2"},
+			partitionUUID: "uuid-2",
+			wantName:      "nvme1n1p1",
+			wantState:     "spare",
+		},
+		{
+			name:          "not_found",
+			mdMembers:     map[string]string{"nvme0n1p1": "in_sync"},
+			uuidByDevice:  map[string]string{"nvme0n1p1": "uuid-1"},
+			partitionUUID: "uuid-99",
+			wantName:      "",
+			wantState:     "",
+		},
+		{
+			name:          "empty_members",
+			mdMembers:     map[string]string{},
+			uuidByDevice:  map[string]string{},
+			partitionUUID: "uuid-1",
+			wantName:      "",
+			wantState:     "",
+		},
+		{
+			name:          "device_without_uuid_mapping",
+			mdMembers:     map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare"},
+			uuidByDevice:  map[string]string{"nvme0n1p1": "uuid-1"},
+			partitionUUID: "uuid-2",
+			wantName:      "",
+			wantState:     "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			gotName, gotState := findMDMemberByUUIDMap(tt.mdMembers, tt.uuidByDevice, tt.partitionUUID)
+			if gotName != tt.wantName {
+				t.Fatalf("findMDMemberByUUIDMap() name = %q, want %q", gotName, tt.wantName)
+			}
+			if gotState != tt.wantState {
+				t.Fatalf("findMDMemberByUUIDMap() state = %q, want %q", gotState, tt.wantState)
+			}
+		})
+	}
+}
+
+//nolint:funlen,paralleltest // table-driven test; gomonkey patches global functions
+func TestCompleteFailRemoveIdempotent(t *testing.T) {
+	tests := []struct {
+		name            string
+		memberState     string
+		failMemberErr   error
+		removeMemberErr error
+		wantStateUpdate bool
+	}{
+		{
+			name:            "member_not_faulty_fail_then_remove",
+			memberState:     "in_sync",
+			wantStateUpdate: true,
+		},
+		{
+			name:            "member_already_faulty_skip_fail_remove_succeeds",
+			memberState:     "faulty",
+			wantStateUpdate: true,
+		},
+		{
+			name:            "member_missing_skip_fail_remove_succeeds",
+			memberState:     "missing",
+			wantStateUpdate: true,
+		},
+		{
+			name:            "fail_member_error_returns_nil",
+			memberState:     "in_sync",
+			failMemberErr:   errors.New("mdadm fail failed"), //nolint:err113
+			wantStateUpdate: false,
+		},
+		{
+			name:            "remove_member_error_returns_nil",
+			memberState:     "in_sync",
+			removeMemberErr: errors.New("mdadm remove failed"), //nolint:err113
+			wantStateUpdate: false,
+		},
+		{
+			name:            "already_faulty_remove_error_returns_nil",
+			memberState:     "faulty",
+			removeMemberErr: errors.New("mdadm remove failed"), //nolint:err113
+			wantStateUpdate: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			volumeCR := &meshstorv1.MeshStorVolume{}
+			volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+				{PartitionUUID: "uuid-1", State: k8s.StateReplacing},
+			}
+
+			mdDevice := blkid.DeviceInfo{
+				Name:      "md0",
+				MDMembers: map[string]string{"nvme0n1p1": tt.memberState},
+			}
+			uuidByDevice := map[string]string{"nvme0n1p1": "uuid-1"}
+			replacing := &volumeCR.Status.Partitions[0]
+
+			failCalled := false
+			stateUpdated := false
+
+			patches := gomonkey.NewPatches()
+			patches.ApplyFunc(mdraid.FailMember, func(_ context.Context, _ string, _ string) error {
+				failCalled = true
+				return tt.failMemberErr
+			})
+			patches.ApplyFunc(mdraid.RemoveMember, func(_ context.Context, _ string, _ string) error {
+				return tt.removeMemberErr
+			})
+			patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+				func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, state string) error {
+					if state == k8s.StateDeleting {
+						stateUpdated = true
+					}
+
+					return nil
+				})
+			t.Cleanup(patches.Reset)
+
+			err := completeFailRemove(ctx, nil, volumeCR, mdDevice, uuidByDevice, replacing)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			isFaulty := mdraid.IsMemberFaulty(tt.memberState)
+			if isFaulty && failCalled {
+				t.Error("FailMember should be skipped for already-faulty member")
+			}
+			if !isFaulty && !failCalled && tt.failMemberErr == nil {
+				t.Error("FailMember should be called for non-faulty member")
+			}
+			if tt.wantStateUpdate && !stateUpdated {
+				t.Error("expected state update to StateDeleting")
+			}
+			if !tt.wantStateUpdate && stateUpdated {
+				t.Error("unexpected state update to StateDeleting")
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
+func TestCompleteReplaceMemberAlreadyRemoved(t *testing.T) {
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{PartitionUUID: "uuid-1", State: k8s.StateReplacing},
+	}
+
+	mdDevice := blkid.DeviceInfo{
+		Name:      "md0",
+		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+	}
+	// UUID map does NOT contain the replacing member — simulates already removed
+	uuidByDevice := map[string]string{"nvme0n1p1": "uuid-other"}
+	replacing := &volumeCR.Status.Partitions[0]
+
+	stateUpdated := false
+	patches := gomonkey.NewPatches()
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, state string) error {
+			if state == k8s.StateDeleting {
+				stateUpdated = true
+			}
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	err := completeReplaceMember(ctx, nil, volumeCR, mdDevice, uuidByDevice, replacing)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !stateUpdated {
+		t.Error("expected transition to StateDeleting when member not found")
+	}
+}
+
+func TestInitiateReplaceMemberNoSpare(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	mdDevice := blkid.DeviceInfo{
+		Name:      "md0",
+		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+	}
+
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, "local-node", nil)
+	if err != nil {
+		t.Fatalf("expected nil when no spare, got: %v", err)
+	}
+}
+
+func TestInitiateFailRemoveNoExcessMembers(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 1
+	volumeCR.Spec.DrivesPerCopy = 1
+	mdDevice := blkid.DeviceInfo{
+		Name:      "md0",
+		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+	}
+
+	err := initiateFailRemove(ctx, nil, volumeCR, mdDevice, "local-node", nil)
+	if err != nil {
+		t.Fatalf("expected nil when no excess members, got: %v", err)
+	}
+}
+
+func TestInitiateFailRemoveWaitsForSync(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 1
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	// 2 members = excess for numberOfCopies=1, but MDAction is "recover" (not synced)
+	mdDevice := blkid.DeviceInfo{
+		Name:      "md0",
+		MDAction:  "recover",
+		MDState:   "active",
+		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare"},
+	}
+
+	err := initiateFailRemove(ctx, nil, volumeCR, mdDevice, "local-node", nil)
+	if err != nil {
+		t.Fatalf("expected nil when sync in progress, got: %v", err)
+	}
+}
+
+//nolint:funlen,paralleltest // integration test with full setup; gomonkey patches global functions
+func TestInitiateReplaceMemberFullFlow(t *testing.T) {
+	ctx := context.Background()
+	remoteNQN := "nqn.2025-12.io.meshstor:tcp:remote-node:local-node"
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "in_sync",
+			"nvme1n1p1": "spare",
+		},
+	}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return []blkid.DeviceInfo{
+			{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
+			{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "spare", NVMEoFQualifiedName: "", PartitionUUID: "uuid-2"},
+		}, nil
+	})
+	patches.ApplyFunc(volumeid.IsMeshstorRemotePartition, func(d blkid.DeviceInfo) bool {
+		return d.NVMEoFQualifiedName != ""
+	})
+	patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, _ string) (time.Duration, error) {
+		return 100 * time.Millisecond, nil
+	})
+
+	replaceCalled := false
+	patches.ApplyFunc(mdraid.ReplaceMember, func(_ context.Context, _ string, oldMember string, newMember string) error {
+		if oldMember != "nvme0n1p1" || newMember != "nvme1n1p1" {
+			t.Errorf("unexpected replace args: old=%s new=%s", oldMember, newMember)
+		}
+		replaceCalled = true
+
+		return nil
+	})
+
+	stateUpdated := false
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, state string) error {
+			if state == k8s.StateReplacing {
+				stateUpdated = true
+			}
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	nodes := map[string]nodeinfo.NodeInfo{"remote-node": {}}
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, "local-node", nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !replaceCalled {
+		t.Error("expected mdraid.ReplaceMember to be called")
+	}
+	if !stateUpdated {
+		t.Error("expected partition state update to StateReplacing")
+	}
+}

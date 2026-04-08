@@ -46,6 +46,8 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 
 	ProcessDeletingPartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs)
 
+	ProcessPartitionReplacements(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
+
 	// Filter out volumes that are currently locked by NodeStageVolume
 	// to avoid concurrent NVMe-oF connect/disconnect operations on the same subsystem.
 	unlockedVolumeCRs := make([]meshstorv1.MeshStorVolume, 0, len(volumeCRs))
