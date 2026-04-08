@@ -65,6 +65,7 @@ const (
 	MDEventsCounterUnknown = "unknown"
 	MDEventsCounterEmpty   = "empty"
 	MDMemberStateMissing   = "missing"
+	MDMemberStateIdleSpare = "idle-spare"
 )
 
 // findKeyValue searches "key=value" lines for the given key and returns its value.

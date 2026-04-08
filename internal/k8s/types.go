@@ -25,6 +25,7 @@ const (
 	StateCreated   = "Created"   // partition exists and not mounted yet
 	StateSyncing   = "Syncing"   // partition is mounted and syncing
 	StateSynced    = "Synced"    // partition is mounted and synced
+	StateIdleSpare = "Spare"     // partition is an idle spare (slot=none), available for replacement
 	StateFaulty    = "Faulty"    // partition is mounted and faulty
 	StateMissing   = "Missing"   // partition exsists, was mounted but is not mounted anymore
 	StateReplacing = "Replacing" // partition is being replaced
@@ -46,8 +47,8 @@ const (
 
 //nolint:gochecknoglobals // it is constant...
 var (
-	MountedPartitionStates   = []string{StateSyncing, StateSynced, StateFaulty}
-	MountablePartitionStates = []string{StateCreated, StateMissing, StateSyncing, StateSynced, StateFaulty, StateReplacing}
+	MountedPartitionStates   = []string{StateSyncing, StateSynced, StateIdleSpare, StateFaulty}
+	MountablePartitionStates = []string{StateCreated, StateMissing, StateSyncing, StateSynced, StateIdleSpare, StateFaulty, StateReplacing}
 	ReplacedPartitionStates  = []string{StateReplacing, StateDeleting}
 )
 

@@ -233,11 +233,12 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 				// reconciler — don't let periodic stats updates overwrite their state.
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateInSync):
 				state = StateSynced
+			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateIdleSpare):
+				state = StateIdleSpare
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateSpare):
-				// While this seems counter-intuitive (as "spare" often implies an idle hot-spare),
-				// the kernel considers any device that is not yet fully consistent (In_sync)
-				// but also not failed (Faulty) to be in the spare state effectively.
-				// The In_sync flag is only set after the synchronization completes.
+				// The kernel "spare" flag with a numeric slot means the member is
+				// rebuilding to fill that slot. The In_sync flag is only set after
+				// synchronization completes.
 				state = StateSyncing
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateFaulty):
 				state = StateFaulty

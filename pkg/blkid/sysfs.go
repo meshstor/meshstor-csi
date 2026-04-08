@@ -399,6 +399,22 @@ func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 	return findKeyValue(output, "MD_UUID")
 }
 
+// resolveIdleSpare checks if a "spare" member is truly idle (slot=none).
+// The kernel marks all non-in_sync, non-faulty members as "spare", but
+// only those with slot=none are genuinely idle hot-spares. Members with
+// a numeric slot are rebuilding to fill that position.
+func resolveIdleSpare(state string, memberDir string) string {
+	if !strings.Contains(state, "spare") {
+		return state
+	}
+	slot := readSysfsFile(filepath.Join(memberDir, "slot"))
+	if slot == "none" {
+		return MDMemberStateIdleSpare
+	}
+
+	return state
+}
+
 func getMDDeviceState(deviceName string, holders []string) string {
 	if strings.HasPrefix(deviceName, "md") {
 		return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "md", "array_state"))
@@ -415,7 +431,10 @@ func getMDDeviceState(deviceName string, holders []string) string {
 		return ""
 	}
 
-	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, "md", "dev-"+filepath.Base(deviceName), "state"))
+	memberDir := filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, "md", "dev-"+filepath.Base(deviceName))
+	state := readSysfsFile(filepath.Join(memberDir, "state"))
+
+	return resolveIdleSpare(state, memberDir)
 }
 
 func getMDDeviceAction(mdDeviceName string) string {
@@ -432,13 +451,16 @@ func getMDDeviceMembers(mdDeviceName string) map[string]string {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "dev-") {
 			continue
 		}
-		mdMemberState := readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", entry.Name(), "state"))
+		memberDir := filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", entry.Name())
+		mdMemberState := readSysfsFile(filepath.Join(memberDir, "state"))
 		if mdMemberState == "" {
 			continue
 		}
-		_, err = os.Stat(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", entry.Name(), "block"))
+		_, err = os.Stat(filepath.Join(memberDir, "block"))
 		if err != nil {
 			mdMemberState = MDMemberStateMissing
+		} else {
+			mdMemberState = resolveIdleSpare(mdMemberState, memberDir)
 		}
 		mdMembers[strings.TrimPrefix(entry.Name(), "dev-")] = mdMemberState
 	}

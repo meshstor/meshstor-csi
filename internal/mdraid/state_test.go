@@ -882,7 +882,7 @@ func TestHasExcessMembers(t *testing.T) {
 	}
 }
 
-func TestFindSpareMember(t *testing.T) {
+func TestFindIdleSpareMember(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -901,22 +901,27 @@ func TestFindSpareMember(t *testing.T) {
 			wantFound: false,
 		},
 		{
-			name:      "spare_member",
-			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare"},
+			name:      "idle_spare_member",
+			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "idle-spare"},
 			wantFound: true,
 		},
 		{
-			name:      "replacement_member_excluded",
+			name:      "rebuilding_spare_not_idle",
+			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare"},
+			wantFound: false,
+		},
+		{
+			name:      "replacement_member_not_idle",
 			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare,replacement"},
 			wantFound: false,
 		},
 		{
-			name:      "spare_and_replacement_members",
-			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare,replacement", "nvme2n1p1": "spare"},
+			name:      "idle_spare_among_others",
+			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare,replacement", "nvme2n1p1": "idle-spare"},
 			wantFound: true,
 		},
 		{
-			name:      "faulty_not_spare",
+			name:      "faulty_not_idle_spare",
 			mdMembers: map[string]string{"nvme0n1p1": "faulty", "nvme1n1p1": "in_sync"},
 			wantFound: false,
 		},
@@ -925,12 +930,12 @@ func TestFindSpareMember(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := mdraid.FindSpareMember(tt.mdMembers)
+			got := mdraid.FindIdleSpareMember(tt.mdMembers)
 			if tt.wantFound && got == "" {
-				t.Fatal("FindSpareMember() returned empty, want a member name")
+				t.Fatal("FindIdleSpareMember() returned empty, want a member name")
 			}
 			if !tt.wantFound && got != "" {
-				t.Fatalf("FindSpareMember() = %q, want empty", got)
+				t.Fatalf("FindIdleSpareMember() = %q, want empty", got)
 			}
 		})
 	}

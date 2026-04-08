@@ -361,7 +361,7 @@ func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 		Name: "md0",
 		MDMembers: map[string]string{
 			"nvme0n1p1": "in_sync",
-			"nvme1n1p1": "spare",
+			"nvme1n1p1": "idle-spare",
 		},
 	}
 
@@ -369,7 +369,7 @@ func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
 		return []blkid.DeviceInfo{
 			{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
-			{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "spare", NVMEoFQualifiedName: "", PartitionUUID: "uuid-2"},
+			{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "idle-spare", NVMEoFQualifiedName: "", PartitionUUID: "uuid-2"},
 		}, nil
 	})
 	patches.ApplyFunc(volumeid.IsMeshstorRemotePartition, func(d blkid.DeviceInfo) bool {

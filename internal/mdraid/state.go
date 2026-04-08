@@ -28,6 +28,11 @@ const (
 	// MemberStateMissing is invented by us state to indicate that device in not connected
 	// but still a member of the MD device.
 	MemberStateMissing = blkid.MDMemberStateMissing
+
+	// MemberStateIdleSpare is a synthetic state indicating a spare member with
+	// slot=none — a true idle hot-spare available for --replace operations.
+	// Members with the kernel "spare" flag but a numeric slot are rebuilding.
+	MemberStateIdleSpare = blkid.MDMemberStateIdleSpare
 )
 
 // HasMemberStateFlag checks if a comma-separated member state string contains
@@ -119,13 +124,13 @@ func HasExcessMembers(mdDevice blkid.DeviceInfo, numberOfCopies int, drivesPerCo
 	return len(mdDevice.MDMembers) > expectedMembers
 }
 
-// FindSpareMember returns the device name of the first spare member in the MD
-// device that is not a replacement member, or empty string if none found.
-// A spare that also has the "replacement" flag is already participating in a
-// kernel-level --replace operation and must not be selected again.
-func FindSpareMember(mdMembers map[string]string) string {
+// FindIdleSpareMember returns the device name of the first idle spare member
+// in the MD device, or empty string if none found. An idle spare has the
+// synthetic "idle-spare" state (spare flag + slot=none in sysfs), meaning it
+// is not rebuilding and is available for --replace operations.
+func FindIdleSpareMember(mdMembers map[string]string) string {
 	for memberName, memberState := range mdMembers {
-		if HasMemberStateFlag(memberState, MemberStateSpare) && !HasMemberStateFlag(memberState, MemberStateReplacement) {
+		if HasMemberStateFlag(memberState, MemberStateIdleSpare) {
 			return memberName
 		}
 	}

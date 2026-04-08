@@ -113,7 +113,7 @@ func initiateReplaceMember(
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) error {
-	spare := mdraid.FindSpareMember(mdDevice.MDMembers)
+	spare := mdraid.FindIdleSpareMember(mdDevice.MDMembers)
 	if spare == "" {
 		return nil // no spare available, skip
 	}
