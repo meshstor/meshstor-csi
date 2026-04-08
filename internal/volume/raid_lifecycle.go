@@ -30,12 +30,14 @@ const keepAliveTimeout = 1 * time.Second
 
 // FindFaultyOrSlowestPartition measures NVMe controller latency for all remote
 // partitions in the MD device and returns the one with the highest latency.
-func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDeviceName string) (*blkid.DeviceInfo, error) {
+// Partitions on draining (unschedulable) nodes are prioritized over latency.
+func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDeviceName string, nodes map[string]nodeinfo.NodeInfo) (*blkid.DeviceInfo, error) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	var drainingPartition *blkid.DeviceInfo
 	var slowestPartition *blkid.DeviceInfo
 	var maxLatency time.Duration
 
@@ -53,6 +55,17 @@ func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDev
 			continue
 		}
 
+		// Prioritize partitions on draining (unschedulable) nodes
+		sourceNodeID := nvmeof.ParseRemoteNodeIDFromNQN(device.NVMEoFQualifiedName)
+		if drainingPartition == nil {
+			if node, found := nodes[sourceNodeID]; found && node.Unschedulable {
+				d := device
+				drainingPartition = &d
+
+				continue
+			}
+		}
+
 		latency, err := nvmeof.MeasureControllerLatency(ctx, device.Name)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to measure latency, treating as slowest", "partition", nvmeof.NicePartitionName(device, localNodeID))
@@ -66,6 +79,10 @@ func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDev
 			d := device
 			slowestPartition = &d
 		}
+	}
+
+	if drainingPartition != nil {
+		return drainingPartition, nil
 	}
 
 	return slowestPartition, nil

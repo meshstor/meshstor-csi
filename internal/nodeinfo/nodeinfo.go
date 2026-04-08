@@ -21,6 +21,7 @@ type NodeInfo struct {
 	IsRDMAReachable    bool
 	IsTCPReachable     bool
 	IsLocal            bool
+	Unschedulable      bool
 	PreSelectedDevices []meshstorv1.MeshStorNodeDevice
 }
 
@@ -61,6 +62,7 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 
 	for _, node := range nodes {
 		nodeInfo := NodeInfo{NodeID: node.GetName()}
+		nodeInfo.Unschedulable = node.Spec.Unschedulable
 
 		// skip node if it is offline
 		if !k8s.IsNodeReady(node) {
