@@ -611,3 +611,138 @@ func TestCorrectedMDStatNil(t *testing.T) {
 		t.Fatal("CorrectedMDStat(nil) should return nil")
 	}
 }
+
+//nolint:funlen // there are just many test cases here
+func TestHasExcessMembers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		mdDevice       blkid.DeviceInfo
+		numberOfCopies int
+		drivesPerCopy  int
+		want           bool
+	}{
+		{
+			name: "normal_two_copies",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           false,
+		},
+		{
+			name: "single_copy_after_relocation",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  1,
+			want:           true,
+		},
+		{
+			name: "single_copy_two_drives_after_relocation",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync", "nvme0n1p2": "in_sync",
+					"nvme1n1p1": "in_sync", "nvme1n1p2": "in_sync",
+				},
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			want:           true,
+		},
+		{
+			name: "single_copy_no_relocation",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  1,
+			want:           false,
+		},
+		{
+			name: "two_copies_with_spare",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync", "nvme2n1p1": "spare"},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           true,
+		},
+		{
+			name: "no_members",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{},
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  1,
+			want:           false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := mdraid.HasExcessMembers(tt.mdDevice, tt.numberOfCopies, tt.drivesPerCopy)
+			if got != tt.want {
+				t.Fatalf("HasExcessMembers() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFindSpareMember(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		mdMembers map[string]string
+		wantFound bool
+	}{
+		{
+			name:      "no_members",
+			mdMembers: map[string]string{},
+			wantFound: false,
+		},
+		{
+			name:      "all_in_sync",
+			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
+			wantFound: false,
+		},
+		{
+			name:      "spare_member",
+			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare"},
+			wantFound: true,
+		},
+		{
+			name:      "replacement_member_excluded",
+			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare,replacement"},
+			wantFound: false,
+		},
+		{
+			name:      "spare_and_replacement_members",
+			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare,replacement", "nvme2n1p1": "spare"},
+			wantFound: true,
+		},
+		{
+			name:      "faulty_not_spare",
+			mdMembers: map[string]string{"nvme0n1p1": "faulty", "nvme1n1p1": "in_sync"},
+			wantFound: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := mdraid.FindSpareMember(tt.mdMembers)
+			if tt.wantFound && got == "" {
+				t.Fatal("FindSpareMember() returned empty, want a member name")
+			}
+			if !tt.wantFound && got != "" {
+				t.Fatalf("FindSpareMember() = %q, want empty", got)
+			}
+		})
+	}
+}

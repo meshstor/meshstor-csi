@@ -109,6 +109,30 @@ func HasAllMembers(mdDevice blkid.DeviceInfo, numberOfCopies int, drivesPerCopy 
 	return len(mdDevice.MDMembers) >= expectedMembers
 }
 
+// HasExcessMembers checks if an MD device has more members than the user
+// requested (numberOfCopies * drivesPerCopy). This happens after volume
+// relocation fills the "missing" placeholder slots that were reserved by
+// effectiveCopies = max(numberOfCopies, 2). The excess remote member must
+// be removed once the new local member finishes syncing.
+func HasExcessMembers(mdDevice blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) bool {
+	expectedMembers := numberOfCopies * drivesPerCopy
+	return len(mdDevice.MDMembers) > expectedMembers
+}
+
+// FindSpareMember returns the device name of the first spare member in the MD
+// device that is not a replacement member, or empty string if none found.
+// A spare that also has the "replacement" flag is already participating in a
+// kernel-level --replace operation and must not be selected again.
+func FindSpareMember(mdMembers map[string]string) string {
+	for memberName, memberState := range mdMembers {
+		if HasMemberStateFlag(memberState, MemberStateSpare) && !HasMemberStateFlag(memberState, MemberStateReplacement) {
+			return memberName
+		}
+	}
+
+	return ""
+}
+
 // GetMDStat reads /proc/mdstat and returns the stats for a specific MD device.
 func GetMDStat(mdDeviceName string) (*procfs.MDStat, error) {
 	fs, err := procfs.NewFS("/proc")

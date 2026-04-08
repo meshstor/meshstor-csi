@@ -351,5 +351,34 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 	}
 }
 
+// ProcessPartitionReplacements drives the partition replacement state machine
+// for each consumer volume on this node. Skips volumes locked by NodeStageVolume
+// to avoid concurrent mdadm operations.
+func ProcessPartitionReplacements(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	nodeID string,
+	volumeLock *volumelock.Map,
+	volumeCRs []meshstorv1.MeshStorVolume,
+	nodes map[string]nodeinfo.NodeInfo,
+) {
+	for index := range volumeCRs {
+		volumeCR := &volumeCRs[index]
+		if volumeCR.Status.NodeName != nodeID {
+			continue
+		}
+		if volumeLock.IsLocked(volumeCR.Name) {
+			continue
+		}
 
+		mdDevice, err := volume.FindMDDeviceByVolumeID(ctx, volumeCR.Name)
+		if err != nil {
+			continue // MD device not assembled yet
+		}
 
+		err = volume.ProcessPartitionReplacement(ctx, k8sClient, volumeCR, *mdDevice, nodeID, nodes)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to process partition replacement", "pvc", volumeCR.Name)
+		}
+	}
+}
