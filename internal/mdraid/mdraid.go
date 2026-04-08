@@ -91,6 +91,37 @@ func Stop(ctx context.Context, deviceName string) error {
 	return nil
 }
 
+// ReplaceMember runs `mdadm --replace` to replace a member in an MD device.
+func ReplaceMember(ctx context.Context, deviceName string, oldMemberName string, newMemberName string) error {
+	mdDevicePath := filepath.Join("/dev", deviceName)
+	oldMemberPath := filepath.Join("/dev", oldMemberName)
+	newMemberPath := filepath.Join("/dev", newMemberName)
+	commandArgs := []string{"mdadm", "--verbose", "--manage", mdDevicePath, "--replace", oldMemberPath, "--with", newMemberPath}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mdadm replace failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+	devicecache.Invalidate(ctx)
+
+	return nil
+}
+
+// FailMember runs `mdadm --fail` to mark a member as faulty in an MD device.
+func FailMember(ctx context.Context, deviceName string, memberName string) error {
+	mdDevicePath := filepath.Join("/dev", deviceName)
+	memberPath := filepath.Join("/dev", memberName)
+	commandArgs := []string{"mdadm", "--verbose", "--manage", mdDevicePath, "--fail", memberPath}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mdadm fail failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+	devicecache.Invalidate(ctx)
+
+	return nil
+}
+
 // RemoveMember runs `mdadm --remove` to remove a member from an MD device.
 func RemoveMember(ctx context.Context, deviceName string, memberName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
