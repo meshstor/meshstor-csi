@@ -482,6 +482,195 @@ func TestAreExpectedMembersSynced(t *testing.T) {
 	}
 }
 
+//nolint:funlen // table-driven test
+func TestAreDeviceMembersSynced(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		mdDevice       blkid.DeviceInfo
+		numberOfCopies int
+		drivesPerCopy  int
+		want           bool
+	}{
+		{
+			name: "two_copies_fully_synced",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "active",
+				MDAction: "idle",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
+				},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           true,
+		},
+		{
+			name: "two_copies_clean_state",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "clean",
+				MDAction: "idle",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
+				},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           true,
+		},
+		{
+			name: "sync_in_progress_recover",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "active",
+				MDAction: "recover",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
+				},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           false,
+		},
+		{
+			name: "sync_in_progress_resync",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "active",
+				MDAction: "resync",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
+				},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           false,
+		},
+		{
+			name: "array_inactive",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "inactive",
+				MDAction: "idle",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
+				},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           false,
+		},
+		{
+			name: "faulty_member",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "active",
+				MDAction: "idle",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "faulty",
+				},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           false,
+		},
+		{
+			name: "missing_member",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "active",
+				MDAction: "idle",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "missing",
+				},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           false,
+		},
+		{
+			name: "not_enough_in_sync",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "active",
+				MDAction: "idle",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+				},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           false,
+		},
+		{
+			// numberOfCopies=1: only 1 real member expected, placeholder missing
+			// slots don't appear in MDMembers
+			name: "single_copy_healthy",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "clean",
+				MDAction: "idle",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+				},
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  1,
+			want:           true,
+		},
+		{
+			name: "single_copy_two_drives_healthy",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "clean",
+				MDAction: "idle",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme0n1p2": "in_sync",
+				},
+			},
+			numberOfCopies: 1,
+			drivesPerCopy:  2,
+			want:           true,
+		},
+		{
+			name: "invalid_zero_members",
+			mdDevice: blkid.DeviceInfo{
+				MDState:   "active",
+				MDAction:  "idle",
+				MDMembers: map[string]string{},
+			},
+			numberOfCopies: 0,
+			drivesPerCopy:  0,
+			want:           false,
+		},
+		{
+			name: "empty_md_action_treated_as_idle",
+			mdDevice: blkid.DeviceInfo{
+				MDState:  "active",
+				MDAction: "",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
+				},
+			},
+			numberOfCopies: 2,
+			drivesPerCopy:  1,
+			want:           true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := mdraid.AreDeviceMembersSynced(tt.mdDevice, tt.numberOfCopies, tt.drivesPerCopy)
+			if got != tt.want {
+				t.Fatalf("AreDeviceMembersSynced()=%v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestExpectedMissingMembers(t *testing.T) {
 	t.Parallel()
 

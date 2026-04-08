@@ -188,6 +188,46 @@ func CorrectedMDStat(mdStat *procfs.MDStat, numberOfCopies, drivesPerCopy int) *
 	return &corrected
 }
 
+// AreDeviceMembersSynced checks if the MD device has all expected members
+// synced using sysfs-based data from DeviceInfo. This avoids reading
+// /proc/mdstat and is suitable for the reconciler's replacement path.
+//
+// Uses MDAction (from sync_action sysfs) for sync detection, MDState (from
+// array_state sysfs) for array health, and MDMembers for disk counts.
+func AreDeviceMembersSynced(mdDevice blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) bool {
+	realMembers := numberOfCopies * drivesPerCopy
+	if realMembers <= 0 {
+		return false
+	}
+
+	// sync_action must be "idle" — any other value means sync in progress
+	if mdDevice.MDAction != "" && mdDevice.MDAction != "idle" {
+		return false
+	}
+
+	// array_state must be "active" or "clean"
+	if mdDevice.MDState != "active" && mdDevice.MDState != "clean" {
+		return false
+	}
+
+	inSyncCount := 0
+	faultyCount := 0
+	for _, memberState := range mdDevice.MDMembers {
+		if HasMemberStateFlag(memberState, MemberStateInSync) {
+			inSyncCount++
+		}
+		if IsMemberFaulty(memberState) {
+			faultyCount++
+		}
+	}
+
+	if inSyncCount < realMembers {
+		return false
+	}
+
+	return faultyCount == 0
+}
+
 // AreExpectedMembersSynced checks if the MD device has all expected members
 // synced and is in a healthy active/clean state.
 //
