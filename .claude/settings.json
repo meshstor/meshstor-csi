@@ -1,5 +1,53 @@
 {
+  "env": {
+    "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING": "1",
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "0"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(./test/e2e/:*)",
+      "Bash(bash test/e2e/:*)",
+      "Bash(./hack/redeploy.sh)",
+      "Bash(bash hack/redeploy.sh)",
+      "Bash(/home/mykola/meshstor-csi/test/e2e/:*)",
+      "Bash(bash /home/mykola/meshstor-csi/test/e2e/:*)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "Bash(GIT_CONFIG_NOSYSTEM=1 git:*)",
+      "Bash(sudo TEST_DEVICE=/dev/loop777 go test:*)",
+      "Bash(go:*)",
+      "Bash(ls:*)",
+      "Bash(wc:*)",
+      "Bash(mv:*)",
+      "Bash(git:*)",
+      "Bash(cat:*)",
+      "Bash(grep:*)",
+      "Bash(echo:*)",
+      "Bash(curl:*)",
+      "Bash(make:*)",
+      "Bash(shfmt:*)",
+      "Bash(chmod:*)",
+      "Bash(go mod:*)",
+      "Bash(kubectl:*)",
+      "Bash(bash -n:*)",
+      "Bash(shellcheck:*)",
+      "Bash(python3 -c:*)",
+      "Bash(sudo make test:*)"
+    ],
+    "defaultMode": "acceptEdits"
+  },
+  "extraKnownMarketplaces": {
+    "superpowers-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "obra/superpowers-marketplace"
+      }
+    }
+  },
   "enabledPlugins": {
     "superpowers@claude-plugins-official": true
-  }
+  },
+  "model": "claude-opus-4-6",
+  "alwaysThinkingEnabled": true,
+  "effortLevel": "high"
 }
