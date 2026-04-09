@@ -140,7 +140,7 @@ func initiateReplaceMember(
 		return nil // non-fatal: retry on next Probe
 	}
 	csilog.LogInfoS(ctx, "partition replacement initiated",
-		"mdDevice", mdDevice.Name,
+		"mdDeviceName", mdDevice.Name,
 		"oldPartition", nvmeof.NicePartitionName(*candidate, localNodeID),
 		"newPartition", nvmeof.NicePartitionName(blkid.DeviceInfo{PartitionUUID: spareUUID}, localNodeID),
 	)
