@@ -216,21 +216,13 @@ func AreDeviceMembersSynced(mdDevice blkid.DeviceInfo, numberOfCopies int, drive
 	}
 
 	inSyncCount := 0
-	faultyCount := 0
 	for _, memberState := range mdDevice.MDMembers {
 		if HasMemberStateFlag(memberState, MemberStateInSync) {
 			inSyncCount++
 		}
-		if IsMemberFaulty(memberState) {
-			faultyCount++
-		}
 	}
 
-	if inSyncCount < realMembers {
-		return false
-	}
-
-	return faultyCount == 0
+	return inSyncCount >= realMembers
 }
 
 // AreExpectedMembersSynced checks if the MD device has all expected members
