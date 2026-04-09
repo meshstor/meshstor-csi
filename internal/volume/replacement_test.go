@@ -422,3 +422,155 @@ func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 		t.Error("expected partition state update to StateReplacing")
 	}
 }
+
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMemberRecoversDuringSync(t *testing.T) {
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	// Old member has want_replacement — replacement was initiated but CR update failed
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "in_sync,want_replacement",
+			"nvme1n1p1": "spare,replacement",
+		},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-old"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-new"},
+	}
+
+	replaceCalled := false
+	stateUpdated := false
+	updatedUUID := ""
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(mdraid.ReplaceMember, func(_ context.Context, _ string, _ string, _ string) error {
+		replaceCalled = true
+
+		return nil
+	})
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partUUID string, state string) error {
+			if state == k8s.StateReplacing {
+				stateUpdated = true
+				updatedUUID = partUUID
+			}
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if replaceCalled {
+		t.Error("mdraid.ReplaceMember should NOT be called during recovery")
+	}
+	if !stateUpdated {
+		t.Error("expected CR update to StateReplacing for recovered member")
+	}
+	if updatedUUID != "uuid-old" {
+		t.Errorf("expected recovered UUID = %q, got %q", "uuid-old", updatedUUID)
+	}
+	if volumeCR.Status.Phase != k8s.PhaseReplacing {
+		t.Errorf("expected Phase = %q, got %q", k8s.PhaseReplacing, volumeCR.Status.Phase)
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMemberRecoversAfterCompletion(t *testing.T) {
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	// Replacement completed: old member is faulty (want_replacement cleared by kernel),
+	// new member promoted to in_sync. Array has 3 members (excess) with 2 in_sync.
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "faulty",
+			"nvme1n1p1": "in_sync",
+			"nvme2n1p1": "in_sync",
+		},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-old"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-original"},
+		"nvme2n1p1": {Name: "nvme2n1p1", PartitionUUID: "uuid-new"},
+	}
+
+	replaceCalled := false
+	stateUpdated := false
+	updatedUUID := ""
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(mdraid.ReplaceMember, func(_ context.Context, _ string, _ string, _ string) error {
+		replaceCalled = true
+
+		return nil
+	})
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partUUID string, state string) error {
+			if state == k8s.StateReplacing {
+				stateUpdated = true
+				updatedUUID = partUUID
+			}
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if replaceCalled {
+		t.Error("mdraid.ReplaceMember should NOT be called during recovery")
+	}
+	if !stateUpdated {
+		t.Error("expected CR update to StateReplacing for faulty leftover member")
+	}
+	if updatedUUID != "uuid-old" {
+		t.Errorf("expected recovered UUID = %q, got %q", "uuid-old", updatedUUID)
+	}
+	if volumeCR.Status.Phase != k8s.PhaseReplacing {
+		t.Errorf("expected Phase = %q, got %q", k8s.PhaseReplacing, volumeCR.Status.Phase)
+	}
+}
+
+func TestInitiateReplaceMemberNoRecoveryOnGenuineFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	// Genuine disk failure: 2 members (expected count), 1 faulty, 1 in_sync.
+	// No excess members — this is NOT a replacement leftover.
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "faulty",
+			"nvme1n1p1": "in_sync",
+		},
+	}
+
+	// No idle spare, so initiateReplaceMember returns nil without action
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, map[string]blkid.DeviceInfo{}, "local-node", nil)
+	if err != nil {
+		t.Fatalf("expected nil for genuine failure with no spare, got: %v", err)
+	}
+	if volumeCR.Status.Phase == k8s.PhaseReplacing {
+		t.Error("Phase should NOT be set to Replacing for genuine failure")
+	}
+}
