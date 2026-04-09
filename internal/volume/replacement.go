@@ -32,16 +32,16 @@ func ProcessPartitionReplacement(
 	nodes map[string]nodeinfo.NodeInfo,
 ) error {
 	// Build a UUID lookup for MD members once
-	uuidByDevice := buildMemberUUIDMap(ctx, mdDevice.MDMembers)
+	deviceByName := buildMemberUUIDMap(ctx)
 
 	// Check for in-progress replacement
 	replacing := findReplacingPartition(volumeCR.Status.Partitions)
 	if replacing != nil {
 		if volumeCR.Spec.NumberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
-			return completeFailRemove(ctx, k8sClient, volumeCR, mdDevice, uuidByDevice, replacing)
+			return completeFailRemove(ctx, k8sClient, volumeCR, mdDevice, deviceByName, replacing)
 		}
 
-		return completeReplaceMember(ctx, k8sClient, volumeCR, mdDevice, uuidByDevice, replacing)
+		return completeReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, replacing)
 	}
 
 	// No replacement in progress — check if we should start one
@@ -49,7 +49,7 @@ func ProcessPartitionReplacement(
 		return initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, localNodeID, nodes)
 	}
 
-	return initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, uuidByDevice, localNodeID, nodes)
+	return initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, nodes)
 }
 
 // findReplacingPartition returns the first partition in StateReplacing, or nil.
@@ -65,41 +65,34 @@ func findReplacingPartition(partitions []meshstorv1.MeshStorVolumePartition) *me
 
 // buildMemberUUIDMap creates a map from device name to partition UUID for all
 // MD members. Calls devicecache.GetDevices once and matches by member name.
-func buildMemberUUIDMap(ctx context.Context, mdMembers map[string]string) map[string]string {
+func buildMemberUUIDMap(ctx context.Context) map[string]blkid.DeviceInfo {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get devices for member UUID map")
-		return make(map[string]string)
+		return make(map[string]blkid.DeviceInfo)
 	}
 
-	deviceByName := make(map[string]string, len(devices))
+	deviceByName := make(map[string]blkid.DeviceInfo, len(devices))
 	for _, d := range devices {
-		deviceByName[d.Name] = d.PartitionUUID
+		deviceByName[d.Name] = d
 	}
 
-	result := make(map[string]string, len(mdMembers))
-	for memberName := range mdMembers {
-		uuid, found := deviceByName[memberName]
-		if !found {
-			csilog.LogWarningS(ctx, "MD member not found in device cache, cannot map UUID", "memberName", memberName)
-			continue
-		}
-		result[memberName] = uuid
-	}
-
-	return result
+	return deviceByName
 }
 
 // findMDMemberByUUIDMap looks up an MD member device name and state given a
 // partition UUID. Uses a pre-built UUID map to avoid repeated device lookups.
-func findMDMemberByUUIDMap(mdMembers map[string]string, uuidByDevice map[string]string, partitionUUID string) (string, string) {
+func findMDMemberByUUIDMap(mdMembers map[string]string, deviceByName map[string]blkid.DeviceInfo, partitionUUID string) (*blkid.DeviceInfo, string) {
 	for memberName, memberState := range mdMembers {
-		if uuidByDevice[memberName] == partitionUUID {
-			return memberName, memberState
+		device, found := deviceByName[memberName]
+		if !found || device.PartitionUUID != partitionUUID {
+			continue
 		}
+
+		return &device, memberState
 	}
 
-	return "", ""
+	return nil, ""
 }
 
 // initiateReplaceMember starts a --replace operation for numberOfCopies >= 2.
@@ -109,7 +102,7 @@ func initiateReplaceMember(
 	k8sClient *k8s.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
-	uuidByDevice map[string]string,
+	deviceByName map[string]blkid.DeviceInfo,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) error {
@@ -117,9 +110,9 @@ func initiateReplaceMember(
 	if spare == "" {
 		return nil // no spare available, skip
 	}
-	spareUUID, found := uuidByDevice[spare]
+	sparePartition, found := deviceByName[spare]
 	if !found {
-		csilog.LogErrorS(ctx, nil, "spare member not found in device cache, cannot map UUID", "memberName", spare)
+		csilog.LogErrorS(ctx, nil, "spare member not found in device cache", "memberName", spare)
 		return nil // non-fatal: retry on next Probe
 	}
 
@@ -142,7 +135,7 @@ func initiateReplaceMember(
 	csilog.LogInfoS(ctx, "partition replacement initiated",
 		"mdDeviceName", mdDevice.Name,
 		"oldPartition", nvmeof.NicePartitionName(*candidate, localNodeID),
-		"newPartition", nvmeof.NicePartitionName(blkid.DeviceInfo{PartitionUUID: spareUUID}, localNodeID),
+		"newPartition", nvmeof.NicePartitionName(sparePartition, localNodeID),
 	)
 
 	volumeCR.Status.Phase = k8s.PhaseReplacing
@@ -157,11 +150,11 @@ func completeReplaceMember(
 	k8sClient *k8s.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
-	uuidByDevice map[string]string,
+	deviceByName map[string]blkid.DeviceInfo,
 	replacing *meshstorv1.MeshStorVolumePartition,
 ) error {
-	memberName, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, uuidByDevice, replacing.PartitionUUID)
-	if memberName == "" {
+	partition, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, replacing.PartitionUUID)
+	if partition == nil {
 		// Member already removed from the array (e.g. by a previous Probe
 		// that succeeded at --remove but failed to update the CR).
 		csilog.LogInfoS(ctx, "replacing member not found in MD array, transitioning to Deleting",
@@ -174,7 +167,7 @@ func completeReplaceMember(
 		return nil // replacement sync still in progress, wait
 	}
 
-	err := mdraid.RemoveMember(ctx, mdDevice.Name, memberName)
+	err := mdraid.RemoveMember(ctx, mdDevice.Name, partition.Name)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to remove replaced member",
 			"mdDeviceName", mdDevice.Name, "partition", nvmeof.NiceMeshstorPartitionName(*replacing))
@@ -229,11 +222,11 @@ func completeFailRemove(
 	k8sClient *k8s.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
-	uuidByDevice map[string]string,
+	deviceByName map[string]blkid.DeviceInfo,
 	replacing *meshstorv1.MeshStorVolumePartition,
 ) error {
-	memberName, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, uuidByDevice, replacing.PartitionUUID)
-	if memberName == "" {
+	partition, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, replacing.PartitionUUID)
+	if partition == nil {
 		csilog.LogInfoS(ctx, "replacing member not found in MD array, transitioning to Deleting",
 			"partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
@@ -243,7 +236,7 @@ func completeFailRemove(
 	// Skip --fail if the member is already faulty (e.g. previous Probe failed
 	// the member but the subsequent --remove did not succeed).
 	if !mdraid.IsMemberFaulty(memberState) {
-		err := mdraid.FailMember(ctx, mdDevice.Name, memberName)
+		err := mdraid.FailMember(ctx, mdDevice.Name, partition.Name)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to fail member",
 				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NiceMeshstorPartitionName(*replacing))
@@ -252,7 +245,7 @@ func completeFailRemove(
 		}
 	}
 
-	err := mdraid.RemoveMember(ctx, mdDevice.Name, memberName)
+	err := mdraid.RemoveMember(ctx, mdDevice.Name, partition.Name)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to remove failed member",
 			"mdDeviceName", mdDevice.Name, "partition", nvmeof.NiceMeshstorPartitionName(*replacing))

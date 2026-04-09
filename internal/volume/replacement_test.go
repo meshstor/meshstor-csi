@@ -95,7 +95,7 @@ func TestFindMDMemberByUUIDMap(t *testing.T) {
 	tests := []struct {
 		name          string
 		mdMembers     map[string]string
-		uuidByDevice  map[string]string
+		deviceByName  map[string]blkid.DeviceInfo
 		partitionUUID string
 		wantName      string
 		wantState     string
@@ -103,7 +103,7 @@ func TestFindMDMemberByUUIDMap(t *testing.T) {
 		{
 			name:          "found",
 			mdMembers:     map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare"},
-			uuidByDevice:  map[string]string{"nvme0n1p1": "uuid-1", "nvme1n1p1": "uuid-2"},
+			deviceByName:  map[string]blkid.DeviceInfo{"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-1"}, "nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-2"}},
 			partitionUUID: "uuid-2",
 			wantName:      "nvme1n1p1",
 			wantState:     "spare",
@@ -111,7 +111,7 @@ func TestFindMDMemberByUUIDMap(t *testing.T) {
 		{
 			name:          "not_found",
 			mdMembers:     map[string]string{"nvme0n1p1": "in_sync"},
-			uuidByDevice:  map[string]string{"nvme0n1p1": "uuid-1"},
+			deviceByName:  map[string]blkid.DeviceInfo{"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-1"}},
 			partitionUUID: "uuid-99",
 			wantName:      "",
 			wantState:     "",
@@ -119,7 +119,7 @@ func TestFindMDMemberByUUIDMap(t *testing.T) {
 		{
 			name:          "empty_members",
 			mdMembers:     map[string]string{},
-			uuidByDevice:  map[string]string{},
+			deviceByName:  map[string]blkid.DeviceInfo{},
 			partitionUUID: "uuid-1",
 			wantName:      "",
 			wantState:     "",
@@ -127,7 +127,7 @@ func TestFindMDMemberByUUIDMap(t *testing.T) {
 		{
 			name:          "device_without_uuid_mapping",
 			mdMembers:     map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare"},
-			uuidByDevice:  map[string]string{"nvme0n1p1": "uuid-1"},
+			deviceByName:  map[string]blkid.DeviceInfo{"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-1"}},
 			partitionUUID: "uuid-2",
 			wantName:      "",
 			wantState:     "",
@@ -137,9 +137,15 @@ func TestFindMDMemberByUUIDMap(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			gotName, gotState := findMDMemberByUUIDMap(tt.mdMembers, tt.uuidByDevice, tt.partitionUUID)
-			if gotName != tt.wantName {
-				t.Fatalf("findMDMemberByUUIDMap() name = %q, want %q", gotName, tt.wantName)
+			gotPartition, gotState := findMDMemberByUUIDMap(tt.mdMembers, tt.deviceByName, tt.partitionUUID)
+			if tt.wantName == "" && gotPartition != nil {
+				t.Fatalf("findMDMemberByUUIDMap() partition = %v, want nil", gotPartition)
+			}
+			if tt.wantName != "" && gotPartition == nil {
+				t.Fatalf("findMDMemberByUUIDMap() partition = nil, want %q", tt.wantName)
+			}
+			if gotPartition != nil && gotPartition.Name != tt.wantName {
+				t.Fatalf("findMDMemberByUUIDMap() name = %q, want %q", gotPartition.Name, tt.wantName)
 			}
 			if gotState != tt.wantState {
 				t.Fatalf("findMDMemberByUUIDMap() state = %q, want %q", gotState, tt.wantState)
@@ -205,7 +211,7 @@ func TestCompleteFailRemoveIdempotent(t *testing.T) {
 				Name:      "md0",
 				MDMembers: map[string]string{"nvme0n1p1": tt.memberState},
 			}
-			uuidByDevice := map[string]string{"nvme0n1p1": "uuid-1"}
+			deviceByName := map[string]blkid.DeviceInfo{"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-1"}}
 			replacing := &volumeCR.Status.Partitions[0]
 
 			failCalled := false
@@ -229,7 +235,7 @@ func TestCompleteFailRemoveIdempotent(t *testing.T) {
 				})
 			t.Cleanup(patches.Reset)
 
-			err := completeFailRemove(ctx, nil, volumeCR, mdDevice, uuidByDevice, replacing)
+			err := completeFailRemove(ctx, nil, volumeCR, mdDevice, deviceByName, replacing)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -265,7 +271,7 @@ func TestCompleteReplaceMemberAlreadyRemoved(t *testing.T) {
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
 	}
 	// UUID map does NOT contain the replacing member — simulates already removed
-	uuidByDevice := map[string]string{"nvme0n1p1": "uuid-other"}
+	deviceByName := map[string]blkid.DeviceInfo{"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-other"}}
 	replacing := &volumeCR.Status.Partitions[0]
 
 	stateUpdated := false
@@ -280,7 +286,7 @@ func TestCompleteReplaceMemberAlreadyRemoved(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	err := completeReplaceMember(ctx, nil, volumeCR, mdDevice, uuidByDevice, replacing)
+	err := completeReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, replacing)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -300,7 +306,7 @@ func TestInitiateReplaceMemberNoSpare(t *testing.T) {
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
 	}
 
-	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, map[string]string{}, "local-node", nil)
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, map[string]blkid.DeviceInfo{}, "local-node", nil)
 	if err != nil {
 		t.Fatalf("expected nil when no spare, got: %v", err)
 	}
@@ -400,9 +406,12 @@ func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	uuidByDevice := map[string]string{"nvme0n1p1": "uuid-1", "nvme1n1p1": "uuid-2"}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-1"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-2"},
+	}
 	nodes := map[string]nodeinfo.NodeInfo{"remote-node": {}}
-	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, uuidByDevice, "local-node", nodes)
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", nodes)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
