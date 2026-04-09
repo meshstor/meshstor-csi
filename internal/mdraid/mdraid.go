@@ -125,7 +125,8 @@ func FailMember(ctx context.Context, deviceName string, memberName string) error
 // RemoveMember runs `mdadm --remove` to remove a member from an MD device.
 func RemoveMember(ctx context.Context, deviceName string, memberName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
-	commandArgs := []string{"mdadm", "--verbose", "--remove", mdDevicePath, memberName}
+	memberPath := filepath.Join("/dev", memberName)
+	commandArgs := []string{"mdadm", "--verbose", "--remove", mdDevicePath, memberPath}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
