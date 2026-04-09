@@ -400,8 +400,9 @@ func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
+	uuidByDevice := map[string]string{"nvme0n1p1": "uuid-1", "nvme1n1p1": "uuid-2"}
 	nodes := map[string]nodeinfo.NodeInfo{"remote-node": {}}
-	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, map[string]string{}, "local-node", nodes)
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, uuidByDevice, "local-node", nodes)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
