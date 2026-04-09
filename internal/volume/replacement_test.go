@@ -300,7 +300,7 @@ func TestInitiateReplaceMemberNoSpare(t *testing.T) {
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
 	}
 
-	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, "local-node", nil)
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, map[string]string{}, "local-node", nil)
 	if err != nil {
 		t.Fatalf("expected nil when no spare, got: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	nodes := map[string]nodeinfo.NodeInfo{"remote-node": {}}
-	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, "local-node", nodes)
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, map[string]string{}, "local-node", nodes)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

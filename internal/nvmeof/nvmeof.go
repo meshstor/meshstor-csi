@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -85,6 +86,10 @@ func NicePartitionName(partition blkid.DeviceInfo, localNodeID string) string {
 // NiceNVMEoFPartitionName returns a human-readable name for an NVMEoF partition.
 func NiceNVMEoFPartitionName(partition Partition) string {
 	return partition.PartitionUUID + "@" + partition.RemoteNodeID
+}
+
+func NiceMeshstorPartitionName(partition meshstorv1.MeshStorVolumePartition) string {
+	return partition.PartitionUUID + "@" + partition.NodeID
 }
 
 // PortForTransport returns the NVMe-oF port number for the given transport.

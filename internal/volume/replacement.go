@@ -11,6 +11,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -45,7 +46,7 @@ func ProcessPartitionReplacement(
 
 	// No replacement in progress — check if we should start one
 	if volumeCR.Spec.NumberOfCopies >= 2 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
-		return initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, localNodeID, nodes)
+		return initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, uuidByDevice, localNodeID, nodes)
 	}
 
 	return initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, localNodeID, nodes)
@@ -80,9 +81,7 @@ func buildMemberUUIDMap(ctx context.Context, mdMembers map[string]string) map[st
 	for memberName := range mdMembers {
 		uuid, found := deviceByName[memberName]
 		if !found {
-			csilog.LogWarningS(ctx, "MD member not found in device cache, cannot map UUID",
-				"memberName", memberName)
-
+			csilog.LogWarningS(ctx, "MD member not found in device cache, cannot map UUID", "memberName", memberName)
 			continue
 		}
 		result[memberName] = uuid
@@ -110,12 +109,18 @@ func initiateReplaceMember(
 	k8sClient *k8s.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
+	uuidByDevice map[string]string,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) error {
 	spare := mdraid.FindIdleSpareMember(mdDevice.MDMembers)
 	if spare == "" {
 		return nil // no spare available, skip
+	}
+	spareUUID, found := uuidByDevice[spare]
+	if !found {
+		csilog.LogErrorS(ctx, nil, "spare member not found in device cache, cannot map UUID", "memberName", spare)
+		return nil // non-fatal: retry on next Probe
 	}
 
 	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes)
@@ -134,8 +139,11 @@ func initiateReplaceMember(
 
 		return nil // non-fatal: retry on next Probe
 	}
-	csilog.LogInfoS(ctx, "initiated member replacement",
-		"mdDeviceName", mdDevice.Name, "oldMember", candidate.Name, "newMember", spare)
+	csilog.LogInfoS(ctx, "partition replacement initiated",
+		"mdDevice", mdDevice.Name,
+		"oldPartition", nvmeof.NicePartitionName(*candidate, localNodeID),
+		"newPartition", nvmeof.NicePartitionName(blkid.DeviceInfo{PartitionUUID: spareUUID}, localNodeID),
+	)
 
 	volumeCR.Status.Phase = k8s.PhaseReplacing
 
@@ -157,7 +165,7 @@ func completeReplaceMember(
 		// Member already removed from the array (e.g. by a previous Probe
 		// that succeeded at --remove but failed to update the CR).
 		csilog.LogInfoS(ctx, "replacing member not found in MD array, transitioning to Deleting",
-			"partitionUUID", replacing.PartitionUUID)
+			"partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
 		return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
 	}
@@ -169,12 +177,12 @@ func completeReplaceMember(
 	err := mdraid.RemoveMember(ctx, mdDevice.Name, memberName)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to remove replaced member",
-			"mdDeviceName", mdDevice.Name, "memberName", memberName)
+			"mdDeviceName", mdDevice.Name, "partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
 		return nil // non-fatal: retry on next Probe
 	}
 	csilog.LogInfoS(ctx, "removed replaced member",
-		"mdDeviceName", mdDevice.Name, "memberName", memberName, "partitionUUID", replacing.PartitionUUID)
+		"mdDeviceName", mdDevice.Name, "partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
 	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
 }
@@ -207,7 +215,7 @@ func initiateFailRemove(
 	}
 
 	csilog.LogInfoS(ctx, "marking excess member for removal",
-		"mdDeviceName", mdDevice.Name, "partitionUUID", candidate.PartitionUUID)
+		"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(*candidate, localNodeID))
 
 	volumeCR.Status.Phase = k8s.PhaseReplacing
 
@@ -227,7 +235,7 @@ func completeFailRemove(
 	memberName, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, uuidByDevice, replacing.PartitionUUID)
 	if memberName == "" {
 		csilog.LogInfoS(ctx, "replacing member not found in MD array, transitioning to Deleting",
-			"partitionUUID", replacing.PartitionUUID)
+			"partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
 		return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
 	}
@@ -238,7 +246,7 @@ func completeFailRemove(
 		err := mdraid.FailMember(ctx, mdDevice.Name, memberName)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to fail member",
-				"mdDeviceName", mdDevice.Name, "memberName", memberName)
+				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
 			return nil // non-fatal: retry on next Probe
 		}
@@ -247,12 +255,12 @@ func completeFailRemove(
 	err := mdraid.RemoveMember(ctx, mdDevice.Name, memberName)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to remove failed member",
-			"mdDeviceName", mdDevice.Name, "memberName", memberName)
+			"mdDeviceName", mdDevice.Name, "partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
 		return nil // non-fatal: retry on next Probe
 	}
 	csilog.LogInfoS(ctx, "failed and removed excess member",
-		"mdDeviceName", mdDevice.Name, "memberName", memberName, "partitionUUID", replacing.PartitionUUID)
+		"mdDeviceName", mdDevice.Name, "partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
 	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
 }
