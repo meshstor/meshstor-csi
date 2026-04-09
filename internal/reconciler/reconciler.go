@@ -369,18 +369,23 @@ func ProcessPartitionReplacements(
 		if volumeCR.Status.NodeName != nodeID {
 			continue
 		}
-		if volumeLock.IsLocked(volumeCR.Name) {
+
+		err := volumeLock.Lock(volumeCR.Name)
+		if err != nil {
 			continue
 		}
 
-		mdDevice, err := volume.FindMDDeviceByVolumeID(ctx, volumeCR.Name)
-		if err != nil {
+		mdDevice, findErr := volume.FindMDDeviceByVolumeID(ctx, volumeCR.Name)
+		if findErr != nil {
+			volumeLock.Unlock(volumeCR.Name)
+
 			continue // MD device not assembled yet
 		}
 
-		err = volume.ProcessPartitionReplacement(ctx, k8sClient, volumeCR, *mdDevice, nodeID, nodes)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to process partition replacement", "pvc", volumeCR.Name)
+		replaceErr := volume.ProcessPartitionReplacement(ctx, k8sClient, volumeCR, *mdDevice, nodeID, nodes)
+		if replaceErr != nil {
+			csilog.LogErrorS(ctx, replaceErr, "failed to process partition replacement", "pvc", volumeCR.Name)
 		}
+		volumeLock.Unlock(volumeCR.Name)
 	}
 }
