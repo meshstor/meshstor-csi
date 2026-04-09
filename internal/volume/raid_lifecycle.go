@@ -291,46 +291,6 @@ func FindOrAssembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID s
 	return mdDeviceName, nil
 }
 
-func RemoveFaultyMembers(ctx context.Context, k8sClient *k8s.Client, volumeCR *meshstorv1.MeshStorVolume, mdDevice blkid.DeviceInfo) bool {
-	expectedMembers := volumeCR.Spec.NumberOfCopies * volumeCR.Spec.DrivesPerCopy
-	membersToRemove := len(mdDevice.MDMembers) - expectedMembers
-	if membersToRemove <= 0 {
-		return false
-	}
-
-	foundFaulty := false
-	for memberName, memberState := range mdDevice.MDMembers {
-		if !mdraid.IsMemberFaulty(memberState) {
-			continue
-		}
-		foundFaulty = true
-		err := mdraid.RemoveMember(ctx, mdDevice.Name, memberName)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", mdDevice.Name, "memberName", memberName)
-			continue
-		}
-
-		// update Volume CR status
-		partition, err := volumeid.FindPartitionByDeviceName(ctx, memberName)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to find partition by device name", "memberName", memberName)
-			continue
-		}
-		err = k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, partition.PartitionUUID, k8s.StateDeleting)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to update partition state", "partitionUUID", partition.PartitionUUID)
-			continue
-		}
-
-		membersToRemove--
-		if membersToRemove <= 0 {
-			break
-		}
-	}
-
-	return foundFaulty
-}
-
 // getReplacedPartitionUUIDs returns the set of partition UUIDs in
 // ReplacedPartitionStates for the given volume CR. These partitions are being
 // phased out and should not be removed from MD by the Probe — the reconciler
