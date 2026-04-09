@@ -37,19 +37,19 @@ func ProcessPartitionReplacement(
 	// Check for in-progress replacement
 	replacing := findReplacingPartition(volumeCR.Status.Partitions)
 	if replacing != nil {
-		if volumeCR.Spec.NumberOfCopies >= 2 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
-			return completeReplaceMember(ctx, k8sClient, volumeCR, mdDevice, uuidByDevice, replacing)
+		if volumeCR.Spec.NumberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
+			return completeFailRemove(ctx, k8sClient, volumeCR, mdDevice, uuidByDevice, replacing)
 		}
 
-		return completeFailRemove(ctx, k8sClient, volumeCR, mdDevice, uuidByDevice, replacing)
+		return completeReplaceMember(ctx, k8sClient, volumeCR, mdDevice, uuidByDevice, replacing)
 	}
 
 	// No replacement in progress — check if we should start one
-	if volumeCR.Spec.NumberOfCopies >= 2 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
-		return initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, uuidByDevice, localNodeID, nodes)
+	if volumeCR.Spec.NumberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
+		return initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, localNodeID, nodes)
 	}
 
-	return initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, localNodeID, nodes)
+	return initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, uuidByDevice, localNodeID, nodes)
 }
 
 // findReplacingPartition returns the first partition in StateReplacing, or nil.
