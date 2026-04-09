@@ -95,18 +95,6 @@ func findMDMemberByUUIDMap(mdMembers map[string]string, deviceByName map[string]
 	return nil, ""
 }
 
-// countInSyncMembers returns the number of MD members with the in_sync flag.
-func countInSyncMembers(mdMembers map[string]string) int {
-	count := 0
-	for _, memberState := range mdMembers {
-		if mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
-			count++
-		}
-	}
-
-	return count
-}
-
 // initiateReplaceMember starts a --replace operation for numberOfCopies >= 2.
 // Finds a spare member and a replacement candidate, then calls mdadm --replace.
 //
@@ -124,7 +112,6 @@ func initiateReplaceMember(
 	// in progress (or completed) but no partition is in StateReplacing, fix
 	// the CR to match kernel state. This handles the case where mdadm --replace
 	// succeeded on a previous Probe but RequestVolumePartitionStateUpdate failed.
-	expectedMembers := volumeCR.Spec.NumberOfCopies * volumeCR.Spec.DrivesPerCopy
 	for memberName, memberState := range mdDevice.MDMembers {
 		partition, found := deviceByName[memberName]
 		if !found {
@@ -142,10 +129,10 @@ func initiateReplaceMember(
 		}
 
 		// Phase 2: replacement completed — old member is faulty, want_replacement cleared.
-		// Distinguished from genuine disk failure by: excess members + enough in_sync.
+		// Distinguished from genuine disk failure by: excess members + array synced.
 		if mdraid.IsMemberFaulty(memberState) &&
-			len(mdDevice.MDMembers) > expectedMembers &&
-			countInSyncMembers(mdDevice.MDMembers) >= expectedMembers {
+			mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) &&
+			mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
 			csilog.LogInfoS(ctx, "recovering missed replacement CR update",
 				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			volumeCR.Status.Phase = k8s.PhaseReplacing
