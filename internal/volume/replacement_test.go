@@ -203,13 +203,18 @@ func TestCompleteFailRemoveIdempotent(t *testing.T) {
 			ctx := context.Background()
 
 			volumeCR := &meshstorv1.MeshStorVolume{}
+			volumeCR.Spec.NumberOfCopies = 1
+			volumeCR.Spec.DrivesPerCopy = 1
 			volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 				{PartitionUUID: "uuid-1", State: k8s.StateReplacing},
 			}
 
+			// 2 members = excess for numberOfCopies=1; local member always in_sync
 			mdDevice := blkid.DeviceInfo{
 				Name:      "md0",
-				MDMembers: map[string]string{"nvme0n1p1": tt.memberState},
+				MDAction:  "idle",
+				MDState:   "active",
+				MDMembers: map[string]string{"nvme0n1p1": tt.memberState, "nvme1n1p1": "in_sync"},
 			}
 			deviceByName := map[string]blkid.DeviceInfo{"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-1"}}
 			replacing := &volumeCR.Status.Partitions[0]
@@ -494,7 +499,9 @@ func TestInitiateReplaceMemberRecoversAfterCompletion(t *testing.T) {
 	// Replacement completed: old member is faulty (want_replacement cleared by kernel),
 	// new member promoted to in_sync. Array has 3 members (excess) with 2 in_sync.
 	mdDevice := blkid.DeviceInfo{
-		Name: "md0",
+		Name:     "md0",
+		MDAction: "idle",
+		MDState:  "active",
 		MDMembers: map[string]string{
 			"nvme0n1p1": "faulty",
 			"nvme1n1p1": "in_sync",
