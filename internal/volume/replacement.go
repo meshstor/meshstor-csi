@@ -36,6 +36,17 @@ func ProcessPartitionReplacement(
 
 	// Check for in-progress replacement
 	replacing := findReplacingPartition(volumeCR.Status.Partitions)
+
+	// Recover from missed CR update only when no partition is already in
+	// StateReplacing. During an active replacement the kernel state
+	// (want_replacement, faulty+excess) would match the recovery conditions
+	// and block the completion path by returning early every Probe.
+	if replacing == nil {
+		recovered, err := recoverMissedCRUpdate(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID)
+		if recovered || err != nil {
+			return err
+		}
+	}
 	if replacing != nil {
 		if volumeCR.Spec.NumberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
 			return completeFailRemove(ctx, k8sClient, volumeCR, mdDevice, deviceByName, replacing)
@@ -61,6 +72,51 @@ func findReplacingPartition(partitions []meshstorv1.MeshStorVolumePartition) *me
 	}
 
 	return nil
+}
+
+// recoverMissedCRUpdate checks if the kernel has a replacement in progress (or
+// completed) but no partition is in StateReplacing. This handles the case where
+// a previous Probe performed an mdadm operation but the subsequent
+// RequestVolumePartitionStateUpdate failed. Returns (true, nil) when a recovery
+// step was taken, (false, nil) when no recovery is needed.
+func recoverMissedCRUpdate(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+	localNodeID string,
+) (bool, error) {
+	for memberName, memberState := range mdDevice.MDMembers {
+		partition, found := deviceByName[memberName]
+		if !found {
+			csilog.LogErrorS(ctx, nil, "member not found in device cache", "memberName", memberName)
+			continue
+		}
+
+		// Phase 1: replacement still syncing — old member has want_replacement flag
+		if mdraid.IsMemberBeingReplaced(memberState) {
+			csilog.LogInfoS(ctx, "recovering missed replacement CR update",
+				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
+			volumeCR.Status.Phase = k8s.PhaseReplacing
+
+			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, partition.PartitionUUID, k8s.StateReplacing)
+		}
+
+		// Phase 2: replacement completed — old member is faulty, want_replacement cleared.
+		// Distinguished from genuine disk failure by: excess members + array synced.
+		if mdraid.IsMemberFaulty(memberState) &&
+			mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) &&
+			mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+			csilog.LogInfoS(ctx, "recovering missed replacement CR update",
+				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
+			volumeCR.Status.Phase = k8s.PhaseReplacing
+
+			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, partition.PartitionUUID, k8s.StateReplacing)
+		}
+	}
+
+	return false, nil
 }
 
 // buildMemberUUIDMap creates a map from device name to partition UUID for all
@@ -97,8 +153,6 @@ func findMDMemberByUUIDMap(mdMembers map[string]string, deviceByName map[string]
 
 // initiateReplaceMember starts a --replace operation for numberOfCopies >= 2.
 // Finds a spare member and a replacement candidate, then calls mdadm --replace.
-//
-//nolint:funlen // it is just long, not complex
 func initiateReplaceMember(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -108,39 +162,6 @@ func initiateReplaceMember(
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) error {
-	// Recover from missed CR update: if the kernel already has a replacement
-	// in progress (or completed) but no partition is in StateReplacing, fix
-	// the CR to match kernel state. This handles the case where mdadm --replace
-	// succeeded on a previous Probe but RequestVolumePartitionStateUpdate failed.
-	for memberName, memberState := range mdDevice.MDMembers {
-		partition, found := deviceByName[memberName]
-		if !found {
-			csilog.LogErrorS(ctx, nil, "member not found in device cache", "memberName", memberName)
-			continue
-		}
-
-		// Phase 1: replacement still syncing — old member has want_replacement flag
-		if mdraid.IsMemberBeingReplaced(memberState) {
-			csilog.LogInfoS(ctx, "recovering missed replacement CR update",
-				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
-			volumeCR.Status.Phase = k8s.PhaseReplacing
-
-			return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, partition.PartitionUUID, k8s.StateReplacing)
-		}
-
-		// Phase 2: replacement completed — old member is faulty, want_replacement cleared.
-		// Distinguished from genuine disk failure by: excess members + array synced.
-		if mdraid.IsMemberFaulty(memberState) &&
-			mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) &&
-			mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
-			csilog.LogInfoS(ctx, "recovering missed replacement CR update",
-				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
-			volumeCR.Status.Phase = k8s.PhaseReplacing
-
-			return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, partition.PartitionUUID, k8s.StateReplacing)
-		}
-	}
-
 	spare := mdraid.FindIdleSpareMember(mdDevice.MDMembers)
 	if spare == "" {
 		return nil // no spare available, skip

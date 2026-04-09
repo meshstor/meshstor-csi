@@ -429,7 +429,7 @@ func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 }
 
 //nolint:paralleltest // gomonkey patches global functions
-func TestInitiateReplaceMemberRecoversDuringSync(t *testing.T) {
+func TestRecoverMissedCRUpdateDuringSync(t *testing.T) {
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
@@ -449,16 +449,10 @@ func TestInitiateReplaceMemberRecoversDuringSync(t *testing.T) {
 		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-new"},
 	}
 
-	replaceCalled := false
 	stateUpdated := false
 	updatedUUID := ""
 
 	patches := gomonkey.NewPatches()
-	patches.ApplyFunc(mdraid.ReplaceMember, func(_ context.Context, _ string, _ string, _ string) error {
-		replaceCalled = true
-
-		return nil
-	})
 	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
 		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partUUID string, state string) error {
 			if state == k8s.StateReplacing {
@@ -470,12 +464,12 @@ func TestInitiateReplaceMemberRecoversDuringSync(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", nil)
+	recovered, err := recoverMissedCRUpdate(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if replaceCalled {
-		t.Error("mdraid.ReplaceMember should NOT be called during recovery")
+	if !recovered {
+		t.Error("expected recovery to return true")
 	}
 	if !stateUpdated {
 		t.Error("expected CR update to StateReplacing for recovered member")
@@ -489,7 +483,7 @@ func TestInitiateReplaceMemberRecoversDuringSync(t *testing.T) {
 }
 
 //nolint:paralleltest // gomonkey patches global functions
-func TestInitiateReplaceMemberRecoversAfterCompletion(t *testing.T) {
+func TestRecoverMissedCRUpdateAfterCompletion(t *testing.T) {
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
@@ -514,16 +508,10 @@ func TestInitiateReplaceMemberRecoversAfterCompletion(t *testing.T) {
 		"nvme2n1p1": {Name: "nvme2n1p1", PartitionUUID: "uuid-new"},
 	}
 
-	replaceCalled := false
 	stateUpdated := false
 	updatedUUID := ""
 
 	patches := gomonkey.NewPatches()
-	patches.ApplyFunc(mdraid.ReplaceMember, func(_ context.Context, _ string, _ string, _ string) error {
-		replaceCalled = true
-
-		return nil
-	})
 	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
 		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partUUID string, state string) error {
 			if state == k8s.StateReplacing {
@@ -535,12 +523,12 @@ func TestInitiateReplaceMemberRecoversAfterCompletion(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", nil)
+	recovered, err := recoverMissedCRUpdate(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if replaceCalled {
-		t.Error("mdraid.ReplaceMember should NOT be called during recovery")
+	if !recovered {
+		t.Error("expected recovery to return true")
 	}
 	if !stateUpdated {
 		t.Error("expected CR update to StateReplacing for faulty leftover member")
@@ -553,7 +541,7 @@ func TestInitiateReplaceMemberRecoversAfterCompletion(t *testing.T) {
 	}
 }
 
-func TestInitiateReplaceMemberNoRecoveryOnGenuineFailure(t *testing.T) {
+func TestRecoverMissedCRUpdateNoRecoveryOnGenuineFailure(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -571,11 +559,17 @@ func TestInitiateReplaceMemberNoRecoveryOnGenuineFailure(t *testing.T) {
 			"nvme1n1p1": "in_sync",
 		},
 	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-failed"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-healthy"},
+	}
 
-	// No idle spare, so initiateReplaceMember returns nil without action
-	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, map[string]blkid.DeviceInfo{}, "local-node", nil)
+	recovered, err := recoverMissedCRUpdate(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node")
 	if err != nil {
-		t.Fatalf("expected nil for genuine failure with no spare, got: %v", err)
+		t.Fatalf("expected nil for genuine failure, got: %v", err)
+	}
+	if recovered {
+		t.Error("expected no recovery for genuine failure")
 	}
 	if volumeCR.Status.Phase == k8s.PhaseReplacing {
 		t.Error("Phase should NOT be set to Replacing for genuine failure")
