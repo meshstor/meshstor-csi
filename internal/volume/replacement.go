@@ -273,6 +273,14 @@ func completeFailRemove(
 	deviceByName map[string]blkid.DeviceInfo,
 	replacing *meshstorv1.MeshStorVolumePartition,
 ) error {
+	if !mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+		return nil // no excess members, nothing to do
+	}
+
+	if !mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+		return nil // rebuild still in progress, wait
+	}
+
 	partition, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, replacing.PartitionUUID)
 	if partition == nil {
 		csilog.LogInfoS(ctx, "replacing member not found in MD array, transitioning to Deleting",
