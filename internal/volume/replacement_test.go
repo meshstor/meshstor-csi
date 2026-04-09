@@ -541,6 +541,123 @@ func TestRecoverMissedCRUpdateAfterCompletion(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // gomonkey patches global functions
+func TestCancelReplacementIfObsolete(t *testing.T) {
+	ctx := context.Background()
+
+	// NumberOfCopies was 1, replacement was initiated (fail+remove path).
+	// Then NumberOfCopies increased to 2 — the member is now needed.
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Status.Phase = k8s.PhaseReplacing
+	replacing := &meshstorv1.MeshStorVolumePartition{
+		PartitionUUID: "uuid-remote",
+		NodeID:        "draining-node",
+		State:         k8s.StateReplacing,
+	}
+
+	// 2 members, expected 2 — no excess
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "in_sync",
+			"nvme1n1p1": "in_sync",
+		},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-local"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-remote"},
+	}
+
+	updatedState := ""
+	patches := gomonkey.NewPatches()
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, state string) error {
+			updatedState = state
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	cancelled, err := cancelReplacementIfObsolete(ctx, nil, volumeCR, mdDevice, deviceByName, replacing)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cancelled {
+		t.Error("expected cancellation to return true")
+	}
+	if updatedState != k8s.StateSynced {
+		t.Errorf("expected partition reverted to %q, got %q", k8s.StateSynced, updatedState)
+	}
+}
+
+func TestCancelReplacementIfObsoleteSkipsActiveReplace(t *testing.T) {
+	t.Parallel()
+
+	// Member has want_replacement — kernel --replace in progress, don't cancel
+	replacing := &meshstorv1.MeshStorVolumePartition{
+		PartitionUUID: "uuid-old",
+		State:         k8s.StateReplacing,
+	}
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "in_sync,want_replacement",
+			"nvme1n1p1": "spare,replacement",
+		},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-old"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-new"},
+	}
+
+	cancelled, err := cancelReplacementIfObsolete(context.Background(), nil, volumeCR, mdDevice, deviceByName, replacing)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cancelled {
+		t.Error("should NOT cancel when kernel --replace is in progress")
+	}
+}
+
+func TestCancelReplacementIfObsoleteSkipsExcessMembers(t *testing.T) {
+	t.Parallel()
+
+	// Still has excess members — replacement is still needed
+	replacing := &meshstorv1.MeshStorVolumePartition{
+		PartitionUUID: "uuid-remote",
+		State:         k8s.StateReplacing,
+	}
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 1
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "in_sync",
+			"nvme1n1p1": "in_sync",
+		},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-local"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-remote"},
+	}
+
+	cancelled, err := cancelReplacementIfObsolete(context.Background(), nil, volumeCR, mdDevice, deviceByName, replacing)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cancelled {
+		t.Error("should NOT cancel when excess members still exist")
+	}
+}
+
 func TestRecoverMissedCRUpdateNoRecoveryOnGenuineFailure(t *testing.T) {
 	t.Parallel()
 

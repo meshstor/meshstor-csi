@@ -48,6 +48,14 @@ func ProcessPartitionReplacement(
 		}
 	}
 	if replacing != nil {
+		// Cancel replacement if the member is healthy and no longer needs
+		// removal. This handles NumberOfCopies increasing (former excess
+		// member is now needed) or a node being un-cordoned after drain.
+		cancelled, err := cancelReplacementIfObsolete(ctx, k8sClient, volumeCR, mdDevice, deviceByName, replacing)
+		if cancelled || err != nil {
+			return err
+		}
+
 		if volumeCR.Spec.NumberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
 			return completeFailRemove(ctx, k8sClient, volumeCR, mdDevice, deviceByName, replacing)
 		}
@@ -72,6 +80,38 @@ func findReplacingPartition(partitions []meshstorv1.MeshStorVolumePartition) *me
 	}
 
 	return nil
+}
+
+// cancelReplacementIfObsolete reverts a StateReplacing partition back to its
+// kernel-observed state when the conditions that triggered the replacement no
+// longer hold. This can happen when NumberOfCopies is increased (the former
+// excess member is now needed) or a node is un-cordoned after drain was
+// initiated. Returns (true, nil) when cancellation occurred.
+func cancelReplacementIfObsolete(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+	replacing *meshstorv1.MeshStorVolumePartition,
+) (bool, error) {
+	partition, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, replacing.PartitionUUID)
+	if partition == nil {
+		return false, nil // member already removed, let completion handle it
+	}
+
+	if mdraid.IsMemberFaulty(memberState) || mdraid.IsMemberBeingReplaced(memberState) {
+		return false, nil // kernel-side operation in progress, don't cancel
+	}
+
+	if mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+		return false, nil // still excess members, replacement still needed
+	}
+
+	csilog.LogInfoS(ctx, "cancelling obsolete replacement, member is healthy and no longer excess",
+		"mdDeviceName", mdDevice.Name, "partition", nvmeof.NiceMeshstorPartitionName(*replacing))
+
+	return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateSynced)
 }
 
 // recoverMissedCRUpdate checks if the kernel has a replacement in progress (or
