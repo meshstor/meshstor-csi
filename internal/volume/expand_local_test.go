@@ -4,11 +4,19 @@
 package volume //nolint:testpackage // tests unexported functions
 
 import (
+	"context"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
+
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 func TestAllPartitionsExpanded(t *testing.T) {
@@ -224,5 +232,147 @@ func TestFilterNonMemberResized(t *testing.T) {
 	}
 	if nonMembers[0].Name != "nvme2n1p1" {
 		t.Fatalf("expected nvme2n1p1, got %s", nonMembers[0].Name)
+	}
+}
+
+func TestExpandLocalPartitions_SkipsWhenAlreadyExpanded(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-already-expanded"
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Size: 2 << 30},
+			}, nil
+		})
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name:      "md0",
+				MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+			}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestExpandLocalPartitions_GrowsInPlace(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-grow-inplace"
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	growCalled := false
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			size := uint64(1 << 30)
+			if growCalled {
+				size = 2 << 30
+			}
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "uuid-1", Size: size},
+			}, nil
+		})
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name:      "md0",
+				MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+			}, nil
+		})
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			growCalled = true
+			return nil
+		})
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	patches.ApplyFunc((*k8s.Client).UpdatePartitionSize,
+		func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ int64) error {
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !growCalled {
+		t.Fatal("expected GrowPartition to be called")
+	}
+}
+
+func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-replace"
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	replaceCalled := false
+	findCallCount := 0
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			findCallCount++
+			partitions := []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "uuid-old", Size: 1 << 30},
+			}
+			// After step 2 creates the replacement, include it in subsequent reads
+			if findCallCount > 2 {
+				partitions = append(partitions, blkid.DeviceInfo{
+					Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: "uuid-new", Size: 2 << 30,
+				})
+			}
+			return partitions, nil
+		})
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name:      "md0",
+				MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+			}, nil
+		})
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			return errNoFreeSpaceForExpansion // in-place grow fails
+		})
+	patches.ApplyFunc(findOrCreateExpansionPartition,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "uuid-new", Size: 2 << 30}, nil
+		})
+	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
+		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+			return volumeCR, nil
+		})
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool) error { return nil })
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, _ string, _ string) error {
+			replaceCalled = true
+			return nil
+		})
+	patches.ApplyFunc((*k8s.Client).RequestVolumePartitionStateUpdate,
+		func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
+			return nil
+		})
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !replaceCalled {
+		t.Fatal("expected ReplaceMember to be called")
 	}
 }

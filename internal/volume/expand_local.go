@@ -5,11 +5,16 @@ package volume
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"slices"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
@@ -125,6 +130,154 @@ func FinishExpansion(ctx context.Context, volumeID string, mountPath string) err
 		return err
 	}
 	csilog.LogInfoS(ctx, "grew XFS filesystem", "mountPath", mountPath)
+
+	return nil
+}
+
+// ExpandLocalPartitions is an idempotent function that expands local partitions
+// to the new capacity. It can be called repeatedly and will make progress each
+// time without duplicating work. The logic follows three sequential steps:
+//
+//  1. Grow undersized MD members in-place where possible. Members involved in
+//     a replacement operation (WantReplacement or unsynced replacement) are
+//     skipped. GrowPartition returns nil if already at target size.
+//  2. Create replacement partitions for the deficit. Re-reads disk to count
+//     partitions at target size. Uses findOrCreateExpansionPartition (from
+//     expand.go) which reuses unregistered partitions found on disk.
+//  3. Initiate mdadm --replace for each undersized member that is not already
+//     being replaced. Pairs each with a non-member replacement partition.
+//
+//nolint:funlen,cyclop // orchestration function with clear sequential steps
+func ExpandLocalPartitions(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	localNode nodeinfo.NodeInfo,
+	targetSize uint64,
+) error {
+	drivesPerCopy := max(volumeCR.Spec.DrivesPerCopy, 1)
+
+	allLocalPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		return err
+	}
+
+	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		return err
+	}
+
+	// Step 1: Grow MD members in-place where possible.
+	resizedCount := countResizedPartitions(allLocalPartitions, targetSize)
+	if resizedCount >= drivesPerCopy {
+		csilog.LogInfoS(ctx, "local partitions already expanded",
+			"resized", resizedCount, "drivesPerCopy", drivesPerCopy)
+
+		return nil
+	}
+
+	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
+	for _, partition := range mdMembers {
+		if resizedCount >= drivesPerCopy {
+			break
+		}
+		if partition.Size >= targetSize {
+			continue
+		}
+		if isMemberInReplacementOperation(partition.MDState) {
+			continue
+		}
+
+		growErr := goparted.GrowPartition(ctx, partition.ParentName, partition.PartitionUUID, targetSize)
+		if growErr == nil {
+			devicecache.Invalidate(ctx)
+			csilog.LogInfoS(ctx, "grew local partition in-place",
+				"partitionUUID", partition.PartitionUUID, "targetSize", targetSize)
+
+			err = k8sClient.UpdatePartitionSize(ctx, volumeCR, partition.PartitionUUID, int64(targetSize)) //nolint:gosec // capacity is always positive
+			if err != nil {
+				return fmt.Errorf("failed to update partition size after in-place growth: %w", err)
+			}
+			resizedCount++
+
+			continue
+		}
+		csilog.LogInfoS(ctx, "in-place grow failed, will create replacement",
+			"partitionUUID", partition.PartitionUUID, "reason", growErr.Error())
+	}
+
+	// Step 2: Create replacement partitions for the deficit.
+	allLocalPartitions, err = volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		return err
+	}
+
+	resizedCount = countResizedPartitions(allLocalPartitions, targetSize)
+	neededCount := drivesPerCopy - resizedCount
+
+	for i := 0; i < neededCount; i++ {
+		expansionPartition, createErr := findOrCreateExpansionPartition(ctx, volumeCR, localNode, targetSize)
+		if createErr != nil {
+			return fmt.Errorf("failed to find or create expansion partition: %w", createErr)
+		}
+
+		_, err = k8sClient.UpdateVolumeLocalPartition(
+			ctx, volumeCR, localNode.NodeID,
+			expansionPartition.PartitionUUID,
+			k8s.StateCreated,
+			int64(expansionPartition.Size), //nolint:gosec // size is always positive
+		)
+		if err != nil {
+			return fmt.Errorf("failed to register expansion partition in CR: %w", err)
+		}
+		csilog.LogInfoS(ctx, "registered expansion partition",
+			"partitionUUID", expansionPartition.PartitionUUID, "sizeBytes", expansionPartition.Size)
+	}
+
+	// Step 3: Initiate mdadm --replace for undersized members.
+	allLocalPartitions, err = volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		return err
+	}
+
+	mdMembers = filterMDMembers(allLocalPartitions, mdDevice)
+	undersized := filterUndersizedNotReplacing(mdMembers, targetSize)
+
+	if len(undersized) == 0 {
+		return nil
+	}
+
+	nonMemberResized := filterNonMemberResized(allLocalPartitions, mdDevice, targetSize)
+	if len(nonMemberResized) < len(undersized) {
+		return fmt.Errorf("have %d replacement partitions but need %d", len(nonMemberResized), len(undersized))
+	}
+
+	for i, member := range undersized {
+		replacement := nonMemberResized[i]
+
+		replacementPath := filepath.Join("/dev", replacement.Name)
+		err = mdraid.AddMember(ctx, mdDevice.Name, replacementPath, false)
+		if err != nil {
+			return fmt.Errorf("failed to add replacement %s to MD device %s: %w", replacement.Name, mdDevice.Name, err)
+		}
+
+		err = mdraid.WaitForMember(ctx, mdDevice.Name, replacement.Name)
+		if err != nil {
+			return fmt.Errorf("timed out waiting for %s in MD device %s: %w", replacement.Name, mdDevice.Name, err)
+		}
+
+		err = mdraid.ReplaceMember(ctx, mdDevice.Name, member.Name, replacement.Name)
+		if err != nil {
+			return fmt.Errorf("failed to replace %s with %s: %w", member.Name, replacement.Name, err)
+		}
+		csilog.LogInfoS(ctx, "initiated local partition replacement",
+			"mdDevice", mdDevice.Name, "old", member.Name, "new", replacement.Name)
+
+		err = k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, member.PartitionUUID, k8s.StateReplacing)
+		if err != nil {
+			return fmt.Errorf("failed to mark partition %s as Replacing: %w", member.PartitionUUID, err)
+		}
+	}
 
 	return nil
 }
