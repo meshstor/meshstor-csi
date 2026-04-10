@@ -294,7 +294,7 @@ func findExpansionReplacementPair(
 
 		// Find expansion partition from the SAME node — either idle spare (numberOfCopies >= 2)
 		// or in_sync member that meets target size (numberOfCopies == 1, after rebuild)
-		spare := findExpansionMemberFromNode(mdDevice, deviceByName, partitionByUUID, partition.NodeID, targetSize)
+		spare := findExpansionMemberFromNode(mdDevice, deviceByName, partitionByUUID, partition.NodeID, targetSize, volumeCR.Spec.NumberOfCopies)
 		if spare == "" {
 			continue // expansion partition not in MD yet for this node
 		}
@@ -315,6 +315,7 @@ func findExpansionMemberFromNode(
 	partitionByUUID map[string]*meshstorv1.MeshStorVolumePartition,
 	nodeID string,
 	targetSize uint64,
+	numberOfCopies int,
 ) string {
 	// First pass: look for idle spare (pre-rebuild, numberOfCopies >= 2)
 	for memberName, memberState := range mdDevice.MDMembers {
@@ -327,17 +328,20 @@ func findExpansionMemberFromNode(
 		}
 	}
 
-	// Second pass: look for in_sync member (post-rebuild, numberOfCopies=1)
-	for memberName, memberState := range mdDevice.MDMembers {
-		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
-			continue
-		}
-		if mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateIdleSpare) {
-			continue // already checked above
-		}
+	// Second pass: look for in_sync member (post-rebuild, numberOfCopies=1
+	// where mdadm auto-promotes the spare into the missing slot)
+	if numberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
+		for memberName, memberState := range mdDevice.MDMembers {
+			if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
+				continue
+			}
+			if mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateIdleSpare) {
+				continue // already checked above
+			}
 
-		if name := matchExpansionMember(memberName, deviceByName, partitionByUUID, nodeID, targetSize); name != "" {
-			return name
+			if name := matchExpansionMember(memberName, deviceByName, partitionByUUID, nodeID, targetSize); name != "" {
+				return name
+			}
 		}
 	}
 

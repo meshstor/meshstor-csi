@@ -699,12 +699,13 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 	expansionSpare := "nvme2n1"
 
 	tests := []struct {
-		name         string
-		mdMembers    map[string]string
-		partitions   []meshstorv1.MeshStorVolumePartition
-		deviceByName map[string]blkid.DeviceInfo
-		wantOldUUID  string
-		wantSpare    string
+		name           string
+		numberOfCopies int
+		mdMembers      map[string]string
+		partitions     []meshstorv1.MeshStorVolumePartition
+		deviceByName   map[string]blkid.DeviceInfo
+		wantOldUUID    string
+		wantSpare      string
 	}{
 		{
 			name: "no_pair_ready",
@@ -763,6 +764,45 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 			wantOldUUID: "uuid-b",
 			wantSpare:   expansionSpare,
 		},
+		{
+			name:           "finds_in_sync_expansion_for_single_copy",
+			numberOfCopies: 1,
+			mdMembers: map[string]string{
+				"nvme0n1p3":    "in_sync",
+				expansionSpare: "in_sync",
+			},
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
+				{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateCreated, SizeBytes: 2 << 30},
+			},
+			deviceByName: map[string]blkid.DeviceInfo{
+				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "uuid-old-a"},
+				expansionSpare: {Name: expansionSpare, PartitionUUID: "uuid-new-a"},
+			},
+			wantOldUUID: "uuid-old-a",
+			wantSpare:   expansionSpare,
+		},
+		{
+			name:           "skips_in_sync_expansion_for_multi_copy",
+			numberOfCopies: 2,
+			mdMembers: map[string]string{
+				"nvme0n1p3":    "in_sync",
+				"nvme1n1":      "in_sync",
+				expansionSpare: "in_sync",
+			},
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
+				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, SizeBytes: 1 << 30},
+				{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateCreated, SizeBytes: 2 << 30},
+			},
+			deviceByName: map[string]blkid.DeviceInfo{
+				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "uuid-old-a"},
+				"nvme1n1":      {Name: "nvme1n1", PartitionUUID: "uuid-b"},
+				expansionSpare: {Name: expansionSpare, PartitionUUID: "uuid-new-a"},
+			},
+			wantOldUUID: "",
+			wantSpare:   "",
+		},
 	}
 
 	for _, tt := range tests {
@@ -771,6 +811,9 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 			volumeCR := &meshstorv1.MeshStorVolume{}
 			volumeCR.Spec.CapacityBytes = 2 << 30
 			volumeCR.Spec.DrivesPerCopy = 1
+			if tt.numberOfCopies > 0 {
+				volumeCR.Spec.NumberOfCopies = tt.numberOfCopies
+			}
 			volumeCR.Status.Partitions = tt.partitions
 
 			mdDevice := blkid.DeviceInfo{Name: "md0", MDMembers: tt.mdMembers}
