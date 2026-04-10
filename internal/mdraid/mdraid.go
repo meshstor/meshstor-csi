@@ -143,13 +143,18 @@ func RemoveMember(ctx context.Context, deviceName string, memberName string) err
 	return nil
 }
 
+// ErrGrowResyncInProgress indicates that mdadm --grow failed because the
+// array is currently performing a resync or recovery (EBUSY from kernel).
+// The caller should retry after the sync completes.
+var ErrGrowResyncInProgress = errors.New("mdadm grow failed: array is resyncing")
+
 // Grow runs `mdadm --grow --size=max` to expand the RAID array to use the
 // full size of its component devices. This should be called after all member
 // partitions have been grown.
 //
-// If the array is currently performing resync/recovery (e.g. from a prior
-// --grow or member replacement), the error is treated as success because
-// the grow was already accepted and is in progress.
+// Returns ErrGrowResyncInProgress if the array is currently performing
+// resync/recovery (EBUSY from kernel). The caller should retry after the
+// sync completes.
 func Grow(ctx context.Context, deviceName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
 	commandArgs := []string{"mdadm", "--verbose", "--grow", mdDevicePath, "--size=max"}
@@ -158,7 +163,7 @@ func Grow(ctx context.Context, deviceName string) error {
 	if err != nil {
 		outputStr := strings.TrimSuffix(string(output), "\n")
 		if strings.Contains(outputStr, "performing resync/recovery") {
-			return nil
+			return fmt.Errorf("%w: %s", ErrGrowResyncInProgress, outputStr)
 		}
 
 		return fmt.Errorf("mdadm grow failed: %s: %w", outputStr, err)
