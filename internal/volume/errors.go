@@ -15,4 +15,5 @@ var (
 	ErrMDDeviceMounted          = errors.New("broken MD device is still mounted")
 	ErrForceUnmountNotSupported = errors.New("force unmount is not supported")
 	ErrUnmountMDDeviceFailed    = errors.New("failed to unmount MD device")
+	ErrNotEnoughReplacements    = errors.New("not enough replacement partitions for undersized members")
 )

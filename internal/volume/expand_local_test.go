@@ -19,7 +19,7 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-func TestAllPartitionsExpanded(t *testing.T) {
+func TestAllPartitionsExpanded(t *testing.T) { //nolint:funlen // table-driven test with many cases
 	t.Parallel()
 
 	tests := []struct {
@@ -279,6 +279,7 @@ func TestExpandLocalPartitions_GrowsInPlace(t *testing.T) { //nolint:paralleltes
 			if growCalled {
 				size = 2 << 30
 			}
+
 			return []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "uuid-1", Size: size},
 			}, nil
@@ -333,6 +334,7 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 					Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: "uuid-new", Size: 2 << 30,
 				})
 			}
+
 			return partitions, nil
 		})
 	patches.ApplyFunc(FindMDDeviceByVolumeID,

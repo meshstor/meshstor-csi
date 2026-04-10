@@ -51,7 +51,7 @@ func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCa
 		csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME,
 		csi.NodeServiceCapability_RPC_GET_VOLUME_STATS,
 		csi.NodeServiceCapability_RPC_VOLUME_CONDITION,
-		// csi.NodeServiceCapability_RPC_EXPAND_VOLUME,
+		csi.NodeServiceCapability_RPC_EXPAND_VOLUME,
 	}
 
 	caps := make([]*csi.NodeServiceCapability, 0, len(nodeCaps))
@@ -564,11 +564,11 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 
 // NodeExpandVolume expand the volume.
 //
-// Per the CSI spec this RPC is synchronous: it blocks until the expansion is
-// complete (all partitions grown, MD RAID and XFS resized) or the context is
-// cancelled. Between polling iterations the volume lock is released so the
-// background reconciler can make progress on remote partition expansion and
-// member replacements.
+// Per the CSI spec this RPC is synchronous and idempotent. Each call runs
+// through a check-and-progress pipeline: expand local partitions, check if
+// all partitions (local and remote) are at target size, then grow the MD
+// array and XFS filesystem. If not all partitions are ready, returns an
+// Internal error so the CO retries with exponential backoff.
 //
 //nolint:funlen,cyclop // orchestration function with clear sequential steps
 func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
@@ -588,12 +588,69 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, wrappedErr
 	}
 
-	if volumeCR.Spec.DrivesPerCopy != 1 {
-		csilog.LogErrorS(ctx, nil, "volume expansion is only supported for DrivesPerCopy=1")
-		return nil, status.Error(codes.InvalidArgument, "Volume expansion is only supported for DrivesPerCopy=1")
+	// Step 1: Idempotent early return — if not expanding, already done.
+	if volumeCR.Status.Phase != k8s.PhaseExpanding {
+		csilog.LogInfoS(ctx, "volume is not in Expanding phase, nothing to do",
+			"phase", volumeCR.Status.Phase)
+
+		return &csi.NodeExpandVolumeResponse{
+			CapacityBytes: volumeCR.Spec.CapacityBytes,
+		}, nil
 	}
 
-	return nil, status.Error(codes.Unimplemented, "NodeExpandVolume not supported")
+	// Steps 2-4: Expand local partitions (grow in-place, create replacements,
+	// initiate mdadm --replace). Errors are transient — CO will retry.
+	localNode, err := nodeinfo.GetLocalNode(ctx, n.k8sClient, n.nodeID)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to get local node")
+		return nil, status.Errorf(codes.Internal, "Failed to get local node: %v", err)
+	}
+
+	targetSize, err := k8s.GetPartitionCapacityBytes(volumeCR)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to get partition capacity bytes")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to get partition capacity bytes: %v", err)
+	}
+
+	expandErr := volume.ExpandLocalPartitions(ctx, n.k8sClient, volumeCR, localNode, targetSize)
+	if expandErr != nil {
+		csilog.LogErrorS(ctx, expandErr, "failed to expand local partitions")
+		return nil, status.Errorf(codes.Internal, "Failed to expand local partitions: %v", expandErr)
+	}
+
+	// Step 5: Re-fetch CR and check all partitions (local + remote) at target size.
+	volumeCR, wrappedErr = n.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	if wrappedErr != nil {
+		csilog.LogErrorS(ctx, wrappedErr, "failed to re-fetch volume CR")
+		return nil, wrappedErr
+	}
+
+	if !volume.AllPartitionsExpanded(volumeCR) {
+		csilog.LogInfoS(ctx, "not all partitions expanded yet, will retry on next call")
+		return nil, status.Error(codes.Internal, "Not all partitions expanded yet, will retry")
+	}
+
+	// Step 6: Grow MD array and XFS filesystem.
+	err = volume.FinishExpansion(ctx, req.GetVolumeId(), req.GetVolumePath())
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to finish expansion")
+		return nil, status.Errorf(codes.Internal, "Failed to finish expansion: %v", err)
+	}
+
+	// Step 7: Transition phase to Synced.
+	volumeCR.Status.Phase = k8s.PhaseSynced
+	err = n.k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to update volume phase to Synced")
+		return nil, status.Errorf(codes.Internal, "Failed to update volume phase: %v", err)
+	}
+
+	csilog.LogInfoS(ctx, "volume expansion complete",
+		"capacityBytes", volumeCR.Spec.CapacityBytes)
+
+	return &csi.NodeExpandVolumeResponse{
+		CapacityBytes: volumeCR.Spec.CapacityBytes,
+	}, nil
 }
 
 // NodeGetInfo get the node info.

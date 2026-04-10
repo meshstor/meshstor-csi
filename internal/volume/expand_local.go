@@ -134,6 +134,55 @@ func FinishExpansion(ctx context.Context, volumeID string, mountPath string) err
 	return nil
 }
 
+// growMembersInPlace attempts to grow each undersized MD member partition
+// in place up to targetSize. Members already at target or involved in a
+// replacement operation are skipped. Failures are logged but not fatal —
+// the caller falls through to create replacement partitions instead.
+func growMembersInPlace(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	allLocalPartitions []blkid.DeviceInfo,
+	mdDevice *blkid.DeviceInfo,
+	targetSize uint64,
+	drivesPerCopy int,
+) error {
+	resizedCount := countResizedPartitions(allLocalPartitions, targetSize)
+	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
+
+	for _, partition := range mdMembers {
+		if resizedCount >= drivesPerCopy {
+			break
+		}
+		if partition.Size >= targetSize {
+			continue
+		}
+		if isMemberInReplacementOperation(partition.MDState) {
+			continue
+		}
+
+		growErr := goparted.GrowPartition(ctx, partition.ParentName, partition.PartitionUUID, targetSize)
+		if growErr != nil {
+			csilog.LogInfoS(ctx, "in-place grow failed, will create replacement",
+				"partitionUUID", partition.PartitionUUID, "reason", growErr.Error())
+
+			continue
+		}
+
+		devicecache.Invalidate(ctx)
+		csilog.LogInfoS(ctx, "grew local partition in-place",
+			"partitionUUID", partition.PartitionUUID, "targetSize", targetSize)
+
+		err := k8sClient.UpdatePartitionSize(ctx, volumeCR, partition.PartitionUUID, int64(targetSize)) //nolint:gosec // capacity is always positive
+		if err != nil {
+			return fmt.Errorf("failed to update partition size after in-place growth: %w", err)
+		}
+		resizedCount++
+	}
+
+	return nil
+}
+
 // ExpandLocalPartitions is an idempotent function that expands local partitions
 // to the new capacity. It can be called repeatedly and will make progress each
 // time without duplicating work. The logic follows three sequential steps:
@@ -176,34 +225,9 @@ func ExpandLocalPartitions(
 		return nil
 	}
 
-	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
-	for _, partition := range mdMembers {
-		if resizedCount >= drivesPerCopy {
-			break
-		}
-		if partition.Size >= targetSize {
-			continue
-		}
-		if isMemberInReplacementOperation(partition.MDState) {
-			continue
-		}
-
-		growErr := goparted.GrowPartition(ctx, partition.ParentName, partition.PartitionUUID, targetSize)
-		if growErr == nil {
-			devicecache.Invalidate(ctx)
-			csilog.LogInfoS(ctx, "grew local partition in-place",
-				"partitionUUID", partition.PartitionUUID, "targetSize", targetSize)
-
-			err = k8sClient.UpdatePartitionSize(ctx, volumeCR, partition.PartitionUUID, int64(targetSize)) //nolint:gosec // capacity is always positive
-			if err != nil {
-				return fmt.Errorf("failed to update partition size after in-place growth: %w", err)
-			}
-			resizedCount++
-
-			continue
-		}
-		csilog.LogInfoS(ctx, "in-place grow failed, will create replacement",
-			"partitionUUID", partition.PartitionUUID, "reason", growErr.Error())
+	err = growMembersInPlace(ctx, k8sClient, volumeCR, allLocalPartitions, mdDevice, targetSize, drivesPerCopy)
+	if err != nil {
+		return err
 	}
 
 	// Step 2: Create replacement partitions for the deficit.
@@ -215,7 +239,7 @@ func ExpandLocalPartitions(
 	resizedCount = countResizedPartitions(allLocalPartitions, targetSize)
 	neededCount := drivesPerCopy - resizedCount
 
-	for i := 0; i < neededCount; i++ {
+	for range neededCount {
 		expansionPartition, createErr := findOrCreateExpansionPartition(ctx, volumeCR, localNode, targetSize)
 		if createErr != nil {
 			return fmt.Errorf("failed to find or create expansion partition: %w", createErr)
@@ -240,7 +264,7 @@ func ExpandLocalPartitions(
 		return err
 	}
 
-	mdMembers = filterMDMembers(allLocalPartitions, mdDevice)
+	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
 	undersized := filterUndersizedNotReplacing(mdMembers, targetSize)
 
 	if len(undersized) == 0 {
@@ -249,7 +273,7 @@ func ExpandLocalPartitions(
 
 	nonMemberResized := filterNonMemberResized(allLocalPartitions, mdDevice, targetSize)
 	if len(nonMemberResized) < len(undersized) {
-		return fmt.Errorf("have %d replacement partitions but need %d", len(nonMemberResized), len(undersized))
+		return fmt.Errorf("%w: have %d but need %d", ErrNotEnoughReplacements, len(nonMemberResized), len(undersized))
 	}
 
 	for i, member := range undersized {

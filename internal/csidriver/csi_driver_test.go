@@ -240,6 +240,7 @@ func TestNodeGetCapabilities(t *testing.T) {
 		csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME: true,
 		csi.NodeServiceCapability_RPC_GET_VOLUME_STATS:     true,
 		csi.NodeServiceCapability_RPC_VOLUME_CONDITION:     true,
+		csi.NodeServiceCapability_RPC_EXPAND_VOLUME:        true,
 	}
 
 	if len(resp.GetCapabilities()) != len(expectedCaps) {
