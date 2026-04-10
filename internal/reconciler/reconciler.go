@@ -341,7 +341,7 @@ func ExpandRemoteVolumes(
 			continue
 		}
 
-		expandErr := volume.ExpandRemoteVolume(ctx, k8sClient, volumeCR, nodes[nodeID])
+		expandErr := volume.ExpandRemoteVolume(ctx, k8sClient, volumeCR, nodes[nodeID], nodes[volumeCR.Status.NodeName])
 		volumeLock.Unlock(volumeCR.Name)
 
 		if expandErr != nil {

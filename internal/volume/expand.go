@@ -10,13 +10,19 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-var errNoFreeSpaceForExpansion = errors.New("no drive with enough free space for expansion partition")
+var (
+	errNoFreeSpaceForExpansion = errors.New("no drive with enough free space for expansion partition")
+	errNoTransportFound        = errors.New("no transport found")
+)
 
 // ExpandRemoteVolume creates expansion partitions on the local node for a
 // remote volume that is in PhaseExpanding. For each local partition that is
@@ -25,11 +31,14 @@ var errNoFreeSpaceForExpansion = errors.New("no drive with enough free space for
 // is idempotent: it uses a count-based guard (non-Deleting entries for this
 // node > DrivesPerCopy) to detect expansion already in flight, and a
 // find-or-create pattern to recover from CR update failures.
+//
+//nolint:funlen // it is just long, not complex
 func ExpandRemoteVolume(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
 	localNode nodeinfo.NodeInfo,
+	remoteNode nodeinfo.NodeInfo,
 ) error {
 	if volumeCR.Status.Phase != k8s.PhaseExpanding {
 		return nil
@@ -58,6 +67,15 @@ func ExpandRemoteVolume(
 				"pvc", volumeCR.Name, "nodeID", localNode.NodeID)
 
 			return nil
+		}
+
+		// Try in-place growth first
+		grown, err := tryGrowPartition(ctx, k8sClient, volumeCR, partition, targetSize, localNode, remoteNode)
+		if err != nil {
+			return err
+		}
+		if grown {
+			continue
 		}
 
 		// Find-or-create: check disk for existing expansion partition
@@ -99,6 +117,76 @@ func countNonDeletingPartitions(partitions []meshstorv1.MeshStorVolumePartition,
 	}
 
 	return count
+}
+
+// tryGrowPartition attempts to grow an existing partition in place to the
+// target size. On success it re-enables the NVMe-oF namespace export and
+// updates the CR partition size. Returns (true, nil) on success,
+// (false, nil) when growth is not possible (not enough contiguous space or
+// partition not found on disk), or (false, err) on unexpected errors.
+func tryGrowPartition(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	partition meshstorv1.MeshStorVolumePartition,
+	targetSize uint64,
+	localNode nodeinfo.NodeInfo,
+	remoteNode nodeinfo.NodeInfo,
+) (bool, error) {
+	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		return false, fmt.Errorf("failed to find partitions by volume ID: %w", err)
+	}
+
+	// Find the partition on disk to get ParentName
+	var diskPartition *blkid.DeviceInfo
+	for i := range localPartitions {
+		if localPartitions[i].PartitionUUID == partition.PartitionUUID {
+			diskPartition = &localPartitions[i]
+
+			break
+		}
+	}
+	if diskPartition == nil {
+		return false, nil
+	}
+
+	err = goparted.GrowPartition(ctx, diskPartition.ParentName, partition.PartitionUUID, targetSize)
+	if err != nil {
+		csilog.LogInfoS(ctx, "in-place grow failed, will create new partition",
+			"pvc", volumeCR.Name, "partitionUUID", partition.PartitionUUID, "error", err)
+
+		return false, nil
+	}
+
+	transport, _, _, found := network.GetTransportAndAddresses(
+		localNode.RDMAAddresses, remoteNode.RDMAAddresses,
+		localNode.TCPAddresses, remoteNode.TCPAddresses,
+	)
+	if !found {
+		return false, fmt.Errorf("%w between %s and %s", errNoTransportFound, localNode.NodeID, remoteNode.NodeID)
+	}
+
+	nvmeofPartition := nvmeof.Partition{
+		PartitionUUID:     partition.PartitionUUID,
+		RemoteNodeID:      volumeCR.Status.NodeName,
+		NVMEoFNamespaceID: partition.NVMEoFNamespaceID,
+		NVMEoFTransport:   transport,
+	}
+	err = nvmeof.ReenablePartitionExport(nvmeofPartition, localNode.NodeID)
+	if err != nil {
+		return false, fmt.Errorf("failed to reenable partition export: %w", err)
+	}
+
+	err = k8sClient.UpdatePartitionSize(ctx, volumeCR, partition.PartitionUUID, int64(targetSize)) //nolint:gosec // size is always positive
+	if err != nil {
+		return false, fmt.Errorf("failed to update partition size: %w", err)
+	}
+
+	csilog.LogInfoS(ctx, "grew partition in place",
+		"pvc", volumeCR.Name, "partitionUUID", partition.PartitionUUID, "newSize", targetSize)
+
+	return true, nil
 }
 
 // findOrCreateExpansionPartition checks disk for an existing partition that

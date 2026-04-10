@@ -12,8 +12,10 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 func TestExpandRemoteVolume_SkipsWhenNotExpanding(t *testing.T) {
@@ -22,7 +24,7 @@ func TestExpandRemoteVolume_SkipsWhenNotExpanding(t *testing.T) {
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Status.Phase = k8s.PhaseSynced
 
-	err := ExpandRemoteVolume(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"})
+	err := ExpandRemoteVolume(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -43,14 +45,14 @@ func TestExpandRemoteVolume_SkipsWhenExpansionInFlight(t *testing.T) {
 	}
 
 	// nonDeletingCount for node-a = 2, DrivesPerCopy = 1 → 2 > 1 → skip
-	err := ExpandRemoteVolume(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"})
+	err := ExpandRemoteVolume(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	// Verify no new partitions were added (count stays at 2)
 	count := 0
 	for _, p := range volumeCR.Status.Partitions {
-		if p.NodeID == "node-a" {
+		if p.NodeID == "node-a" { //nolint:goconst // test value, not worth a constant
 			count++
 		}
 	}
@@ -72,7 +74,7 @@ func TestExpandRemoteVolume_SkipsWhenPartitionAlreadyCorrectSize(t *testing.T) {
 		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
 	}
 
-	err := ExpandRemoteVolume(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"})
+	err := ExpandRemoteVolume(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -127,6 +129,12 @@ func TestExpandRemoteVolume_CreatesExpansionPartition(t *testing.T) { //nolint:p
 			}, nil
 		})
 
+	// GrowPartition: fail so we fall through to create-new-partition path
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			return goparted.ErrNoSuitableFreeRegionFound
+		})
+
 	// UpdateVolumeLocalPartition: capture the call and verify args
 	var capturedState string
 	var capturedUUID string
@@ -148,7 +156,7 @@ func TestExpandRemoteVolume_CreatesExpansionPartition(t *testing.T) { //nolint:p
 
 	t.Cleanup(patches.Reset)
 
-	err := ExpandRemoteVolume(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"})
+	err := ExpandRemoteVolume(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -188,6 +196,12 @@ func TestExpandRemoteVolume_FindsExistingPartitionOnDisk(t *testing.T) { //nolin
 			}, nil
 		})
 
+	// GrowPartition: fail so we fall through to create-new-partition path
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			return goparted.ErrNoSuitableFreeRegionFound
+		})
+
 	var capturedUUID string
 	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeLocalPartition",
 		func(_ context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error) {
@@ -203,7 +217,7 @@ func TestExpandRemoteVolume_FindsExistingPartitionOnDisk(t *testing.T) { //nolin
 		})
 	t.Cleanup(patches.Reset)
 
-	err := ExpandRemoteVolume(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"})
+	err := ExpandRemoteVolume(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -254,5 +268,167 @@ func TestCountNonDeletingPartitions(t *testing.T) {
 				t.Fatalf("countNonDeletingPartitions()=%d, want %d", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestTryGrowPartition_GrowSucceeds(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-test-grow"
+	volumeCR.Status.NodeName = "consumer-node"
+
+	partition := meshstorv1.MeshStorVolumePartition{
+		NodeID:            "node-a",
+		PartitionUUID:     "uuid-old",
+		State:             k8s.StateSynced,
+		SizeBytes:         1 << 30,
+		NVMEoFNamespaceID: 1,
+	}
+
+	localNode := nodeinfo.NodeInfo{
+		NodeID:       "node-a",
+		TCPAddresses: "10.0.0.1",
+	}
+	remoteNode := nodeinfo.NodeInfo{
+		NodeID:       "consumer-node",
+		TCPAddresses: "10.0.0.2",
+	}
+
+	patches := gomonkey.NewPatches()
+
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: "uuid-old", Size: 1 << 30, ParentName: "nvme0n1"},
+			}, nil
+		})
+
+	var growCalled bool
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, deviceName string, partitionUUID string, _ uint64) error {
+			growCalled = true
+			if deviceName != "nvme0n1" {
+				t.Fatalf("expected deviceName nvme0n1, got %s", deviceName)
+			}
+			if partitionUUID != "uuid-old" {
+				t.Fatalf("expected partitionUUID uuid-old, got %s", partitionUUID)
+			}
+
+			return nil
+		})
+
+	var reenableCalled bool
+	patches.ApplyFunc(nvmeof.ReenablePartitionExport,
+		func(partition nvmeof.Partition, localNodeID string) error {
+			reenableCalled = true
+			if partition.PartitionUUID != "uuid-old" {
+				t.Fatalf("expected PartitionUUID uuid-old, got %s", partition.PartitionUUID)
+			}
+			if partition.RemoteNodeID != "consumer-node" {
+				t.Fatalf("expected RemoteNodeID consumer-node, got %s", partition.RemoteNodeID)
+			}
+			if localNodeID != "node-a" {
+				t.Fatalf("expected localNodeID node-a, got %s", localNodeID)
+			}
+
+			return nil
+		})
+
+	var updatedSize int64
+	patches.ApplyMethodFunc(k8sClient, "UpdatePartitionSize",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, sizeBytes int64) error {
+			updatedSize = sizeBytes
+
+			return nil
+		})
+
+	t.Cleanup(patches.Reset)
+
+	grown, err := tryGrowPartition(ctx, k8sClient, volumeCR, partition, 2<<30, localNode, remoteNode)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !grown {
+		t.Fatal("expected grown=true")
+	}
+	if !growCalled {
+		t.Fatal("GrowPartition was not called")
+	}
+	if !reenableCalled {
+		t.Fatal("ReenablePartitionExport was not called")
+	}
+	if updatedSize != 2<<30 {
+		t.Fatalf("expected updated size %d, got %d", 2<<30, updatedSize)
+	}
+}
+
+func TestTryGrowPartition_GrowFails(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-test-grow-fail"
+
+	partition := meshstorv1.MeshStorVolumePartition{
+		NodeID:        "node-a",
+		PartitionUUID: "uuid-old",
+		State:         k8s.StateSynced,
+		SizeBytes:     1 << 30,
+	}
+
+	patches := gomonkey.NewPatches()
+
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: "uuid-old", Size: 1 << 30, ParentName: "nvme0n1"},
+			}, nil
+		})
+
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			return goparted.ErrNoSuitableFreeRegionFound
+		})
+
+	t.Cleanup(patches.Reset)
+
+	grown, err := tryGrowPartition(ctx, nil, volumeCR, partition, 2<<30, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if grown {
+		t.Fatal("expected grown=false when GrowPartition fails")
+	}
+}
+
+func TestTryGrowPartition_PartitionNotOnDisk(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-test-not-on-disk"
+
+	partition := meshstorv1.MeshStorVolumePartition{
+		NodeID:        "node-a",
+		PartitionUUID: "uuid-missing",
+		State:         k8s.StateSynced,
+		SizeBytes:     1 << 30,
+	}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: "uuid-other", Size: 1 << 30, ParentName: "nvme0n1"},
+			}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	grown, err := tryGrowPartition(ctx, nil, volumeCR, partition, 2<<30, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if grown {
+		t.Fatal("expected grown=false when partition not found on disk")
 	}
 }
