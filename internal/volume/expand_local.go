@@ -10,6 +10,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
@@ -35,6 +36,68 @@ func AllPartitionsExpanded(volumeCR *meshstorv1.MeshStorVolume) bool {
 	}
 
 	return expandedCount >= expectedCount
+}
+
+// countResizedPartitions returns how many partitions in the slice have
+// Size >= targetSize.
+func countResizedPartitions(partitions []blkid.DeviceInfo, targetSize uint64) int {
+	count := 0
+	for _, p := range partitions {
+		if p.Size >= targetSize {
+			count++
+		}
+	}
+
+	return count
+}
+
+// filterMDMembers returns the subset of partitions that are members of the
+// given MD device (present in mdDevice.MDMembers by name).
+func filterMDMembers(partitions []blkid.DeviceInfo, mdDevice *blkid.DeviceInfo) []blkid.DeviceInfo {
+	var members []blkid.DeviceInfo
+	for _, p := range partitions {
+		if _, ok := mdDevice.MDMembers[p.Name]; ok {
+			members = append(members, p)
+		}
+	}
+
+	return members
+}
+
+// isMemberInReplacementOperation returns true if the MD member state indicates
+// that a replacement operation is in progress — either the member is being
+// replaced (want_replacement) or it is a new replacement member syncing in
+// (spare,replacement).
+func isMemberInReplacementOperation(mdState string) bool {
+	return mdraid.IsMemberBeingReplaced(mdState) || mdraid.IsUnsyncedReplacementMember(mdState)
+}
+
+// filterUndersizedNotReplacing returns members whose Size < targetSize and
+// that are not currently involved in a replacement operation. These are the
+// members that need to be replaced with larger partitions.
+func filterUndersizedNotReplacing(members []blkid.DeviceInfo, targetSize uint64) []blkid.DeviceInfo {
+	var result []blkid.DeviceInfo
+	for _, m := range members {
+		if m.Size < targetSize && !isMemberInReplacementOperation(m.MDState) {
+			result = append(result, m)
+		}
+	}
+
+	return result
+}
+
+// filterNonMemberResized returns partitions that are NOT members of the MD
+// device and whose Size >= targetSize. These are candidate replacement
+// partitions that have been created but not yet added to the array.
+func filterNonMemberResized(partitions []blkid.DeviceInfo, mdDevice *blkid.DeviceInfo, targetSize uint64) []blkid.DeviceInfo {
+	var result []blkid.DeviceInfo
+	for _, p := range partitions {
+		if _, isMember := mdDevice.MDMembers[p.Name]; !isMember && p.Size >= targetSize {
+			result = append(result, p)
+		}
+	}
+
+	return result
 }
 
 // FinishExpansion grows the MD array and XFS filesystem after all partition
