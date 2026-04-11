@@ -18,19 +18,19 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-func TestExpandRemoteVolume_SkipsWhenNotExpanding(t *testing.T) {
+func TestExpandRemotePartitions_SkipsWhenNotExpanding(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Status.Phase = k8s.PhaseSynced
 
-	err := ExpandRemoteVolume(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	err := ExpandRemotePartitions(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
-func TestExpandRemoteVolume_SkipsWhenExpansionInFlight(t *testing.T) {
+func TestExpandRemotePartitions_SkipsWhenExpansionInFlight(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	volumeCR := &meshstorv1.MeshStorVolume{}
@@ -45,7 +45,7 @@ func TestExpandRemoteVolume_SkipsWhenExpansionInFlight(t *testing.T) {
 	}
 
 	// nonDeletingCount for node-a = 2, DrivesPerCopy = 1 → 2 > 1 → skip
-	err := ExpandRemoteVolume(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	err := ExpandRemotePartitions(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestExpandRemoteVolume_SkipsWhenExpansionInFlight(t *testing.T) {
 	}
 }
 
-func TestExpandRemoteVolume_SkipsWhenPartitionAlreadyCorrectSize(t *testing.T) {
+func TestExpandRemotePartitions_SkipsWhenPartitionAlreadyCorrectSize(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	volumeCR := &meshstorv1.MeshStorVolume{}
@@ -74,7 +74,7 @@ func TestExpandRemoteVolume_SkipsWhenPartitionAlreadyCorrectSize(t *testing.T) {
 		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
 	}
 
-	err := ExpandRemoteVolume(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	err := ExpandRemotePartitions(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestExpandRemoteVolume_SkipsWhenPartitionAlreadyCorrectSize(t *testing.T) {
 	}
 }
 
-func TestExpandRemoteVolume_CreatesExpansionPartition(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
+func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
 	ctx := context.Background()
 	k8sClient := &k8s.Client{}
 
@@ -156,7 +156,7 @@ func TestExpandRemoteVolume_CreatesExpansionPartition(t *testing.T) { //nolint:p
 
 	t.Cleanup(patches.Reset)
 
-	err := ExpandRemoteVolume(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	err := ExpandRemotePartitions(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestExpandRemoteVolume_CreatesExpansionPartition(t *testing.T) { //nolint:p
 	}
 }
 
-func TestExpandRemoteVolume_FindsExistingPartitionOnDisk(t *testing.T) { //nolint:paralleltest // gomonkey
+func TestExpandRemotePartitions_FindsExistingPartitionOnDisk(t *testing.T) { //nolint:paralleltest // gomonkey
 	ctx := context.Background()
 	k8sClient := &k8s.Client{}
 
@@ -217,7 +217,7 @@ func TestExpandRemoteVolume_FindsExistingPartitionOnDisk(t *testing.T) { //nolin
 		})
 	t.Cleanup(patches.Reset)
 
-	err := ExpandRemoteVolume(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	err := ExpandRemotePartitions(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

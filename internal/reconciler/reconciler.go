@@ -48,7 +48,7 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 		csilog.LogErrorS(ctx, err, "failed to export partitions")
 	}
 
-	ExpandRemoteVolumes(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
+	ExpandRemotePartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
 
 	ProcessDeletingPartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs)
 
@@ -315,11 +315,11 @@ func matchPartitionNSIDs(crPartitions []meshstorv1.MeshStorVolumePartition, node
 	return result
 }
 
-// ExpandRemoteVolumes iterates over remote volumes in PhaseExpanding and
+// ExpandRemotePartitions iterates over remote volumes in PhaseExpanding and
 // creates expansion partitions on the local node for undersized partitions.
 // Runs only for volumes where this node is a provider (NodeName != localNode)
 // and has partitions.
-func ExpandRemoteVolumes(
+func ExpandRemotePartitions(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	nodeID string,
@@ -341,7 +341,7 @@ func ExpandRemoteVolumes(
 			continue
 		}
 
-		expandErr := volume.ExpandRemoteVolume(ctx, k8sClient, volumeCR, nodes[nodeID], nodes[volumeCR.Status.NodeName])
+		expandErr := volume.ExpandRemotePartitions(ctx, k8sClient, volumeCR, nodes[nodeID], nodes[volumeCR.Status.NodeName])
 		volumeLock.Unlock(volumeCR.Name)
 
 		if expandErr != nil {
