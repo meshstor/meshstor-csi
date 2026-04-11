@@ -212,26 +212,33 @@ func TestFilterUndersizedNotReplacing(t *testing.T) {
 	}
 }
 
-func TestFilterNonMemberResized(t *testing.T) {
+func TestFilterReplacementCandidates(t *testing.T) {
 	t.Parallel()
 
 	allPartitions := []blkid.DeviceInfo{
 		{Name: "nvme0n1p1", Size: 2 << 30},
 		{Name: "nvme1n1p1", Size: 1 << 30},
 		{Name: "nvme2n1p1", Size: 2 << 30},
+		{Name: "nvme3n1p1", Size: 2 << 30},
+		{Name: "nvme4n1p1", Size: 2 << 30},
 	}
 	mdDevice := &blkid.DeviceInfo{
 		MDMembers: map[string]string{
 			"nvme0n1p1": "in_sync",
+			"nvme3n1p1": "spare",             // added on prior call, replacement not initiated
+			"nvme4n1p1": "spare,replacement", // active replacement — should be excluded
 		},
 	}
 
-	nonMembers := filterNonMemberResized(allPartitions, mdDevice, 2<<30)
-	if len(nonMembers) != 1 {
-		t.Fatalf("filterNonMemberResized() returned %d, want 1", len(nonMembers))
+	candidates := filterReplacementCandidates(allPartitions, mdDevice, 2<<30)
+	if len(candidates) != 2 {
+		t.Fatalf("filterReplacementCandidates() returned %d, want 2", len(candidates))
 	}
-	if nonMembers[0].Name != "nvme2n1p1" {
-		t.Fatalf("expected nvme2n1p1, got %s", nonMembers[0].Name)
+	if candidates[0].Name != "nvme2n1p1" {
+		t.Fatalf("expected nvme2n1p1, got %s", candidates[0].Name)
+	}
+	if candidates[1].Name != "nvme3n1p1" {
+		t.Fatalf("expected nvme3n1p1, got %s", candidates[1].Name)
 	}
 }
 
@@ -320,7 +327,9 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 	volumeCR.Spec.DrivesPerCopy = 1
 
 	replaceCalled := false
+	addMemberCalled := false
 	findCallCount := 0
+	findMDCallCount := 0
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
 		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
@@ -339,6 +348,8 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 		})
 	patches.ApplyFunc(FindMDDeviceByVolumeID,
 		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			findMDCallCount++
+
 			return &blkid.DeviceInfo{
 				Name:      "md0",
 				MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
@@ -356,11 +367,16 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
 			return volumeCR, nil
 		})
-	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool) error { return nil })
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool) error {
+		addMemberCalled = true
+
+		return nil
+	})
 	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(mdraid.ReplaceMember,
 		func(_ context.Context, _ string, _ string, _ string) error {
 			replaceCalled = true
+
 			return nil
 		})
 	patches.ApplyFunc((*k8s.Client).RequestVolumePartitionStateUpdate,
@@ -373,6 +389,89 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if !addMemberCalled {
+		t.Fatal("expected AddMember to be called")
+	}
+	if !replaceCalled {
+		t.Fatal("expected ReplaceMember to be called")
+	}
+	if findMDCallCount != 2 {
+		t.Fatalf("FindMDDeviceByVolumeID called %d times, want 2", findMDCallCount)
+	}
+}
+
+// TestExpandLocalPartitions_RetryAfterAddMemberSucceeded simulates a retry
+// where AddMember succeeded on a prior call but ReplaceMember was not reached.
+// The replacement partition is now a spare member. The function must skip
+// AddMember and proceed directly to ReplaceMember.
+func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-retry-replace"
+	volumeCR.Spec.DrivesPerCopy = 1
+
+	addMemberCalled := false
+	replaceCalled := false
+	patches := gomonkey.NewPatches()
+	// Disk shows both old undersized member and new resized partition.
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "uuid-old", Size: 1 << 30},
+				{Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: "uuid-new", Size: 2 << 30},
+			}, nil
+		})
+	// MD device shows nvme1n1p1 as spare — it was added on the prior call.
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name: "md0",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "spare",
+				},
+			}, nil
+		})
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			return errNoFreeSpaceForExpansion
+		})
+	// Step 2 finds existing partition on disk — no new creation needed.
+	patches.ApplyFunc(findOrCreateExpansionPartition,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "uuid-new", Size: 2 << 30}, nil
+		})
+	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
+		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+			return volumeCR, nil
+		})
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool) error {
+		addMemberCalled = true
+
+		return nil
+	})
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, _ string, _ string) error {
+			replaceCalled = true
+
+			return nil
+		})
+	patches.ApplyFunc((*k8s.Client).RequestVolumePartitionStateUpdate,
+		func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
+			return nil
+		})
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if addMemberCalled {
+		t.Fatal("AddMember should NOT be called — partition is already a spare member")
 	}
 	if !replaceCalled {
 		t.Fatal("expected ReplaceMember to be called")

@@ -43,6 +43,19 @@ func AllPartitionsExpanded(volumeCR *meshstorv1.MeshStorVolume) bool {
 	return expandedCount >= expectedCount
 }
 
+// countResizedInSyncMembers returns how many MD members are both at target
+// size and in_sync. Spare members awaiting replacement don't count.
+func countResizedInSyncMembers(members []blkid.DeviceInfo, targetSize uint64) int {
+	count := 0
+	for _, m := range members {
+		if m.Size >= targetSize && mdraid.HasMemberStateFlag(m.MDState, mdraid.MemberStateInSync) {
+			count++
+		}
+	}
+
+	return count
+}
+
 // countResizedPartitions returns how many partitions in the slice have
 // Size >= targetSize.
 func countResizedPartitions(partitions []blkid.DeviceInfo, targetSize uint64) int {
@@ -91,14 +104,29 @@ func filterUndersizedNotReplacing(members []blkid.DeviceInfo, targetSize uint64)
 	return result
 }
 
-// filterNonMemberResized returns partitions that are NOT members of the MD
-// device and whose Size >= targetSize. These are candidate replacement
-// partitions that have been created but not yet added to the array.
-func filterNonMemberResized(partitions []blkid.DeviceInfo, mdDevice *blkid.DeviceInfo, targetSize uint64) []blkid.DeviceInfo {
+// filterReplacementCandidates returns partitions at target size that can serve
+// as replacement candidates. A candidate is either:
+//   - A non-member partition (not yet added to the array), or
+//   - A spare member not involved in an active replacement (added on a prior
+//     call but mdadm --replace was not initiated before the function returned).
+func filterReplacementCandidates(partitions []blkid.DeviceInfo, mdDevice *blkid.DeviceInfo, targetSize uint64) []blkid.DeviceInfo {
 	var result []blkid.DeviceInfo
-	for _, p := range partitions {
-		if _, isMember := mdDevice.MDMembers[p.Name]; !isMember && p.Size >= targetSize {
-			result = append(result, p)
+	for _, partition := range partitions {
+		if partition.Size < targetSize {
+			continue
+		}
+
+		memberState, isMember := mdDevice.MDMembers[partition.Name]
+		if !isMember {
+			result = append(result, partition)
+
+			continue
+		}
+
+		// Already a member — only usable if it is a spare not in active replacement.
+		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) &&
+			!isMemberInReplacementOperation(memberState) {
+			result = append(result, partition)
 		}
 	}
 
@@ -217,10 +245,13 @@ func ExpandLocalPartitions(
 	}
 
 	// Step 1: Grow MD members in-place where possible.
-	resizedCount := countResizedPartitions(allLocalPartitions, targetSize)
-	if resizedCount >= drivesPerCopy {
+	// Count only in_sync members at target size — spare members awaiting
+	// replacement don't count as "expanded" even though they're on disk.
+	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
+	resizedMembers := countResizedInSyncMembers(mdMembers, targetSize)
+	if resizedMembers >= drivesPerCopy {
 		csilog.LogInfoS(ctx, "local partitions already expanded",
-			"resized", resizedCount, "drivesPerCopy", drivesPerCopy)
+			"resizedMembers", resizedMembers, "drivesPerCopy", drivesPerCopy)
 
 		return nil
 	}
@@ -236,7 +267,7 @@ func ExpandLocalPartitions(
 		return err
 	}
 
-	resizedCount = countResizedPartitions(allLocalPartitions, targetSize)
+	resizedCount := countResizedPartitions(allLocalPartitions, targetSize)
 	neededCount := drivesPerCopy - resizedCount
 
 	for range neededCount {
@@ -259,35 +290,46 @@ func ExpandLocalPartitions(
 	}
 
 	// Step 3: Initiate mdadm --replace for undersized members.
+	// Re-fetch both disk and MD state so that partitions added by a prior
+	// partial run are visible as spare members rather than missed entirely.
 	allLocalPartitions, err = volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
 	if err != nil {
 		return err
 	}
 
-	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
+	mdDevice, err = FindMDDeviceByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		return err
+	}
+
+	mdMembers = filterMDMembers(allLocalPartitions, mdDevice)
 	undersized := filterUndersizedNotReplacing(mdMembers, targetSize)
 
 	if len(undersized) == 0 {
 		return nil
 	}
 
-	nonMemberResized := filterNonMemberResized(allLocalPartitions, mdDevice, targetSize)
-	if len(nonMemberResized) < len(undersized) {
-		return fmt.Errorf("%w: have %d but need %d", ErrNotEnoughReplacements, len(nonMemberResized), len(undersized))
+	candidates := filterReplacementCandidates(allLocalPartitions, mdDevice, targetSize)
+	if len(candidates) < len(undersized) {
+		return fmt.Errorf("%w: have %d but need %d", ErrNotEnoughReplacements, len(candidates), len(undersized))
 	}
 
 	for i, member := range undersized {
-		replacement := nonMemberResized[i]
+		replacement := candidates[i]
 
-		replacementPath := filepath.Join("/dev", replacement.Name)
-		err = mdraid.AddMember(ctx, mdDevice.Name, replacementPath, false)
-		if err != nil {
-			return fmt.Errorf("failed to add replacement %s to MD device %s: %w", replacement.Name, mdDevice.Name, err)
-		}
+		// Skip AddMember if already a member (e.g. added on a prior call
+		// that failed before ReplaceMember).
+		if _, alreadyMember := mdDevice.MDMembers[replacement.Name]; !alreadyMember {
+			replacementPath := filepath.Join("/dev", replacement.Name)
+			err = mdraid.AddMember(ctx, mdDevice.Name, replacementPath, false)
+			if err != nil {
+				return fmt.Errorf("failed to add replacement %s to MD device %s: %w", replacement.Name, mdDevice.Name, err)
+			}
 
-		err = mdraid.WaitForMember(ctx, mdDevice.Name, replacement.Name)
-		if err != nil {
-			return fmt.Errorf("timed out waiting for %s in MD device %s: %w", replacement.Name, mdDevice.Name, err)
+			err = mdraid.WaitForMember(ctx, mdDevice.Name, replacement.Name)
+			if err != nil {
+				return fmt.Errorf("timed out waiting for %s in MD device %s: %w", replacement.Name, mdDevice.Name, err)
+			}
 		}
 
 		err = mdraid.ReplaceMember(ctx, mdDevice.Name, member.Name, replacement.Name)
