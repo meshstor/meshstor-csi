@@ -124,6 +124,8 @@ func countNonDeletingPartitions(partitions []meshstorv1.MeshStorVolumePartition,
 // updates the CR partition size. Returns (true, nil) on success,
 // (false, nil) when growth is not possible (not enough contiguous space or
 // partition not found on disk), or (false, err) on unexpected errors.
+//
+//nolint:funlen // it is just long, not complex
 func tryGrowPartition(
 	ctx context.Context,
 	k8sClient *k8s.Client,
