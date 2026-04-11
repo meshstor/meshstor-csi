@@ -118,6 +118,8 @@ func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vo
 // ProcessMDDevice handles a single MD device: removes faulty members, stops
 // or evicts pods as needed. Extracted from the loop in StopMDDevices so that
 // defer correctly scopes the volume lock to one device iteration.
+//
+//nolint:funlen // it is just long, not complex
 func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *volumelock.Map, nodeID string, device blkid.DeviceInfo, mdVolumeCR map[string]meshstorv1.MeshStorVolume) {
 	mountPath, err := IsMountedDevice(device.Name)
 	if err != nil {
@@ -139,6 +141,7 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 	})
 	hasActiveMembers := len(faultyMembersToRemove) < len(device.MDMembers)
 	// remove faulty members only if there are healthy members left
+	//nolint:nestif // it is readable code
 	if hasActiveMembers {
 		// Build a set of partition UUIDs in ReplacedPartitionStates so we can
 		// skip members that the reconciler's RemoveFaultyMembers should handle
