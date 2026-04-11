@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
@@ -24,7 +25,7 @@ var (
 	errNoTransportFound        = errors.New("no transport found")
 )
 
-// ExpandRemoteVolume creates expansion partitions on the local node for a
+// ExpandRemotePartitions creates expansion partitions on the local node for a
 // remote volume that is in PhaseExpanding. For each local partition that is
 // undersized relative to the target capacity, it creates a new partition of
 // the target size and adds it to the CR as StateCreated. The function
@@ -33,7 +34,7 @@ var (
 // find-or-create pattern to recover from CR update failures.
 //
 //nolint:funlen // it is just long, not complex
-func ExpandRemoteVolume(
+func ExpandRemotePartitions(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -160,6 +161,7 @@ func tryGrowPartition(
 
 		return false, nil
 	}
+	devicecache.Invalidate(ctx)
 
 	transport, _, _, found := network.GetTransportAndAddresses(
 		localNode.RDMAAddresses, remoteNode.RDMAAddresses,
