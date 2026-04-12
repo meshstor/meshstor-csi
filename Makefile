@@ -5,6 +5,21 @@
 IMG ?= ghcr.io/meshstor/meshstor-csi:edge
 IMG_TEST ?= ghcr.io/meshstor/meshstor-test:edge
 
+# Version metadata injected into internal/csidriver/csi_version.go at build
+# time. Override any of these by exporting them before invoking make (e.g. a
+# release pipeline can pin DRIVER_VERSION=v0.4.0).
+GIT_COMMIT     ?= $(shell git rev-parse HEAD 2>/dev/null)
+DRIVER_VERSION ?= $(shell git describe --tags --dirty 2>/dev/null || ( \
+    branch=$$(git rev-parse --abbrev-ref HEAD 2>/dev/null); \
+    git diff-index --quiet HEAD -- 2>/dev/null || branch=$${branch}-dirty; \
+    echo $${branch}))
+BUILD_DATE     ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+
+VERSION_PKG := github.com/meshstor/meshstor-csi/internal/csidriver
+LDFLAGS := -X $(VERSION_PKG).driverVersion=$(DRIVER_VERSION) \
+           -X $(VERSION_PKG).gitCommit=$(GIT_COMMIT) \
+           -X $(VERSION_PKG).buildDate=$(BUILD_DATE)
+
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
 GOBIN=$(shell go env GOPATH)/bin
@@ -112,7 +127,7 @@ sync-kubebuilder-tags: ## Sync file-level kubebuilder RBAC tags from function-le
 .PHONY: build
 build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/goparted hack/goparted/main.go
-	go build -o bin/manager cmd/main.go
+	go build -ldflags "$(LDFLAGS)" -o bin/manager cmd/main.go
 
 .PHONY: run
 run: manifests generate fmt vet lint ## Run a csi driver from your host.
@@ -123,7 +138,11 @@ run: manifests generate fmt vet lint ## Run a csi driver from your host.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
-	$(CONTAINER_TOOL) build --platform linux/amd64 -t ${IMG} .
+	$(CONTAINER_TOOL) build --platform linux/amd64 \
+		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
+		--build-arg DRIVER_VERSION=$(DRIVER_VERSION) \
+		--build-arg BUILD_DATE=$(BUILD_DATE) \
+		-t ${IMG} .
 
 .PHONY: docker-push
 docker-push: docker-build ## Push docker image with the manager.
@@ -142,7 +161,11 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
 	- $(CONTAINER_TOOL) buildx create --name meshstor-csi-builder
 	$(CONTAINER_TOOL) buildx use meshstor-csi-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
+	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) \
+		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
+		--build-arg DRIVER_VERSION=$(DRIVER_VERSION) \
+		--build-arg BUILD_DATE=$(BUILD_DATE) \
+		--tag ${IMG} -f Dockerfile.cross .
 	- $(CONTAINER_TOOL) buildx rm meshstor-csi-builder
 	rm Dockerfile.cross
 
