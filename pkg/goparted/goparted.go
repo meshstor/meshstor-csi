@@ -489,6 +489,108 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, drivesPerC
 	return nil
 }
 
+// GrowPartition grows an existing GPT partition to the new size by rewriting
+// the partition entry with an extended End sector. The new size must be larger
+// than the current partition size. The partition is identified by its UUID.
+// The free space immediately after the partition must be large enough to
+// accommodate the growth.
+//
+//nolint:funlen // it is just long, not complex
+func GrowPartition(ctx context.Context, deviceName string, partitionUUID string, newSizeBytes uint64) error {
+	devicePath := filepath.Join("/dev", deviceName)
+	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
+	if err != nil {
+		return err
+	}
+
+	table, err := disk.GetPartitionTable()
+	if err != nil {
+		return err
+	}
+
+	gptTable, ok := table.(*gpt.Table)
+	if !ok {
+		return ErrDiskNotGPT
+	}
+
+	if gptTable.LogicalSectorSize < 0 {
+		return ErrInvalidSectorSize
+	}
+	sectorSize := uint64(gptTable.LogicalSectorSize)
+	if sectorSize == 0 || alignBytes%sectorSize != 0 {
+		return ErrInvalidSectorSize
+	}
+	newSizeSectors := (newSizeBytes + sectorSize - 1) / sectorSize
+
+	// Find the partition by UUID
+	partIndex := -1
+	for idx, partition := range gptTable.Partitions {
+		if strings.EqualFold(partition.UUID(), partitionUUID) {
+			partIndex = idx
+			break
+		}
+	}
+	if partIndex == -1 {
+		return ErrPartitionNotFound
+	}
+
+	partition := gptTable.Partitions[partIndex]
+	currentSizeSectors := partition.End - partition.Start + 1
+	if newSizeSectors <= currentSizeSectors {
+		return nil // already large enough
+	}
+
+	// Check that the new end sector doesn't overlap the next partition or exceed disk bounds
+	newEnd := partition.Start + newSizeSectors - 1
+	sortedPartitions := getSortedPartitions(gptTable.Partitions)
+	for _, other := range sortedPartitions {
+		if other.Start <= partition.Start {
+			continue
+		}
+		if newEnd >= other.Start {
+			return fmt.Errorf("%w: not enough free space after partition to grow", ErrNoSuitableFreeRegionFound)
+		}
+
+		break // only need to check the immediate next partition
+	}
+	if newEnd > gptTable.LastDataSector() {
+		return fmt.Errorf("%w: new size exceeds disk bounds", ErrNoSuitableFreeRegionFound)
+	}
+
+	gptTable.Partitions[partIndex].End = newEnd
+	gptTable.Partitions[partIndex].Size = (newEnd - partition.Start + 1) * sectorSize
+
+	err = disk.Partition(gptTable)
+	if err != nil && !isPartitionTableRereadError(err) {
+		return err
+	}
+
+	closeErr := disk.Close()
+	if closeErr != nil {
+		return closeErr
+	}
+
+	err = ProbeDevice(ctx, deviceName)
+	if err != nil {
+		return err
+	}
+
+	return UdevSettle(ctx)
+}
+
+// GrowXFS runs `xfs_growfs` on a mounted XFS filesystem to expand it to fill
+// the underlying device.
+func GrowXFS(ctx context.Context, mountPath string) error {
+	commandArgs := []string{"xfs_growfs", mountPath}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("xfs_growfs failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	return nil
+}
+
 // GetBiggestGap finds the size of the biggest gap on devicePath.
 func GetBiggestGap(deviceName string) (uint64, error) {
 	devicePath := filepath.Join("/dev", deviceName)

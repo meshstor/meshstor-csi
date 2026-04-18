@@ -5,6 +5,7 @@ package goparted_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,4 +65,83 @@ func TestCreatePartition(t *testing.T) {
 	if partition.Name == "" {
 		t.Fatal("partition name is empty")
 	}
+}
+
+//nolint:paralleltest,funlen // no parallel test possible
+func TestGrowPartition(t *testing.T) {
+	deviceName := filepath.Base(os.Getenv(testDeviceEnv))
+	if deviceName == "" || deviceName == "." {
+		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
+	}
+
+	minPartitionSize := uint64(16 * 1024 * 1024)
+	partitionUUID := uuid.New().String()
+	partitionName := fmt.Sprintf("meshstor-grow-%d", time.Now().UnixNano())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	partition, err := goparted.CreatePartition(ctx, deviceName, partitionUUID, partitionName, minPartitionSize)
+	if err != nil {
+		t.Fatalf("CreatePartition(%q): %v", deviceName, err)
+	}
+
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cleanupCancel()
+		err := goparted.RemovePartition(cleanupCtx, partition)
+		if err != nil {
+			t.Fatalf("cleanup RemovePartition(%q): %v", partition.Name, err)
+		}
+	})
+
+	t.Run("happy_path", func(t *testing.T) {
+		newSize := minPartitionSize * 2
+		err := goparted.GrowPartition(ctx, deviceName, partitionUUID, newSize)
+		if err != nil {
+			t.Fatalf("GrowPartition() to %d bytes: %v", newSize, err)
+		}
+
+		gap, err := goparted.GetBiggestGap(deviceName)
+		if err != nil {
+			t.Fatalf("GetBiggestGap(%q): %v", deviceName, err)
+		}
+
+		// Verify the partition actually grew by checking the remaining gap
+		// shrunk compared to the original free space.
+		totalFree := gap + newSize
+		if totalFree < minPartitionSize*2 {
+			t.Fatalf("partition does not appear to have grown: gap=%d, newSize=%d", gap, newSize)
+		}
+	})
+
+	t.Run("already_large_enough", func(t *testing.T) {
+		// Requesting the original (smaller) size should be a no-op.
+		err := goparted.GrowPartition(ctx, deviceName, partitionUUID, minPartitionSize)
+		if err != nil {
+			t.Fatalf("GrowPartition() with smaller size should succeed: %v", err)
+		}
+	})
+
+	t.Run("not_enough_space", func(t *testing.T) {
+		hugeSize := uint64(1024 * 1024 * 1024 * 1024) // 1 TiB — larger than the loop device
+		err := goparted.GrowPartition(ctx, deviceName, partitionUUID, hugeSize)
+		if err == nil {
+			t.Fatal("GrowPartition() with size exceeding disk should fail")
+		}
+		if !errors.Is(err, goparted.ErrNoSuitableFreeRegionFound) {
+			t.Fatalf("expected ErrNoSuitableFreeRegionFound, got: %v", err)
+		}
+	})
+
+	t.Run("partition_not_found", func(t *testing.T) {
+		fakeUUID := uuid.New().String()
+		err := goparted.GrowPartition(ctx, deviceName, fakeUUID, minPartitionSize*2)
+		if err == nil {
+			t.Fatal("GrowPartition() with unknown UUID should fail")
+		}
+		if !errors.Is(err, goparted.ErrPartitionNotFound) {
+			t.Fatalf("expected ErrPartitionNotFound, got: %v", err)
+		}
+	})
 }

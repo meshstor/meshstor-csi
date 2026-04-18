@@ -5,13 +5,17 @@ package mdraid
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 // Create runs `mdadm --create` to create a new MD RAID device with the given
@@ -92,6 +96,8 @@ func Stop(ctx context.Context, deviceName string) error {
 }
 
 // ReplaceMember runs `mdadm --replace` to replace a member in an MD device.
+// The new member must already be part of the array (e.g. added as a spare via
+// AddMember) before calling this function.
 func ReplaceMember(ctx context.Context, deviceName string, oldMemberName string, newMemberName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
 	oldMemberPath := filepath.Join("/dev", oldMemberName)
@@ -137,6 +143,31 @@ func RemoveMember(ctx context.Context, deviceName string, memberName string) err
 	return nil
 }
 
+// Grow runs `mdadm --grow --size=max` to expand the RAID array to use the
+// full size of its component devices. This should be called after all member
+// partitions have been grown.
+//
+// If the array is currently performing resync/recovery (e.g. from a prior
+// --grow or member replacement), the error is treated as success because
+// the grow was already accepted and is in progress.
+func Grow(ctx context.Context, deviceName string) error {
+	mdDevicePath := filepath.Join("/dev", deviceName)
+	commandArgs := []string{"mdadm", "--verbose", "--grow", mdDevicePath, "--size=max"}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		outputStr := strings.TrimSuffix(string(output), "\n")
+		if strings.Contains(outputStr, "performing resync/recovery") {
+			return nil
+		}
+
+		return fmt.Errorf("mdadm grow failed: %s: %w", outputStr, err)
+	}
+	devicecache.Invalidate(ctx)
+
+	return nil
+}
+
 // AddMember runs `mdadm --manage --add` (or --re-add) to add a single
 // partition to an existing MD device.
 //
@@ -156,6 +187,41 @@ func AddMember(ctx context.Context, deviceName string, partitionPath string, reA
 	devicecache.Invalidate(ctx)
 
 	return nil
+}
+
+var errMemberDidNotAppear = errors.New("member did not appear in MD device within timeout")
+
+// WaitForMember blocks until the named partition appears as a member of the
+// given MD device by polling sysfs. Returns nil once the member directory
+// /sys/block/<mdDevice>/md/dev-<memberName> exists.
+func WaitForMember(ctx context.Context, mdDeviceName string, memberName string) error {
+	deadline := time.Now().Add(30 * time.Second) //nolint:mnd // timeout for member addition
+	memberDir := filepath.Join("/sys/block", mdDeviceName, "md", "dev-"+memberName)
+
+	for {
+		_, err := os.Stat(memberDir)
+		if err == nil {
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w: %s in %s", errMemberDidNotAppear, memberName, mdDeviceName)
+		}
+
+		csilog.LogInfoS(ctx, "waiting for member to appear in MD device",
+			"memberName", memberName, "mdDevice", mdDeviceName)
+		devicecache.Invalidate(ctx)
+
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		time.Sleep(time.Second) //nolint:mnd // poll interval for member addition
+
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 }
 
 // AddMembers adds multiple partitions to an MD device, one at a time.
