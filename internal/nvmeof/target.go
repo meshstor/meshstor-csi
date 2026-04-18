@@ -282,3 +282,24 @@ func ConfigurePartitionExport(partition Partition, portIDs []string, localNodeID
 
 	return namespacePath, changed, nil
 }
+
+// ReenablePartitionExport disables and re-enables an NVMe-oF namespace to
+// force the target to re-read the backing device size. This is needed after
+// growing a partition — nvmet caches device geometry at enable time.
+func ReenablePartitionExport(partition Partition, localNodeID string) error {
+	subsystemNQN := SubsystemQualifiedName(partition.NVMEoFTransport, localNodeID, partition.RemoteNodeID)
+	nsID := strconv.FormatUint(uint64(partition.NVMEoFNamespaceID), 10)
+	enablePath := filepath.Join(TargetRootPath, "subsystems", subsystemNQN, "namespaces", nsID, "enable")
+
+	err := os.WriteFile(enablePath, []byte("0\n"), ConfigFilePermission)
+	if err != nil {
+		return fmt.Errorf("%w: disable: %w", ErrWriteConfigValue, err)
+	}
+
+	err = os.WriteFile(enablePath, []byte("1\n"), ConfigFilePermission)
+	if err != nil {
+		return fmt.Errorf("%w: enable: %w", ErrWriteConfigValue, err)
+	}
+
+	return nil
+}
