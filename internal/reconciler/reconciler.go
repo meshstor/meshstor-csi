@@ -6,6 +6,9 @@ package reconciler
 import (
 	"context"
 	"slices"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -47,6 +50,8 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 	ProcessDeletingPartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs)
 
 	ProcessPartitionReplacements(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
+
+	RequestMissingPartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
 
 	// Filter out volumes that are currently locked by NodeStageVolume
 	// to avoid concurrent NVMe-oF connect/disconnect operations on the same subsystem.
@@ -388,4 +393,170 @@ func ProcessPartitionReplacements(
 		}
 		volumeLock.Unlock(volumeCR.Name)
 	}
+}
+
+// RequestMissingPartitions checks consumer volumes for partition deficits
+// caused by timed-out Missing partitions or increased NumberOfCopies, and
+// requests new partitions on healthy nodes to fill the gap.
+func RequestMissingPartitions(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	nodeID string,
+	volumeLock *volumelock.Map,
+	volumeCRs []meshstorv1.MeshStorVolume,
+	nodes map[string]nodeinfo.NodeInfo,
+) {
+	for index := range volumeCRs {
+		volumeCR := &volumeCRs[index]
+		if volumeCR.Status.NodeName != nodeID {
+			continue
+		}
+
+		err := volumeLock.Lock(volumeCR.Name)
+		if err != nil {
+			continue
+		}
+
+		err = requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, nodeID, nodes)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to request missing partitions", "pvc", volumeCR.Name)
+		}
+		volumeLock.Unlock(volumeCR.Name)
+	}
+}
+
+//nolint:cyclop,funlen // state machine with clear linear steps
+func requestMissingPartitionsForVolume(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	nodeID string,
+	nodes map[string]nodeinfo.NodeInfo,
+) error {
+	timeout := k8s.GetMemberMissingTimeout(volumeCR)
+	now := time.Now()
+	crChanged := false
+
+	// Step 1: Expire timed-out Missing partitions to StateDeleting
+	for i := range volumeCR.Status.Partitions {
+		partition := &volumeCR.Status.Partitions[i]
+		if partition.State != k8s.StateMissing {
+			continue
+		}
+		if partition.UpdatedAt == nil || now.Sub(partition.UpdatedAt.Time) < timeout {
+			continue
+		}
+		csilog.LogInfoS(ctx, "missing partition timed out, marking for deletion",
+			"pvc", volumeCR.Name, "partitionUUID", partition.PartitionUUID, "nodeID", partition.NodeID)
+		partition.State = k8s.StateDeleting
+		partition.UpdatedAt = &metav1.Time{Time: now}
+		crChanged = true
+	}
+
+	// Step 2: Count active partitions (not Deleting, not Replacing)
+	activeCount := 0
+	hasReplacing := false
+	for _, p := range volumeCR.Status.Partitions {
+		if p.State == k8s.StateDeleting {
+			continue
+		}
+		if p.State == k8s.StateReplacing {
+			hasReplacing = true
+			continue
+		}
+		activeCount++
+	}
+
+	// Step 3: Compute deficit
+	expected := volumeCR.Spec.NumberOfCopies * volumeCR.Spec.DrivesPerCopy
+	deficit := expected - activeCount
+	if deficit <= 0 {
+		if crChanged {
+			return k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+		}
+
+		return nil
+	}
+
+	// Step 4: Skip if replacement in progress
+	if hasReplacing {
+		if crChanged {
+			return k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+		}
+
+		return nil
+	}
+
+	// Persist Missing→Deleting transitions before requesting new partitions
+	if crChanged {
+		err := k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+		if err != nil {
+			return err
+		}
+	}
+
+	// Steps 5-7: Select nodes and append StateRequested entries
+	return selectAndRequestPartitions(ctx, k8sClient, volumeCR, nodeID, nodes, deficit, now)
+}
+
+func selectAndRequestPartitions(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	nodeID string,
+	nodes map[string]nodeinfo.NodeInfo,
+	deficit int,
+	now time.Time,
+) error {
+	// Step 5: Score and select nodes, excluding nodes with existing partitions
+	excludedNodes := make(map[string]bool)
+	for _, p := range volumeCR.Status.Partitions {
+		excludedNodes[p.NodeID] = true
+	}
+
+	partitionSize, err := k8s.GetPartitionCapacityBytes(volumeCR)
+	if err != nil {
+		return err
+	}
+
+	nodeScores := nodeinfo.ScoreNodes(ctx, nodes, nodeID, partitionSize, volumeCR.Spec.DrivesPerCopy)
+	rankedNodeIDs := make([]string, 0, len(nodeScores))
+	for _, score := range nodeScores {
+		if !excludedNodes[score.NodeID] {
+			rankedNodeIDs = append(rankedNodeIDs, score.NodeID)
+		}
+	}
+
+	if len(rankedNodeIDs) == 0 {
+		csilog.LogWarningS(ctx, "no eligible nodes to request missing partitions",
+			"pvc", volumeCR.Name, "deficit", deficit)
+
+		return nil
+	}
+
+	// Step 6: Append StateRequested entries
+	drivesPerCopy := volumeCR.Spec.DrivesPerCopy
+	requested := 0
+	for _, selectedNode := range rankedNodeIDs {
+		if requested >= deficit {
+			break
+		}
+		for driveIndex := range drivesPerCopy {
+			if requested >= deficit {
+				break
+			}
+			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+				NodeID:            selectedNode,
+				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
+				State:             k8s.StateRequested,
+				UpdatedAt:         &metav1.Time{Time: now},
+			})
+			requested++
+		}
+	}
+	csilog.LogInfoS(ctx, "requested missing partitions",
+		"pvc", volumeCR.Name, "deficit", deficit, "requested", requested)
+
+	// Step 7: Update CR
+	return k8sClient.UpdateVolumeStatus(ctx, volumeCR)
 }
