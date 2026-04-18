@@ -63,6 +63,11 @@ func ProcessPartitionReplacement(
 		return completeReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, replacing)
 	}
 
+	// No replacement in progress — during expansion, use node-paired selection
+	if volumeCR.Status.Phase == k8s.PhaseExpanding {
+		return initiateExpansionReplacement(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID)
+	}
+
 	// No replacement in progress — check if we should start one
 	if volumeCR.Spec.NumberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
 		return initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, localNodeID, nodes)
@@ -189,6 +194,180 @@ func findMDMemberByUUIDMap(mdMembers map[string]string, deviceByName map[string]
 	}
 
 	return nil, ""
+}
+
+// initiateExpansionReplacement starts an expansion replacement using node-paired
+// candidate selection. For numberOfCopies >= 2, uses mdadm --replace. For
+// numberOfCopies == 1, waits for sync then marks the old partition StateReplacing.
+func initiateExpansionReplacement(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+	localNodeID string,
+) error {
+	old, spare := findExpansionReplacementPair(volumeCR, mdDevice, deviceByName)
+	if old == nil {
+		return nil // no expansion pair ready, fall through
+	}
+
+	if volumeCR.Spec.NumberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
+		// fail+remove path: wait for sync, then mark old as replacing
+		if !mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+			return nil // rebuild still in progress, wait
+		}
+
+		csilog.LogInfoS(ctx, "expansion: marking undersized member for fail+remove",
+			"mdDeviceName", mdDevice.Name, "partition", nvmeof.NiceMeshstorPartitionName(*old))
+		volumeCR.Status.Phase = k8s.PhaseReplacing
+
+		return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, old.PartitionUUID, k8s.StateReplacing)
+	}
+
+	// mdadm --replace old --with spare
+	oldDevice, _ := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, old.PartitionUUID)
+	if oldDevice == nil {
+		return nil
+	}
+
+	err := mdraid.ReplaceMember(ctx, mdDevice.Name, oldDevice.Name, spare)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "expansion: failed to initiate member replacement",
+			"mdDeviceName", mdDevice.Name, "oldMember", oldDevice.Name, "newMember", spare)
+
+		return nil // non-fatal: retry on next Probe
+	}
+
+	spareDevice := deviceByName[spare]
+	csilog.LogInfoS(ctx, "expansion: partition replacement initiated",
+		"mdDeviceName", mdDevice.Name,
+		"oldPartition", nvmeof.NiceMeshstorPartitionName(*old),
+		"newPartition", nvmeof.NicePartitionName(spareDevice, localNodeID),
+	)
+	volumeCR.Status.Phase = k8s.PhaseReplacing
+
+	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, old.PartitionUUID, k8s.StateReplacing)
+}
+
+// findExpansionReplacementPair finds an undersized MD member and a matching
+// expansion spare from the SAME node. Node-pairing is critical: without it,
+// mdadm --replace could pair node-a's old member with node-b's spare,
+// breaking fault isolation by placing both copies on the same node.
+// Returns (oldPartition, spareMemberName) or (nil, "") if no pair is ready.
+func findExpansionReplacementPair(
+	volumeCR *meshstorv1.MeshStorVolume,
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+) (*meshstorv1.MeshStorVolumePartition, string) {
+	targetSize, err := k8s.GetPartitionCapacityBytes(volumeCR)
+	if err != nil {
+		return nil, ""
+	}
+
+	// Build partition lookup by UUID
+	partitionByUUID := make(map[string]*meshstorv1.MeshStorVolumePartition, len(volumeCR.Status.Partitions))
+	for i := range volumeCR.Status.Partitions {
+		p := &volumeCR.Status.Partitions[i]
+		if p.PartitionUUID != "" {
+			partitionByUUID[p.PartitionUUID] = p
+		}
+	}
+
+	for memberName, memberState := range mdDevice.MDMembers {
+		if mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateIdleSpare) {
+			continue // skip spares, we're looking for active members
+		}
+		device, found := deviceByName[memberName]
+		if !found {
+			continue
+		}
+
+		partition := partitionByUUID[device.PartitionUUID]
+		if partition == nil {
+			continue
+		}
+
+		if partition.SizeBytes > 0 && uint64(partition.SizeBytes) >= targetSize { //nolint:gosec // negative SizeBytes treated as undersized
+			continue // not undersized
+		}
+
+		// Find expansion partition from the SAME node — either idle spare (numberOfCopies >= 2)
+		// or in_sync member that meets target size (numberOfCopies == 1, after rebuild)
+		spare := findExpansionMemberFromNode(mdDevice, deviceByName, partitionByUUID, partition.NodeID, targetSize)
+		if spare == "" {
+			continue // expansion partition not in MD yet for this node
+		}
+
+		return partition, spare
+	}
+
+	return nil, ""
+}
+
+// findExpansionMemberFromNode returns the device name of an expansion member
+// in the MD device that belongs to the given node and meets the target size.
+// Searches idle spares first (pre-rebuild), then in_sync members (post-rebuild
+// for numberOfCopies=1 where the spare promotes to in_sync after rebuild).
+func findExpansionMemberFromNode(
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+	partitionByUUID map[string]*meshstorv1.MeshStorVolumePartition,
+	nodeID string,
+	targetSize uint64,
+) string {
+	// First pass: look for idle spare (pre-rebuild, numberOfCopies >= 2)
+	for memberName, memberState := range mdDevice.MDMembers {
+		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateIdleSpare) {
+			continue
+		}
+
+		if name := matchExpansionMember(memberName, deviceByName, partitionByUUID, nodeID, targetSize); name != "" {
+			return name
+		}
+	}
+
+	// Second pass: look for in_sync member (post-rebuild, numberOfCopies=1)
+	for memberName, memberState := range mdDevice.MDMembers {
+		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
+			continue
+		}
+		if mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateIdleSpare) {
+			continue // already checked above
+		}
+
+		if name := matchExpansionMember(memberName, deviceByName, partitionByUUID, nodeID, targetSize); name != "" {
+			return name
+		}
+	}
+
+	return ""
+}
+
+// matchExpansionMember checks if a given MD member is an expansion partition
+// from the specified node that meets the target size.
+func matchExpansionMember(
+	memberName string,
+	deviceByName map[string]blkid.DeviceInfo,
+	partitionByUUID map[string]*meshstorv1.MeshStorVolumePartition,
+	nodeID string,
+	targetSize uint64,
+) string {
+	device, found := deviceByName[memberName]
+	if !found {
+		return ""
+	}
+
+	partition := partitionByUUID[device.PartitionUUID]
+	if partition == nil || partition.NodeID != nodeID {
+		return ""
+	}
+
+	if partition.SizeBytes > 0 && uint64(partition.SizeBytes) >= targetSize { //nolint:gosec // negative SizeBytes treated as undersized
+		return memberName
+	}
+
+	return ""
 }
 
 // initiateReplaceMember starts a --replace operation for numberOfCopies >= 2.

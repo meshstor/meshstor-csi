@@ -692,3 +692,241 @@ func TestRecoverMissedCRUpdateNoRecoveryOnGenuineFailure(t *testing.T) {
 		t.Error("Phase should NOT be set to Replacing for genuine failure")
 	}
 }
+
+//nolint:funlen // table-driven test
+func TestFindExpansionReplacementPair(t *testing.T) {
+	t.Parallel()
+	expansionSpare := "nvme2n1"
+
+	tests := []struct {
+		name         string
+		mdMembers    map[string]string
+		partitions   []meshstorv1.MeshStorVolumePartition
+		deviceByName map[string]blkid.DeviceInfo
+		wantOldUUID  string
+		wantSpare    string
+	}{
+		{
+			name: "no_pair_ready",
+			mdMembers: map[string]string{
+				"nvme0n1p3": "in_sync",
+				"nvme1n1":   "in_sync",
+			},
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
+				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, SizeBytes: 1 << 30},
+			},
+			deviceByName: map[string]blkid.DeviceInfo{
+				"nvme0n1p3": {Name: "nvme0n1p3", PartitionUUID: "uuid-a"},
+				"nvme1n1":   {Name: "nvme1n1", PartitionUUID: "uuid-b"},
+			},
+			wantOldUUID: "",
+			wantSpare:   "",
+		},
+		{
+			name: "finds_pair_from_same_node",
+			mdMembers: map[string]string{
+				"nvme0n1p3":    "in_sync",
+				"nvme1n1":      "in_sync",
+				expansionSpare: "spare,idle-spare",
+			},
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
+				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, SizeBytes: 1 << 30},
+				{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateExpandCreated, SizeBytes: 2 << 30},
+			},
+			deviceByName: map[string]blkid.DeviceInfo{
+				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "uuid-old-a"},
+				"nvme1n1":      {Name: "nvme1n1", PartitionUUID: "uuid-b"},
+				expansionSpare: {Name: expansionSpare, PartitionUUID: "uuid-new-a"},
+			},
+			wantOldUUID: "uuid-old-a",
+			wantSpare:   expansionSpare,
+		},
+		{
+			name: "respects_node_pairing",
+			mdMembers: map[string]string{
+				"nvme0n1p3":    "in_sync",
+				"nvme1n1":      "in_sync",
+				expansionSpare: "spare,idle-spare",
+			},
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
+				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, SizeBytes: 1 << 30},
+				{NodeID: "node-b", PartitionUUID: "uuid-new-b", State: k8s.StateExpandCreated, SizeBytes: 2 << 30},
+			},
+			deviceByName: map[string]blkid.DeviceInfo{
+				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "uuid-a"},
+				"nvme1n1":      {Name: "nvme1n1", PartitionUUID: "uuid-b"},
+				expansionSpare: {Name: expansionSpare, PartitionUUID: "uuid-new-b"},
+			},
+			wantOldUUID: "uuid-b",
+			wantSpare:   expansionSpare,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			volumeCR := &meshstorv1.MeshStorVolume{}
+			volumeCR.Spec.CapacityBytes = 2 << 30
+			volumeCR.Spec.DrivesPerCopy = 1
+			volumeCR.Status.Partitions = tt.partitions
+
+			mdDevice := blkid.DeviceInfo{Name: "md0", MDMembers: tt.mdMembers}
+
+			old, spare := findExpansionReplacementPair(volumeCR, mdDevice, tt.deviceByName)
+			if tt.wantOldUUID == "" {
+				if old != nil || spare != "" {
+					t.Fatalf("expected no pair, got old=%v spare=%s", old, spare)
+				}
+
+				return
+			}
+			if old == nil {
+				t.Fatalf("expected old with UUID %s, got nil", tt.wantOldUUID)
+			}
+			if old.PartitionUUID != tt.wantOldUUID {
+				t.Fatalf("old UUID=%s, want %s", old.PartitionUUID, tt.wantOldUUID)
+			}
+			if spare != tt.wantSpare {
+				t.Fatalf("spare=%s, want %s", spare, tt.wantSpare)
+			}
+		})
+	}
+}
+
+func TestProcessPartitionReplacement_ExpansionReplace(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-expand-replace"
+	volumeCR.Spec.CapacityBytes = 2 << 30
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Status.Phase = k8s.PhaseExpanding
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
+		{NodeID: "node-b", PartitionUUID: "uuid-old-b", State: k8s.StateSynced, SizeBytes: 1 << 30},
+		{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateExpandCreated, SizeBytes: 2 << 30},
+	}
+
+	mdDevice := blkid.DeviceInfo{
+		Name:     "md0",
+		MDAction: "idle",
+		MDState:  "active",
+		MDMembers: map[string]string{
+			"nvme0n1p3": "in_sync",
+			"nvme1n1":   "in_sync",
+			"nvme2n1":   "spare,idle-spare",
+		},
+	}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: "uuid-old-a"},
+				{Name: "nvme1n1", PartitionUUID: "uuid-old-b"},
+				{Name: "nvme2n1", PartitionUUID: "uuid-new-a"},
+			}, nil
+		})
+
+	var replacedOld string
+	var replacedWith string
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, old string, with string) error {
+			replacedOld = old
+			replacedWith = with
+
+			return nil
+		})
+
+	var updatedUUID string
+	var updatedState string
+	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+			updatedUUID = partitionUUID
+			updatedState = state
+
+			return nil
+		})
+
+	t.Cleanup(patches.Reset)
+
+	err := ProcessPartitionReplacement(ctx, k8sClient, volumeCR, mdDevice, "local-node", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if replacedOld != "nvme0n1p3" {
+		t.Fatalf("expected --replace nvme0n1p3, got %s", replacedOld)
+	}
+	if replacedWith != "nvme2n1" {
+		t.Fatalf("expected --with nvme2n1, got %s", replacedWith)
+	}
+	if updatedUUID != "uuid-old-a" {
+		t.Fatalf("expected CR update for uuid-old-a, got %s", updatedUUID)
+	}
+	if updatedState != k8s.StateReplacing {
+		t.Fatalf("expected state %s, got %s", k8s.StateReplacing, updatedState)
+	}
+}
+
+func TestProcessPartitionReplacement_ExpansionFailRemove(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-expand-failremove"
+	volumeCR.Spec.CapacityBytes = 2 << 30
+	volumeCR.Spec.NumberOfCopies = 1
+	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Status.Phase = k8s.PhaseExpanding
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", PartitionUUID: "uuid-small", State: k8s.StateSynced, SizeBytes: 1 << 30},
+		{NodeID: "node-a", PartitionUUID: "uuid-large", State: k8s.StateExpandCreated, SizeBytes: 2 << 30},
+	}
+
+	mdDevice := blkid.DeviceInfo{
+		Name:     "md0",
+		MDAction: "idle",
+		MDState:  "active",
+		MDMembers: map[string]string{
+			"nvme0n1p3": "in_sync", // old (1 GiB)
+			"nvme2n1":   "in_sync", // expansion, synced
+		},
+	}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: "uuid-small"},
+				{Name: "nvme2n1", PartitionUUID: "uuid-large"},
+			}, nil
+		})
+
+	var updatedUUID string
+	var updatedState string
+	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+			updatedUUID = partitionUUID
+			updatedState = state
+
+			return nil
+		})
+
+	t.Cleanup(patches.Reset)
+
+	err := ProcessPartitionReplacement(ctx, k8sClient, volumeCR, mdDevice, "local-node", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if updatedUUID != "uuid-small" {
+		t.Fatalf("expected CR update for uuid-small, got %s", updatedUUID)
+	}
+	if updatedState != k8s.StateReplacing {
+		t.Fatalf("expected state %s, got %s", k8s.StateReplacing, updatedState)
+	}
+}
