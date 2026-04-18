@@ -4,16 +4,20 @@
 package volume_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/agiledragon/gomonkey/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/volume"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -76,5 +80,138 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 	}
 	if volumeResourceResult != nil {
 		t.Fatal("FindVolumeCRByPartitionUUID expected nil volume resource")
+	}
+}
+
+func TestIntegrateEmptyPartitions_AddsSparesDuringExpanding(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
+	ctx := context.Background()
+	localNodeID := "local-node"
+	formattedAt := metav1.Time{Time: time.Now()}
+
+	qualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, network.TransportTCP, "remote-node", localNodeID)
+	volumeCR := meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-expand-test"},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			NumberOfCopies:     2,
+			DrivesPerCopy:      1,
+			NVMEoFNamespaceIDs: []uint32{1, 2, 3, 4},
+			FormattedAt:        &formattedAt,
+		},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			Phase:    k8s.PhaseExpanding,
+			NodeName: localNodeID,
+			Partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "remote-node", PartitionUUID: "uuid-old", State: k8s.StateSynced, NVMEoFNamespaceID: 1},
+				{NodeID: "remote-node", PartitionUUID: "uuid-new", State: k8s.StateExpandCreated, NVMEoFNamespaceID: 2},
+			},
+		},
+	}
+	volumeCRs := []meshstorv1.MeshStorVolume{volumeCR}
+
+	mdDeviceUUID := volumeid.GetMDDeviceUUID("pvc-expand-test")
+	healthyMDDevices := map[string]blkid.DeviceInfo{
+		mdDeviceUUID: {
+			Name:   "md0",
+			MDUUID: mdDeviceUUID,
+			MDMembers: map[string]string{
+				"nvme0n1p3": "in_sync",
+				"nvme1n1":   "in_sync",
+			},
+			MDState:  "active",
+			MDAction: "idle",
+		},
+	}
+
+	// The expansion partition to be added as spare
+	emptyPartitions := []blkid.DeviceInfo{
+		{
+			Name:                "nvme2n1",
+			PartitionUUID:       "uuid-new",
+			NVMEoFQualifiedName: qualifiedName,
+			NVMEoFNamespaceID:   2,
+		},
+	}
+
+	var addedPartitions []blkid.DeviceInfo
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volume.AddPartitionsToMDDevice,
+		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
+			addedPartitions = partitions
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	volume.IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
+
+	if len(addedPartitions) != 1 {
+		t.Fatalf("expected 1 partition added, got %d", len(addedPartitions))
+	}
+	if addedPartitions[0].PartitionUUID != "uuid-new" {
+		t.Fatalf("expected uuid-new, got %s", addedPartitions[0].PartitionUUID)
+	}
+}
+
+func TestIntegrateEmptyPartitions_SkipsWhenNotExpanding(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
+	ctx := context.Background()
+	localNodeID := "local-node"
+	formattedAt := metav1.Time{Time: time.Now()}
+
+	qualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, network.TransportTCP, "remote-node", localNodeID)
+	volumeCR := meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-synced-test"},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			NumberOfCopies:     2,
+			DrivesPerCopy:      1,
+			NVMEoFNamespaceIDs: []uint32{1, 2},
+			FormattedAt:        &formattedAt,
+		},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			Phase:    k8s.PhaseSynced,
+			NodeName: localNodeID,
+			Partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "remote-node", PartitionUUID: "uuid-a", State: k8s.StateSynced, NVMEoFNamespaceID: 1},
+			},
+		},
+	}
+	volumeCRs := []meshstorv1.MeshStorVolume{volumeCR}
+
+	mdDeviceUUID := volumeid.GetMDDeviceUUID("pvc-synced-test")
+	healthyMDDevices := map[string]blkid.DeviceInfo{
+		mdDeviceUUID: {
+			Name:   "md0",
+			MDUUID: mdDeviceUUID,
+			MDMembers: map[string]string{
+				"nvme0n1p3": "in_sync",
+				"nvme1n1":   "in_sync",
+			},
+			MDState:  "active",
+			MDAction: "idle",
+		},
+	}
+
+	emptyPartitions := []blkid.DeviceInfo{
+		{
+			Name:                "nvme2n1",
+			PartitionUUID:       "uuid-extra",
+			NVMEoFQualifiedName: qualifiedName,
+			NVMEoFNamespaceID:   2,
+		},
+	}
+
+	addCalled := false
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volume.AddPartitionsToMDDevice,
+		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+			addCalled = true
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	volume.IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
+
+	if addCalled {
+		t.Fatal("expected AddPartitionsToMDDevice NOT to be called when not expanding and all members present")
 	}
 }

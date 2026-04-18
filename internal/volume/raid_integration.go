@@ -173,8 +173,11 @@ func IntegrateEmptyPartitions(
 			continue
 		}
 		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
-			// All members are present, no need to add the partition, member replacement is handled by ProcessMemberReplacements.
-			continue
+			if volumeCR.Status.Phase != k8s.PhaseExpanding {
+				// All members are present, no need to add the partition, member replacement is handled by ProcessMemberReplacements.
+				continue
+			}
+			// PhaseExpanding: allow adding expansion partitions as spares even when all active members are present.
 		}
 		err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
