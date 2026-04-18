@@ -21,7 +21,7 @@ var errNoFreeSpaceForExpansion = errors.New("no drive with enough free space for
 // ExpandRemoteVolume creates expansion partitions on the local node for a
 // remote volume that is in PhaseExpanding. For each local partition that is
 // undersized relative to the target capacity, it creates a new partition of
-// the target size and adds it to the CR as StateExpandCreated. The function
+// the target size and adds it to the CR as StateCreated. The function
 // is idempotent: it uses a count-based guard (non-Deleting entries for this
 // node > DrivesPerCopy) to detect expansion already in flight, and a
 // find-or-create pattern to recover from CR update failures.
@@ -66,11 +66,11 @@ func ExpandRemoteVolume(
 			return fmt.Errorf("failed to find or create expansion partition: %w", err)
 		}
 
-		// Add to CR as StateExpandCreated — picks up spare NSID from pre-allocated 2x pool
+		// Add to CR as StateCreated — picks up spare NSID from pre-allocated 2x pool
 		_, err = k8sClient.UpdateVolumeLocalPartition(
 			ctx, volumeCR, localNode.NodeID,
 			expansionPartition.PartitionUUID,
-			k8s.StateExpandCreated,
+			k8s.StateCreated,
 			int64(expansionPartition.Size), //nolint:gosec // size is always positive
 		)
 		if err != nil {
@@ -89,7 +89,7 @@ func ExpandRemoteVolume(
 // countNonDeletingPartitions counts partition entries for a node that are not
 // in StateDeleting. Used for count-based idempotency — if the count exceeds
 // DrivesPerCopy, an expansion is already in flight regardless of the exact
-// state (StateExpandCreated may have transitioned to StateSyncing).
+// state (StateCreated may have transitioned to StateSyncing).
 func countNonDeletingPartitions(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) int {
 	count := 0
 	for _, p := range partitions {

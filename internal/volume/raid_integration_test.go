@@ -102,7 +102,7 @@ func TestIntegrateEmptyPartitions_AddsSparesDuringExpanding(t *testing.T) { //no
 			NodeName: localNodeID,
 			Partitions: []meshstorv1.MeshStorVolumePartition{
 				{NodeID: "remote-node", PartitionUUID: "uuid-old", State: k8s.StateSynced, NVMEoFNamespaceID: 1},
-				{NodeID: "remote-node", PartitionUUID: "uuid-new", State: k8s.StateExpandCreated, NVMEoFNamespaceID: 2},
+				{NodeID: "remote-node", PartitionUUID: "uuid-new", State: k8s.StateCreated, NVMEoFNamespaceID: 2},
 			},
 		},
 	}

@@ -39,7 +39,7 @@ func TestExpandRemoteVolume_SkipsWhenExpansionInFlight(t *testing.T) {
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: "node-a", PartitionUUID: "uuid-old", State: k8s.StateSynced, SizeBytes: 1 << 30},
-		{NodeID: "node-a", PartitionUUID: "uuid-new", State: k8s.StateExpandCreated, SizeBytes: 2 << 30},
+		{NodeID: "node-a", PartitionUUID: "uuid-new", State: k8s.StateCreated, SizeBytes: 2 << 30},
 	}
 
 	// nonDeletingCount for node-a = 2, DrivesPerCopy = 1 → 2 > 1 → skip
@@ -152,8 +152,8 @@ func TestExpandRemoteVolume_CreatesExpansionPartition(t *testing.T) { //nolint:p
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if capturedState != k8s.StateExpandCreated {
-		t.Fatalf("expected state %s, got %s", k8s.StateExpandCreated, capturedState)
+	if capturedState != k8s.StateCreated {
+		t.Fatalf("expected state %s, got %s", k8s.StateCreated, capturedState)
 	}
 	if capturedUUID != "uuid-new" {
 		t.Fatalf("expected UUID uuid-new, got %s", capturedUUID)
@@ -230,7 +230,7 @@ func TestCountNonDeletingPartitions(t *testing.T) {
 			name: "counts_non_deleting",
 			partitions: []meshstorv1.MeshStorVolumePartition{
 				{NodeID: "node-a", State: k8s.StateSynced},
-				{NodeID: "node-a", State: k8s.StateExpandCreated},
+				{NodeID: "node-a", State: k8s.StateCreated},
 				{NodeID: "node-a", State: k8s.StateDeleting},
 				{NodeID: "node-b", State: k8s.StateSynced},
 			},

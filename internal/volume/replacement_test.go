@@ -733,7 +733,7 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 			partitions: []meshstorv1.MeshStorVolumePartition{
 				{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
 				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, SizeBytes: 1 << 30},
-				{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateExpandCreated, SizeBytes: 2 << 30},
+				{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateCreated, SizeBytes: 2 << 30},
 			},
 			deviceByName: map[string]blkid.DeviceInfo{
 				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "uuid-old-a"},
@@ -753,7 +753,7 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 			partitions: []meshstorv1.MeshStorVolumePartition{
 				{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
 				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, SizeBytes: 1 << 30},
-				{NodeID: "node-b", PartitionUUID: "uuid-new-b", State: k8s.StateExpandCreated, SizeBytes: 2 << 30},
+				{NodeID: "node-b", PartitionUUID: "uuid-new-b", State: k8s.StateCreated, SizeBytes: 2 << 30},
 			},
 			deviceByName: map[string]blkid.DeviceInfo{
 				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "uuid-a"},
@@ -809,7 +809,7 @@ func TestProcessPartitionReplacement_ExpansionReplace(t *testing.T) { //nolint:p
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
 		{NodeID: "node-b", PartitionUUID: "uuid-old-b", State: k8s.StateSynced, SizeBytes: 1 << 30},
-		{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateExpandCreated, SizeBytes: 2 << 30},
+		{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateCreated, SizeBytes: 2 << 30},
 	}
 
 	mdDevice := blkid.DeviceInfo{
@@ -885,7 +885,7 @@ func TestProcessPartitionReplacement_ExpansionFailRemove(t *testing.T) { //nolin
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: "node-a", PartitionUUID: "uuid-small", State: k8s.StateSynced, SizeBytes: 1 << 30},
-		{NodeID: "node-a", PartitionUUID: "uuid-large", State: k8s.StateExpandCreated, SizeBytes: 2 << 30},
+		{NodeID: "node-a", PartitionUUID: "uuid-large", State: k8s.StateCreated, SizeBytes: 2 << 30},
 	}
 
 	mdDevice := blkid.DeviceInfo{
