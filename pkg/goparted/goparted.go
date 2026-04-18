@@ -240,6 +240,22 @@ func ProbeDevice(ctx context.Context, parentName string) error {
 	return nil
 }
 
+// ProbeResizePartition asks the kernel to update its in-memory partition size
+// for a single partition. It runs `partx -u -n <partitionNumber> /dev/<deviceName>`.
+// When the partition is busy (held by mdraid or NVMe-oF), partx falls back to
+// BLKPG_RESIZE_PARTITION which succeeds without a busy check.
+func ProbeResizePartition(ctx context.Context, deviceName string, partitionNumber int) error {
+	devicePath := filepath.Join("/dev", deviceName)
+	commandArgs := []string{"partx", "-u", "-n", strconv.Itoa(partitionNumber), devicePath}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("partx update failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	return nil
+}
+
 func UdevSettle(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, "udevadm", "settle", "--timeout=10") //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
@@ -570,7 +586,8 @@ func GrowPartition(ctx context.Context, deviceName string, partitionUUID string,
 		return closeErr
 	}
 
-	err = ProbeDevice(ctx, deviceName)
+	partitionNumber := gptTable.Partitions[partIndex].GetIndex()
+	err = ProbeResizePartition(ctx, deviceName, partitionNumber)
 	if err != nil {
 		return err
 	}
