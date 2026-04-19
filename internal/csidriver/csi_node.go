@@ -292,7 +292,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			csilog.LogErrorS(ctx, err, "failed to update volume CR formatted at")
 			return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR formatted at: %v", err)
 		}
-		csilog.LogInfoS(ctx, "updated CR with formatted at", "formattedAt", volumeCR.Spec.FormattedAt.Time)
+		csilog.LogInfoS(ctx, "updated CR with formatted at")
 	}
 
 	return &csi.NodeStageVolumeResponse{}, nil

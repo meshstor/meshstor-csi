@@ -158,7 +158,7 @@ func FinishExpansion(ctx context.Context, volumeID string, mountPath string) err
 	if err != nil {
 		return err
 	}
-	csilog.LogInfoS(ctx, "grew XFS filesystem", "mountPath", mountPath)
+	csilog.LogInfoS(ctx, "grew XFS filesystem")
 
 	return nil
 }
@@ -198,15 +198,16 @@ func growMembersInPlace(
 
 			continue
 		}
-
 		devicecache.Invalidate(ctx)
-		csilog.LogInfoS(ctx, "grew local partition in-place",
-			"partition", nvmeof.NicePartitionName(partition, localNodeID), "targetSize", targetSize)
 
 		err := k8sClient.UpdatePartitionSize(ctx, volumeCR, partition.PartitionUUID, int64(targetSize)) //nolint:gosec // capacity is always positive
 		if err != nil {
 			return fmt.Errorf("failed to update partition size after in-place growth: %w", err)
 		}
+
+		csilog.LogInfoS(ctx, "grew local partition in-place",
+			"partition", nvmeof.NicePartitionName(partition, localNodeID), "targetSize", targetSize)
+
 		resizedCount++
 	}
 
