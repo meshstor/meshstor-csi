@@ -728,6 +728,15 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 				csilog.LogWarningS(ctx, "logical sector size is suboptimal", "device", device.Spec.Device, "logicalSectorSize", device.Spec.SectorSize)
 			}
 		}
+
+		volumeCRs, err := n.k8sClient.ListVolumesByNodeID(ctx, n.nodeID)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to list volume CRs for orphan partition log")
+			return nil, status.Errorf(codes.Unavailable, "Failed to list volume CRs for orphan partition log: %v", err)
+		}
+		for _, device := range selectedBlockDevices {
+			nodeinfo.LogOrphanPartitions(ctx, n.nodeID, device.Spec.Device, volumeCRs)
+		}
 	}
 
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil

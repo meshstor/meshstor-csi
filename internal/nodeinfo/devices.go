@@ -95,7 +95,7 @@ func (n *NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volume
 		if err != nil {
 			return nil, err
 		}
-		knownCount, unknownCount := countCSIPartitions(ctx, n.NodeID, deviceCR.Spec.Device, volumeCRs)
+		knownCount, unknownCount := countCSIPartitions(ctx, deviceCR.Spec.Device, volumeCRs)
 		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{
 			BiggestUsableFreeSpace: k8s.GetHumanReadableSize(biggestUsableFreeSpace),
 			NumberOfVolumes:        knownCount,
@@ -223,7 +223,7 @@ func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.Me
 	return false
 }
 
-func countCSIPartitions(ctx context.Context, localNodeID string, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
+func countCSIPartitions(ctx context.Context, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get devices for partition count")
@@ -240,11 +240,29 @@ func countCSIPartitions(ctx context.Context, localNodeID string, deviceName stri
 			knownCount++
 			continue
 		}
-		csilog.LogInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
 		unknownCount++
 	}
 
 	return knownCount, unknownCount
+}
+
+// LogOrphanPartitions logs each MeshStor-owned partition on deviceName that has no corresponding MeshStorVolume CR.
+func LogOrphanPartitions(ctx context.Context, localNodeID string, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) {
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to get devices for orphan partition log")
+		return
+	}
+
+	for _, partition := range devices {
+		if partition.ParentName != deviceName || !volumeid.IsMeshstorPartition(partition) {
+			continue
+		}
+		if isPartitionKnown(partition, volumeCRs) {
+			continue
+		}
+		csilog.LogInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
+	}
 }
 
 // ResolveDeviceAlias resolves the device alias to the canonical kernel name (e.g. sda, nvme0n1).

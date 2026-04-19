@@ -210,7 +210,7 @@ func TestCountCSIPartitions(t *testing.T) {
 		},
 	})
 
-	knownCount, unknownCount := countCSIPartitions(ctx, "test-node", "device1", volumeResources)
+	knownCount, unknownCount := countCSIPartitions(ctx, "device1", volumeResources)
 	expectedCounts := []uint16{1, 1}
 	actualCounts := []uint16{knownCount, unknownCount}
 	if !reflect.DeepEqual(actualCounts, expectedCounts) {
