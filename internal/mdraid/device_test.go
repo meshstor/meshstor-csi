@@ -67,3 +67,38 @@ func TestCalculateNextDeviceName(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // tests modify mdDeviceGlob and sysBlockGlob globals
+func TestCalculateNextDeviceName_SkipsSysfsReservedName(t *testing.T) {
+	devDir := t.TempDir()
+	sysDir := t.TempDir()
+
+	// /dev has md101 only; /sys/block has md101 AND md102 (stale).
+	for _, name := range []string{"md101"} {
+		f, err := os.Create(filepath.Join(devDir, name)) //nolint:gosec // test file creation
+		if err != nil {
+			t.Fatalf("create dev file: %v", err)
+		}
+		_ = f.Close()
+	}
+	for _, name := range []string{"md101", "md102"} {
+		err := os.Mkdir(filepath.Join(sysDir, name), 0o750)
+		if err != nil {
+			t.Fatalf("mkdir sys entry: %v", err)
+		}
+	}
+
+	origDev := mdDeviceGlob
+	origSys := sysBlockGlob
+	mdDeviceGlob = filepath.Join(devDir, "md[0-9][0-9][0-9]*")
+	sysBlockGlob = filepath.Join(sysDir, "md[0-9][0-9][0-9]*")
+	t.Cleanup(func() {
+		mdDeviceGlob = origDev
+		sysBlockGlob = origSys
+	})
+
+	got := CalculateNextDeviceName()
+	if got != "md103" {
+		t.Fatalf("CalculateNextDeviceName() = %q, want %q", got, "md103")
+	}
+}
