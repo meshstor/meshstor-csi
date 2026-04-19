@@ -62,6 +62,8 @@ check() {
 #  Phase 1: Create single-copy volume
 # ==========================================================================
 
+snapshot_resources "before-1c1d-lifecycle"
+
 create_storageclass "${SC_NAME}" 1 1
 
 create_workload "${wl_name}" "${SC_NAME}"
@@ -95,6 +97,12 @@ wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
 
 pass "${TEST_NAME}: volume created and synced"
+
+# Write checksum data to prove the volume stores data.
+wl_pod=$(get_workload_pod "${wl_name}")
+write_checksum_data "${wl_pod}" "1c1d-lifecycle-integrity" 1
+verify_checksum_data "${wl_pod}" "1c1d-lifecycle-integrity" \
+	|| fail "${TEST_NAME}: data integrity after sync"
 
 # ==========================================================================
 #  Phase 2: Exhaustive CR validation (single-copy specific)
@@ -313,6 +321,11 @@ while read -r pnode puuid; do
 		log "  OK: partition ${puuid} gone from node ${pnode}"
 	fi
 done <<<"${nodes_and_uuids}"
+
+# Verify no resources leaked.
+snapshot_resources "after-1c1d-lifecycle"
+assert_no_resource_leaks "before-1c1d-lifecycle" "after-1c1d-lifecycle" \
+	|| { log "  FAIL: resource leaks detected"; ok=false; }
 
 if [ "${ok}" = true ]; then
 	pass "${TEST_NAME}: partition cleanup"

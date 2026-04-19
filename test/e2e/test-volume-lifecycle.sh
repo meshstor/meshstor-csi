@@ -49,6 +49,8 @@ check() {
 #  Phase 1: Create volume
 # ==========================================================================
 
+snapshot_resources "before-lifecycle"
+
 log "Creating PVC ${pvc}"
 create_pvc "${pvc}"
 wait_pvc_bound "${pvc}"
@@ -85,6 +87,17 @@ wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
 
 pass "${TEST_NAME}: volume created and synced"
+
+# Write checksum data to prove the volume actually stores data.
+wl_pod=$(get_workload_pod "${wl_name}")
+write_checksum_data "${wl_pod}" "lifecycle-integrity" 1
+verify_checksum_data "${wl_pod}" "lifecycle-integrity" \
+	|| fail "${TEST_NAME}: data integrity after sync"
+
+# Verify NVMe-oF connections match expectations.
+staging_node=$(get_msvol_field "${vol_name}" '{.status.nodeName}')
+assert_nvmeof_connections "${staging_node}" "${vol_name}" "$((NUMBER_OF_COPIES - 1))" \
+	|| fail "${TEST_NAME}: NVMe-oF connection count"
 
 # ==========================================================================
 #  Phase 2: Exhaustive CR validation
@@ -274,6 +287,24 @@ for node in ${all_nodes}; do
 		fi
 	fi
 done
+
+# Verify no MD device with this volume's UUID remains.
+md_uuid_prefix="77777771"
+for node in ${all_nodes}; do
+	md_devices=$(exec_on_csi_pod "${node}" \
+		sh -c 'for md in /sys/block/md*/md/uuid; do echo "$(basename $(dirname $(dirname $md))) $(cat $md 2>/dev/null)"; done 2>/dev/null' \
+		2>/dev/null) || true
+	if echo "${md_devices}" | grep -q "${md_uuid_prefix}"; then
+		leaked_md=$(echo "${md_devices}" | grep "${md_uuid_prefix}")
+		log "  FAIL: leaked MD device on ${node}: ${leaked_md}"
+		ok=false
+	fi
+done
+
+# Verify no resources leaked across the full lifecycle.
+snapshot_resources "after-lifecycle"
+assert_no_resource_leaks "before-lifecycle" "after-lifecycle" \
+	|| { log "  FAIL: resource leaks detected"; ok=false; }
 
 if [ "${ok}" = true ]; then
 	pass "${TEST_NAME}: partition cleanup"
