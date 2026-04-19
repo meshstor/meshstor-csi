@@ -22,7 +22,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="data-persistence-to-partition-node"
+TEST_NAME="2c1d-data-persistence-to-partition-node"
 wl_name="to-part-node"
 pvc="e2e-pvc-${wl_name}"
 

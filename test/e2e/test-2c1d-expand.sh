@@ -100,7 +100,10 @@ verify_expand() {
 
 	# Verify checksum data survived expansion.
 	verify_checksum_data "${pod}" "pre-expand" \
-		|| { log "  FAIL: checksum data corrupted after expansion"; ok=false; }
+		|| {
+			log "  FAIL: checksum data corrupted after expansion"
+			ok=false
+		}
 
 	if [ "${ok}" = true ]; then
 		pass "${TEST_NAME}: ${label}"

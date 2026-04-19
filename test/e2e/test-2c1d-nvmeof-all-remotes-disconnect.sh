@@ -17,7 +17,7 @@
 # - Automatically reconnect when the remote comes back
 # - Rebuild the array to restore redundancy
 #
-# test-raid-degraded-io disconnects one member. This test disconnects ALL
+# test-2c1d-raid-degraded-io disconnects one member. This test disconnects ALL
 # remote members, which is a harsher scenario that tests the local-only
 # survival path. This catches:
 # - MD RAID failing when all remote devices are removed simultaneously
@@ -27,7 +27,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="nvmeof-all-remotes-disconnect"
+TEST_NAME="2c1d-nvmeof-all-remotes-disconnect"
 wl=$(ensure_workload "all-remote-dc")
 
 node=$(get_workload_node "${wl}")

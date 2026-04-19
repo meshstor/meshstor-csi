@@ -8,7 +8,7 @@
 # WHY THIS TEST EXISTS:
 # The whole point of RAID1 replication is fault tolerance - if one member
 # fails, I/O should continue uninterrupted using the surviving members.
-# The existing test-member-reconnection.sh test focuses on reconnection
+# The existing test-2c1d-member-reconnection.sh test focuses on reconnection
 # and rebuild. This test focuses on the degraded window itself: the period
 # between a member failing and the array being rebuilt. During this window,
 # every write must succeed, every read must return correct data, and the
@@ -22,7 +22,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="raid-degraded-io"
+TEST_NAME="2c1d-raid-degraded-io"
 wl=$(ensure_workload "degraded-io")
 
 node=$(get_workload_node "${wl}")

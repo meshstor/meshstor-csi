@@ -17,7 +17,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="stale-state-recovery"
+TEST_NAME="2c1d-stale-state-recovery"
 wl_name="stale-recovery"
 pvc="e2e-pvc-${wl_name}"
 

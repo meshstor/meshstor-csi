@@ -547,28 +547,29 @@ snapshot_resources() {
 		# NVMe-oF connected subsystems (meshstor only).
 		exec_on_csi_pod "${node}" \
 			sh -c 'cat /sys/class/nvme/*/subsysnqn 2>/dev/null | grep meshstor || true' \
-			2>/dev/null > "${snap_dir}/${node}.nvmeof_nqns" || true
-		grep -c . "${snap_dir}/${node}.nvmeof_nqns" > "${snap_dir}/${node}.nvmeof_count" 2>/dev/null \
-			|| echo 0 > "${snap_dir}/${node}.nvmeof_count"
+			2>/dev/null >"${snap_dir}/${node}.nvmeof_nqns" || true
+		grep -c . "${snap_dir}/${node}.nvmeof_nqns" >"${snap_dir}/${node}.nvmeof_count" 2>/dev/null \
+			|| echo 0 >"${snap_dir}/${node}.nvmeof_count"
 
 		# Active MD devices.
 		exec_on_csi_pod "${node}" \
 			sh -c 'ls -d /sys/block/md* 2>/dev/null | sed "s|/sys/block/||" || true' \
-			2>/dev/null > "${snap_dir}/${node}.md_devices" || true
-		grep -c . "${snap_dir}/${node}.md_devices" > "${snap_dir}/${node}.md_count" 2>/dev/null \
-			|| echo 0 > "${snap_dir}/${node}.md_count"
+			2>/dev/null >"${snap_dir}/${node}.md_devices" || true
+		grep -c . "${snap_dir}/${node}.md_devices" >"${snap_dir}/${node}.md_count" 2>/dev/null \
+			|| echo 0 >"${snap_dir}/${node}.md_count"
 
 		# NVMe-oF target subsystems (configfs).
 		exec_on_csi_pod "${node}" \
 			sh -c 'ls -d /sys/kernel/config/nvmet/subsystems/nqn.*meshstor* 2>/dev/null | wc -l' \
-			2>/dev/null > "${snap_dir}/${node}.target_count" || echo 0 > "${snap_dir}/${node}.target_count"
+			2>/dev/null >"${snap_dir}/${node}.target_count" || echo 0 >"${snap_dir}/${node}.target_count"
 	done
 
 	# Volume count from MeshStorNodeDevice CRs.
-	get_total_volume_count > "${snap_dir}/total_volume_count"
+	get_total_volume_count >"${snap_dir}/total_volume_count"
 
-	# Store snap_dir path for retrieval.
-	eval "_SNAP_DIR_${label}='${snap_dir}'"
+	# Store snap_dir path for retrieval (hyphens replaced — not valid in variable names).
+	local var_label="${label//-/_}"
+	eval "_SNAP_DIR_${var_label}='${snap_dir}'"
 	log "Resource snapshot '${label}' saved to ${snap_dir}"
 }
 
@@ -576,9 +577,10 @@ snapshot_resources() {
 # Arguments: $1 = before label, $2 = after label
 assert_no_resource_leaks() {
 	local before="$1" after="$2"
+	local before_var="${before//-/_}" after_var="${after//-/_}"
 	local before_dir after_dir
-	eval "before_dir=\${_SNAP_DIR_${before}}"
-	eval "after_dir=\${_SNAP_DIR_${after}}"
+	eval "before_dir=\${_SNAP_DIR_${before_var}}"
+	eval "after_dir=\${_SNAP_DIR_${after_var}}"
 
 	[ -z "${before_dir}" ] && die "No snapshot found for label '${before}'"
 	[ -z "${after_dir}" ] && die "No snapshot found for label '${after}'"

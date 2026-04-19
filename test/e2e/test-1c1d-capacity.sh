@@ -6,7 +6,7 @@
 # Test: capacity accounting for numberOfCopies=1 volumes.
 #
 # WHY THIS TEST EXISTS:
-# The existing test-controller-get-capacity.sh validates capacity with
+# The existing test-2c1d-capacity.sh validates capacity with
 # numberOfCopies=2, where creating a volume consumes space on 2 nodes.
 # With numberOfCopies=1, the volume uses only 1 partition on the staging
 # node, so capacity impact is fundamentally different:

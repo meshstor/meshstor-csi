@@ -16,7 +16,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="compound-disruption"
+TEST_NAME="2c1d-compound-disruption"
 
 # ==========================================================================
 #  Scenario 1: CSI restart during RAID rebuild
@@ -144,8 +144,8 @@ done
 # Cleanup trap for network restoration.
 _compound3_node="${node3}"
 _compound3_remote="${remote3}"
-prev_trap=$(trap -p EXIT)
-trap '_e=$?; restore_network "${_compound3_node}" "${_compound3_remote}" 2>/dev/null; '"$(echo "${prev_trap}" | sed "s/^trap -- '//;s/' EXIT$//")"'' EXIT
+# shellcheck disable=SC2154
+trap '_e=$?; restore_network "${_compound3_node}" "${_compound3_remote}" 2>/dev/null || true; stop_log_collection "$_e"; exit "$_e"' EXIT
 
 pod3=$(get_workload_pod "${wl3}")
 write_checksum_data "${pod3}" "compound-3" 1

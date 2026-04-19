@@ -171,7 +171,10 @@ kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
 wait_workload_ready "${wl_name}" 300
 new_pod=$(get_workload_pod "${wl_name}")
 verify_checksum_data "${new_pod}" "raid10-persist" \
-	|| { log "  FAIL: RAID10 data lost after pod restart"; ok=false; }
+	|| {
+		log "  FAIL: RAID10 data lost after pod restart"
+		ok=false
+	}
 
 if [ "${ok}" = true ]; then
 	pass "${TEST_NAME}"

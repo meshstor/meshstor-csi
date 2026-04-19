@@ -19,7 +19,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="node-drain"
+TEST_NAME="2c1d-node-drain"
 wl_name="drain-test"
 pvc="e2e-pvc-${wl_name}"
 

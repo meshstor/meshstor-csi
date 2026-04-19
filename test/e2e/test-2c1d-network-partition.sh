@@ -19,7 +19,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="network-partition"
+TEST_NAME="2c1d-network-partition"
 wl=$(ensure_workload "net-part")
 
 node=$(get_workload_node "${wl}")

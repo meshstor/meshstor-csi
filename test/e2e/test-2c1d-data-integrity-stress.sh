@@ -19,7 +19,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="data-integrity-stress"
+TEST_NAME="2c1d-data-integrity-stress"
 wl=$(ensure_workload "integrity")
 
 node=$(get_workload_node "${wl}")

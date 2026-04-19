@@ -7,7 +7,7 @@
 #       RAID placeholder inspection, delete, physical cleanup.
 #
 # WHY THIS TEST EXISTS:
-# The general test-volume-lifecycle.sh validates the full lifecycle with the
+# The general test-2c1d-volume-lifecycle.sh validates the full lifecycle with the
 # default numberOfCopies=2. But numberOfCopies=1 is a fundamentally different
 # code path at every phase:
 #
@@ -325,7 +325,10 @@ done <<<"${nodes_and_uuids}"
 # Verify no resources leaked.
 snapshot_resources "after-1c1d-lifecycle"
 assert_no_resource_leaks "before-1c1d-lifecycle" "after-1c1d-lifecycle" \
-	|| { log "  FAIL: resource leaks detected"; ok=false; }
+	|| {
+		log "  FAIL: resource leaks detected"
+		ok=false
+	}
 
 if [ "${ok}" = true ]; then
 	pass "${TEST_NAME}: partition cleanup"

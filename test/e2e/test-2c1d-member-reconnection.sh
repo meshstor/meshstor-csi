@@ -12,6 +12,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
+TEST_NAME="2c1d-member-reconnection"
 wl=$(ensure_workload "member-reconnect")
 
 node=$(get_workload_node "${wl}")
@@ -70,6 +71,6 @@ log "Post-disruption: ${after}"
 # Verify data integrity survived disconnect + rebuild.
 pod=$(get_workload_pod "${wl}")
 verify_checksum_data "${pod}" "member-reconnect" \
-	|| fail "member-reconnect: checksum data corrupted after rebuild"
+	|| fail "${TEST_NAME}: checksum data corrupted after rebuild"
 
-assert_no_interruption "member-reconnect" "${before}" "${after}" "${vol_name}"
+assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"

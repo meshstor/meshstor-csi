@@ -21,7 +21,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="data-persistence-across-nodes"
+TEST_NAME="2c1d-data-persistence-across-nodes"
 wl_name="cross-node"
 pvc="e2e-pvc-${wl_name}"
 

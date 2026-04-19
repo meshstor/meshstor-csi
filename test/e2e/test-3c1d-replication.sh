@@ -26,7 +26,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="storageclass-copies-3"
+TEST_NAME="3c1d-replication"
 SC_NAME="mesh-tcp-3way-e2e"
 wl_name="three-copy"
 pvc="e2e-pvc-${wl_name}"

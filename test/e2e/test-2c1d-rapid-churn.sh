@@ -20,7 +20,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="rapid-churn"
+TEST_NAME="2c1d-rapid-churn"
 CHURN_CYCLES=5
 
 # ---------- cleanup ----------

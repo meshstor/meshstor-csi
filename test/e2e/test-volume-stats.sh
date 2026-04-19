@@ -54,9 +54,10 @@ avail_kb=$(echo "${df_output}" | awk 'NR==2{print $4}')
 
 ok=true
 
-# Total should be roughly PVC_SIZE (5Gi = ~5242880 KB minus XFS overhead).
-# Allow 20% overhead for XFS metadata.
-pvc_kb=$((5 * 1024 * 1024))
+# Total should be roughly PVC_SIZE minus XFS overhead.
+# Allow 30% overhead for XFS metadata.
+pvc_bytes=$(parse_human_size "${PVC_SIZE}")
+pvc_kb=$((pvc_bytes / 1024))
 min_total=$((pvc_kb * 70 / 100))
 if [ "${total_kb}" -gt "${min_total}" ] && [ "${total_kb}" -le "${pvc_kb}" ]; then
 	log "  OK: total=${total_kb}KB (expected ~${pvc_kb}KB minus XFS overhead)"

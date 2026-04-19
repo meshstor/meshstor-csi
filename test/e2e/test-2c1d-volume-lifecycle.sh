@@ -20,11 +20,11 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="volume-lifecycle"
+TEST_NAME="2c1d-volume-lifecycle"
 wl_name="lifecycle"
 pvc="e2e-pvc-${wl_name}"
 
-# ---------- cleanup on exit (standalone mode) ----------
+# ---------- cleanup on exit ----------
 cleanup_lifecycle() {
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
@@ -32,6 +32,8 @@ cleanup_lifecycle() {
 if [ -z "${E2E_ENV_READY:-}" ]; then
 	# shellcheck disable=SC2154
 	trap '_e=$?; stop_log_collection "$_e"; cleanup_lifecycle; cleanup_all; exit "$_e"' EXIT
+else
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_lifecycle; exit "$_e"' EXIT
 fi
 
 ok=true
@@ -304,7 +306,10 @@ done
 # Verify no resources leaked across the full lifecycle.
 snapshot_resources "after-lifecycle"
 assert_no_resource_leaks "before-lifecycle" "after-lifecycle" \
-	|| { log "  FAIL: resource leaks detected"; ok=false; }
+	|| {
+		log "  FAIL: resource leaks detected"
+		ok=false
+	}
 
 if [ "${ok}" = true ]; then
 	pass "${TEST_NAME}: partition cleanup"

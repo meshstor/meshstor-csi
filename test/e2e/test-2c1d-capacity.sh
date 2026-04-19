@@ -22,7 +22,7 @@
 . "$(dirname "$0")/lib.sh"
 init_test
 
-TEST_NAME="controller-get-capacity"
+TEST_NAME="2c1d-capacity"
 wl_name="capacity-test"
 pvc="e2e-pvc-${wl_name}"
 
@@ -33,6 +33,8 @@ cleanup_capacity() {
 }
 if [ -z "${E2E_ENV_READY:-}" ]; then
 	trap '_e=$?; stop_log_collection "$_e"; cleanup_capacity; cleanup_all; exit "$_e"' EXIT
+else
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_capacity; exit "$_e"' EXIT
 fi
 
 # ---------- record baseline ----------
