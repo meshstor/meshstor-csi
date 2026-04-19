@@ -50,7 +50,7 @@ func ExportPartitions(
 		}
 		if changed {
 			volCtx := csilog.ContextEnrichPVC(ctx, partitionToVolume[partition.PartitionUUID])
-			csilog.LogInfoS(volCtx, "exported partition", "partition", nvmeof.NiceNVMEoFPartitionName(partition), "transport", partition.NVMEoFTransport)
+			csilog.LogInfoS(volCtx, "exported partition", "partition", partition.PartitionUUID+"@"+localNode.NodeID, "transport", partition.NVMEoFTransport)
 		}
 		namespacePaths = append(namespacePaths, namespacePath)
 	}
