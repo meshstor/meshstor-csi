@@ -128,6 +128,146 @@ func TestAllPartitionsExpanded(t *testing.T) { //nolint:funlen // table-driven t
 	}
 }
 
+func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	ctx := context.Background()
+
+	tests := []struct {
+		name          string
+		numberCopies  int
+		drivesPer     int
+		mdDevice      *blkid.DeviceInfo
+		findMDErr     error
+		devices       []blkid.DeviceInfo
+		getDevicesErr error
+		targetSize    uint64
+		wantReady     bool
+		wantErr       bool
+	}{
+		{
+			name:         "empty_array",
+			numberCopies: 2, drivesPer: 1,
+			mdDevice:   &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{}},
+			devices:    []blkid.DeviceInfo{},
+			targetSize: 2 << 30,
+			wantReady:  false,
+		},
+		{
+			name:         "all_in_sync_at_target",
+			numberCopies: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p5": mdraid.MemberStateInSync,
+				"nvme1n1":   mdraid.MemberStateInSync,
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme1n1", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+			},
+			targetSize: 2 << 30,
+			wantReady:  true,
+		},
+		{
+			name:         "one_undersized",
+			numberCopies: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p5": mdraid.MemberStateInSync,
+				"nvme1n1":   mdraid.MemberStateInSync,
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme1n1", Size: 1 << 30, MDState: mdraid.MemberStateInSync},
+			},
+			targetSize: 2 << 30,
+			wantReady:  false,
+		},
+		{
+			name:         "local_done_remote_not_yet",
+			numberCopies: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p5": mdraid.MemberStateInSync,
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+			},
+			targetSize: 2 << 30,
+			wantReady:  false,
+		},
+		{
+			name:         "spare_replacement_mid_sync",
+			numberCopies: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p4": mdraid.MemberStateInSync,
+				"nvme0n1p5": "spare,replacement",
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p4", Size: 1 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: "spare,replacement"},
+			},
+			targetSize: 2 << 30,
+			wantReady:  false,
+		},
+		{
+			name:         "faulty_old_plus_in_sync_at_target",
+			numberCopies: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p4": "faulty",
+				"nvme0n1p5": mdraid.MemberStateInSync,
+				"nvme1n1":   mdraid.MemberStateInSync,
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p4", Size: 1 << 30, MDState: "faulty"},
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme1n1", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+			},
+			targetSize: 2 << 30,
+			wantReady:  true,
+		},
+		{
+			name:         "find_md_device_error",
+			numberCopies: 2, drivesPer: 1,
+			findMDErr:  ErrGetMDUUIDFailed,
+			targetSize: 2 << 30,
+			wantErr:    true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			patches := gomonkey.NewPatches()
+			patches.ApplyFunc(FindMDDeviceByVolumeID,
+				func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+					return tt.mdDevice, tt.findMDErr
+				})
+			patches.ApplyFunc(devicecache.GetDevices,
+				func(_ context.Context) ([]blkid.DeviceInfo, error) {
+					return tt.devices, tt.getDevicesErr
+				})
+			t.Cleanup(patches.Reset)
+
+			volumeCR := &meshstorv1.MeshStorVolume{
+				Spec: meshstorv1.MeshStorVolumeSpec{
+					NumberOfCopies: tt.numberCopies,
+					DrivesPerCopy:  tt.drivesPer,
+				},
+			}
+			volumeCR.Name = "pvc-test"
+
+			ready, err := AllMDMembersExpanded(ctx, volumeCR, tt.targetSize)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if ready != tt.wantReady {
+				t.Fatalf("AllMDMembersExpanded() = %v, want %v", ready, tt.wantReady)
+			}
+		})
+	}
+}
+
 func TestCountResizedPartitions(t *testing.T) {
 	t.Parallel()
 

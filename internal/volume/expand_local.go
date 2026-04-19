@@ -44,6 +44,25 @@ func AllPartitionsExpanded(volumeCR *meshstorv1.MeshStorVolume) bool {
 	return expandedCount >= expectedCount
 }
 
+// AllMDMembersExpanded returns true when the MD array for this volume has at
+// least NumberOfCopies*DrivesPerCopy members that are both in_sync and at or
+// above targetSize. Reads devicecache (sysfs) — does not parse /proc/mdstat.
+func AllMDMembersExpanded(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, targetSize uint64) (bool, error) {
+	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		return false, err
+	}
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	expected := volumeCR.Spec.NumberOfCopies * max(volumeCR.Spec.DrivesPerCopy, 1)
+	members := filterMDMembers(devices, mdDevice)
+
+	return countResizedInSyncMembers(members, targetSize) >= expected, nil
+}
+
 // countResizedInSyncMembers returns how many MD members are both at target
 // size and in_sync. Spare members awaiting replacement don't count.
 func countResizedInSyncMembers(members []blkid.DeviceInfo, targetSize uint64) int {
