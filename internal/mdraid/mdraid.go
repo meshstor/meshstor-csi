@@ -129,10 +129,13 @@ func FailMember(ctx context.Context, deviceName string, memberName string) error
 }
 
 // RemoveMember runs `mdadm --remove` to remove a member from an MD device.
+// The bare kernel name (e.g. "nvme2n1") is passed instead of "/dev/nvme2n1" so
+// that mdadm takes its sysfs path (/sys/block/mdN/md/dev-<name>/state) and
+// succeeds even when the underlying block device node has already disappeared
+// (e.g. after an NVMe-oF disconnect leaves a faulty member with no /dev node).
 func RemoveMember(ctx context.Context, deviceName string, memberName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
-	memberPath := filepath.Join("/dev", memberName)
-	commandArgs := []string{"mdadm", "--verbose", "--remove", mdDevicePath, memberPath}
+	commandArgs := []string{"mdadm", "--verbose", "--remove", mdDevicePath, memberName}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
