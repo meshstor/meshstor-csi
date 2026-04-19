@@ -7,6 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -271,4 +275,37 @@ func createExpansionPartition(
 	}
 
 	return &newPartitions[0], nil
+}
+
+const replacementPollInterval = 10 * time.Second
+
+// WaitForReplacements polls until every MD member (local + remote) reaches
+// targetSize, invalidating the device cache between iterations so each
+// poll reads fresh sysfs state. Returns nil on success; all error returns
+// are gRPC status errors (passthrough from GetVolume, codes.Internal for
+// readiness-check failures, codes.Canceled / codes.DeadlineExceeded for
+// context cancellation).
+func WaitForReplacements(ctx context.Context, k8sClient *k8s.Client, volumeID string, targetSize uint64) error {
+	for {
+		volumeCR, wrappedErr := k8sClient.GetVolume(ctx, volumeID)
+		if wrappedErr != nil {
+			return wrappedErr
+		}
+
+		ready, err := AllMDMembersExpanded(ctx, volumeCR, targetSize)
+		if err != nil {
+			return status.Errorf(codes.Internal, "Failed to check MD readiness: %v", err)
+		}
+		if ready {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return status.FromContextError(ctx.Err()).Err()
+		case <-time.After(replacementPollInterval):
+		}
+
+		devicecache.Invalidate(ctx)
+	}
 }

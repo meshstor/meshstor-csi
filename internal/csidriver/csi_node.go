@@ -600,6 +600,11 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, wrappedErr
 	}
 
+	if volumeCR.Spec.DrivesPerCopy != 1 {
+		csilog.LogErrorS(ctx, nil, "volume expansion is only supported for DrivesPerCopy=1")
+		return nil, status.Error(codes.FailedPrecondition, "Volume expansion is only supported for DrivesPerCopy=1")
+	}
+
 	// Step 1: Idempotent early return — if not expanding, already done.
 	if volumeCR.Status.Phase != k8s.PhaseExpanding {
 		csilog.LogInfoS(ctx, "volume is not in Expanding phase, nothing to do",
@@ -630,24 +635,26 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, status.Errorf(codes.Internal, "Failed to expand local partitions: %v", expandErr)
 	}
 
-	// Step 5: Re-fetch CR and check all partitions (local + remote) at target size.
-	volumeCR, wrappedErr = n.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	// Step 5: Wait for partition replacements to finish syncing at target size.
+	// Release the volume lock so the reconciler can make progress during the wait.
+	n.volumeLock.Unlock(req.GetVolumeId())
+	wrappedErr = volume.WaitForReplacements(ctx, n.k8sClient, req.GetVolumeId(), targetSize)
 	if wrappedErr != nil {
-		csilog.LogErrorS(ctx, wrappedErr, "failed to re-fetch volume CR")
+		if ctx.Err() != nil {
+			csilog.LogInfoS(ctx, "partition replacement still syncing, will retry on next call")
+		} else {
+			csilog.LogErrorS(ctx, wrappedErr, "failed waiting for partition replacements")
+		}
+
 		return nil, wrappedErr
 	}
 
-	ready, err := volume.AllMDMembersExpanded(ctx, volumeCR, targetSize)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to check MD member readiness")
-		return nil, status.Errorf(codes.Internal, "Failed to check MD readiness: %v", err)
-	}
-	if !ready {
-		csilog.LogInfoS(ctx, "MD members not all in-sync at target size, will retry on next call")
-		return nil, status.Error(codes.Internal, "MD members not ready, will retry")
-	}
-
 	// Step 6: Grow MD array and XFS filesystem.
+	wrappedErr = n.volumeLock.Lock(req.GetVolumeId())
+	if wrappedErr != nil {
+		csilog.LogErrorS(ctx, wrappedErr, "failed to re-lock volume after wait")
+		return nil, wrappedErr
+	}
 	err = volume.FinishExpansion(ctx, req.GetVolumeId(), req.GetVolumePath())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to finish expansion")
