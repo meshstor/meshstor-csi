@@ -625,9 +625,14 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, wrappedErr
 	}
 
-	if !volume.AllPartitionsExpanded(volumeCR) {
-		csilog.LogInfoS(ctx, "not all partitions expanded yet, will retry on next call")
-		return nil, status.Error(codes.Internal, "Not all partitions expanded yet, will retry")
+	ready, err := volume.AllMDMembersExpanded(ctx, volumeCR, targetSize)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to check MD member readiness")
+		return nil, status.Errorf(codes.Internal, "Failed to check MD readiness: %v", err)
+	}
+	if !ready {
+		csilog.LogInfoS(ctx, "MD members not all in-sync at target size, will retry on next call")
+		return nil, status.Error(codes.Internal, "MD members not ready, will retry")
 	}
 
 	// Step 6: Grow MD array and XFS filesystem.

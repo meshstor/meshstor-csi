@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"slices"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -20,29 +19,6 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
-
-// AllPartitionsExpanded returns true when the volume CR contains at least
-// numberOfCopies * drivesPerCopy partitions whose SizeBytes >= the per-partition
-// target (CapacityBytes / DrivesPerCopy). Only active partitions are counted —
-// those in a mountable state excluding Replacing (being phased out). This
-// count-based check tolerates leftover undersized partitions from prior
-// expansion cycles.
-func AllPartitionsExpanded(volumeCR *meshstorv1.MeshStorVolume) bool {
-	partitionSize := k8s.PartitionSizeBytes(volumeCR.Spec.CapacityBytes, volumeCR.Spec.DrivesPerCopy)
-	expectedCount := volumeCR.Spec.NumberOfCopies * max(volumeCR.Spec.DrivesPerCopy, 1)
-	expandedCount := 0
-
-	for _, partition := range volumeCR.Status.Partitions {
-		if !slices.Contains(k8s.MountablePartitionStates, partition.State) || partition.State == k8s.StateReplacing {
-			continue
-		}
-		if partition.SizeBytes >= partitionSize {
-			expandedCount++
-		}
-	}
-
-	return expandedCount >= expectedCount
-}
 
 // AllMDMembersExpanded returns true when the MD array for this volume has at
 // least NumberOfCopies*DrivesPerCopy members that are both in_sync and at or
@@ -153,9 +129,9 @@ func filterReplacementCandidates(partitions []blkid.DeviceInfo, mdDevice *blkid.
 	return result
 }
 
-// FinishExpansion grows the MD array and XFS filesystem after all partition
-// members have been expanded to the new capacity. This should only be called
-// when AllPartitionsExpanded returns true.
+// FinishExpansion grows the MD array and XFS filesystem after all MD members
+// have been expanded to the new capacity. This should only be called when
+// AllMDMembersExpanded returns true.
 //
 // mdadm --grow returns EBUSY if a resync/recovery is still running (e.g. a
 // replacement that just completed). The caller should retry in that case.
