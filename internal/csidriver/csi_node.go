@@ -582,6 +582,13 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
 	}
 
+	wrappedErr := n.volumeLock.Lock(req.GetVolumeId())
+	if wrappedErr != nil {
+		csilog.LogErrorS(ctx, wrappedErr, "failed to lock volume")
+		return nil, wrappedErr
+	}
+	defer n.volumeLock.Unlock(req.GetVolumeId())
+
 	volumeCR, wrappedErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
