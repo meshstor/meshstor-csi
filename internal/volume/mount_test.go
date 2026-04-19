@@ -18,10 +18,8 @@ func TestBuildMountOptions(t *testing.T) {
 		"nodiratime",
 		"logbufs=8",
 		"logbsize=256k",
-		"largeio",
 		"inode64",
-		"swalloc",
-		"allocsize=131072k",
+		"noquota",
 	}
 
 	testCases := []struct {

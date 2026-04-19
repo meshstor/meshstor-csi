@@ -28,6 +28,99 @@ import (
 // partitionPaths must be absolute paths (e.g. /dev/nvme0n1p1). If fewer
 // partitions are provided than the RAID level requires, the remaining slots
 // are filled with "missing" placeholders automatically.
+//
+// mdadm flag rationale:
+//
+//	--level=1|10                    selected by DetermineRAIDLevel.
+//	--metadata=1.2                  modern v1.2 superblock near the start
+//	                                of the device; enables names, UUIDs,
+//	                                and bitmaps.
+//	--raid-devices=N                total members, including "missing".
+//	--bitmap=internal               MANDATORY on NVMe/TCP. A TCP stall
+//	                                beyond nvme-tcp's request timeout
+//	                                marks a member Faulty. Without a
+//	                                bitmap, re-add triggers a full-device
+//	                                resync — minutes to hours of fabric
+//	                                load. With a bitmap, re-add resyncs
+//	                                only dirty regions (seconds).
+//	--bitmap-chunk=128M             NeilBrown's rule of thumb is
+//	                                ~1 GiB/bit at ~1 GB/s sustained; 128
+//	                                MiB is conservative and makes bitmap
+//	                                sizing volume-size-independent.
+//	                                Benchmarks show 64–128 MiB are within
+//	                                noise, and going from 4 → 16 MiB cut
+//	                                the sequential-write penalty from 27%
+//	                                to 8.7%.
+//	--consistency-policy=bitmap     implicitly selected with
+//	                                --bitmap=internal; specify explicitly
+//	                                for clarity. journal / ppl are
+//	                                RAID4/5/6 only.
+//	--failfast                      kernel 4.10+. Tells md to fail a
+//	                                member quickly on I/O error instead
+//	                                of retrying through block-layer
+//	                                timeouts. Combined with the bitmap,
+//	                                a brief nvme-tcp disconnect results
+//	                                in rapid fail → bitmap-scoped re-add
+//	                                within seconds, rather than minutes
+//	                                of hung I/O.
+//	--chunk=64 (RAID10 only)        64 KiB chunk. The mdadm default of
+//	                                512 KiB is too large for 100 GbE
+//	                                NVMe/TCP. At 64 KiB (a) each 8 KiB
+//	                                application page fits fully inside
+//	                                one chunk and stays on one mirror
+//	                                pair, (b) a 16 MiB WAL-segment
+//	                                rewrite spans ~256 chunks
+//	                                round-robined over both pairs,
+//	                                maximising per-queue parallelism on
+//	                                one 100 GbE link. Must be a power of
+//	                                two and ≥ PAGE_SIZE. Pairs with the
+//	                                XFS su=64k set in FormatXFS.
+//	--layout=nK (RAID10 only)       "near=K" (classic 1+0): one logical
+//	                                write → K parallel physical writes to
+//	                                disjoint drives. f2 (far) gives 2×
+//	                                sequential read on HDD but halves
+//	                                writes and cannot be reshaped; o2
+//	                                (offset) has no advantage over n2 on
+//	                                NVMe. For fsync-heavy OLTP n2 is
+//	                                unambiguously optimal.
+//	--assume-clean                  skip the initial resync at creation
+//	                                time. Safe here because partitions
+//	                                are either freshly carved by
+//	                                CreatePartition (zeroed via shred)
+//	                                or previously wiped via
+//	                                ZeroSuperblock.
+//	--homehost=any                  allow assembly on any host; avoids
+//	                                foreign-array warnings when a volume
+//	                                relocates between nodes.
+//	--uuid / <name>                 deterministic UUID derived from the
+//	                                volume name; used to locate the array
+//	                                across relocations.
+//
+// Options intentionally NOT set:
+//
+//	--write-behind, --write-mostly  both legs share one fabric with
+//	                                symmetric latency — no asymmetry to
+//	                                exploit. write-behind ALSO breaks
+//	                                durability: a crash after fsync-ACK
+//	                                but before the behind-leg completes
+//	                                can lose committed data.
+//	--write-zeroes                  mdadm 4.3+ alternative to
+//	                                --assume-clean for targets that
+//	                                support NVMe WRITE ZEROES. Not used
+//	                                because not all supported targets
+//	                                implement it.
+//	--consistency-policy=journal    RAID5/6 only.
+//	--consistency-policy=ppl        RAID5/6 only.
+//	stripe_cache_size (sysfs)       does NOT exist for RAID1 or RAID10 —
+//	                                the attribute is registered only in
+//	                                drivers/md/raid5.c. Any guide
+//	                                recommending it here is wrong.
+//	group_thread_cnt (sysfs)        for RAID10 this IS worth setting to
+//	                                the member count (avoids a single
+//	                                mdX_raid10 kernel thread becoming a
+//	                                CPU bottleneck > ~300k IOPS). Set via
+//	                                host udev rule, not mdadm CLI — see
+//	                                docs/getting-started/prerequisites.md.
 func Create(ctx context.Context, deviceName string, uuid string, numberOfCopies int, drivesPerCopy int, partitionPaths []string) error {
 	level, layout, raidDevices, err := DetermineRAIDLevel(numberOfCopies, drivesPerCopy)
 	if err != nil {
@@ -42,11 +135,22 @@ func Create(ctx context.Context, deviceName string, uuid string, numberOfCopies 
 		allPaths = append(allPaths, "missing")
 	}
 
-	commandArgs := make([]string, 0, 14+len(allPaths)) //nolint:mnd // mdadm CLI arguments plus partitions
-	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level="+level, "--bitmap=auto")
-	commandArgs = append(commandArgs, "--raid-devices="+strconv.Itoa(raidDevices), "--metadata=1.2", "--homehost=any", "--assume-clean")
+	commandArgs := make([]string, 0, 18+len(allPaths)) //nolint:mnd // mdadm CLI arguments plus partitions
+	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level="+level)
+	commandArgs = append(commandArgs,
+		"--raid-devices="+strconv.Itoa(raidDevices),
+		"--metadata=1.2",
+		"--homehost=any",
+		"--assume-clean",
+		"--bitmap=auto",
+		"--bitmap-chunk=128M",
+		"--consistency-policy=bitmap",
+		"--failfast",
+	)
 	if layout != "" {
-		commandArgs = append(commandArgs, "--layout="+layout)
+		// RAID10: set chunk=64K to match XFS su=64k. --chunk is silently
+		// ignored on RAID1 (mdadm(8)).
+		commandArgs = append(commandArgs, "--chunk=64", "--layout="+layout)
 	}
 	commandArgs = append(commandArgs, "--uuid", uuid)
 	commandArgs = append(commandArgs, filepath.Join("/dev", deviceName))

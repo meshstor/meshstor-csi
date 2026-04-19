@@ -9,8 +9,9 @@
 # MeshStor applies specific XFS mount options tuned for the MD RAID + NVMe
 # workload: noatime/nodiratime (eliminate unnecessary metadata writes that
 # amplify over RAID), logbufs=8/logbsize=256k (journal throughput for
-# network-backed devices), inode64 (large filesystem support), largeio
-# (optimal I/O sizes). If these options silently stop being applied:
+# network-backed devices), inode64 (large filesystem support), noquota
+# (skip per-allocation quota accounting). If these options silently stop
+# being applied:
 # - Performance degrades significantly (atime writes over NVMe-oF network)
 # - Journal throughput drops (default logbufs/logbsize too small for RAID)
 # - Write amplification increases across all RAID members
@@ -78,13 +79,17 @@ check_opt "logbufs=8"
 check_opt "logbsize=256k"
 check_opt "inode64"
 
-# Some options may be listed differently in /proc/mounts. Check what we can.
-# largeio, swalloc, and allocsize may appear under different names.
-if echo "${mount_opts}" | grep -q "largeio"; then
-	log "  OK: largeio present"
-else
-	log "  INFO: largeio not visible in /proc/mounts (may be kernel default)"
-fi
+# Intentionally-absent options: largeio, swalloc, allocsize.
+# If any of these reappears, the code drift needs a
+# second look rather than a silent regression.
+for banned_opt in largeio swalloc allocsize; do
+	if echo "${mount_opts}" | grep -q "${banned_opt}"; then
+		log "  FAIL: ${banned_opt} unexpectedly present in mount options"
+		ok=false
+	else
+		log "  OK: ${banned_opt} absent as expected"
+	fi
+done
 
 log "Full options: ${mount_opts}"
 

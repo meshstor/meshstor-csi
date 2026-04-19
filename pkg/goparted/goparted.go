@@ -490,22 +490,143 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 	return nil
 }
 
+// FormatXFS runs mkfs.xfs. Details https://wiki.archlinux.org/title/XFS
+// Flag rationale:
+//
+//	-f                             force overwrite of any existing signature.
+//	-K                             skip whole-device BLKDISCARD at mkfs. On
+//	                               NVMe/TCP the TRIM fans across the fabric
+//	                               — wasted work since mkfs is about to
+//	                               overwrite the same ranges.
+//	-s size=4096                   match NVMe 4 KiB LBA. XFS sector size is
+//	                               the atomic unit for metadata and log
+//	                               writes; aligning to device LBA
+//	                               eliminates sub-sector RMW at the
+//	                               controller.
+//	-b size=4096                   default FS block size. With 8 KiB
+//	                               application pages (e.g. PostgreSQL) each
+//	                               page is two contiguous FS blocks issued
+//	                               as one bio. LBS (bsize > PAGE_SIZE)
+//	                               landed in kernel 6.12 but has an
+//	                               unresolved redo-log regression — NOT
+//	                               recommended.
+//	-i size=512                    default once crc=1 is enabled. 256 B
+//	                               inodes are incompatible with V5 and
+//	                               force the deprecated V4 format.
+//	-m crc=1                       required for finobt / reflink / sparse;
+//	                               CRC32c is hardware-accelerated. V4
+//	                               removal is scheduled for Sep 2030.
+//	-m finobt=1                    free-inode btree; zero steady-state
+//	                               cost.
+//	-m reflink=0                   explicit OFF. Nothing in the stack uses
+//	                               FICLONE; enabling it forces every write
+//	                               to consult the refcount btree and
+//	                               degrades latency predictability.
+//	-m rmapbt=0                    reverse-map btree is for xfs_scrub
+//	                               only; non-trivial per-allocation cost.
+//	-m bigtime=1                   extend timestamps to year 2486.
+//	-m inobtcount=1                inode-btree count; speeds mount.
+//	-l version=2                   V1 is pre-2.4 deprecated; V2 supports
+//	                               ≥ 32 KiB log buffers and stripe-aligned
+//	                               log writes.
+//	-l lazy-count=1                removes the superblock counter from the
+//	                               hot path. Implicit on V5, set explicit
+//	                               for self-documentation.
+//	-l internal                    explicit: do NOT use an external log
+//	                               (logdev=). External logs add a second
+//	                               failure domain and delayed logging
+//	                               since 2.6.39 amortises most of the
+//	                               internal-log cost anyway.
+//
+// RAID10 only:
+//
+//	-d su=64k                      match mdraid chunk=64K (see
+//	                               mdraid.Create). XFS stripe-aligns
+//	                               allocations on files > 512 KiB, so
+//	                               large segment files align cleanly
+//	                               across all mirror pairs.
+//	-d sw=<drivesPerCopy>          number of data copies per stripe. For
+//	                               RAID10 n2 with 4 members sw=2.
+//	-l su=4096                     log stripe unit pinned to the FS block
+//	                               size. A large log su pads every small
+//	                               commit-path log write — devastating for
+//	                               fsync latency. Red Hat PTG §8.4: "set
+//	                               the log stripe unit to 1 block so that
+//	                               unaligned log writes are triggered as
+//	                               possible".
+//
+// RAID1 only: -d su=/-d sw= and -l su= are OMITTED. md exports no stripe
+// geometry for RAID1 (blkid_get_topology returns zero); forcing any
+// stripe unit is meaningless (every block is fully mirrored) and can
+// cause log padding waste.
+//
+// Size-gated options (applied only once the filesystem is large enough
+// that they fit and stop being counter-productive on small volumes):
+//
+//	-l size=2g                     recommended 2 GiB log for heavy OLTP
+//	                               metadata bursts. The log must fit
+//	                               inside the filesystem and mkfs caps
+//	                               it well below total FS size — applied
+//	                               only when FS ≥ 8 GiB (log ≤ 25%).
+//	                               Below that mkfs auto-sizes the log.
+//	-d agcount=16 (RAID1)          recommended ~one AG per hardware
+//	                               thread. Each AG has a 16 MiB minimum;
+//	                               applied only when FS ≥ 1 GiB so each
+//	                               AG has room to work (≥ 64 MiB).
+//	-d agcount=32 (RAID10)         same reasoning, applied only when
+//	                               FS ≥ 2 GiB (32 × 64 MiB).
+//
+// Not set here, deliberately:
+//
+//	-b size=8192/16384             see -b above (LBS not production-ready
+//	                               as of kernel 6.12).
+//
+//nolint:funlen // flag rationale doc keeps the function visually long but the logic is flat
 func FormatXFS(ctx context.Context, deviceName string, fsUUID string, drivesPerCopy int) error {
-	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html#formatting-options
+	// Size thresholds below which research-recommended flags are
+	// downgraded to mkfs defaults so small volumes still format. See
+	// the size-gated options in the doc above this function.
+	const (
+		largeLogThresholdBytes     uint64 = 8 * 1024 * 1024 * 1024 //nolint:mnd // 8 GiB: log=2g ≤ 25% of FS
+		agCountRAID1ThresholdBytes uint64 = 1 * 1024 * 1024 * 1024 //nolint:mnd // 1 GiB: 16 AGs × ≥64 MiB
+		//nolint:mnd // 2 GiB: 32 AGs × ≥64 MiB
+		agCountRAID10ThresholdBytes uint64 = 2 * 1024 * 1024 * 1024
+	)
+
+	deviceSize := blkid.GetDeviceSize(deviceName)
 	devicePath := filepath.Join("/dev", deviceName)
 	commandArgs := []string{
-		"mkfs.xfs", "-f",
+		"mkfs.xfs", "-f", "-K",
+		"-s", "size=4096",
+		"-b", "size=4096",
 		"-i", "size=512",
-		"-s", "size=4k",
+		"-m", "crc=1,finobt=1,reflink=0,rmapbt=0,bigtime=1,inobtcount=1,uuid=" + fsUUID,
 	}
-	if drivesPerCopy >= 2 { //nolint:mnd,revive,gocritic // magic number to detect raid1 or raid10
-		// RAID10: align XFS allocation groups and log to stripe geometry
-		// commandArgs = append(commandArgs, "-d", fmt.Sprintf("agcount=32,su=512k,sw=%d", drivesPerCopy))
-		commandArgs = append(commandArgs, "-l", "version=2") // su=512k
-	} else {
-		commandArgs = append(commandArgs, "-l", "version=2")
+
+	dataOpts := []string{}
+	logOpts := []string{"internal", "version=2", "lazy-count=1"}
+
+	if drivesPerCopy >= 2 { //nolint:mnd,revive,gocritic // drivesPerCopy ≥ 2 indicates a RAID10 stripe
+		// Stripe geometry must match the md chunk regardless of size.
+		dataOpts = append(dataOpts, "su=64k", fmt.Sprintf("sw=%d", drivesPerCopy))
+		logOpts = append(logOpts, "su=4096")
+		if deviceSize >= agCountRAID10ThresholdBytes {
+			dataOpts = append(dataOpts, "agcount=32")
+		}
+	} else if deviceSize >= agCountRAID1ThresholdBytes {
+		dataOpts = append(dataOpts, "agcount=16")
 	}
-	commandArgs = append(commandArgs, "-m", "uuid="+fsUUID, devicePath)
+
+	if deviceSize >= largeLogThresholdBytes {
+		logOpts = append(logOpts, "size=2g")
+	}
+
+	if len(dataOpts) > 0 {
+		commandArgs = append(commandArgs, "-d", strings.Join(dataOpts, ","))
+	}
+	commandArgs = append(commandArgs, "-l", strings.Join(logOpts, ","))
+
+	commandArgs = append(commandArgs, devicePath)
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {

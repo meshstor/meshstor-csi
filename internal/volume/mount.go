@@ -72,10 +72,65 @@ func IsMountedDeviceAndPath(mdDeviceName string, targetPath string) (bool, error
 	return false, nil
 }
 
+// BuildMountOptions returns the XFS mount options MeshStor applies to the
+// MD RAID device. Identical for RAID1 and RAID10. Rationale for every
+// Rationale for every option (and every explicitly-rejected option):
+//
 //nolint:revive // readonly is not control flag
 func BuildMountOptions(readonly bool, mountFlags []string) []string {
-	// https://doc.beegfs.io/latest/advanced_topics/storage_tuning.html#mount-options
-	options := []string{"noatime", "nodiratime", "logbufs=8", "logbsize=256k", "largeio", "inode64", "swalloc", "allocsize=131072k"}
+	options := []string{
+		// noatime,nodiratime — XFS relatime (default since 2006) is near
+		// zero-overhead, but noatime eliminates every inode-dirty event
+		// under read fan-out (index scans, file walks, backup tools).
+		// No application in this stack reads st_atime.
+		"noatime",
+		"nodiratime",
+		// logbufs=8,logbsize=256k — Red Hat RHEL7 Performance Tuning Guide
+		// §8.4 recommends 256 KiB for heavy-modification filesystems. With
+		// 8 × 256 KiB = 2 MiB of in-memory log, commit-path metadata bursts
+		// (WAL segment rename/link/unlink, inode timestamp churn) coalesce
+		// into one journal I/O rather than many — critical because each
+		// metadata journal I/O costs a full NVMe/TCP fabric round-trip
+		// (~30–100 µs) versus microseconds on local PCIe.
+		"logbufs=8",
+		"logbsize=256k",
+		// inode64 — default since kernel 3.7 on 64-bit; specify
+		// explicitly for self-documentation. Distributes per-directory
+		// inode allocations across all AGs rather than cramming them
+		// into AG0 (which inode32 does).
+		"inode64",
+		// noquota — explicit default; eliminates per-allocation quota
+		// accounting overhead.
+		"noquota",
+	}
+	// Options intentionally NOT set:
+	//   largeio      — inflates st_blksize to stripe-width, misleading
+	//                  userspace into issuing larger reads than the
+	//                  application record size → read amplification
+	//                  over NVMe/TCP.
+	//   swalloc      — rounds every file extension to stripe-width,
+	//                  wasting space on small catalog/temp files.
+	//   allocsize=…  — disables XFS's dynamic speculative preallocation
+	//                  heuristic. Large values (256m–1g) cause up to
+	//                  45 GB df bloat because long-open segment FDs
+	//                  retain post-EOF preallocation until close.
+	//                  Default is tuned for mixed concurrent writers.
+	//   filestreams  — spreads one-file-per-AG; wrong direction for
+	//                  workloads with many concurrent files.
+	//   wsync        — forces synchronous metadata (every create /
+	//                  unlink / rename). One fabric RTT per namespace
+	//                  op → 5–20× regression on OLTP-shaped workloads.
+	//   nobarrier    — REMOVED in kernel 4.19; mount now fails.
+	//                  Cache-flush policy is controlled via
+	//                  /sys/block/<dev>/queue/write_cache.
+	//   attr2, ikeep — deprecated 5.10, removed 6.18. attr2 is the
+	//                  immutable default; specifying produces noise.
+	//   discard      — xfs(5) recommends periodic fstrim instead.
+	//                  Inline discard queues one NVMe Deallocate per
+	//                  fabric round-trip → tail-latency spikes under
+	//                  checkpoint-style bursts.
+	//   norecovery   — never on live filesystems; skips log replay.
+	//   nouuid       — only for mounting LVM snapshot clones.
 	if readonly {
 		options = append(options, "ro")
 	}

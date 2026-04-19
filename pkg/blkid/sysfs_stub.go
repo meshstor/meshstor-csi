@@ -58,7 +58,7 @@ func isHidden(deviceName string) bool {
 	return false
 }
 
-func getDeviceSize(deviceName string) uint64 {
+func GetDeviceSize(deviceName string) uint64 {
 	return 0
 }
 

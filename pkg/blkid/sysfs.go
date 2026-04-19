@@ -189,9 +189,6 @@ func isHidden(deviceName string) bool {
 	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "hidden")) == "1"
 }
 
-// getDeviceSize returns the device size in bytes.
-// The sysfs "size" file reports the number of 512-byte sectors, regardless of the device's
-// logical or physical sector size.
 // resolvePhysicalParent determines the physical parent disk of a partition
 // using the sysfs directory hierarchy. In sysfs, partition entries are nested
 // under their parent disk (e.g. /sys/class/block/nvme0n1p4 symlinks to
@@ -212,7 +209,12 @@ func resolvePhysicalParent(deviceName string, fallbackParent string) string {
 	return parent
 }
 
-func getDeviceSize(deviceName string) uint64 {
+// GetDeviceSize returns the device size in bytes read from sysfs, or 0 if
+// the device is not present. The reported size is the usable capacity of
+// the block device (e.g. the aggregate capacity exposed by an MD array).
+// The sysfs "size" file reports the number of 512-byte sectors, regardless
+// of the device's logical or physical sector size.
+func GetDeviceSize(deviceName string) uint64 {
 	sectorCount, err := strconv.ParseUint(readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "size")), 10, 64)
 	if err != nil {
 		return 0
@@ -562,7 +564,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		DeviceType:             deviceType,
 		MDMembers:              mdMembers,
 		Holders:                holders,
-		Size:                   getDeviceSize(deviceName),
+		Size:                   GetDeviceSize(deviceName),
 		Model:                  getDeviceModel(deviceName),
 		Serial:                 getDeviceSerial(deviceName),
 		MajMin:                 getDeviceMajMin(deviceName), // we use sysfs for MajMin because PART_ENTRY_DISK returns parent MajMin
