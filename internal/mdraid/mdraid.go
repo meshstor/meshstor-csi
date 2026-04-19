@@ -43,7 +43,7 @@ func Create(ctx context.Context, deviceName string, uuid string, numberOfCopies 
 	}
 
 	commandArgs := make([]string, 0, 14+len(allPaths)) //nolint:mnd // mdadm CLI arguments plus partitions
-	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level="+level, "--bitmap=internal")
+	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level="+level, "--bitmap=auto")
 	commandArgs = append(commandArgs, "--raid-devices="+strconv.Itoa(raidDevices), "--metadata=1.2", "--homehost=any", "--assume-clean")
 	if layout != "" {
 		commandArgs = append(commandArgs, "--layout="+layout)
