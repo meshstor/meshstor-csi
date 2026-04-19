@@ -131,8 +131,13 @@ spec:
                       type: string
                   required:
                   - nodeID
+                  - nvmeofNamespaceID
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - nodeID
+                - nvmeofNamespaceID
+                x-kubernetes-list-type: map
               phase:
                 type: string
               syncPercentage:
