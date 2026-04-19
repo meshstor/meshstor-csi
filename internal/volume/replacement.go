@@ -143,7 +143,9 @@ func recoverMissedCRUpdate(
 		if mdraid.IsMemberBeingReplaced(memberState) {
 			csilog.LogInfoS(ctx, "recovering missed replacement CR update",
 				"partition", nvmeof.NicePartitionName(partition, localNodeID))
-			volumeCR.Status.Phase = k8s.PhaseReplacing
+			if volumeCR.Status.Phase != k8s.PhaseExpanding {
+				volumeCR.Status.Phase = k8s.PhaseReplacing
+			}
 
 			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, partition.PartitionUUID, k8s.StateReplacing)
 		}
@@ -155,7 +157,9 @@ func recoverMissedCRUpdate(
 			mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
 			csilog.LogInfoS(ctx, "recovering missed replacement CR update",
 				"partition", nvmeof.NicePartitionName(partition, localNodeID))
-			volumeCR.Status.Phase = k8s.PhaseReplacing
+			if volumeCR.Status.Phase != k8s.PhaseExpanding {
+				volumeCR.Status.Phase = k8s.PhaseReplacing
+			}
 
 			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, partition.PartitionUUID, k8s.StateReplacing)
 		}

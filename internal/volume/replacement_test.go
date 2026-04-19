@@ -542,6 +542,90 @@ func TestRecoverMissedCRUpdateAfterCompletion(t *testing.T) {
 }
 
 //nolint:paralleltest // gomonkey patches global functions
+func TestRecoverMissedCRUpdateDuringSync_PreservesExpanding(t *testing.T) {
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Status.Phase = k8s.PhaseExpanding
+
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "in_sync,want_replacement",
+			"nvme1n1p1": "spare,replacement",
+		},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-old"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-new"},
+	}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	recovered, err := recoverMissedCRUpdate(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !recovered {
+		t.Error("expected recovery to return true")
+	}
+	if volumeCR.Status.Phase != k8s.PhaseExpanding {
+		t.Errorf("expected Phase = %q (preserved), got %q", k8s.PhaseExpanding, volumeCR.Status.Phase)
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
+func TestRecoverMissedCRUpdateAfterCompletion_PreservesExpanding(t *testing.T) {
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Status.Phase = k8s.PhaseExpanding
+
+	mdDevice := blkid.DeviceInfo{
+		Name:     "md0",
+		MDAction: "idle",
+		MDState:  "active",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "faulty",
+			"nvme1n1p1": "in_sync",
+			"nvme2n1p1": "in_sync",
+		},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-old"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-original"},
+		"nvme2n1p1": {Name: "nvme2n1p1", PartitionUUID: "uuid-new"},
+	}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	recovered, err := recoverMissedCRUpdate(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !recovered {
+		t.Error("expected recovery to return true")
+	}
+	if volumeCR.Status.Phase != k8s.PhaseExpanding {
+		t.Errorf("expected Phase = %q (preserved), got %q", k8s.PhaseExpanding, volumeCR.Status.Phase)
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
 func TestCancelReplacementIfObsolete(t *testing.T) {
 	ctx := context.Background()
 
