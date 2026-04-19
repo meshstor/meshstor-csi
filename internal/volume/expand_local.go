@@ -14,6 +14,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
@@ -170,6 +171,7 @@ func growMembersInPlace(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
+	localNodeID string,
 	allLocalPartitions []blkid.DeviceInfo,
 	mdDevice *blkid.DeviceInfo,
 	targetSize uint64,
@@ -192,14 +194,14 @@ func growMembersInPlace(
 		growErr := goparted.GrowPartition(ctx, partition.ParentName, partition.PartitionUUID, targetSize)
 		if growErr != nil {
 			csilog.LogInfoS(ctx, "in-place grow failed, will create replacement",
-				"partitionUUID", partition.PartitionUUID, "reason", growErr.Error())
+				"partition", nvmeof.NicePartitionName(partition, localNodeID), "reason", growErr.Error())
 
 			continue
 		}
 
 		devicecache.Invalidate(ctx)
 		csilog.LogInfoS(ctx, "grew local partition in-place",
-			"partitionUUID", partition.PartitionUUID, "targetSize", targetSize)
+			"partition", nvmeof.NicePartitionName(partition, localNodeID), "targetSize", targetSize)
 
 		err := k8sClient.UpdatePartitionSize(ctx, volumeCR, partition.PartitionUUID, int64(targetSize)) //nolint:gosec // capacity is always positive
 		if err != nil {
@@ -256,7 +258,7 @@ func ExpandLocalPartitions(
 		return nil
 	}
 
-	err = growMembersInPlace(ctx, k8sClient, volumeCR, allLocalPartitions, mdDevice, targetSize, drivesPerCopy)
+	err = growMembersInPlace(ctx, k8sClient, volumeCR, localNode.NodeID, allLocalPartitions, mdDevice, targetSize, drivesPerCopy)
 	if err != nil {
 		return err
 	}
@@ -286,7 +288,7 @@ func ExpandLocalPartitions(
 			return fmt.Errorf("failed to register expansion partition in CR: %w", err)
 		}
 		csilog.LogInfoS(ctx, "registered expansion partition",
-			"partitionUUID", expansionPartition.PartitionUUID, "sizeBytes", expansionPartition.Size)
+			"partition", nvmeof.NicePartitionName(*expansionPartition, localNode.NodeID), "sizeBytes", expansionPartition.Size)
 	}
 
 	// Step 3: Initiate mdadm --replace for undersized members.

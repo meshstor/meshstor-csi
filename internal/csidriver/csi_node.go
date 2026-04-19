@@ -339,14 +339,14 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 			return nil, status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
 		}
 		for _, partition := range localPartitions {
-			csilog.LogInfoS(ctx, "found removed local partition", "partitionUUID", partition.PartitionUUID)
+			csilog.LogInfoS(ctx, "found removed local partition", "partition", nvmeof.NicePartitionName(partition, n.nodeID))
 			err = goparted.RemovePartition(ctx, &partition)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to remove partition")
 				return nil, status.Errorf(codes.Unavailable, "Failed to remove partition: %v", err)
 			}
 			devicecache.Invalidate(ctx)
-			csilog.LogInfoS(ctx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
+			csilog.LogInfoS(ctx, "local partition deleted", "partition", nvmeof.NicePartitionName(partition, n.nodeID))
 		}
 
 		return &csi.NodeUnstageVolumeResponse{}, nil

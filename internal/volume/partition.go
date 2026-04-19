@@ -87,6 +87,7 @@ func selectAvailableDevices(
 func createPartitionsOnDevices(
 	ctx context.Context,
 	volumeName string,
+	localNodeID string,
 	devices []meshstorv1.MeshStorNodeDevice,
 	partitionSize uint64,
 	existingPartitions []blkid.DeviceInfo,
@@ -125,7 +126,7 @@ func createPartitionsOnDevices(
 		}
 		existingLabels = append(existingLabels, partitionLabel)
 		devicecache.Invalidate(ctx)
-		csilog.LogInfoS(ctx, "created new partition", "partitionUUID", partition.PartitionUUID)
+		csilog.LogInfoS(ctx, "created new partition", "partition", nvmeof.NicePartitionName(*partition, localNodeID))
 		created = append(created, *partition)
 	}
 
@@ -174,7 +175,7 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 
-	newPartitions, err := createPartitionsOnDevices(volCtx, volumeCR.Name, availableDevices[:remainingCount], partitionSize, localPartitions, remainingCount, false)
+	newPartitions, err := createPartitionsOnDevices(volCtx, volumeCR.Name, localNode.NodeID, availableDevices[:remainingCount], partitionSize, localPartitions, remainingCount, false)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +290,7 @@ func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, node
 		return err
 	}
 	devicecache.Invalidate(volCtx)
-	csilog.LogInfoS(volCtx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
+	csilog.LogInfoS(volCtx, "local partition deleted", "partition", nvmeof.NicePartitionName(*partition, nodeID))
 
 	return nil
 }

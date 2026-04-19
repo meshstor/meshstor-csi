@@ -123,7 +123,7 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 
 	// createPartitionsOnDevices: return a new expansion partition
 	patches.ApplyFunc(createPartitionsOnDevices,
-		func(_ context.Context, _ string, _ []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, _ int, _ bool) ([]blkid.DeviceInfo, error) {
+		func(_ context.Context, _ string, _ string, _ []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, _ int, _ bool) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{
 				{Name: "nvme0n1p5", PartitionUUID: "uuid-new", Size: 2 << 30, ParentName: "nvme0n1"},
 			}, nil

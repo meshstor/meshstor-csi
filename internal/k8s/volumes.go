@@ -29,6 +29,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -261,12 +262,12 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 			}
 			volumeCR.Status.Partitions[index].State = state
 			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
-			csilog.LogInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", state)
+			csilog.LogInfoS(ctx, "updated partition state", "partition", nvmeof.NiceMeshstorPartitionName(volumeCR.Status.Partitions[index]), "state", state)
 		}
 		if !partitionIsFound && slices.Contains(MountedPartitionStates, volumeCR.Status.Partitions[index].State) && !slices.Contains(ReplacedPartitionStates, volumeCR.Status.Partitions[index].State) {
 			volumeCR.Status.Partitions[index].State = StateMissing
 			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
-			csilog.LogInfoS(ctx, "updated partition state", "partitionUUID", volumeCR.Status.Partitions[index].PartitionUUID, "state", StateMissing)
+			csilog.LogInfoS(ctx, "updated partition state", "partition", nvmeof.NiceMeshstorPartitionName(volumeCR.Status.Partitions[index]), "state", StateMissing)
 		}
 	}
 

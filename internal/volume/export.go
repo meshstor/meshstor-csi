@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
@@ -21,7 +22,17 @@ func ExportPartitions(
 	ctx context.Context,
 	partitionsForExporting []nvmeof.Partition,
 	localNode nodeinfo.NodeInfo,
+	volumeCRs []meshstorv1.MeshStorVolume,
 ) error {
+	partitionToVolume := make(map[string]string)
+	for _, cr := range volumeCRs {
+		for _, p := range cr.Status.Partitions {
+			if p.PartitionUUID != "" {
+				partitionToVolume[p.PartitionUUID] = cr.Name
+			}
+		}
+	}
+
 	portTCPIDs, portRDMAIDs, err := ConfigureExportPorts(ctx, localNode)
 	if err != nil {
 		return err
@@ -38,7 +49,8 @@ func ExportPartitions(
 			return err
 		}
 		if changed {
-			csilog.LogInfoS(ctx, "exported partition", "partitionUUID", partition.PartitionUUID, "remoteNodeID", partition.RemoteNodeID, "transport", partition.NVMEoFTransport)
+			volCtx := csilog.ContextEnrichPVC(ctx, partitionToVolume[partition.PartitionUUID])
+			csilog.LogInfoS(volCtx, "exported partition", "partition", nvmeof.NiceNVMEoFPartitionName(partition), "transport", partition.NVMEoFTransport)
 		}
 		namespacePaths = append(namespacePaths, namespacePath)
 	}
@@ -46,15 +58,31 @@ func ExportPartitions(
 	filesForDeletion, _ := filepath.Glob(filepath.Join(nvmeof.TargetRootPath, "subsystems", "*", "namespaces", "*"))
 	for _, namespacePath := range filesForDeletion {
 		if !slices.Contains(namespacePaths, namespacePath) {
+			volCtx, partitionUUID := enrichContextFromNamespacePath(ctx, namespacePath, partitionToVolume)
 			err := os.RemoveAll(namespacePath)
 			if err != nil {
 				return err
 			}
-			csilog.LogInfoS(ctx, "deleted nvmeof subsystem namespace", "namespacePath", namespacePath)
+			csilog.LogInfoS(volCtx, "unexported partition", "partition", partitionUUID+"@"+localNode.NodeID)
 		}
 	}
 
 	return nil
+}
+
+// enrichContextFromNamespacePath reads the device_path from a namespace config
+// directory, extracts the partition UUID, and enriches the context with the
+// corresponding volume name. Returns the original context and empty UUID on
+// any failure.
+func enrichContextFromNamespacePath(ctx context.Context, namespacePath string, partitionToVolume map[string]string) (context.Context, string) {
+	devicePath, err := nvmeof.ReadConfigValue(filepath.Join(namespacePath, "device_path"))
+	if err != nil {
+		return ctx, ""
+	}
+	partitionUUID := filepath.Base(devicePath)
+	volCtx := csilog.ContextEnrichPVC(ctx, partitionToVolume[partitionUUID])
+
+	return volCtx, partitionUUID
 }
 
 func ConfigureExportPorts(

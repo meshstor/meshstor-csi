@@ -1,3 +1,6 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
 FROM golang:alpine AS builder
 COPY timestamp-writer.go /build/timestamp-writer.go
 RUN go build -o /timestamp-writer /build/timestamp-writer.go

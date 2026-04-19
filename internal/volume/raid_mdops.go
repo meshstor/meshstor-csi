@@ -122,7 +122,7 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 		case volumeid.IsMDUUIDMismatch(localPartition.MDUUID, mdDeviceUUID):
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping local partition", "partitionMDUUID", localPartition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 		case len(localPartition.Holders) > 0:
-			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partitionName", localPartition.Name, "holders", localPartition.Holders)
+			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partition", nvmeof.NicePartitionName(localPartition, localNodeID), "holders", localPartition.Holders)
 		default:
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", localPartition.Name))
 			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(localPartition, localNodeID))
@@ -130,7 +130,7 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	}
 	for _, partition := range partitions {
 		if len(partition.Holders) > 0 {
-			csilog.LogErrorS(ctx, nil, "remote partition has holders, skipping", "partitionName", partition.Name, "holders", partition.Holders)
+			csilog.LogErrorS(ctx, nil, "remote partition has holders, skipping", "partition", nvmeof.NicePartitionName(partition, localNodeID), "holders", partition.Holders)
 			continue
 		}
 		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {

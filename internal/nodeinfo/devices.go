@@ -18,6 +18,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
@@ -94,7 +95,7 @@ func (n *NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volume
 		if err != nil {
 			return nil, err
 		}
-		knownCount, unknownCount := countCSIPartitions(ctx, deviceCR.Spec.Device, volumeCRs)
+		knownCount, unknownCount := countCSIPartitions(ctx, n.NodeID, deviceCR.Spec.Device, volumeCRs)
 		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{
 			BiggestUsableFreeSpace: k8s.GetHumanReadableSize(biggestUsableFreeSpace),
 			NumberOfVolumes:        knownCount,
@@ -222,7 +223,7 @@ func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.Me
 	return false
 }
 
-func countCSIPartitions(ctx context.Context, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
+func countCSIPartitions(ctx context.Context, localNodeID string, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get devices for partition count")
@@ -239,7 +240,7 @@ func countCSIPartitions(ctx context.Context, deviceName string, volumeCRs []mesh
 			knownCount++
 			continue
 		}
-		csilog.LogInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partitionUUID", partition.PartitionUUID)
+		csilog.LogInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
 		unknownCount++
 	}
 

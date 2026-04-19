@@ -43,7 +43,7 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 
 	partitionsForExporting := CollectPartitionsForExporting(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
 
-	err = volume.ExportPartitions(ctx, partitionsForExporting, nodes[nodeID])
+	err = volume.ExportPartitions(ctx, partitionsForExporting, nodes[nodeID], volumeCRs)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to export partitions")
 	}
@@ -151,7 +151,7 @@ func CollectPartitionsForExporting(
 			}
 			nsid := nsidMap[localPartition.PartitionUUID]
 			if nsid == 0 {
-				csilog.LogErrorS(volCtx, nil, "no NSID found for partition, skipping export", "partitionUUID", localPartition.PartitionUUID)
+				csilog.LogErrorS(volCtx, nil, "no NSID found for partition, skipping export", "partition", nvmeof.NicePartitionName(localPartition, nodeID))
 
 				continue
 			}
@@ -273,7 +273,7 @@ func transitionRequestedToCreated(
 			int64(localPartition.Size), //nolint:gosec // size is always positive
 		)
 		if err != nil {
-			csilog.LogErrorS(volCtx, err, "failed to update local partition status", "partitionUUID", localPartition.PartitionUUID)
+			csilog.LogErrorS(volCtx, err, "failed to update local partition status", "partition", nvmeof.NicePartitionName(localPartition, nodeID))
 			continue
 		}
 		csilog.LogInfoS(volCtx, "updated local partition status", "status", k8s.StateCreated)
@@ -385,7 +385,7 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			}
 			err = volume.RemoveLocalPartition(volCtx, &partition, nodeID, volumeCR)
 			if err != nil {
-				csilog.LogErrorS(volCtx, err, "failed to remove local partition", "partitionUUID", partition.PartitionUUID)
+				csilog.LogErrorS(volCtx, err, "failed to remove local partition", "partition", nvmeof.NicePartitionName(partition, nodeID))
 			} else {
 				removedPartitions = append(removedPartitions, partition)
 			}
@@ -492,7 +492,7 @@ func requestMissingPartitionsForVolume(
 			continue
 		}
 		csilog.LogInfoS(volCtx, "missing partition timed out, marking for deletion",
-			"partitionUUID", partition.PartitionUUID, "nodeID", partition.NodeID)
+			"partition", nvmeof.NiceMeshstorPartitionName(*partition))
 		partition.State = k8s.StateDeleting
 		partition.UpdatedAt = &metav1.Time{Time: now}
 		crChanged = true

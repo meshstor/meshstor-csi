@@ -96,7 +96,7 @@ func ExpandRemotePartitions(
 			return fmt.Errorf("failed to update volume CR with expansion partition: %w", err)
 		}
 		csilog.LogInfoS(ctx, "added expansion partition to CR",
-			"partitionUUID", expansionPartition.PartitionUUID,
+			"partition", nvmeof.NicePartitionName(*expansionPartition, localNode.NodeID),
 			"sizeBytes", expansionPartition.Size,
 		)
 	}
@@ -156,7 +156,7 @@ func tryGrowPartition(
 	err = goparted.GrowPartition(ctx, diskPartition.ParentName, partition.PartitionUUID, targetSize)
 	if err != nil {
 		csilog.LogInfoS(ctx, "in-place grow failed, will create new partition",
-			"partitionUUID", partition.PartitionUUID, "error", err)
+			"partition", nvmeof.NiceMeshstorPartitionName(partition), "error", err)
 
 		return false, nil
 	}
@@ -187,7 +187,7 @@ func tryGrowPartition(
 	}
 
 	csilog.LogInfoS(ctx, "grew partition in place",
-		"partitionUUID", partition.PartitionUUID, "newSize", targetSize)
+		"partition", nvmeof.NiceMeshstorPartitionName(partition), "newSize", targetSize)
 
 	return true, nil
 }
@@ -217,7 +217,7 @@ func findOrCreateExpansionPartition(
 	for i := range localPartitions {
 		if localPartitions[i].Size >= targetSize && !crUUIDs[localPartitions[i].PartitionUUID] {
 			csilog.LogInfoS(ctx, "found existing expansion partition on disk",
-				"partitionUUID", localPartitions[i].PartitionUUID)
+				"partition", nvmeof.NicePartitionName(localPartitions[i], localNode.NodeID))
 
 			return &localPartitions[i], nil
 		}
@@ -260,7 +260,7 @@ func createExpansionPartition(
 
 	devicesToTry := append(preferredDevices, otherDevices...) //nolint:gocritic // intentional append to new slice
 
-	newPartitions, err := createPartitionsOnDevices(ctx, volumeCR.Name, devicesToTry, targetSize, existingPartitions, 1, true)
+	newPartitions, err := createPartitionsOnDevices(ctx, volumeCR.Name, localNode.NodeID, devicesToTry, targetSize, existingPartitions, 1, true)
 	if err != nil {
 		return nil, err
 	}
