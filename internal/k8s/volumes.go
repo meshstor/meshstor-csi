@@ -3,11 +3,12 @@
 
 package k8s
 
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list;create
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 
 import (
@@ -23,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -46,7 +48,8 @@ type Volumes interface {
 	ListVolumes(ctx context.Context) ([]meshstorv1.MeshStorVolume, error)
 	ListVolumesByNodeID(ctx context.Context, nodeID string) ([]meshstorv1.MeshStorVolume, error)
 	UpdateVolumeFormattedAt(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
-	UpdateVolumeMDStats(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdStat *procfs.MDStat) error
+	UpdateVolumeMDStats(ctx context.Context, name string, mdStat *procfs.MDStat, phase string) error
+	ReplaceVolumeStatusPartitions(ctx context.Context, name string, partitions []meshstorv1.MeshStorVolumePartition) error
 	UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error
 	UpdateVolumeNodeLabels(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error)
@@ -56,7 +59,11 @@ type Volumes interface {
 	RequestVolumePartitionStateUpdate(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, partitionUUID string, state string) error
 	UpdateVolumeCapacity(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, newCapacityBytes int64) error
 	UpdatePartitionSize(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, partitionUUID string, sizeBytes int64) error
-	UpdateVolumeStatus(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
+	UpdateVolumePhase(ctx context.Context, name, phase string) error
+	UpdateVolumeNodeName(ctx context.Context, name, nodeID string) error
+	ClearVolumeNodeName(ctx context.Context, name string) error
+	ApplyVolumeIntentPartition(ctx context.Context, name string, partition meshstorv1.MeshStorVolumePartition) error
+	ApplyVolumeObservedPartitions(ctx context.Context, name string, observed []meshstorv1.MeshStorVolumePartition) error
 }
 
 // CreateVolume creates a new MeshStorVolume CR with the given parameters.
@@ -137,7 +144,7 @@ func (c *Client) ListVolumes(ctx context.Context) ([]meshstorv1.MeshStorVolume, 
 	return items, nil
 }
 
-// ListVolumesByNodeID returns all MeshStorVolume CRs that have a label for the given node.
+// ListVolumesByNodeID returns all MeshStorVolume CRs labeled for the given node.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
 func (c *Client) ListVolumesByNodeID(ctx context.Context, nodeID string) ([]meshstorv1.MeshStorVolume, error) {
 	label, err := GetNodeLabelFromName(nodeID)
@@ -181,35 +188,89 @@ func (c *Client) UpdateVolumeFormattedAt(
 // UpdateVolumeMDStats updates MD RAID statistics in the volume status.
 // The caller is expected to pass corrected MDStat values (via mdraid.CorrectedMDStat)
 // that exclude the expected "missing" placeholder slots for numberOfCopies=1 arrays.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) UpdateVolumeMDStats(
 	ctx context.Context,
-	volumeCR *meshstorv1.MeshStorVolume,
+	name string,
 	mdStat *procfs.MDStat,
+	phase string,
 ) error {
 	if mdStat == nil {
 		return nil
 	}
 
-	volumeCR.Status.MDState = mdStat.ActivityState
-	volumeCR.Status.TotalDevices = mdStat.DisksTotal
-	volumeCR.Status.ActiveDevices = mdStat.DisksActive
-	volumeCR.Status.FailedDevices = mdStat.DisksFailed
-	volumeCR.Status.DownDevices = mdStat.DisksDown
-	volumeCR.Status.SyncPercentage = fmt.Sprintf("%.0f%%", mdStat.BlocksSyncedPct)
+	base := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	// Seed base with a placeholder MDState so MergeFrom computes an explicit
+	// diff even when the new value happens to equal the zero value.
+	base.Status.MDState = "__diff__"
+	patch := client.MergeFrom(base.DeepCopy())
 
-	return c.inner.Status().Update(ctx, volumeCR)
+	updated := base.DeepCopy()
+	updated.Status.MDState = mdStat.ActivityState
+	updated.Status.TotalDevices = mdStat.DisksTotal
+	updated.Status.ActiveDevices = mdStat.DisksActive
+	updated.Status.FailedDevices = mdStat.DisksFailed
+	updated.Status.DownDevices = mdStat.DisksDown
+	updated.Status.SyncPercentage = fmt.Sprintf("%.0f%%", mdStat.BlocksSyncedPct)
+	if phase != "" {
+		updated.Status.Phase = phase
+	}
+
+	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
 }
 
-// UpdateVolumePartitionStatesByMDName updates partition states in the volume status based on the MD device.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+// ReplaceVolumeStatusPartitions replaces .status.partitions with the
+// given list via a MergeFrom patch under the non-partition field manager.
+// JSON Merge Patch treats arrays atomically, so this is an all-or-nothing
+// replacement — callers compute the surviving set client-side and pass
+// it in. Because the apiserver does not preserve fields absent from the
+// supplied entries, each struct passed in should be a full partition
+// record (including PartitionUUID) — typically obtained by slicing the
+// CR's existing Status.Partitions. Callers must ensure partitions is
+// non-empty; delete the CR via DeleteVolume instead of replacing with
+// an empty list.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
+func (c *Client) ReplaceVolumeStatusPartitions(
+	ctx context.Context,
+	name string,
+	partitions []meshstorv1.MeshStorVolumePartition,
+) error {
+	base := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	// Seed a sentinel empty list so MergeFrom produces an explicit diff
+	// even when the real prior value happens to match the zero value.
+	base.Status.Partitions = []meshstorv1.MeshStorVolumePartition{}
+	patch := client.MergeFrom(base.DeepCopy())
+
+	updated := base.DeepCopy()
+	updated.Status.Partitions = partitions
+
+	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+}
+
+// FilterObservedPartitions drops entries whose current state is in
+// ReplacedPartitionStates. Exported so the observed Apply body never
+// claims ownership of intent-owned state transitions.
+func FilterObservedPartitions(partitions []meshstorv1.MeshStorVolumePartition) []meshstorv1.MeshStorVolumePartition {
+	filtered := make([]meshstorv1.MeshStorVolumePartition, 0, len(partitions))
+	for _, p := range partitions {
+		if slices.Contains(ReplacedPartitionStates, p.State) {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+
+	return filtered
+}
+
+// UpdateVolumePartitionStatesByMDName translates kernel-observed MD member
+// states to partition states and applies them via SSA under the observed
+// field manager. Entries whose current state is in ReplacedPartitionStates
+// are filtered out so intent stays authoritative for replacement flows.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 //
 //nolint:funlen // it is just long, not complex
 func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error {
-	// Re-fetch the CR to get the latest ResourceVersion. A preceding update
-	// to the main object (e.g. UpdateVolumeNodeLabels) changes the RV without
-	// propagating it back to the caller's pointer.
-	volumeCR, err := c.GetVolume(ctx, volumeCR.Name)
+	latest, err := c.GetVolume(ctx, volumeCR.Name)
 	if err != nil {
 		return fmt.Errorf("failed to get fresh volume CR: %w", err)
 	}
@@ -218,60 +279,78 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 	if err != nil {
 		return err
 	}
-	for index := range volumeCR.Status.Partitions {
-		partitionIsFound := false
+
+	now := metav1.Time{Time: time.Now()}
+	observed := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
+	for _, entry := range FilterObservedPartitions(latest.Status.Partitions) {
+		partitionFound := false
+		var newState string
 		for _, device := range devices {
 			if !slices.Contains(device.Holders, mdDeviceName) {
 				continue
 			}
-			if volumeCR.Status.Partitions[index].PartitionUUID != device.PartitionUUID {
+			if entry.PartitionUUID != device.PartitionUUID {
 				continue
 			}
+			partitionFound = true
 
 			// valid states from https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L2984-L3024
-			var state string
 			switch {
-			case slices.Contains(ReplacedPartitionStates, volumeCR.Status.Partitions[index].State):
-				// Partitions being phased out (Replacing/Deleting) are managed by the
-				// reconciler — don't let periodic stats updates overwrite their state.
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateInSync):
-				state = StateSynced
+				newState = StateSynced
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateIdleSpare):
-				state = StateIdleSpare
+				newState = StateIdleSpare
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateSpare):
 				// The kernel "spare" flag with a numeric slot means the member is
 				// rebuilding to fill that slot. The In_sync flag is only set after
 				// synchronization completes.
-				state = StateSyncing
+				newState = StateSyncing
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateFaulty):
-				state = StateFaulty
+				newState = StateFaulty
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateBlocked),
 				mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateWriteError),
 				mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateExternalBBL):
 				// Technically we cannot enter these states because they are specific for fake BIOS RAIDs, but lets log
-				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdState", device.MDState)
-				state = StateFaulty
+				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
+				newState = StateFaulty
 			default:
-				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdState", device.MDState)
-				state = StateUnknown
+				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
+				newState = StateUnknown
 			}
-			partitionIsFound = true
+		}
+		if !partitionFound && slices.Contains(MountedPartitionStates, entry.State) {
+			newState = StateMissing
+		}
 
-			if state == "" || state == StateUnknown || state == volumeCR.Status.Partitions[index].State {
-				continue
-			}
-			volumeCR.Status.Partitions[index].State = state
-			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
-			csilog.LogInfoS(ctx, "updated partition state", "partition", nvmeof.NiceMeshstorPartitionName(volumeCR.Status.Partitions[index]), "state", state)
+		// Carry current state forward when no new state is determinable.
+		// Observed Apply must send a full snapshot of non-replaced
+		// partitions; omitting an entry here would release
+		// meshstor-csi-observed's ownership of its .state/.updatedAt,
+		// and the apiserver would then remove those fields from the CR.
+		if newState == "" || newState == StateUnknown {
+			newState = entry.State
 		}
-		if !partitionIsFound && slices.Contains(MountedPartitionStates, volumeCR.Status.Partitions[index].State) && !slices.Contains(ReplacedPartitionStates, volumeCR.Status.Partitions[index].State) {
-			volumeCR.Status.Partitions[index].State = StateMissing
-			volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
-			csilog.LogInfoS(ctx, "updated partition state", "partition", nvmeof.NiceMeshstorPartitionName(volumeCR.Status.Partitions[index]), "state", StateMissing)
+		if newState == "" {
+			continue
 		}
+
+		updatedAt := entry.UpdatedAt
+		if newState != entry.State {
+			updatedAt = &now
+			csilog.LogInfoS(ctx, "updated partition state",
+				"partition", nvmeof.NiceMeshstorPartitionName(entry),
+				"state", newState)
+		}
+
+		observed = append(observed, meshstorv1.MeshStorVolumePartition{
+			NodeID:            entry.NodeID,
+			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
+			State:             newState,
+			UpdatedAt:         updatedAt,
+		})
 	}
 
-	return c.inner.Status().Update(ctx, volumeCR)
+	return c.ApplyVolumeObservedPartitions(ctx, volumeCR.Name, observed)
 }
 
 // UpdateVolumeNodeLabels re-fetches the volume CR and updates the node labels based on its partitions.
@@ -334,11 +413,10 @@ func (c *Client) UpdateVolumeNodeLabels(
 	return c.inner.Update(ctx, volumeCR)
 }
 
-// UpdateVolumeLocalPartition upserts a partition entry in the volume status.
-// If a partition with the same PartitionUUID exists, it is updated in place.
-// If partitionUUID is empty (new request), a new entry is appended for the node.
-// This preserves sibling partitions on the same node when DrivesPerCopy > 1.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+// UpdateVolumeLocalPartition upserts a partition entry for the local node.
+// Fetches the latest CR to pick a free NSID for new entries, then applies
+// the resulting partition via SSA under the intent field manager.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 //
 //nolint:funlen // it is just long, not complex
 func (c *Client) UpdateVolumeLocalPartition(
@@ -349,72 +427,71 @@ func (c *Client) UpdateVolumeLocalPartition(
 	state string,
 	sizeBytes int64,
 ) (*meshstorv1.MeshStorVolume, error) {
-	// updateVolumeLocalPartition is called after long-running operations like createLocalPartition which
-	// can be run in parallel on multiple nodes, so we need to fetch new volume CR to avoid race condition
-	latestVolumeCR, err := c.GetVolume(ctx, volumeCR.Name)
+	latest, err := c.GetVolume(ctx, volumeCR.Name)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get latest volume CR")
 		return nil, err
 	}
 
-	updated := false
+	var target meshstorv1.MeshStorVolumePartition
+	matched := false
 	nsidUsed := make(map[uint32]bool)
-	for index := range latestVolumeCR.Status.Partitions {
-		entry := &latestVolumeCR.Status.Partitions[index]
+	for _, entry := range latest.Status.Partitions {
 		if entry.NodeID != nodeID {
 			continue
 		}
 		nsidUsed[entry.NVMEoFNamespaceID] = true
-
+		if matched {
+			continue
+		}
 		if partitionUUID != "" {
-			// Match by exact UUID or by empty-UUID slot (Requested entry not yet filled in)
 			if entry.PartitionUUID != "" && entry.PartitionUUID != partitionUUID {
 				continue
 			}
-			entry.PartitionUUID = partitionUUID
-		} else if entry.State != StateRequested || entry.PartitionUUID != "" {
-			// Empty partitionUUID: match an existing Requested slot for this node (replacement request)
+			target = entry
+			target.PartitionUUID = partitionUUID
+			matched = true
+
 			continue
 		}
-
-		entry.State = state
-		entry.SizeBytes = sizeBytes
-		entry.UpdatedAt = &metav1.Time{Time: time.Now()}
-		updated = true
-
-		break
+		// Empty partitionUUID: match an existing Requested slot for this node.
+		if entry.State == StateRequested && entry.PartitionUUID == "" {
+			target = entry
+			matched = true
+		}
 	}
-	if !updated {
+	if !matched {
 		var newNSID uint32
 		for _, nsid := range volumeCR.Spec.NVMEoFNamespaceIDs {
-			if nsidUsed[nsid] {
-				continue
-			}
-			newNSID = nsid
+			if !nsidUsed[nsid] {
+				newNSID = nsid
 
-			break
+				break
+			}
 		}
-		latestVolumeCR.Status.Partitions = append(latestVolumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+		target = meshstorv1.MeshStorVolumePartition{
 			NodeID:            nodeID,
 			PartitionUUID:     partitionUUID,
 			NVMEoFNamespaceID: newNSID,
-			SizeBytes:         sizeBytes,
-			State:             state,
-			UpdatedAt:         &metav1.Time{Time: time.Now()},
-		})
+		}
 	}
 
-	err = c.inner.Status().Update(ctx, latestVolumeCR)
+	target.State = state
+	target.SizeBytes = sizeBytes
+	target.UpdatedAt = &metav1.Time{Time: time.Now()}
+
+	err = c.ApplyVolumeIntentPartition(ctx, volumeCR.Name, target)
 	if err != nil {
 		return nil, err
 	}
 
-	return latestVolumeCR, nil
+	return c.GetVolume(ctx, volumeCR.Name)
 }
 
-// RequestVolumePartitions requests partition allocation across available nodes for the volume.
-// Each node contributes drivesPerCopy partitions, and the total target is numberOfCopies * drivesPerCopy.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+// RequestVolumePartitions assembles the target partition layout and applies
+// each partition entry via SSA under the intent field manager, then patches
+// Status.NodeName and Status.Phase via MergeFrom.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 //
 //nolint:funlen // it is just long, not complex
 func (c *Client) RequestVolumePartitions(
@@ -432,138 +509,329 @@ func (c *Client) RequestVolumePartitions(
 	nodesToRequest = slices.DeleteFunc(nodesToRequest, func(node string) bool {
 		return slices.Contains(nodesFromVolumeCR, node)
 	})
-	partitions := slices.Clone(volumeCR.Status.Partitions)
 
+	planned := slices.Clone(volumeCR.Status.Partitions)
 	if len(localPartitions) > 0 {
-		// Remove existing local node entries and re-add with current state
-		partitions = slices.DeleteFunc(partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
-			return partition.NodeID == nodeID
+		planned = slices.DeleteFunc(planned, func(p meshstorv1.MeshStorVolumePartition) bool {
+			return p.NodeID == nodeID
 		})
-
-		localEntries := make([]meshstorv1.MeshStorVolumePartition, 0, len(localPartitions))
 		for driveIndex, localPartition := range localPartitions {
-			localEntries = append(localEntries, meshstorv1.MeshStorVolumePartition{
+			planned = append(planned, meshstorv1.MeshStorVolumePartition{
 				NodeID:            nodeID,
 				PartitionUUID:     localPartition.PartitionUUID,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
 				SizeBytes:         int64(localPartition.Size), //nolint:gosec // size is always positive
 				State:             StateCreated,
-				UpdatedAt:         &metav1.Time{Time: time.Now()},
 			})
 		}
-		partitions = append(localEntries, partitions...)
 	}
 
 	requestedCount := 0
 	for _, node := range nodesToRequest {
-		if len(partitions) >= totalPartitions {
+		if len(planned) >= totalPartitions {
 			break
 		}
-		// Request drivesPerCopy partitions per remote node, each with its own NSID
 		for driveIndex := range drivesPerCopy {
-			if len(partitions) >= totalPartitions {
+			if len(planned) >= totalPartitions {
 				break
 			}
-			partitions = append(partitions, meshstorv1.MeshStorVolumePartition{
+			planned = append(planned, meshstorv1.MeshStorVolumePartition{
 				NodeID:            node,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
 				State:             StateRequested,
-				UpdatedAt:         &metav1.Time{Time: time.Now()},
 			})
 			requestedCount++
 		}
-		csilog.LogInfoS(ctx, "requested partitions on node", "node", node, "CRpartitionsCount", len(partitions), "totalPartitions", totalPartitions)
+		csilog.LogInfoS(ctx, "requested partitions on node", "node", node, "CRpartitionsCount", len(planned), "totalPartitions", totalPartitions)
 	}
 
-	if len(partitions) < totalPartitions {
-		return 0, fmt.Errorf("%w: have %d partitions, need %d", errNotEnoughNodesToRequestPartitions, len(partitions), totalPartitions)
+	if len(planned) < totalPartitions {
+		return 0, fmt.Errorf("%w: have %d partitions, need %d", errNotEnoughNodesToRequestPartitions, len(planned), totalPartitions)
 	}
 
-	volumeCR.Status.NodeName = nodeID
-	volumeCR.Status.Partitions = partitions
-	volumeCR.Status.Phase = PhaseRequested
-	err := c.inner.Status().Update(ctx, volumeCR)
+	for _, partition := range planned {
+		err := c.ApplyVolumeIntentPartition(ctx, volumeCR.Name, partition)
+		if err != nil {
+			return 0, fmt.Errorf("apply partition for node %s nsid %d: %w", partition.NodeID, partition.NVMEoFNamespaceID, err)
+		}
+	}
+
+	err := c.UpdateVolumeNodeName(ctx, volumeCR.Name, nodeID)
+	if err != nil {
+		return 0, err
+	}
+	err = c.UpdateVolumePhase(ctx, volumeCR.Name, PhaseRequested)
 	if err != nil {
 		return 0, err
 	}
 
+	// UpdateVolumeNodeLabels re-fetches the CR internally to pick up the
+	// NodeName just written above; no explicit GetVolume is needed here.
 	return requestedCount, c.UpdateVolumeNodeLabels(ctx, volumeCR)
 }
 
-// RequestVolumeAllPartitionsDeletion marks all partitions and the volume as deleting.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+// RequestVolumeAllPartitionsDeletion marks every partition as Deleting and
+// sets Phase=Deleting via a single MergeFrom patch. Fetches the latest CR
+// first so the patch contains the currently-known partitions; the list is
+// replaced as an atomic JSON field (MergeFrom treats arrays as opaque),
+// which matches the teardown semantics we want: no entry escapes marking.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) RequestVolumeAllPartitionsDeletion(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 ) error {
-	volumeCR.Status.Phase = PhaseDeleting
-	for index := range volumeCR.Status.Partitions {
-		volumeCR.Status.Partitions[index].State = StateDeleting
-		volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
+	latest, err := c.GetVolume(ctx, volumeCR.Name)
+	if err != nil {
+		return fmt.Errorf("failed to get fresh volume CR: %w", err)
 	}
 
-	return c.inner.Status().Update(ctx, volumeCR)
+	patch := client.MergeFrom(latest.DeepCopy())
+	updated := latest.DeepCopy()
+	updated.Status.Phase = PhaseDeleting
+	now := metav1.Time{Time: time.Now()}
+	for idx := range updated.Status.Partitions {
+		updated.Status.Partitions[idx].State = StateDeleting
+		updated.Status.Partitions[idx].UpdatedAt = &now
+	}
+
+	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
 }
 
+// findPartitionByUUID returns the entry whose PartitionUUID matches uuid.
+// Returns (zero-value, false) when no entry matches or uuid is empty.
+func findPartitionByUUID(partitions []meshstorv1.MeshStorVolumePartition, uuid string) (meshstorv1.MeshStorVolumePartition, bool) {
+	if uuid == "" {
+		return meshstorv1.MeshStorVolumePartition{}, false
+	}
+	for _, partition := range partitions {
+		if partition.PartitionUUID == uuid {
+			return partition, true
+		}
+	}
+
+	return meshstorv1.MeshStorVolumePartition{}, false
+}
+
+// RequestVolumePartitionStateUpdate applies a state transition for the
+// partition identified by partitionUUID via SSA under the intent field
+// manager with ForceOwnership. Carries no ResourceVersion; cannot 409.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) RequestVolumePartitionStateUpdate(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 	partitionUUID string,
 	state string,
 ) error {
-	for index := range volumeCR.Status.Partitions {
-		if volumeCR.Status.Partitions[index].PartitionUUID != partitionUUID {
-			continue
-		}
-		if volumeCR.Status.Partitions[index].State == state {
-			continue
-		}
-		volumeCR.Status.Partitions[index].State = state
-		volumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
+	target, found := findPartitionByUUID(volumeCR.Status.Partitions, partitionUUID)
+	if !found {
+		return nil
+	}
+	if target.State == state {
+		return nil
 	}
 
-	return c.inner.Status().Update(ctx, volumeCR)
+	target.State = state
+	target.UpdatedAt = &metav1.Time{Time: time.Now()}
+
+	return c.ApplyVolumeIntentPartition(ctx, volumeCR.Name, target)
 }
 
-// UpdateVolumeCapacity updates the capacity of a volume CR spec and sets the
-// phase to Expanding. Called by ControllerExpandVolume to persist the new
-// target capacity.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
+// UpdateVolumeCapacity patches the spec capacity and the status phase in two
+// separate MergeFrom patches (the spec and status subresources are
+// independent). Neither patch carries a ResourceVersion, so they cannot 409.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=patch
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) UpdateVolumeCapacity(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, newCapacityBytes int64) error {
-	volumeCR.Spec.CapacityBytes = newCapacityBytes
-	err := c.inner.Update(ctx, volumeCR)
+	specBase := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: volumeCR.Name}}
+	specBase.Spec.CapacityBytes = volumeCR.Spec.CapacityBytes
+	specPatch := client.MergeFrom(specBase.DeepCopy())
+
+	specUpdated := specBase.DeepCopy()
+	specUpdated.Spec.CapacityBytes = newCapacityBytes
+
+	err := c.inner.Patch(ctx, specUpdated, specPatch, client.FieldOwner(FieldManagerNonPartition))
 	if err != nil {
 		return err
 	}
 
-	volumeCR.Status.Phase = PhaseExpanding
-
-	return c.inner.Status().Update(ctx, volumeCR)
+	return c.UpdateVolumePhase(ctx, volumeCR.Name, PhaseExpanding)
 }
 
-// UpdatePartitionSize updates the SizeBytes field for a specific partition
-// in the volume CR status. Called after a partition has been grown in-place.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
+// UpdatePartitionSize applies the new SizeBytes for the partition identified
+// by partitionUUID via SSA under the intent field manager. Preserves State
+// and other fields owned by intent.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) UpdatePartitionSize(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, partitionUUID string, sizeBytes int64) error {
-	latestVolumeCR, err := c.GetVolume(ctx, volumeCR.Name)
-	if err != nil {
-		return err
+	target, found := findPartitionByUUID(volumeCR.Status.Partitions, partitionUUID)
+	if !found {
+		return nil
 	}
 
-	for index := range latestVolumeCR.Status.Partitions {
-		if latestVolumeCR.Status.Partitions[index].PartitionUUID == partitionUUID {
-			latestVolumeCR.Status.Partitions[index].SizeBytes = sizeBytes
-			latestVolumeCR.Status.Partitions[index].UpdatedAt = &metav1.Time{Time: time.Now()}
+	target.SizeBytes = sizeBytes
+	target.UpdatedAt = &metav1.Time{Time: time.Now()}
 
-			break
-		}
-	}
-
-	return c.inner.Status().Update(ctx, latestVolumeCR)
+	return c.ApplyVolumeIntentPartition(ctx, volumeCR.Name, target)
 }
 
-// UpdateVolumeStatus performs a status sub-resource update on the volume CR.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=update
-func (c *Client) UpdateVolumeStatus(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error {
-	return c.inner.Status().Update(ctx, volumeCR)
+// UpdateVolumePhase patches Status.Phase via JSON Merge Patch.
+// MergeFrom carries no ResourceVersion; this call cannot return a
+// 409 "object has been modified" conflict.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
+func (c *Client) UpdateVolumePhase(ctx context.Context, name, phase string) error {
+	base := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	patch := client.MergeFrom(base.DeepCopy())
+
+	updated := base.DeepCopy()
+	updated.Status.Phase = phase
+
+	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+}
+
+// UpdateVolumeNodeName patches Status.NodeName via JSON Merge Patch.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
+func (c *Client) UpdateVolumeNodeName(ctx context.Context, name, nodeID string) error {
+	base := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	patch := client.MergeFrom(base.DeepCopy())
+
+	updated := base.DeepCopy()
+	updated.Status.NodeName = nodeID
+
+	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+}
+
+// ClearVolumeNodeName patches Status.NodeName to empty via JSON Merge Patch.
+// Seeds the base with a non-empty NodeName so MergeFrom computes a diff that
+// explicitly sets the field to "" rather than omitting it.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
+func (c *Client) ClearVolumeNodeName(ctx context.Context, name string) error {
+	base := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	base.Status.NodeName = "__clear__"
+	patch := client.MergeFrom(base.DeepCopy())
+
+	updated := base.DeepCopy()
+	updated.Status.NodeName = ""
+
+	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+}
+
+// ApplyVolumeIntentPartition applies a single partition entry under a
+// per-partition intent field manager with ForceOwnership. The partition is
+// merged by its composite key (nodeID, nvmeofNamespaceID); existing entries
+// are updated in place and missing entries are created.
+//
+// The manager name is scoped per (nodeID, nvmeofNamespaceID) so that separate
+// intent Apply calls for different partitions do not release each other's
+// ownership. SSA list-type=map treats each Apply under the same manager as
+// "these are the complete entries I own"; without per-partition scoping,
+// applying partition B would drop partition A from the list.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
+func (c *Client) ApplyVolumeIntentPartition(
+	ctx context.Context,
+	name string,
+	partition meshstorv1.MeshStorVolumePartition,
+) error {
+	if partition.UpdatedAt == nil {
+		now := metav1.Time{Time: time.Now()}
+		partition.UpdatedAt = &now
+	}
+
+	applyObj := NewVolumeStatusApplyObj(name, []meshstorv1.MeshStorVolumePartition{partition})
+
+	return c.inner.Status().Patch(
+		ctx,
+		applyObj,
+		client.Apply,
+		client.FieldOwner(intentManagerForPartition(partition)),
+		client.ForceOwnership,
+	)
+}
+
+// intentManagerForPartition returns the field-manager name scoped to the
+// partition's composite key. Callers that need to match intent-owned
+// entries in managedFields should prefix-match FieldManagerIntent + "-".
+func intentManagerForPartition(partition meshstorv1.MeshStorVolumePartition) string {
+	return fmt.Sprintf("%s-%s-%d", FieldManagerIntent, partition.NodeID, partition.NVMEoFNamespaceID)
+}
+
+// ApplyVolumeObservedPartitions applies observed partition state under the
+// observed field manager with ForceOwnership. Observed is the authority for
+// kernel-derived states (Syncing, Synced, Faulty, Missing, IdleSpare) and
+// will force-seize .state and .updatedAt from intent when those fields
+// previously transitioned through an intent-driven state (Requested,
+// Created). Intent force-seizes them back on its own transitions
+// (Replacing, Deleting).
+//
+// Callers MUST pre-filter entries whose current state is in
+// ReplacedPartitionStates (via FilterObservedPartitions) — the client-side
+// filter is the sole mechanism that keeps observed out of intent-only
+// state territory. Each observed entry should contain only fields the
+// observed manager owns: NodeID, NVMEoFNamespaceID, State, UpdatedAt.
+// Leave PartitionUUID and SizeBytes zero so intent-owned fields are not
+// claimed.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
+func (c *Client) ApplyVolumeObservedPartitions(
+	ctx context.Context,
+	name string,
+	observed []meshstorv1.MeshStorVolumePartition,
+) error {
+	if len(observed) == 0 {
+		return nil
+	}
+
+	now := metav1.Time{Time: time.Now()}
+	entries := make([]meshstorv1.MeshStorVolumePartition, 0, len(observed))
+	for _, p := range observed {
+		if p.UpdatedAt == nil {
+			p.UpdatedAt = &now
+		}
+		entries = append(entries, p)
+	}
+
+	applyObj := NewVolumeStatusApplyObj(name, entries)
+
+	return c.inner.Status().Patch(
+		ctx,
+		applyObj,
+		client.Apply,
+		client.FieldOwner(FieldManagerObserved),
+		client.ForceOwnership,
+	)
+}
+
+// NewVolumeStatusApplyObj builds a minimal unstructured MeshStorVolume that
+// contains only the status.partitions field. Using unstructured lets us send
+// an Apply body that claims exactly the fields we care about — keeping the
+// intent/observed field-manager split intact and letting real apiservers
+// (and our envtest suite) enforce it. Typed objects with zero-valued Spec
+// would otherwise serialize the whole spec block and force us to claim all
+// of it under the intent manager. Exported so tests in test/testenv can
+// share the same payload shape.
+func NewVolumeStatusApplyObj(name string, partitions []meshstorv1.MeshStorVolumePartition) *unstructured.Unstructured {
+	items := make([]any, 0, len(partitions))
+	for _, partition := range partitions {
+		entry := map[string]any{
+			"nodeID":            partition.NodeID,
+			"nvmeofNamespaceID": int64(partition.NVMEoFNamespaceID),
+		}
+		if partition.PartitionUUID != "" {
+			entry["partitionUUID"] = partition.PartitionUUID
+		}
+		if partition.State != "" {
+			entry["state"] = partition.State
+		}
+		if partition.SizeBytes != 0 {
+			entry["sizeBytes"] = partition.SizeBytes
+		}
+		if partition.UpdatedAt != nil {
+			entry["updatedAt"] = partition.UpdatedAt.UTC().Format(time.RFC3339)
+		}
+		items = append(items, entry)
+	}
+
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(meshstorv1.GroupVersion.WithKind("MeshStorVolume"))
+	obj.SetName(name)
+	_ = unstructured.SetNestedSlice(obj.Object, items, "status", "partitions")
+
+	return obj
 }

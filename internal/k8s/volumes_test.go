@@ -1,0 +1,437 @@
+// Copyright 2025, 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package k8s_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/prometheus/procfs"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+)
+
+const (
+	testVolumeName = "pvc-1"
+	testNodeA      = "node-a"
+)
+
+func newTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, meshstorv1.AddToScheme(scheme))
+
+	return scheme
+}
+
+func newFakeClientWithVolume(t *testing.T, vol *meshstorv1.MeshStorVolume) *k8s.Client {
+	t.Helper()
+	scheme := newTestScheme(t)
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&meshstorv1.MeshStorVolume{})
+	if vol != nil {
+		builder = builder.WithObjects(vol)
+	}
+
+	return k8s.NewClient(builder.Build())
+}
+
+func makeVolume(partitions ...meshstorv1.MeshStorVolumePartition) *meshstorv1.MeshStorVolume {
+	vol := &meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: testVolumeName},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			CapacityBytes:      1 << 30,
+			NumberOfCopies:     2,
+			DrivesPerCopy:      1,
+			NVMEoFNamespaceIDs: []uint32{1, 2},
+		},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			Partitions: append([]meshstorv1.MeshStorVolumePartition{}, partitions...),
+		},
+	}
+
+	return vol
+}
+
+func getVolume(t *testing.T, cli *k8s.Client) *meshstorv1.MeshStorVolume {
+	t.Helper()
+	vol, err := cli.GetVolume(context.Background(), testVolumeName)
+	require.NoError(t, err)
+
+	return vol
+}
+
+func TestUpdateVolumePhase_SetsPhaseOnly(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Status.Phase = k8s.PhaseRequested
+	vol.Status.NodeName = testNodeA
+
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.UpdateVolumePhase(context.Background(), testVolumeName, k8s.PhaseSynced)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, k8s.PhaseSynced, got.Status.Phase)
+	assert.Equal(t, testNodeA, got.Status.NodeName, "NodeName must not be touched")
+}
+
+func TestUpdateVolumeNodeName_SetsOnlyNodeName(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Status.Phase = k8s.PhaseSynced
+
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.UpdateVolumeNodeName(context.Background(), testVolumeName, testNodeA)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, testNodeA, got.Status.NodeName)
+	assert.Equal(t, k8s.PhaseSynced, got.Status.Phase)
+}
+
+func TestApplyVolumeIntentPartition_CreatesNewEntry(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	cli := newFakeClientWithVolume(t, vol)
+
+	partition := meshstorv1.MeshStorVolumePartition{
+		NodeID:            testNodeA,
+		NVMEoFNamespaceID: 1,
+		PartitionUUID:     "uuid-1",
+		State:             k8s.StateCreated,
+		SizeBytes:         1024,
+	}
+	err := cli.ApplyVolumeIntentPartition(context.Background(), testVolumeName, partition)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	require.Len(t, got.Status.Partitions, 1)
+	assert.Equal(t, testNodeA, got.Status.Partitions[0].NodeID)
+	assert.Equal(t, uint32(1), got.Status.Partitions[0].NVMEoFNamespaceID)
+	assert.Equal(t, k8s.StateCreated, got.Status.Partitions[0].State)
+	assert.Equal(t, "uuid-1", got.Status.Partitions[0].PartitionUUID)
+	assert.Equal(t, int64(1024), got.Status.Partitions[0].SizeBytes)
+	assert.NotNil(t, got.Status.Partitions[0].UpdatedAt)
+}
+
+func TestApplyVolumeIntentPartition_UpdatesExistingEntryByKey(t *testing.T) {
+	t.Parallel()
+	existing := meshstorv1.MeshStorVolumePartition{
+		NodeID:            testNodeA,
+		NVMEoFNamespaceID: 1,
+		State:             k8s.StateRequested,
+	}
+	vol := makeVolume(existing)
+	cli := newFakeClientWithVolume(t, vol)
+
+	partition := meshstorv1.MeshStorVolumePartition{
+		NodeID:            testNodeA,
+		NVMEoFNamespaceID: 1,
+		PartitionUUID:     "uuid-1",
+		State:             k8s.StateCreated,
+		SizeBytes:         2048,
+	}
+	err := cli.ApplyVolumeIntentPartition(context.Background(), testVolumeName, partition)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	require.Len(t, got.Status.Partitions, 1, "Apply should merge by key, not append")
+	assert.Equal(t, k8s.StateCreated, got.Status.Partitions[0].State)
+	assert.Equal(t, "uuid-1", got.Status.Partitions[0].PartitionUUID)
+	assert.Equal(t, int64(2048), got.Status.Partitions[0].SizeBytes)
+}
+
+// NOTE: sibling preservation across separate Apply calls is a property of the
+// apiserver's list-map merge, not of our client. The controller-runtime fake
+// client uses a deduced type converter that doesn't know about our CRD's
+// +listType=map markers, so it replaces the whole list on Apply. Coverage for
+// sibling preservation lives in the envtest suite (internal/k8s/ssa_test.go).
+
+func TestApplyVolumeObservedPartitions_WritesSentBody(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	cli := newFakeClientWithVolume(t, vol)
+
+	observed := []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, State: k8s.StateSyncing},
+	}
+	err := cli.ApplyVolumeObservedPartitions(context.Background(), testVolumeName, observed)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	require.Len(t, got.Status.Partitions, 1)
+	assert.Equal(t, testNodeA, got.Status.Partitions[0].NodeID)
+	assert.Equal(t, uint32(1), got.Status.Partitions[0].NVMEoFNamespaceID)
+	assert.Equal(t, k8s.StateSyncing, got.Status.Partitions[0].State)
+	assert.NotNil(t, got.Status.Partitions[0].UpdatedAt)
+}
+
+func TestUpdateVolumeMDStats_PatchesStatsAndPhase(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Status.Phase = k8s.PhaseSyncing
+	cli := newFakeClientWithVolume(t, vol)
+
+	mdStat := &procfs.MDStat{
+		ActivityState:   "active",
+		DisksTotal:      4,
+		DisksActive:     3,
+		DisksFailed:     1,
+		DisksDown:       0,
+		BlocksSyncedPct: 42.0,
+	}
+	err := cli.UpdateVolumeMDStats(context.Background(), testVolumeName, mdStat, k8s.PhaseSyncing)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, "active", got.Status.MDState)
+	assert.Equal(t, int64(4), got.Status.TotalDevices)
+	assert.Equal(t, int64(3), got.Status.ActiveDevices)
+	assert.Equal(t, "42%", got.Status.SyncPercentage)
+	assert.Equal(t, k8s.PhaseSyncing, got.Status.Phase)
+}
+
+func TestUpdateVolumeMDStats_NilStatIsNoop(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.UpdateVolumeMDStats(context.Background(), testVolumeName, nil, "")
+	require.NoError(t, err)
+}
+
+func TestUpdateVolumeCapacity_PatchesSpecAndPhase(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Spec.CapacityBytes = 1 << 30
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.UpdateVolumeCapacity(context.Background(), vol, 2<<30)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, int64(2<<30), got.Spec.CapacityBytes)
+	assert.Equal(t, k8s.PhaseExpanding, got.Status.Phase)
+}
+
+func TestApplyVolumeObservedPartitions_EmptyIsNoop(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume(meshstorv1.MeshStorVolumePartition{
+		NodeID: testNodeA, NVMEoFNamespaceID: 1, State: k8s.StateCreated,
+	})
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.ApplyVolumeObservedPartitions(context.Background(), testVolumeName, nil)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, k8s.StateCreated, got.Status.Partitions[0].State)
+}
+
+func TestUpdateVolumeLocalPartition_UpsertsByUUID(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume(meshstorv1.MeshStorVolumePartition{
+		NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "", State: k8s.StateRequested,
+	})
+	cli := newFakeClientWithVolume(t, vol)
+
+	updated, err := cli.UpdateVolumeLocalPartition(context.Background(), vol, testNodeA, "u-new", k8s.StateCreated, 2048)
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+
+	got := getVolume(t, cli)
+	require.Len(t, got.Status.Partitions, 1)
+	assert.Equal(t, "u-new", got.Status.Partitions[0].PartitionUUID)
+	assert.Equal(t, k8s.StateCreated, got.Status.Partitions[0].State)
+	assert.Equal(t, int64(2048), got.Status.Partitions[0].SizeBytes)
+	assert.Equal(t, uint32(1), got.Status.Partitions[0].NVMEoFNamespaceID)
+}
+
+func TestUpdateVolumeLocalPartition_AllocatesNewNSIDForBrandNewNode(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	cli := newFakeClientWithVolume(t, vol)
+
+	_, err := cli.UpdateVolumeLocalPartition(context.Background(), vol, testNodeA, "u-1", k8s.StateCreated, 1024)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	require.Len(t, got.Status.Partitions, 1)
+	assert.Equal(t, "u-1", got.Status.Partitions[0].PartitionUUID)
+	assert.Contains(t, []uint32{1, 2}, got.Status.Partitions[0].NVMEoFNamespaceID)
+}
+
+func TestUpdatePartitionSize_PatchesOnlyTarget(t *testing.T) {
+	t.Parallel()
+	existing := []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-1", State: k8s.StateSynced, SizeBytes: 1024},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-2", State: k8s.StateSynced, SizeBytes: 1024},
+	}
+	vol := makeVolume(existing...)
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.UpdatePartitionSize(context.Background(), vol, "u-1", 4096)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	sizeByUUID := map[string]int64{}
+	stateByUUID := map[string]string{}
+	for _, p := range got.Status.Partitions {
+		sizeByUUID[p.PartitionUUID] = p.SizeBytes
+		stateByUUID[p.PartitionUUID] = p.State
+	}
+	assert.Equal(t, int64(4096), sizeByUUID["u-1"])
+	assert.Equal(t, k8s.StateSynced, stateByUUID["u-1"], "state unchanged")
+	// NOTE: sibling preservation via separate Apply calls depends on
+	// apiserver list-map merge semantics; verified in envtest (ssa_test.go).
+}
+
+func TestRequestVolumePartitionStateUpdate_PatchesOnlyTargetPartition(t *testing.T) {
+	t.Parallel()
+	existing := []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-1", State: k8s.StateSynced, SizeBytes: 1024},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-2", State: k8s.StateSynced, SizeBytes: 1024},
+	}
+	vol := makeVolume(existing...)
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.RequestVolumePartitionStateUpdate(context.Background(), vol, "u-1", k8s.StateDeleting)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	stateByUUID := map[string]string{}
+	sizeByUUID := map[string]int64{}
+	for _, p := range got.Status.Partitions {
+		stateByUUID[p.PartitionUUID] = p.State
+		sizeByUUID[p.PartitionUUID] = p.SizeBytes
+	}
+	assert.Equal(t, k8s.StateDeleting, stateByUUID["u-1"])
+	assert.Equal(t, int64(1024), sizeByUUID["u-1"], "SizeBytes must be preserved")
+	// NOTE: sibling preservation across separate Apply calls depends on
+	// apiserver list-map merge semantics. The fake client uses a deduced
+	// type converter that doesn't honor our +listType=map markers and
+	// replaces the whole list on Apply. Sibling coverage lives in the
+	// envtest suite (internal/k8s/ssa_test.go).
+}
+
+func TestRequestVolumePartitionStateUpdate_UnknownUUIDIsNoop(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume(meshstorv1.MeshStorVolumePartition{
+		NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-1", State: k8s.StateSynced,
+	})
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.RequestVolumePartitionStateUpdate(context.Background(), vol, "u-absent", k8s.StateDeleting)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, k8s.StateSynced, got.Status.Partitions[0].State)
+}
+
+func TestRequestVolumePartitions_AppliesLocalAndRequested(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Spec.NumberOfCopies = 2
+	vol.Spec.DrivesPerCopy = 1
+	vol.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	cli := newFakeClientWithVolume(t, vol)
+
+	locals := []blkid.DeviceInfo{
+		{PartitionUUID: "u-local", Size: 4096},
+	}
+	count, err := cli.RequestVolumePartitions(
+		context.Background(),
+		vol,
+		testNodeA,
+		[]string{testNodeA, "node-b"},
+		locals,
+		2, 1,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count, "one partition requested on node-b")
+
+	got := getVolume(t, cli)
+	assert.Equal(t, testNodeA, got.Status.NodeName)
+	assert.Equal(t, k8s.PhaseRequested, got.Status.Phase)
+}
+
+func TestRequestVolumePartitions_NotEnoughNodesReturnsError(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Spec.NumberOfCopies = 3
+	vol.Spec.DrivesPerCopy = 1
+	vol.Spec.NVMEoFNamespaceIDs = []uint32{1, 2, 3}
+	cli := newFakeClientWithVolume(t, vol)
+
+	_, err := cli.RequestVolumePartitions(
+		context.Background(),
+		vol,
+		testNodeA,
+		[]string{testNodeA},
+		nil,
+		3, 1,
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not enough nodes")
+}
+
+func TestFilterObservedPartitions_DropsReplacingAndDeleting(t *testing.T) {
+	t.Parallel()
+	observed := []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, State: k8s.StateReplacing},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, State: k8s.StateSynced},
+		{NodeID: "node-c", NVMEoFNamespaceID: 3, State: k8s.StateDeleting},
+		{NodeID: "node-d", NVMEoFNamespaceID: 4, State: k8s.StateSyncing},
+	}
+	filtered := k8s.FilterObservedPartitions(observed)
+	require.Len(t, filtered, 2)
+	nodes := []string{filtered[0].NodeID, filtered[1].NodeID}
+	assert.Contains(t, nodes, "node-b")
+	assert.Contains(t, nodes, "node-d")
+}
+
+func TestRequestVolumeAllPartitionsDeletion_MarksAllPartitionsDeleting(t *testing.T) {
+	t.Parallel()
+	existing := []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-1", State: k8s.StateSynced},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-2", State: k8s.StateSyncing},
+	}
+	vol := makeVolume(existing...)
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.RequestVolumeAllPartitionsDeletion(context.Background(), vol)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, k8s.PhaseDeleting, got.Status.Phase)
+	for _, p := range got.Status.Partitions {
+		assert.Equal(t, k8s.StateDeleting, p.State)
+	}
+}
+
+func TestClearVolumeNodeName_EmptiesNodeName(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Status.NodeName = testNodeA
+	vol.Status.Phase = k8s.PhaseSynced
+
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.ClearVolumeNodeName(context.Background(), testVolumeName)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Empty(t, got.Status.NodeName)
+	assert.Equal(t, k8s.PhaseSynced, got.Status.Phase)
+}

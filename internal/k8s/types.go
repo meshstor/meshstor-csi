@@ -34,6 +34,31 @@ const (
 )
 
 const (
+	// FieldManagerIntent owns partition fields driven by the control flow
+	// (state transitions, partitionUUID assignment, sizeBytes after
+	// partition creation/resize). Uses client.ForceOwnership. The
+	// production manager name is scoped per-partition by
+	// intentManagerForPartition so SSA list-map merging does not drop
+	// sibling entries.
+	FieldManagerIntent = "meshstor-csi-intent"
+
+	// FieldManagerObserved owns partition state derived from kernel
+	// observations (Syncing, Synced, Faulty, Missing, IdleSpare). Uses
+	// client.ForceOwnership — observed is the authority for kernel-derived
+	// states and seizes .state and .updatedAt from intent when a partition
+	// transitions into them (for example Created → Syncing). The client-side
+	// FilterObservedPartitions guard is the sole mechanism that keeps
+	// observed out of intent-only state territory (Replacing, Deleting).
+	FieldManagerObserved = "meshstor-csi-observed"
+
+	// FieldManagerNonPartition owns non-partition status fields
+	// (Phase, NodeName, MDState, capacity, etc.) written via MergeFrom.
+	// Retained for parity with SSA managers; MergeFrom does not track
+	// ownership but we pass the field owner for apiserver audit logs.
+	FieldManagerNonPartition = "meshstor-csi"
+)
+
+const (
 	NumberOfCopiesContextKey         = "numberOfCopies"
 	NumberOfCopiesDefaultValue       = 2
 	NumberOfCopiesMinimumValue       = 1

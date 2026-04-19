@@ -242,7 +242,7 @@ func CleanupLocalVolumeCR(
 		return true, nil
 	}
 
-	err = k8sClient.UpdateVolumeStatus(volCtx, volumeCR)
+	err = k8sClient.ReplaceVolumeStatusPartitions(volCtx, volumeCR.Name, volumeCR.Status.Partitions)
 	if err != nil {
 		return false, err
 	}

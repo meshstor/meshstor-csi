@@ -144,11 +144,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// if PV was formatted, but no ex-raid-members found, we are in trouble
 	if !volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) == 0 && (!volume.HasAllLocalPartitions(volumeCR, localPartitions) || isLocalPartitionsMDEventsCounterEmpty) {
 		if volumeCR.Status.NodeName != n.nodeID {
-			volumeCR.Status.NodeName = n.nodeID
-			err = n.k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+			err = n.k8sClient.UpdateVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
 			if err != nil {
 				return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR with node name: %v", err)
 			}
+			volumeCR.Status.NodeName = n.nodeID
 		}
 		csilog.LogErrorS(ctx, nil, "no connected remote partitions or non-empty local partition found")
 
@@ -352,13 +352,13 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return &csi.NodeUnstageVolumeResponse{}, nil
 	}
 
-	// we update volume CR with empty node name to indicate that volume is not mounted on any node
-	volumeCRs[volumeCRIndex].Status.NodeName = ""
-	err = n.k8sClient.UpdateVolumeStatus(ctx, &volumeCRs[volumeCRIndex])
+	// we clear the node name to indicate that volume is not mounted on any node
+	err = n.k8sClient.ClearVolumeNodeName(ctx, volumeCRs[volumeCRIndex].Name)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to update volume CR with empty node name")
-		return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR with empty node name: %v", err)
+		csilog.LogErrorS(ctx, err, "failed to clear volume CR node name")
+		return nil, status.Errorf(codes.Unavailable, "Failed to clear volume CR node name: %v", err)
 	}
+	volumeCRs[volumeCRIndex].Status.NodeName = ""
 	csilog.LogInfoS(ctx, "updated CR with empty node name")
 	n.volumeLock.Unlock(req.GetVolumeId())
 
@@ -526,22 +526,27 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume usage: %v", err)
 	}
 
-	if mdraid.IsSyncInProgress(rawMDStat) {
+	phase := ""
+	switch {
+	case mdraid.IsSyncInProgress(rawMDStat):
 		// Preserve PhaseReplacing and PhaseExpanding during sync so we know
 		// a partition replacement or expansion is in progress.
 		if volumeCR.Status.Phase != k8s.PhaseReplacing && volumeCR.Status.Phase != k8s.PhaseExpanding {
-			volumeCR.Status.Phase = k8s.PhaseSyncing
+			phase = k8s.PhaseSyncing
 		}
-	} else if mdraid.AreExpectedMembersSynced(rawMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+	case mdraid.AreExpectedMembersSynced(rawMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy):
 		// Don't transition to Synced during expansion — NodeExpandVolume
 		// sets Synced after MD grow + XFS grow are complete.
 		if volumeCR.Status.Phase != k8s.PhaseExpanding {
-			volumeCR.Status.Phase = k8s.PhaseSynced
+			phase = k8s.PhaseSynced
 		}
 		correctedMDStat.BlocksSyncedPct = 100
+	default:
+		// Neither syncing nor fully synced: leave phase empty so
+		// UpdateVolumeMDStats preserves the existing Phase.
 	}
 
-	err = n.k8sClient.UpdateVolumeMDStats(ctx, volumeCR, correctedMDStat)
+	err = n.k8sClient.UpdateVolumeMDStats(ctx, volumeCR.Name, correctedMDStat, phase)
 	if err != nil {
 		csilog.LogWarningS(ctx, fmt.Sprintf("failed to update volume CR with volume stats: %v", err))
 	}
@@ -650,12 +655,12 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	}
 
 	// Step 7: Transition phase to Synced.
-	volumeCR.Status.Phase = k8s.PhaseSynced
-	err = n.k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+	err = n.k8sClient.UpdateVolumePhase(ctx, volumeCR.Name, k8s.PhaseSynced)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to update volume phase to Synced")
 		return nil, status.Errorf(codes.Internal, "Failed to update volume phase: %v", err)
 	}
+	volumeCR.Status.Phase = k8s.PhaseSynced
 
 	csilog.LogInfoS(ctx, "volume expansion complete",
 		"capacityBytes", volumeCR.Spec.CapacityBytes)

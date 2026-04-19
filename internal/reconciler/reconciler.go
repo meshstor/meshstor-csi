@@ -480,9 +480,10 @@ func requestMissingPartitionsForVolume(
 	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 	timeout := k8s.GetMemberMissingTimeout(volumeCR)
 	now := time.Now()
-	crChanged := false
 
-	// Step 1: Expire timed-out Missing partitions to StateDeleting
+	// Step 1: Expire timed-out Missing partitions to StateDeleting. Each
+	// transition is applied immediately via intent-owner SSA so ownership
+	// of the (nodeID, nvmeofNamespaceID) State is stolen from observed.
 	for i := range volumeCR.Status.Partitions {
 		partition := &volumeCR.Status.Partitions[i]
 		if partition.State != k8s.StateMissing {
@@ -495,7 +496,10 @@ func requestMissingPartitionsForVolume(
 			"partition", nvmeof.NiceMeshstorPartitionName(*partition))
 		partition.State = k8s.StateDeleting
 		partition.UpdatedAt = &metav1.Time{Time: now}
-		crChanged = true
+		err := k8sClient.ApplyVolumeIntentPartition(volCtx, volumeCR.Name, *partition)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Step 2: Count active partitions (not Deleting, not Replacing)
@@ -516,34 +520,19 @@ func requestMissingPartitionsForVolume(
 	expected := volumeCR.Spec.NumberOfCopies * volumeCR.Spec.DrivesPerCopy
 	deficit := expected - activeCount
 	if deficit <= 0 {
-		if crChanged {
-			return k8sClient.UpdateVolumeStatus(volCtx, volumeCR)
-		}
-
 		return nil
 	}
 
 	// Step 4: Skip if replacement in progress
 	if hasReplacing {
-		if crChanged {
-			return k8sClient.UpdateVolumeStatus(volCtx, volumeCR)
-		}
-
 		return nil
-	}
-
-	// Persist Missing→Deleting transitions before requesting new partitions
-	if crChanged {
-		err := k8sClient.UpdateVolumeStatus(volCtx, volumeCR)
-		if err != nil {
-			return err
-		}
 	}
 
 	// Steps 5-7: Select nodes and append StateRequested entries
 	return selectAndRequestPartitions(volCtx, k8sClient, volumeCR, nodeID, nodes, deficit, now)
 }
 
+//nolint:funlen // state machine steps 5-7 with clear linear structure
 func selectAndRequestPartitions(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -580,7 +569,8 @@ func selectAndRequestPartitions(
 		return nil
 	}
 
-	// Step 6: Append StateRequested entries
+	// Step 6-7: Append and apply each new StateRequested entry via
+	// intent-owner SSA so ownership is scoped to the new list-map keys.
 	drivesPerCopy := volumeCR.Spec.DrivesPerCopy
 	requested := 0
 	for _, selectedNode := range rankedNodeIDs {
@@ -591,18 +581,22 @@ func selectAndRequestPartitions(
 			if requested >= deficit {
 				break
 			}
-			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+			newPartition := meshstorv1.MeshStorVolumePartition{
 				NodeID:            selectedNode,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
 				State:             k8s.StateRequested,
 				UpdatedAt:         &metav1.Time{Time: now},
-			})
+			}
+			err := k8sClient.ApplyVolumeIntentPartition(volCtx, volumeCR.Name, newPartition)
+			if err != nil {
+				return err
+			}
+			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, newPartition)
 			requested++
 		}
 	}
 	csilog.LogInfoS(volCtx, "requested missing partitions",
 		"deficit", deficit, "requested", requested)
 
-	// Step 7: Update CR
-	return k8sClient.UpdateVolumeStatus(volCtx, volumeCR)
+	return nil
 }

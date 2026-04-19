@@ -43,6 +43,7 @@ rules:
   - csi.meshstor.io
   resources:
   - meshstornodedevices/status
+  - meshstorvolumes/status
   verbs:
   - patch
 - apiGroups:
@@ -54,10 +55,5 @@ rules:
   - delete
   - get
   - list
-  - update
-- apiGroups:
-  - csi.meshstor.io
-  resources:
-  - meshstorvolumes/status
-  verbs:
+  - patch
   - update

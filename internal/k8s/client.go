@@ -3,7 +3,9 @@
 
 package k8s
 
-import "sigs.k8s.io/controller-runtime/pkg/client"
+import (
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
 
 // Client wraps a controller-runtime client and provides typed Kubernetes operations
 // for MeshStor CSI resources.

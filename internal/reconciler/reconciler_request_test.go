@@ -33,17 +33,13 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateMissing, UpdatedAt: &expired},
 	}
 
-	var updates []*meshstorv1.MeshStorVolume
+	var applied []meshstorv1.MeshStorVolumePartition
 	k8sClient := &k8s.Client{}
 
 	patches := gomonkey.NewPatches()
-	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeStatus",
-		func(_ context.Context, cr *meshstorv1.MeshStorVolume) error {
-			snapshot := *cr
-			snapshot.Status.Partitions = make([]meshstorv1.MeshStorVolumePartition, len(cr.Status.Partitions))
-			copy(snapshot.Status.Partitions, cr.Status.Partitions)
-			updates = append(updates, &snapshot)
-
+	patches.ApplyMethodFunc(k8sClient, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			applied = append(applied, partition)
 			return nil
 		})
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
@@ -57,27 +53,21 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(updates) < 1 {
-		t.Fatal("expected at least one CR update")
+	if len(applied) < 1 {
+		t.Fatal("expected at least one partition apply")
 	}
 
-	// First update persists Missing→Deleting transition
-	for _, p := range updates[0].Status.Partitions {
-		if p.PartitionUUID == "uuid-b" && p.State != k8s.StateDeleting {
-			t.Errorf("expected uuid-b State=%q in first update, got %q", k8s.StateDeleting, p.State)
-		}
+	// First apply persists Missing→Deleting transition for uuid-b
+	if applied[0].PartitionUUID != "uuid-b" || applied[0].State != k8s.StateDeleting {
+		t.Errorf("expected first apply = {uuid-b, Deleting}, got {%q, %q}",
+			applied[0].PartitionUUID, applied[0].State)
 	}
 
-	// Last update should include the StateRequested partition
-	lastUpdate := updates[len(updates)-1]
-	hasRequested := false
-	for _, p := range lastUpdate.Status.Partitions {
-		if p.State == k8s.StateRequested && p.NodeID == "node-c" {
-			hasRequested = true
-		}
-	}
-	if !hasRequested {
-		t.Error("expected a StateRequested partition on node-c")
+	// Last apply should be a StateRequested partition on node-c
+	lastApply := applied[len(applied)-1]
+	if lastApply.State != k8s.StateRequested || lastApply.NodeID != "node-c" {
+		t.Errorf("expected last apply = {node-c, Requested}, got {%q, %q}",
+			lastApply.NodeID, lastApply.State)
 	}
 }
 
@@ -97,13 +87,13 @@ func TestRequestMissingPartitions_NumberOfCopiesIncreased(t *testing.T) {
 		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, UpdatedAt: &now},
 	}
 
-	var updatedCR *meshstorv1.MeshStorVolume
+	var applied []meshstorv1.MeshStorVolumePartition
 	k8sClient := &k8s.Client{}
 
 	patches := gomonkey.NewPatches()
-	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeStatus",
-		func(_ context.Context, cr *meshstorv1.MeshStorVolume) error {
-			updatedCR = cr
+	patches.ApplyMethodFunc(k8sClient, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			applied = append(applied, partition)
 			return nil
 		})
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
@@ -121,18 +111,15 @@ func TestRequestMissingPartitions_NumberOfCopiesIncreased(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if updatedCR == nil {
-		t.Fatal("expected CR update")
-	}
 
 	requestedCount := 0
-	for _, p := range updatedCR.Status.Partitions {
+	for _, p := range applied {
 		if p.State == k8s.StateRequested {
 			requestedCount++
 		}
 	}
 	if requestedCount != 1 {
-		t.Errorf("expected 1 StateRequested partition, got %d", requestedCount)
+		t.Errorf("expected 1 StateRequested apply, got %d", requestedCount)
 	}
 }
 
@@ -199,17 +186,13 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateMissing, UpdatedAt: &expired},
 	}
 
-	var lastUpdate *meshstorv1.MeshStorVolume
+	var applied []meshstorv1.MeshStorVolumePartition
 	k8sClient := &k8s.Client{}
 
 	patches := gomonkey.NewPatches()
-	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeStatus",
-		func(_ context.Context, cr *meshstorv1.MeshStorVolume) error {
-			snapshot := *cr
-			snapshot.Status.Partitions = make([]meshstorv1.MeshStorVolumePartition, len(cr.Status.Partitions))
-			copy(snapshot.Status.Partitions, cr.Status.Partitions)
-			lastUpdate = &snapshot
-
+	patches.ApplyMethodFunc(k8sClient, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			applied = append(applied, partition)
 			return nil
 		})
 	// ScoreNodes returns node-b (the missing one) and node-c
@@ -233,11 +216,8 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if lastUpdate == nil {
-		t.Fatal("expected CR update")
-	}
 
-	for _, p := range lastUpdate.Status.Partitions {
+	for _, p := range applied {
 		if p.State == k8s.StateRequested && p.NodeID == "node-b" {
 			t.Error("node-b should be excluded (has existing partition)")
 		}
@@ -245,7 +225,7 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 			return // success
 		}
 	}
-	t.Error("expected StateRequested partition on node-c")
+	t.Error("expected StateRequested apply on node-c")
 }
 
 func TestRequestMissingPartitions_NoReRequestWhenPending(t *testing.T) {
