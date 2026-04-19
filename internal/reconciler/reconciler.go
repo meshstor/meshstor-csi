@@ -56,6 +56,17 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 
 	RequestMissingPartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
 
+	// Re-read volumeCRs to reflect state transitions applied during this tick
+	// (StateReplacing→StateDeleting in ProcessPartitionReplacements, StateMissing→StateDeleting
+	// and new StateRequested entries in RequestMissingPartitions, CR creations in
+	// CollectPartitionsForExporting). Without this, ConnectRemotePartitions filters against
+	// a stale snapshot and classifies a just-removed member as "non-empty remote partition".
+	volumeCRs, err = k8sClient.ListVolumesByNodeID(ctx, nodeID)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to refresh volume CRs after reconcile mutations")
+		return
+	}
+
 	// Filter out volumes that are currently locked by NodeStageVolume
 	// to avoid concurrent NVMe-oF connect/disconnect operations on the same subsystem.
 	unlockedVolumeCRs := make([]meshstorv1.MeshStorVolume, 0, len(volumeCRs))
@@ -69,16 +80,6 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 	err = volume.AddImportedPartitions(ctx, unlockedVolumeCRs, nodeID, nodes)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to add imported partitions")
-	}
-
-	// Re-read volumeCRs to include any partitions created during this reconcile cycle
-	// (by CollectPartitionsForExporting).
-	// Without this, GetSelectedBlockDevicesWithStatus compares fresh disk state against a stale
-	// snapshot and logs "found partition without corresponding MeshStorVolume CR" for new partitions.
-	volumeCRs, err = k8sClient.ListVolumesByNodeID(ctx, nodeID)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to refresh volume CRs for device stats")
-		return
 	}
 
 	localNode := nodes[nodeID]
