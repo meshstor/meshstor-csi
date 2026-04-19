@@ -95,7 +95,7 @@ func ExpandRemotePartitions(
 		if err != nil {
 			return fmt.Errorf("failed to update volume CR with expansion partition: %w", err)
 		}
-		csilog.LogInfoS(ctx, "added expansion partition to CR",
+		csilog.LogInfoS(ctx, "registered remote expansion partition in CR",
 			"partition", nvmeof.NicePartitionName(*expansionPartition, localNode.NodeID),
 			"sizeBytes", expansionPartition.Size,
 		)

@@ -283,7 +283,7 @@ func ExpandLocalPartitions(
 		if err != nil {
 			return fmt.Errorf("failed to register expansion partition in CR: %w", err)
 		}
-		csilog.LogInfoS(ctx, "registered expansion partition",
+		csilog.LogInfoS(ctx, "registered local expansion partition in CR",
 			"partition", nvmeof.NicePartitionName(*expansionPartition, localNode.NodeID), "sizeBytes", expansionPartition.Size)
 	}
 
@@ -334,8 +334,10 @@ func ExpandLocalPartitions(
 		if err != nil {
 			return fmt.Errorf("failed to replace %s with %s: %w", member.Name, replacement.Name, err)
 		}
-		csilog.LogInfoS(ctx, "initiated local partition replacement",
-			"old", member.Name, "new", replacement.Name)
+		csilog.LogInfoS(ctx, "initiated expansion partition replacement",
+			"oldPartition", nvmeof.NicePartitionName(member, localNode.NodeID),
+			"newPartition", nvmeof.NicePartitionName(replacement, localNode.NodeID),
+		)
 
 		err = k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, member.PartitionUUID, k8s.StateReplacing)
 		if err != nil {
