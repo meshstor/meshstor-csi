@@ -5,6 +5,8 @@ project {
   copyright_holder = "Mykola Marzhan"
 
   header_ignore = [
+    ".worktrees/**",
+    ".claude/worktrees/**",
     "bin/**",
     "spec/**",
     ".git/**",
