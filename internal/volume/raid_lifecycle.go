@@ -129,6 +129,7 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 
 	volumeCR, crAssociated := mdVolumeCR[device.MDUUID]
 	if crAssociated {
+		ctx = csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 		err = volumeLock.Lock(volumeCR.Name)
 		if err != nil {
 			return
@@ -189,7 +190,11 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)
 	} else {
-		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
+		if crAssociated {
+			csilog.LogInfoS(ctx, "stopped MD device")
+		} else {
+			csilog.LogInfoS(ctx, "stopped MD device", "MDUUID", device.MDUUID)
+		}
 	}
 }
 

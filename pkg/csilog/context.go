@@ -46,3 +46,13 @@ func MethodFromContext(ctx context.Context) Method {
 
 	return method
 }
+
+// ContextEnrichPVC returns a context with VolumeID set, preserving the existing method name.
+func ContextEnrichPVC(ctx context.Context, volumeID string) context.Context {
+	if volumeID == "" {
+		return ctx
+	}
+	existing := MethodFromContext(ctx)
+
+	return context.WithValue(ctx, methodKey{}, Method{Name: existing.Name, VolumeID: volumeID})
+}

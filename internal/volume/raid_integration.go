@@ -49,19 +49,20 @@ func AddImportedPartitions(
 	IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
 
 	for volumeID, partitions := range assembleMDDevices {
-		localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeID)
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeID)
+		localPartitions, err := volumeid.FindPartitionsByVolumeID(volCtx, volumeID)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID", "pvc", volumeID)
+			csilog.LogErrorS(volCtx, err, "failed to find partitions by volume ID")
 			continue
 		}
 		volumeCRIndex := slices.IndexFunc(volumeCRs, func(v meshstorv1.MeshStorVolume) bool { return v.Name == volumeID })
 		if volumeCRIndex >= 0 && len(localPartitions) > 0 && !HasAllLocalPartitions(&volumeCRs[volumeCRIndex], localPartitions) {
-			csilog.LogWarningS(ctx, "local partitions count does not match drivesPerCopy",
-				"pvc", volumeID, "localPartitions", len(localPartitions), "drivesPerCopy", max(volumeCRs[volumeCRIndex].Spec.DrivesPerCopy, 1))
+			csilog.LogWarningS(volCtx, "local partitions count does not match drivesPerCopy",
+				"localPartitions", len(localPartitions), "drivesPerCopy", max(volumeCRs[volumeCRIndex].Spec.DrivesPerCopy, 1))
 		}
-		_, err = AssembleMDDevice(ctx, localNodeID, volumeID, localPartitions, partitions)
+		_, err = AssembleMDDevice(volCtx, localNodeID, volumeID, localPartitions, partitions)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to assemble MD device", "pvc", volumeID)
+			csilog.LogErrorS(volCtx, err, "failed to assemble MD device")
 			continue
 		}
 	}
@@ -121,12 +122,13 @@ func IntegrateNonEmptyPartitions(
 			csilog.LogErrorS(ctx, err, "failed to find volume CR by partition UUID", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
 		}
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.GetName())
 		mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.GetName())
 		mdDevice, healthyFound := healthyMDDevices[mdDeviceUUID]
 		if !healthyFound {
 			_, unhealthyFound := unhealthyMDDevices[mdDeviceUUID]
 			if unhealthyFound {
-				csilog.LogErrorS(ctx, nil, "unhealthy MD device found", "pvc", volumeCR.GetName(), "mdDeviceName", mdDeviceUUID, "partition", nvmeof.NicePartitionName(partition, localNodeID))
+				csilog.LogErrorS(volCtx, nil, "unhealthy MD device found", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 				continue
 			}
 			assembleMDDevices[volumeCR.GetName()] = append(assembleMDDevices[volumeCR.GetName()], partition)
@@ -137,9 +139,9 @@ func IntegrateNonEmptyPartitions(
 			// All members are present, no need to add the partition, member replacement is handled by ProcessMemberReplacements.
 			continue
 		}
-		err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, false, nil, []blkid.DeviceInfo{partition})
+		err = AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, false, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to add partitions to MD device", "pvc", volumeCR.GetName(), "mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
+			csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
 		}
 	}
@@ -162,14 +164,15 @@ func IntegrateEmptyPartitions(
 			csilog.LogErrorS(ctx, err, "failed to find volume CR by partition UUID", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
 		}
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.GetName())
 		if volumeCR.Spec.FormattedAt.IsZero() {
-			csilog.LogWarningS(ctx, "PVC is not formatted, formatted MD device should be created by NodeStageVolume event", "pvc", volumeCR.GetName())
+			csilog.LogWarningS(volCtx, "PVC is not formatted, formatted MD device should be created by NodeStageVolume event")
 			continue
 		}
 		mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.GetName())
 		mdDevice, found := healthyMDDevices[mdDeviceUUID]
 		if !found {
-			csilog.LogErrorS(ctx, nil, "no healthy MD device found", "pvc", volumeCR.GetName(), "mdDeviceName", mdDeviceUUID, "partition", nvmeof.NicePartitionName(partition, localNodeID))
+			csilog.LogErrorS(volCtx, nil, "no healthy MD device found", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
 		}
 		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
@@ -179,9 +182,9 @@ func IntegrateEmptyPartitions(
 			}
 			// PhaseExpanding: allow adding expansion partitions as spares even when all active members are present.
 		}
-		err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})
+		err = AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to add partitions to MD device", "pvc", volumeCR.GetName(), "mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
+			csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
 		}
 	}

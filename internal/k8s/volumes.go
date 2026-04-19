@@ -248,10 +248,10 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 				mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateWriteError),
 				mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateExternalBBL):
 				// Technically we cannot enter these states because they are specific for fake BIOS RAIDs, but lets log
-				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
+				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdState", device.MDState)
 				state = StateFaulty
 			default:
-				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
+				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdState", device.MDState)
 				state = StateUnknown
 			}
 			partitionIsFound = true
@@ -352,7 +352,7 @@ func (c *Client) UpdateVolumeLocalPartition(
 	// can be run in parallel on multiple nodes, so we need to fetch new volume CR to avoid race condition
 	latestVolumeCR, err := c.GetVolume(ctx, volumeCR.Name)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to get latest volume CR", "pvc", volumeCR.Name)
+		csilog.LogErrorS(ctx, err, "failed to get latest volume CR")
 		return nil, err
 	}
 

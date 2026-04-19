@@ -214,6 +214,7 @@ func ImportPartitions(
 		if volumeCR.Status.NodeName != localNodeID {
 			continue
 		}
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 		for _, remotePartition := range volumeCR.Status.Partitions {
 			if remotePartition.NodeID == localNodeID {
 				continue
@@ -224,7 +225,7 @@ func ImportPartitions(
 			remoteNode, found := nodes[remotePartition.NodeID]
 			if !found {
 				// TODO: request new remote partition to be created here
-				csilog.LogWarningS(ctx, "remote node is not found, skipping partition import", "remoteNodeID", remotePartition.NodeID, "pvc", volumeCR.Name)
+				csilog.LogWarningS(volCtx, "remote node is not found, skipping partition import", "remoteNodeID", remotePartition.NodeID)
 				continue
 			}
 			transport, localAddress, remoteAddress, found := network.GetTransportAndAddresses(
@@ -233,8 +234,7 @@ func ImportPartitions(
 			)
 			if !found {
 				csilog.LogErrorS(
-					ctx, nil, "failed to find addresses which have connectivity",
-					"pvc", volumeCR.Name,
+					volCtx, nil, "failed to find addresses which have connectivity",
 					"localNodeID", localNodeID,
 					"remoteNodeID", remotePartition.NodeID,
 					"localNodeRDMAAddresses", nodes[localNodeID].RDMAAddresses,

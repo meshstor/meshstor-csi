@@ -151,7 +151,7 @@ func FinishExpansion(ctx context.Context, volumeID string, mountPath string) err
 	if err != nil {
 		return err
 	}
-	csilog.LogInfoS(ctx, "grew MD device", "mdDeviceName", mdDevice.Name)
+	csilog.LogInfoS(ctx, "grew MD device")
 
 	err = goparted.GrowXFS(ctx, mountPath)
 	if err != nil {
@@ -337,7 +337,7 @@ func ExpandLocalPartitions(
 			return fmt.Errorf("failed to replace %s with %s: %w", member.Name, replacement.Name, err)
 		}
 		csilog.LogInfoS(ctx, "initiated local partition replacement",
-			"mdDevice", mdDevice.Name, "old", member.Name, "new", replacement.Name)
+			"old", member.Name, "new", replacement.Name)
 
 		err = k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, member.PartitionUUID, k8s.StateReplacing)
 		if err != nil {

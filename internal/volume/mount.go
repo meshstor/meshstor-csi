@@ -105,7 +105,7 @@ func MountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest, mdDev
 		if err != nil {
 			return status.Errorf(codes.Internal, "Failed to mount device %s: %v", mdDeviceName, err)
 		}
-		csilog.LogInfoS(ctx, "mounted MD device", "mdDeviceName", mdDeviceName)
+		csilog.LogInfoS(ctx, "mounted MD device")
 	}
 
 	return nil
@@ -128,10 +128,10 @@ func UnmountMDDevice(ctx context.Context, mdDeviceName string) error {
 
 	err = forceUnmounter.UnmountWithForce(mountPath, unmountForceTimeout)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", mdDeviceName, "mountPath", mountPath)
+		csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mountPath", mountPath)
 		return fmt.Errorf("%w: %w", ErrUnmountMDDeviceFailed, err)
 	}
-	csilog.LogInfoS(ctx, "unmounted MD device", "mdDeviceName", mdDeviceName)
+	csilog.LogInfoS(ctx, "unmounted MD device")
 
 	return nil
 }

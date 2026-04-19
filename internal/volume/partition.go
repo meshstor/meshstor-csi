@@ -101,7 +101,7 @@ func createPartitionsOnDevices(
 	}
 
 	created := make([]blkid.DeviceInfo, 0, maxCount)
-	for deviceIndex, device := range devices {
+	for _, device := range devices {
 		if len(created) >= maxCount {
 			break
 		}
@@ -125,8 +125,7 @@ func createPartitionsOnDevices(
 		}
 		existingLabels = append(existingLabels, partitionLabel)
 		devicecache.Invalidate(ctx)
-		csilog.LogInfoS(ctx, "created new partition",
-			"partitionName", partition.Name, "partitionUUID", partition.PartitionUUID, "driveIndex", deviceIndex)
+		csilog.LogInfoS(ctx, "created new partition", "partitionUUID", partition.PartitionUUID)
 		created = append(created, *partition)
 	}
 
@@ -141,6 +140,7 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 	if localNode.NodeID == "" {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
 	}
+	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 
 	drivesPerCopy := max(volumeCR.Spec.DrivesPerCopy, 1)
 	if len(localPartitions) >= drivesPerCopy {
@@ -152,29 +152,29 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		return nil, err
 	}
 
-	availableDevices, err := selectAvailableDevices(ctx, localNode, partitionSize, localPartitions, true)
+	availableDevices, err := selectAvailableDevices(volCtx, localNode, partitionSize, localPartitions, true)
 	if err != nil {
 		return nil, err
 	}
 
 	if len(availableDevices) == 0 {
-		csilog.LogWarningS(ctx, "no selected block devices found, using remote block devices")
+		csilog.LogWarningS(volCtx, "no selected block devices found, using remote block devices")
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 
 	deviceNames := lo.Map(availableDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
-	csilog.LogInfoS(ctx, "selected block devices", "devices", deviceNames)
+	csilog.LogInfoS(volCtx, "selected block devices", "devices", deviceNames)
 
 	remainingCount := drivesPerCopy - len(localPartitions)
 	if remainingCount > len(availableDevices) {
-		csilog.LogWarningS(ctx, "not enough local drives for drivesPerCopy",
+		csilog.LogWarningS(volCtx, "not enough local drives for drivesPerCopy",
 			"drivesPerCopy", drivesPerCopy, "existingPartitions", len(localPartitions),
 			"remainingCount", remainingCount, "availableDrives", len(availableDevices))
 
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 
-	newPartitions, err := createPartitionsOnDevices(ctx, volumeCR.Name, availableDevices[:remainingCount], partitionSize, localPartitions, remainingCount, false)
+	newPartitions, err := createPartitionsOnDevices(volCtx, volumeCR.Name, availableDevices[:remainingCount], partitionSize, localPartitions, remainingCount, false)
 	if err != nil {
 		return nil, err
 	}
@@ -201,8 +201,9 @@ func CleanupLocalVolumeCR(
 	volumeCR *meshstorv1.MeshStorVolume,
 	removedPartitions []blkid.DeviceInfo,
 ) (bool, error) {
+	volCtx := csilog.ContextEnrichPVC(ctx, volumeID)
 	if volumeCR == nil {
-		csilog.LogInfoS(ctx, "volume CR already deleted")
+		csilog.LogInfoS(volCtx, "volume CR already deleted")
 
 		return true, nil
 	}
@@ -210,7 +211,7 @@ func CleanupLocalVolumeCR(
 	// Re-fetch the CR to get the latest ResourceVersion. The passed-in volumeCR
 	// was read at the start of the reconcile loop and may be stale by now because
 	// other operations (e.g. NodeUnstageVolume) could have updated it concurrently.
-	volumeCR, err := k8sClient.GetVolume(ctx, volumeID)
+	volumeCR, err := k8sClient.GetVolume(volCtx, volumeID)
 	if err != nil {
 		return false, fmt.Errorf("failed to get fresh volume CR: %w", err)
 	}
@@ -231,21 +232,21 @@ func CleanupLocalVolumeCR(
 	}
 
 	if len(volumeCR.Status.Partitions) == 0 {
-		err = k8sClient.DeleteVolume(ctx, volumeID)
+		err = k8sClient.DeleteVolume(volCtx, volumeID)
 		if err != nil {
 			return false, err
 		}
-		csilog.LogInfoS(ctx, "CR deleted successfully")
+		csilog.LogInfoS(volCtx, "CR deleted successfully")
 
 		return true, nil
 	}
 
-	err = k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+	err = k8sClient.UpdateVolumeStatus(volCtx, volumeCR)
 	if err != nil {
 		return false, err
 	}
 
-	err = k8sClient.UpdateVolumeNodeLabels(ctx, volumeCR)
+	err = k8sClient.UpdateVolumeNodeLabels(volCtx, volumeCR)
 	if err != nil {
 		return false, err
 	}
@@ -254,6 +255,10 @@ func CleanupLocalVolumeCR(
 }
 
 func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, nodeID string, volumeCR *meshstorv1.MeshStorVolume) error {
+	volCtx := ctx
+	if volumeCR != nil {
+		volCtx = csilog.ContextEnrichPVC(ctx, volumeCR.Name)
+	}
 	// get correct local partition UUIDs from volume CR
 	var localCRPartitionUUIDs []string
 	if nodeID != "" && volumeCR != nil {
@@ -263,9 +268,9 @@ func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, node
 	// find local partition by volume ID
 	if partition == nil {
 		if len(localCRPartitionUUIDs) > 0 {
-			csilog.LogErrorS(ctx, nil, "no local partition found while CR has partitions", "localCRPartitionUUIDs", localCRPartitionUUIDs)
+			csilog.LogErrorS(volCtx, nil, "no local partition found while CR has partitions", "localCRPartitionUUIDs", localCRPartitionUUIDs)
 		} else {
-			csilog.LogInfoS(ctx, "no local partition found")
+			csilog.LogInfoS(volCtx, "no local partition found")
 		}
 
 		return nil // it is ok if nothing to remove
@@ -273,18 +278,18 @@ func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, node
 
 	// check if local partition UUID matches one of the UUIDs from volume CR
 	if len(localCRPartitionUUIDs) > 0 && !slices.Contains(localCRPartitionUUIDs, partition.PartitionUUID) {
-		csilog.LogErrorS(ctx, nil, "local partition does not match any CR partition", "localPartitionUUID", partition.PartitionUUID, "localCRPartitionUUIDs", localCRPartitionUUIDs)
+		csilog.LogErrorS(volCtx, nil, "local partition does not match any CR partition", "localPartitionUUID", partition.PartitionUUID, "localCRPartitionUUIDs", localCRPartitionUUIDs)
 
 		return nil // skip removal when UUID doesn't match any CR partition
 	}
 
 	// remove local partition only if it matches the one from volume CR
-	err := goparted.RemovePartition(ctx, partition)
+	err := goparted.RemovePartition(volCtx, partition)
 	if err != nil {
 		return err
 	}
-	devicecache.Invalidate(ctx)
-	csilog.LogInfoS(ctx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
+	devicecache.Invalidate(volCtx)
+	csilog.LogInfoS(volCtx, "local partition deleted", "partitionUUID", partition.PartitionUUID)
 
 	return nil
 }

@@ -105,6 +105,7 @@ func CollectPartitionsForExporting(
 	partitionsForExporting := make([]nvmeof.Partition, 0)
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 		if volumeCR.Status.NodeName == nodeID || volumeCR.Status.NodeName == "" {
 			continue
 		}
@@ -116,12 +117,12 @@ func CollectPartitionsForExporting(
 			continue
 		}
 
-		localPartitions := ensureLocalPartitions(ctx, volumeCR, nodeID, volumeLock, nodes)
+		localPartitions := ensureLocalPartitions(volCtx, volumeCR, nodeID, volumeLock, nodes)
 		if localPartitions == nil {
 			continue
 		}
 
-		transitionRequestedToCreated(ctx, k8sClient, volumeCR, nodeID, localPartitions)
+		transitionRequestedToCreated(volCtx, k8sClient, volumeCR, nodeID, localPartitions)
 
 		localNode := nodes[nodeID]
 		remoteNode := nodes[volumeCR.Status.NodeName]
@@ -131,8 +132,7 @@ func CollectPartitionsForExporting(
 		)
 		if !found {
 			csilog.LogErrorS(
-				ctx, nil, "failed to find addresses which have connectivity",
-				"pvc", volumeCR.Name,
+				volCtx, nil, "failed to find addresses which have connectivity",
 				"localNodeID", nodeID,
 				"remoteNodeID", volumeCR.Status.NodeName,
 				"localNodeRDMAAddresses", localNode.RDMAAddresses,
@@ -151,7 +151,7 @@ func CollectPartitionsForExporting(
 			}
 			nsid := nsidMap[localPartition.PartitionUUID]
 			if nsid == 0 {
-				csilog.LogErrorS(ctx, nil, "no NSID found for partition, skipping export", "pvc", volumeCR.Name, "partitionUUID", localPartition.PartitionUUID)
+				csilog.LogErrorS(volCtx, nil, "no NSID found for partition, skipping export", "partitionUUID", localPartition.PartitionUUID)
 
 				continue
 			}
@@ -204,9 +204,10 @@ func ensureLocalPartitions(
 	volumeLock *volumelock.Map,
 	nodes map[string]nodeinfo.NodeInfo,
 ) []blkid.DeviceInfo {
-	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
+	localPartitions, err := volumeid.FindPartitionsByVolumeID(volCtx, volumeCR.Name)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID", "pvc", volumeCR.Name)
+		csilog.LogErrorS(volCtx, err, "failed to find partitions by volume ID")
 
 		return nil
 	}
@@ -220,11 +221,11 @@ func ensureLocalPartitions(
 		return nil
 	}
 
-	localPartitions, createErr := volume.CreateLocalPartitions(ctx, volumeCR, nodes[nodeID], localPartitions)
+	localPartitions, createErr := volume.CreateLocalPartitions(volCtx, volumeCR, nodes[nodeID], localPartitions)
 	volumeLock.Unlock(volumeCR.Name)
 	if createErr != nil || !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 		// TODO: need to increase failure count and retry
-		csilog.LogErrorS(ctx, createErr, "local partition creation failed", "pvc", volumeCR.Name)
+		csilog.LogErrorS(volCtx, createErr, "local partition creation failed")
 
 		return nil
 	}
@@ -243,6 +244,7 @@ func transitionRequestedToCreated(
 	nodeID string,
 	localPartitions []blkid.DeviceInfo,
 ) {
+	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 	hasRequested := false
 	nonRequestedUUIDs := make(map[string]bool)
 	for _, p := range volumeCR.Status.Partitions {
@@ -263,7 +265,7 @@ func transitionRequestedToCreated(
 			continue
 		}
 		updatedVolumeCR, err := k8sClient.UpdateVolumeLocalPartition(
-			ctx,
+			volCtx,
 			volumeCR,
 			nodeID,
 			localPartition.PartitionUUID,
@@ -271,10 +273,10 @@ func transitionRequestedToCreated(
 			int64(localPartition.Size), //nolint:gosec // size is always positive
 		)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to update local partition status", "pvc", volumeCR.Name, "partitionUUID", localPartition.PartitionUUID)
+			csilog.LogErrorS(volCtx, err, "failed to update local partition status", "partitionUUID", localPartition.PartitionUUID)
 			continue
 		}
-		csilog.LogInfoS(ctx, "updated local partition status", "pvc", volumeCR.Name, "status", k8s.StateCreated)
+		csilog.LogInfoS(volCtx, "updated local partition status", "status", k8s.StateCreated)
 		*volumeCR = *updatedVolumeCR
 	}
 }
@@ -329,6 +331,7 @@ func ExpandRemotePartitions(
 ) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 		if volumeCR.Status.NodeName == nodeID || volumeCR.Status.NodeName == "" {
 			continue
 		}
@@ -341,11 +344,11 @@ func ExpandRemotePartitions(
 			continue
 		}
 
-		expandErr := volume.ExpandRemotePartitions(ctx, k8sClient, volumeCR, nodes[nodeID], nodes[volumeCR.Status.NodeName])
+		expandErr := volume.ExpandRemotePartitions(volCtx, k8sClient, volumeCR, nodes[nodeID], nodes[volumeCR.Status.NodeName])
 		volumeLock.Unlock(volumeCR.Name)
 
 		if expandErr != nil {
-			csilog.LogErrorS(ctx, expandErr, "failed to expand remote volume", "pvc", volumeCR.Name)
+			csilog.LogErrorS(volCtx, expandErr, "failed to expand remote volume")
 		}
 	}
 }
@@ -353,6 +356,7 @@ func ExpandRemotePartitions(
 func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 		deletingUUIDs := make(map[string]bool)
 		for _, p := range volumeCR.Status.Partitions {
 			if p.NodeID == nodeID && p.State == k8s.StateDeleting {
@@ -368,7 +372,7 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			continue
 		}
 
-		localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+		localPartitions, err := volumeid.FindPartitionsByVolumeID(volCtx, volumeCR.Name)
 		if err != nil {
 			volumeLock.Unlock(volumeCR.Name)
 			continue
@@ -379,18 +383,18 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			if !deletingUUIDs[partition.PartitionUUID] {
 				continue
 			}
-			err = volume.RemoveLocalPartition(ctx, &partition, nodeID, volumeCR)
+			err = volume.RemoveLocalPartition(volCtx, &partition, nodeID, volumeCR)
 			if err != nil {
-				csilog.LogErrorS(ctx, err, "failed to remove local partition", "pvc", volumeCR.Name, "partitionUUID", partition.PartitionUUID)
+				csilog.LogErrorS(volCtx, err, "failed to remove local partition", "partitionUUID", partition.PartitionUUID)
 			} else {
 				removedPartitions = append(removedPartitions, partition)
 			}
 		}
 		volumeLock.Unlock(volumeCR.Name)
 
-		_, err = volume.CleanupLocalVolumeCR(ctx, k8sClient, volumeCR.Name, nodeID, volumeCR, removedPartitions)
+		_, err = volume.CleanupLocalVolumeCR(volCtx, k8sClient, volumeCR.Name, nodeID, volumeCR, removedPartitions)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to cleanup local volume", "pvc", volumeCR.Name)
+			csilog.LogErrorS(volCtx, err, "failed to cleanup local volume")
 			continue
 		}
 	}
@@ -409,6 +413,7 @@ func ProcessPartitionReplacements(
 ) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 		if volumeCR.Status.NodeName != nodeID {
 			continue
 		}
@@ -418,16 +423,16 @@ func ProcessPartitionReplacements(
 			continue
 		}
 
-		mdDevice, findErr := volume.FindMDDeviceByVolumeID(ctx, volumeCR.Name)
+		mdDevice, findErr := volume.FindMDDeviceByVolumeID(volCtx, volumeCR.Name)
 		if findErr != nil {
 			volumeLock.Unlock(volumeCR.Name)
 
 			continue // MD device not assembled yet
 		}
 
-		replaceErr := volume.ProcessPartitionReplacement(ctx, k8sClient, volumeCR, *mdDevice, nodeID, nodes)
+		replaceErr := volume.ProcessPartitionReplacement(volCtx, k8sClient, volumeCR, *mdDevice, nodeID, nodes)
 		if replaceErr != nil {
-			csilog.LogErrorS(ctx, replaceErr, "failed to process partition replacement", "pvc", volumeCR.Name)
+			csilog.LogErrorS(volCtx, replaceErr, "failed to process partition replacement")
 		}
 		volumeLock.Unlock(volumeCR.Name)
 	}
@@ -446,6 +451,7 @@ func RequestMissingPartitions(
 ) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 		if volumeCR.Status.NodeName != nodeID {
 			continue
 		}
@@ -455,9 +461,9 @@ func RequestMissingPartitions(
 			continue
 		}
 
-		err = requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, nodeID, nodes)
+		err = requestMissingPartitionsForVolume(volCtx, k8sClient, volumeCR, nodeID, nodes)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to request missing partitions", "pvc", volumeCR.Name)
+			csilog.LogErrorS(volCtx, err, "failed to request missing partitions")
 		}
 		volumeLock.Unlock(volumeCR.Name)
 	}
@@ -471,6 +477,7 @@ func requestMissingPartitionsForVolume(
 	nodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) error {
+	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 	timeout := k8s.GetMemberMissingTimeout(volumeCR)
 	now := time.Now()
 	crChanged := false
@@ -484,8 +491,8 @@ func requestMissingPartitionsForVolume(
 		if partition.UpdatedAt == nil || now.Sub(partition.UpdatedAt.Time) < timeout {
 			continue
 		}
-		csilog.LogInfoS(ctx, "missing partition timed out, marking for deletion",
-			"pvc", volumeCR.Name, "partitionUUID", partition.PartitionUUID, "nodeID", partition.NodeID)
+		csilog.LogInfoS(volCtx, "missing partition timed out, marking for deletion",
+			"partitionUUID", partition.PartitionUUID, "nodeID", partition.NodeID)
 		partition.State = k8s.StateDeleting
 		partition.UpdatedAt = &metav1.Time{Time: now}
 		crChanged = true
@@ -510,7 +517,7 @@ func requestMissingPartitionsForVolume(
 	deficit := expected - activeCount
 	if deficit <= 0 {
 		if crChanged {
-			return k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+			return k8sClient.UpdateVolumeStatus(volCtx, volumeCR)
 		}
 
 		return nil
@@ -519,7 +526,7 @@ func requestMissingPartitionsForVolume(
 	// Step 4: Skip if replacement in progress
 	if hasReplacing {
 		if crChanged {
-			return k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+			return k8sClient.UpdateVolumeStatus(volCtx, volumeCR)
 		}
 
 		return nil
@@ -527,14 +534,14 @@ func requestMissingPartitionsForVolume(
 
 	// Persist Missing→Deleting transitions before requesting new partitions
 	if crChanged {
-		err := k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+		err := k8sClient.UpdateVolumeStatus(volCtx, volumeCR)
 		if err != nil {
 			return err
 		}
 	}
 
 	// Steps 5-7: Select nodes and append StateRequested entries
-	return selectAndRequestPartitions(ctx, k8sClient, volumeCR, nodeID, nodes, deficit, now)
+	return selectAndRequestPartitions(volCtx, k8sClient, volumeCR, nodeID, nodes, deficit, now)
 }
 
 func selectAndRequestPartitions(
@@ -546,6 +553,7 @@ func selectAndRequestPartitions(
 	deficit int,
 	now time.Time,
 ) error {
+	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 	// Step 5: Score and select nodes, excluding nodes with existing partitions
 	excludedNodes := make(map[string]bool)
 	for _, p := range volumeCR.Status.Partitions {
@@ -557,7 +565,7 @@ func selectAndRequestPartitions(
 		return err
 	}
 
-	nodeScores := nodeinfo.ScoreNodes(ctx, nodes, nodeID, partitionSize, volumeCR.Spec.DrivesPerCopy)
+	nodeScores := nodeinfo.ScoreNodes(volCtx, nodes, nodeID, partitionSize, volumeCR.Spec.DrivesPerCopy)
 	rankedNodeIDs := make([]string, 0, len(nodeScores))
 	for _, score := range nodeScores {
 		if !excludedNodes[score.NodeID] {
@@ -566,8 +574,8 @@ func selectAndRequestPartitions(
 	}
 
 	if len(rankedNodeIDs) == 0 {
-		csilog.LogWarningS(ctx, "no eligible nodes to request missing partitions",
-			"pvc", volumeCR.Name, "deficit", deficit)
+		csilog.LogWarningS(volCtx, "no eligible nodes to request missing partitions",
+			"deficit", deficit)
 
 		return nil
 	}
@@ -592,9 +600,9 @@ func selectAndRequestPartitions(
 			requested++
 		}
 	}
-	csilog.LogInfoS(ctx, "requested missing partitions",
-		"pvc", volumeCR.Name, "deficit", deficit, "requested", requested)
+	csilog.LogInfoS(volCtx, "requested missing partitions",
+		"deficit", deficit, "requested", requested)
 
 	// Step 7: Update CR
-	return k8sClient.UpdateVolumeStatus(ctx, volumeCR)
+	return k8sClient.UpdateVolumeStatus(volCtx, volumeCR)
 }

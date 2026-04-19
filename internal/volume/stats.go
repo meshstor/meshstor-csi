@@ -51,6 +51,7 @@ func GetVolumeUsage(path string) ([]*csi.VolumeUsage, error) {
 }
 
 func GetVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) *csi.VolumeCondition {
+	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 	mdStat := procfs.MDStat{
 		ActivityState: volumeCR.Status.MDState,
 		DisksActive:   volumeCR.Status.ActiveDevices,
@@ -59,7 +60,7 @@ func GetVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.Me
 		DisksDown:     volumeCR.Status.DownDevices,
 	}
 
-	return GetVolumeConditionFromMDStat(ctx, &mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy, nil)
+	return GetVolumeConditionFromMDStat(volCtx, &mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy, nil)
 }
 
 func GetVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, numberOfCopies int, drivesPerCopy int, mdMembers map[string]string) *csi.VolumeCondition {

@@ -38,7 +38,7 @@ func CreateMDDevice(ctx context.Context, volumeID string, numberOfCopies int, dr
 	if err != nil {
 		return "", err
 	}
-	csilog.LogInfoS(ctx, "created MD device", "mdDeviceName", mdDeviceName)
+	csilog.LogInfoS(ctx, "created MD device")
 
 	return mdDeviceName, nil
 }
@@ -149,7 +149,7 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	if err != nil {
 		return err
 	}
-	csilog.LogInfoS(ctx, "added partitions to MD device", "mdDeviceName", mdDeviceName, "partitions", allPartitionUUIDs)
+	csilog.LogInfoS(ctx, "added partitions to MD device", "partitions", allPartitionUUIDs)
 
 	return nil
 }
@@ -160,7 +160,7 @@ func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 	if err == nil && mdDevice != nil {
 		err = UnmountMDDevice(ctx, mdDevice.Name)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", mdDevice.Name)
+			csilog.LogErrorS(ctx, err, "failed to unmount MD device")
 			return "", err
 		}
 
@@ -168,7 +168,7 @@ func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 		if err != nil {
 			return "", err
 		}
-		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", mdDevice.Name)
+		csilog.LogInfoS(ctx, "stopped MD device")
 	}
 
 	// add non-empty local partitions to assemble previously formatted MD device
@@ -204,7 +204,7 @@ func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 	if err != nil {
 		return "", err
 	}
-	csilog.LogInfoS(ctx, "assembled MD device", "mdDeviceName", mdDeviceName, "partitions", allPartitionUUIDs)
+	csilog.LogInfoS(ctx, "assembled MD device", "partitions", allPartitionUUIDs)
 
 	return mdDeviceName, nil
 }

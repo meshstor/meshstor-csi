@@ -65,7 +65,7 @@ func ExpandRemotePartitions(
 		// exceed DrivesPerCopy, expansion is already in flight.
 		if countNonDeletingPartitions(volumeCR.Status.Partitions, localNode.NodeID) > drivesPerCopy {
 			csilog.LogInfoS(ctx, "expansion already in flight, skipping",
-				"pvc", volumeCR.Name, "nodeID", localNode.NodeID)
+				"nodeID", localNode.NodeID)
 
 			return nil
 		}
@@ -96,7 +96,6 @@ func ExpandRemotePartitions(
 			return fmt.Errorf("failed to update volume CR with expansion partition: %w", err)
 		}
 		csilog.LogInfoS(ctx, "added expansion partition to CR",
-			"pvc", volumeCR.Name,
 			"partitionUUID", expansionPartition.PartitionUUID,
 			"sizeBytes", expansionPartition.Size,
 		)
@@ -157,7 +156,7 @@ func tryGrowPartition(
 	err = goparted.GrowPartition(ctx, diskPartition.ParentName, partition.PartitionUUID, targetSize)
 	if err != nil {
 		csilog.LogInfoS(ctx, "in-place grow failed, will create new partition",
-			"pvc", volumeCR.Name, "partitionUUID", partition.PartitionUUID, "error", err)
+			"partitionUUID", partition.PartitionUUID, "error", err)
 
 		return false, nil
 	}
@@ -188,7 +187,7 @@ func tryGrowPartition(
 	}
 
 	csilog.LogInfoS(ctx, "grew partition in place",
-		"pvc", volumeCR.Name, "partitionUUID", partition.PartitionUUID, "newSize", targetSize)
+		"partitionUUID", partition.PartitionUUID, "newSize", targetSize)
 
 	return true, nil
 }
@@ -218,7 +217,7 @@ func findOrCreateExpansionPartition(
 	for i := range localPartitions {
 		if localPartitions[i].Size >= targetSize && !crUUIDs[localPartitions[i].PartitionUUID] {
 			csilog.LogInfoS(ctx, "found existing expansion partition on disk",
-				"pvc", volumeCR.Name, "partitionUUID", localPartitions[i].PartitionUUID)
+				"partitionUUID", localPartitions[i].PartitionUUID)
 
 			return &localPartitions[i], nil
 		}

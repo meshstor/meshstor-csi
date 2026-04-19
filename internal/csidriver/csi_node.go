@@ -285,7 +285,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			csilog.LogErrorS(ctx, err, "failed to format MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to format MD device: %v", err)
 		}
-		csilog.LogInfoS(ctx, "formatted MD device", "mdDeviceName", mdDeviceName)
+		csilog.LogInfoS(ctx, "formatted MD device")
 
 		err = n.k8sClient.UpdateVolumeFormattedAt(ctx, volumeCR)
 		if err != nil {
