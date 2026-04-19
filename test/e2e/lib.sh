@@ -18,6 +18,8 @@ PVC_SIZE="${PVC_SIZE:-5Gi}"
 SETTLE_TIMEOUT="${SETTLE_TIMEOUT:-30}"
 SETTLE_WRITES="${SETTLE_WRITES:-5}"
 GAP_THRESHOLD="${GAP_THRESHOLD:-5}"
+DEGRADED_GAP_THRESHOLD="${DEGRADED_GAP_THRESHOLD:-15}"
+NVMEOF_PORT="${NVMEOF_PORT:-4420}"
 SKIP_CLEANUP="${SKIP_CLEANUP:-false}"
 NUMBER_OF_COPIES="${NUMBER_OF_COPIES:-2}"
 DRIVES_PER_COPY="${DRIVES_PER_COPY:-1}"
@@ -484,6 +486,197 @@ detect_write_gaps() {
 	return 0
 }
 
+# ---------- data integrity ----------
+
+# write_checksum_data writes random data and stores its SHA256 checksum.
+# Arguments: $1 = pod, $2 = name (stored under /volume/integrity/<name>),
+#            $3 = size in MB (default: 1)
+write_checksum_data() {
+	local pod="$1" name="$2" size_mb="${3:-1}"
+	log "Writing ${size_mb}MB checksum data: ${name}"
+	kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+		sh -c "mkdir -p /volume/integrity && \
+			dd if=/dev/urandom bs=1M count=${size_mb} 2>/dev/null | \
+			tee /volume/integrity/${name}.bin | \
+			sha256sum | awk '{print \$1}' > /volume/integrity/${name}.sha256"
+}
+
+# verify_checksum_data re-checksums the data file and compares to stored hash.
+# Arguments: $1 = pod, $2 = name
+# Returns 0 on match, 1 on mismatch or missing file.
+verify_checksum_data() {
+	local pod="$1" name="$2"
+	local expected actual
+	expected=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+		cat "/volume/integrity/${name}.sha256" 2>/dev/null) || {
+		log "  FAIL: checksum file missing: ${name}.sha256"
+		return 1
+	}
+	actual=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+		sh -c "sha256sum /volume/integrity/${name}.bin 2>/dev/null | awk '{print \$1}'" 2>/dev/null) || {
+		log "  FAIL: data file missing or unreadable: ${name}.bin"
+		return 1
+	}
+	if [ "${expected}" = "${actual}" ]; then
+		log "  OK: checksum match for ${name}"
+		return 0
+	else
+		log "  FAIL: checksum mismatch for ${name}: expected=${expected}, actual=${actual}"
+		return 1
+	fi
+}
+
+# ---------- resource leak detection ----------
+
+# snapshot_resources captures per-node resource counts to temp files.
+# Arguments: $1 = label (e.g., "before", "after")
+snapshot_resources() {
+	local label="$1"
+	local snap_dir
+	if [ -n "${E2E_LOG_BASE}" ]; then
+		snap_dir="${E2E_LOG_BASE}/snapshots/${label}"
+	else
+		snap_dir="/tmp/meshstor-e2e-snap-${label}"
+	fi
+	mkdir -p "${snap_dir}"
+
+	local all_nodes
+	all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
+
+	for node in ${all_nodes}; do
+		# NVMe-oF connected subsystems (meshstor only).
+		exec_on_csi_pod "${node}" \
+			sh -c 'cat /sys/class/nvme/*/subsysnqn 2>/dev/null | grep meshstor || true' \
+			2>/dev/null > "${snap_dir}/${node}.nvmeof_nqns" || true
+		grep -c . "${snap_dir}/${node}.nvmeof_nqns" > "${snap_dir}/${node}.nvmeof_count" 2>/dev/null \
+			|| echo 0 > "${snap_dir}/${node}.nvmeof_count"
+
+		# Active MD devices.
+		exec_on_csi_pod "${node}" \
+			sh -c 'ls -d /sys/block/md* 2>/dev/null | sed "s|/sys/block/||" || true' \
+			2>/dev/null > "${snap_dir}/${node}.md_devices" || true
+		grep -c . "${snap_dir}/${node}.md_devices" > "${snap_dir}/${node}.md_count" 2>/dev/null \
+			|| echo 0 > "${snap_dir}/${node}.md_count"
+
+		# NVMe-oF target subsystems (configfs).
+		exec_on_csi_pod "${node}" \
+			sh -c 'ls -d /sys/kernel/config/nvmet/subsystems/nqn.*meshstor* 2>/dev/null | wc -l' \
+			2>/dev/null > "${snap_dir}/${node}.target_count" || echo 0 > "${snap_dir}/${node}.target_count"
+	done
+
+	# Volume count from MeshStorNodeDevice CRs.
+	get_total_volume_count > "${snap_dir}/total_volume_count"
+
+	# Store snap_dir path for retrieval.
+	eval "_SNAP_DIR_${label}='${snap_dir}'"
+	log "Resource snapshot '${label}' saved to ${snap_dir}"
+}
+
+# assert_no_resource_leaks compares two snapshots and fails on leaks.
+# Arguments: $1 = before label, $2 = after label
+assert_no_resource_leaks() {
+	local before="$1" after="$2"
+	local before_dir after_dir
+	eval "before_dir=\${_SNAP_DIR_${before}}"
+	eval "after_dir=\${_SNAP_DIR_${after}}"
+
+	[ -z "${before_dir}" ] && die "No snapshot found for label '${before}'"
+	[ -z "${after_dir}" ] && die "No snapshot found for label '${after}'"
+
+	local ok=true
+	local all_nodes
+	all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
+
+	for node in ${all_nodes}; do
+		local b_nvmeof a_nvmeof b_md a_md b_target a_target
+		b_nvmeof=$(cat "${before_dir}/${node}.nvmeof_count" 2>/dev/null) || b_nvmeof=0
+		a_nvmeof=$(cat "${after_dir}/${node}.nvmeof_count" 2>/dev/null) || a_nvmeof=0
+		b_md=$(cat "${before_dir}/${node}.md_count" 2>/dev/null) || b_md=0
+		a_md=$(cat "${after_dir}/${node}.md_count" 2>/dev/null) || a_md=0
+		b_target=$(cat "${before_dir}/${node}.target_count" 2>/dev/null) || b_target=0
+		a_target=$(cat "${after_dir}/${node}.target_count" 2>/dev/null) || a_target=0
+
+		if [ "${a_nvmeof}" -gt "${b_nvmeof}" ]; then
+			log "  FAIL: ${node} NVMe-oF subsystems leaked: ${b_nvmeof} -> ${a_nvmeof}"
+			ok=false
+		fi
+		if [ "${a_md}" -gt "${b_md}" ]; then
+			log "  FAIL: ${node} MD devices leaked: ${b_md} -> ${a_md}"
+			ok=false
+		fi
+		if [ "${a_target}" -gt "${b_target}" ]; then
+			log "  FAIL: ${node} NVMe-oF targets leaked: ${b_target} -> ${a_target}"
+			ok=false
+		fi
+	done
+
+	local b_vols a_vols
+	b_vols=$(cat "${before_dir}/total_volume_count" 2>/dev/null) || b_vols=0
+	a_vols=$(cat "${after_dir}/total_volume_count" 2>/dev/null) || a_vols=0
+	if [ "${a_vols}" -gt "${b_vols}" ]; then
+		log "  FAIL: volume count leaked: ${b_vols} -> ${a_vols}"
+		ok=false
+	fi
+
+	if [ "${ok}" = true ]; then
+		log "  OK: no resource leaks (${before} -> ${after})"
+		return 0
+	fi
+	return 1
+}
+
+# ---------- NVMe-oF connection verification ----------
+
+# assert_nvmeof_connections verifies remote NVMe-oF connection count and health.
+# Arguments: $1 = node, $2 = vol_name, $3 = expected remote connection count
+assert_nvmeof_connections() {
+	local node="$1" vol_name="$2" expected="$3"
+	local ok=true
+
+	local partition_nodes
+	partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
+
+	local remote_count=0
+	for remote_node in ${partition_nodes}; do
+		[ "${remote_node}" = "${node}" ] && continue
+
+		local nqns
+		nqns=$(exec_on_csi_pod "${node}" \
+			sh -c "cat /sys/class/nvme/*/subsysnqn 2>/dev/null" 2>/dev/null \
+			| grep "meshstor.*:${remote_node}:" || true)
+
+		local nqn
+		for nqn in ${nqns}; do
+			[ -z "${nqn}" ] && continue
+			remote_count=$((remote_count + 1))
+
+			# Verify the controller is live.
+			local state
+			state=$(exec_on_csi_pod "${node}" \
+				sh -c "for d in /sys/class/nvme/*/subsysnqn; do \
+					if grep -q '${nqn}' \"\${d}\" 2>/dev/null; then \
+						cat \"\$(dirname \"\${d}\")/state\" 2>/dev/null; \
+						break; \
+					fi; \
+				done" 2>/dev/null) || state="unknown"
+
+			if [ "${state}" != "live" ]; then
+				log "  FAIL: NVMe-oF ${nqn} state=${state}, expected live"
+				ok=false
+			fi
+		done
+	done
+
+	if [ "${remote_count}" != "${expected}" ]; then
+		log "  FAIL: NVMe-oF remote connections on ${node}: ${remote_count}, expected ${expected}"
+		ok=false
+	else
+		log "  OK: NVMe-oF remote connections on ${node}: ${remote_count}"
+	fi
+
+	[ "${ok}" = true ]
+}
+
 # ---------- state capture & assertion ----------
 
 capture_state() {
@@ -660,6 +853,44 @@ disconnect_nvmeof_subsystem() {
 	local node="$1" nqn="$2"
 	log "Disconnecting NVMe-oF subsystem on node=${node}: ${nqn}"
 	exec_on_csi_pod "${node}" nvme disconnect -n "${nqn}"
+}
+
+# simulate_network_partition blocks NVMe-oF data-plane traffic between two nodes.
+# Uses iptables to DROP packets — simulates an unclean network failure where
+# TCP connections hang and kernel NVMe-oF timeouts fire.
+# Arguments: $1 = node, $2 = target_node
+simulate_network_partition() {
+	local node="$1" target_node="$2"
+	local target_ip
+	target_ip=$(kubectl get node "${target_node}" \
+		-o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)
+	[ -z "${target_ip}" ] && die "Cannot determine IP for node ${target_node}"
+
+	local port="${NVMEOF_PORT:-4420}"
+	log "Simulating network partition: ${node} -X-> ${target_node} (${target_ip}:${port})"
+
+	exec_on_csi_pod "${node}" \
+		sh -c "iptables -A OUTPUT -d ${target_ip} -p tcp --dport ${port} -j DROP && \
+			iptables -A INPUT -s ${target_ip} -p tcp --sport ${port} -j DROP"
+}
+
+# restore_network removes iptables rules created by simulate_network_partition.
+# Safe to call even if no rules exist. Must be called in cleanup traps.
+# Arguments: $1 = node, $2 = target_node
+restore_network() {
+	local node="$1" target_node="$2"
+	local target_ip
+	target_ip=$(kubectl get node "${target_node}" \
+		-o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)
+	[ -z "${target_ip}" ] && return 0
+
+	local port="${NVMEOF_PORT:-4420}"
+	log "Restoring network: ${node} <-> ${target_node}"
+
+	exec_on_csi_pod "${node}" \
+		sh -c "iptables -D OUTPUT -d ${target_ip} -p tcp --dport ${port} -j DROP 2>/dev/null; \
+			iptables -D INPUT -s ${target_ip} -p tcp --sport ${port} -j DROP 2>/dev/null" \
+		2>/dev/null || true
 }
 
 # wait_msvol_active_devices polls until the volume has the expected active device count.
@@ -963,6 +1194,23 @@ cordon_node() {
 uncordon_node() {
 	local node="$1"
 	log "Uncordoning node ${node}"
+	kubectl uncordon "${node}"
+}
+
+# drain_node evicts pods from a node (standard Kubernetes maintenance).
+# Uses --ignore-daemonsets so CSI node pods stay running for unstage.
+# Arguments: $1 = node
+drain_node() {
+	local node="$1"
+	log "Draining node ${node}"
+	kubectl drain "${node}" --ignore-daemonsets --delete-emptydir-data --timeout=120s
+}
+
+# undrain_node re-enables scheduling on a drained node.
+# Arguments: $1 = node
+undrain_node() {
+	local node="$1"
+	log "Undraining node ${node}"
 	kubectl uncordon "${node}"
 }
 
