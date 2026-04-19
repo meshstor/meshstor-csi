@@ -274,15 +274,16 @@ func ExpandLocalPartitions(
 			return fmt.Errorf("failed to find or create expansion partition: %w", createErr)
 		}
 
-		_, err = k8sClient.UpdateVolumeLocalPartition(
+		updatedCR, updateErr := k8sClient.UpdateVolumeLocalPartition(
 			ctx, volumeCR, localNode.NodeID,
 			expansionPartition.PartitionUUID,
 			k8s.StateCreated,
 			int64(expansionPartition.Size), //nolint:gosec // size is always positive
 		)
-		if err != nil {
-			return fmt.Errorf("failed to register expansion partition in CR: %w", err)
+		if updateErr != nil {
+			return fmt.Errorf("failed to register expansion partition in CR: %w", updateErr)
 		}
+		volumeCR = updatedCR
 		csilog.LogInfoS(ctx, "registered local expansion partition in CR",
 			"partition", nvmeof.NicePartitionName(*expansionPartition, localNode.NodeID), "sizeBytes", expansionPartition.Size)
 	}

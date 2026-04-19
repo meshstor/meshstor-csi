@@ -86,7 +86,7 @@ func ExpandRemotePartitions(
 		}
 
 		// Add to CR as StateCreated — picks up spare NSID from pre-allocated 2x pool
-		_, err = k8sClient.UpdateVolumeLocalPartition(
+		updatedCR, err := k8sClient.UpdateVolumeLocalPartition(
 			ctx, volumeCR, localNode.NodeID,
 			expansionPartition.PartitionUUID,
 			k8s.StateCreated,
@@ -95,6 +95,7 @@ func ExpandRemotePartitions(
 		if err != nil {
 			return fmt.Errorf("failed to update volume CR with expansion partition: %w", err)
 		}
+		volumeCR = updatedCR
 		csilog.LogInfoS(ctx, "registered remote expansion partition in CR",
 			"partition", nvmeof.NicePartitionName(*expansionPartition, localNode.NodeID),
 			"sizeBytes", expansionPartition.Size,
