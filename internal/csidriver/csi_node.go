@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -43,6 +44,10 @@ type nodeServer struct {
 }
 
 var _ csi.NodeServer = &nodeServer{}
+
+// lastLoggedVolumeCondition deduplicates the "volume condition" log line emitted by NodeGetVolumeStats:
+// a new line is printed only when the condition message changes for a given volume.
+var lastLoggedVolumeCondition sync.Map //nolint:gochecknoglobals // per-process dedup cache for log suppression
 
 // NodeGetCapabilities get the node capabilities.
 func (n *nodeServer) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
@@ -519,6 +524,13 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	// Internal checks (IsSyncInProgress, AreExpectedMembersSynced) use raw values.
 	correctedMDStat := mdraid.CorrectedMDStat(rawMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy)
 	volumeCondition := volume.GetVolumeConditionFromMDStat(ctx, correctedMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy, mdDevice.MDMembers)
+
+	prev, loaded := lastLoggedVolumeCondition.Load(req.GetVolumeId())
+	prevMessage, ok := prev.(string)
+	if !loaded || !ok || prevMessage != volumeCondition.GetMessage() {
+		lastLoggedVolumeCondition.Store(req.GetVolumeId(), volumeCondition.GetMessage())
+		csilog.LogInfoS(ctx, "volume condition", "condition", volumeCondition.GetMessage(), "abnormal", volumeCondition.GetAbnormal())
+	}
 
 	usage, err := volume.GetVolumeUsage(req.GetVolumePath())
 	if err != nil {

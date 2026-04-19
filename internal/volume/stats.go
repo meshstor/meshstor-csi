@@ -90,10 +90,9 @@ func GetVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, numb
 	for memberName, memberState := range mdMembers {
 		if mdraid.IsMemberFaulty(memberState) {
 			abnormal = true
-			message += fmt.Sprintf(", Device: %s is %s", memberName, memberState) //nolint:perfsprint // it is not a performance critical code
+			message += fmt.Sprintf(", Device: %s is %s", memberName, memberState) //nolint:modernize,perfsprint // it is not a performance critical code
 		}
 	}
-	csilog.LogInfoS(ctx, "volume condition", "condition", message, "abnormal", abnormal)
 
 	return &csi.VolumeCondition{
 		Abnormal: abnormal,
