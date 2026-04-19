@@ -336,6 +336,16 @@ func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUI
 			return nil, err
 		}
 
+		// Re-read DeviceInfo so the returned struct reflects the wiped
+		// state. The first read above happened before ZeroSuperblock, so
+		// MDUUID (and any other eagerly-populated blkid-derived field)
+		// would otherwise carry the stale on-disk value and cause
+		// IsMDUUIDMismatch false-positives in downstream MD assembly.
+		partition, err = findPartitionByPartitionUUID(ctx, parentName, partitionUUID)
+		if err != nil {
+			return nil, err
+		}
+
 		return partition, nil
 	}
 

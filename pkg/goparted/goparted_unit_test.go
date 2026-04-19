@@ -4,11 +4,16 @@
 package goparted //nolint:testpackage // testing unexported functions
 
 import (
+	"context"
 	"errors"
 	"math"
+	"os"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/diskfs/go-diskfs/partition/gpt"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 func TestAlignUpSector(t *testing.T) {
@@ -265,5 +270,66 @@ func TestIsPartitionTableRereadError(t *testing.T) {
 				t.Fatalf("isPartitionTableRereadError() = %v, want %v", got, tt.expected)
 			}
 		})
+	}
+}
+
+// TestEnsurePartitionDevNode_ReturnsPostWipeDeviceInfo pins the contract that
+// the DeviceInfo returned by ensurePartitionDevNode reflects the partition's
+// state *after* ZeroSuperblock has run, not before. Without this guarantee, a
+// freshly-created local partition that happened to land on disk sectors
+// carrying a stale MD superblock would surface to callers with a non-empty
+// MDUUID and be skipped by InterleaveMDPartitions / AddPartitionsToMDDevice
+// via IsMDUUIDMismatch, leaving the MD array permanently degraded.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestEnsurePartitionDevNode_ReturnsPostWipeDeviceInfo(t *testing.T) {
+	const (
+		parentName           = "loop0"
+		partitionName        = "loop0p1"
+		partitionUUID        = "77777770-f4bc-4070-98ec-64eef6e9f4ad"
+		stalePartitionMDUUID = "77777771-4cf8-4c78-a4ca-bc39aaedf312"
+	)
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	patches.ApplyFunc(ProbeDevice, func(_ context.Context, _ string) error { return nil })
+	patches.ApplyFunc(UdevSettle, func(_ context.Context) error { return nil })
+	patches.ApplyFunc(os.Stat, func(_ string) (os.FileInfo, error) { return nil, nil }) //nolint:nilnil // caller only checks err
+	patches.ApplyFunc(ZeroSuperblock, func(_ context.Context, _ string, _ string) error { return nil })
+	patches.ApplyFunc(zeroPartition, func(_ context.Context, _ string) error { return nil })
+
+	findCallCount := 0
+	patches.ApplyFunc(findPartitionByPartitionUUID, func(_ context.Context, _ string, _ string) (*blkid.DeviceInfo, error) {
+		findCallCount++
+		if findCallCount == 1 {
+			return &blkid.DeviceInfo{
+				Name:          partitionName,
+				ParentName:    parentName,
+				PartitionUUID: partitionUUID,
+				MDUUID:        stalePartitionMDUUID,
+			}, nil
+		}
+
+		return &blkid.DeviceInfo{
+			Name:          partitionName,
+			ParentName:    parentName,
+			PartitionUUID: partitionUUID,
+			MDUUID:        "",
+		}, nil
+	})
+
+	got, err := ensurePartitionDevNode(context.Background(), parentName, partitionUUID)
+	if err != nil {
+		t.Fatalf("ensurePartitionDevNode: %v", err)
+	}
+	if got == nil {
+		t.Fatal("ensurePartitionDevNode returned nil DeviceInfo")
+	}
+	if got.MDUUID != "" {
+		t.Errorf("returned DeviceInfo carries pre-wipe MDUUID %q; want empty (post-wipe)", got.MDUUID)
+	}
+	if findCallCount != 2 {
+		t.Errorf("findPartitionByPartitionUUID call count = %d; want 2 (one before wipe, one after)", findCallCount)
 	}
 }
