@@ -5,6 +5,7 @@ package reconciler
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -24,6 +25,12 @@ import (
 
 //nolint:funlen // orchestrator function, each step is a single call
 func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map) {
+	startTime := time.Now()
+	csilog.LogInfoS(ctx, "Reconcile: call started")
+	defer func() {
+		csilog.LogInfoS(ctx, "Reconcile: call finished", "duration", fmt.Sprintf("%.3fs", time.Since(startTime).Seconds()))
+	}()
+
 	volumeCRs, err := k8sClient.ListVolumesByNodeID(ctx, nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get volume CRs")

@@ -188,7 +188,6 @@ func parseEndpoint(endpoint string) (string, string, error) { //nolint:revive //
 }
 
 func addCacheAndLogging(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-	startTime := time.Now()
 	methodName := csilog.MethodNameFromUnaryInfo(info)
 	volumeID := csilog.VolumeIDFromRequest(request)
 	if volumeID == "" {
@@ -196,6 +195,13 @@ func addCacheAndLogging(ctx context.Context, request any, info *grpc.UnaryServer
 	}
 	ctx = csilog.ContextWithVolumeID(ctx, methodName, volumeID)
 	ctx = devicecache.NewContext(ctx)
+
+	// Probe is silenced here: it only enqueues ReconcileNode, whose own start/finish logs carry the meaningful duration.
+	if methodName == "Probe" {
+		return handler(ctx, request)
+	}
+
+	startTime := time.Now()
 	csilog.LogInfoS(ctx, methodName+": call started")
 
 	response, err := handler(ctx, request)

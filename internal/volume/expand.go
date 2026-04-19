@@ -68,9 +68,6 @@ func ExpandRemotePartitions(
 		// Count-based idempotency: if non-Deleting entries for this node
 		// exceed DrivesPerCopy, expansion is already in flight.
 		if countNonDeletingPartitions(volumeCR.Status.Partitions, localNode.NodeID) > drivesPerCopy {
-			csilog.LogInfoS(ctx, "expansion already in flight, skipping",
-				"nodeID", localNode.NodeID)
-
 			return nil
 		}
 
