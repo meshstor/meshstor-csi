@@ -81,6 +81,7 @@ kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 pre_writes=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 	sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || pre_writes=0
 log "Writes before reschedule: ${pre_writes}"
+write_checksum_data "${pod}" "to-part-node" 1
 
 # ---------- force reschedule to the other partition node ----------
 # Cordon every node EXCEPT the target partition node so the pod must land there.
@@ -123,6 +124,23 @@ if [ "${read_marker}" = "${marker}" ]; then
 else
 	fail "${TEST_NAME}: marker mismatch - wrote '${marker}', read '${read_marker}'"
 fi
+
+# Verify NVMe-oF topology: 1 local + 1 remote on partition node.
+assert_nvmeof_connections "${new_node}" "${vol_name}" 1 \
+	|| fail "${TEST_NAME}: expected 1 remote NVMe-oF connection on partition node"
+
+# Verify old node is no longer exporting the partition the new node uses locally.
+# Check configfs for stale NVMe-oF targets that could cause double-write.
+stale_targets=$(exec_on_csi_pod "${original_node}" \
+	sh -c "ls /sys/kernel/config/nvmet/subsystems/ 2>/dev/null | grep meshstor | grep ':${new_node}:' || true" \
+	2>/dev/null) || stale_targets=""
+if [ -n "${stale_targets}" ]; then
+	log "  WARNING: stale NVMe-oF targets on ${original_node} pointing to ${new_node}: ${stale_targets}"
+fi
+
+# Verify checksum data integrity.
+verify_checksum_data "${new_pod}" "to-part-node" \
+	|| fail "${TEST_NAME}: checksum data corrupted after reschedule to partition node"
 
 # Verify old writes survived.
 post_writes=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \

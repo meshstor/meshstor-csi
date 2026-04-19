@@ -70,6 +70,7 @@ kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 pre_writes=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 	sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || pre_writes=0
 log "Writes before reschedule: ${pre_writes}"
+write_checksum_data "${pod}" "cross-node" 1
 
 # ---------- force reschedule to a node WITHOUT any partitions ----------
 # Cordon the original node + all partition nodes so the pod lands on a
@@ -134,6 +135,14 @@ else
 	fail "${TEST_NAME}: marker mismatch - wrote '${marker}', read '${read_marker}'"
 fi
 
+# Verify all RAID members are remote imports on the non-partition node.
+assert_nvmeof_connections "${new_node}" "${vol_name}" "${NUMBER_OF_COPIES}" \
+	|| fail "${TEST_NAME}: expected ${NUMBER_OF_COPIES} remote NVMe-oF connections"
+
+# Verify checksum data integrity.
+verify_checksum_data "${new_pod}" "cross-node" \
+	|| fail "${TEST_NAME}: checksum data corrupted after cross-node reschedule"
+
 # Verify old writes survived.
 post_writes=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
 	sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || post_writes=0
@@ -143,9 +152,36 @@ else
 	fail "${TEST_NAME}: writes.log lost - ${pre_writes} before, ${post_writes} after"
 fi
 
-# ---------- cleanup ----------
+# ---------- round-trip: migrate back to original node ----------
+log "Testing round-trip migration back to original node"
 for n in ${nodes_to_cordon}; do
 	uncordon_node "${n}"
 done
+
+# Cordon all nodes except the original.
+for n in ${all_nodes}; do
+	if [ "${n}" != "${original_node}" ]; then
+		cordon_node "${n}"
+	fi
+done
+
+kubectl delete pod -n "${TEST_NAMESPACE}" "${new_pod}" --grace-period=0
+wait_pod_on_different_node "${wl_name}" "${new_node}" 300
+wait_workload_ready "${wl_name}" 300
+
+rt_node=$(get_workload_node "${wl_name}")
+log "Round-trip: workload back on ${rt_node}"
+
+rt_pod=$(get_workload_pod "${wl_name}")
+verify_checksum_data "${rt_pod}" "cross-node" \
+	|| fail "${TEST_NAME}: checksum data corrupted after round-trip"
+pass "${TEST_NAME}: round-trip migration data intact"
+
+# Uncordon for cleanup.
+for n in ${all_nodes}; do
+	kubectl uncordon "${n}" 2>/dev/null || true
+done
+
+# ---------- cleanup ----------
 delete_workload "${wl_name}"
 delete_pvc "${pvc}"

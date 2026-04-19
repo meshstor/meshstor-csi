@@ -65,6 +65,9 @@ verify_persistence() {
 		sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || pre_writes=0
 	log "Writes before pod kill: ${pre_writes}"
 
+	# Write checksum data for corruption detection.
+	write_checksum_data "${pod}" "persist-${label}" 1
+
 	# Kill the pod (not the deployment).
 	log "Deleting pod ${pod} (deployment will recreate it)"
 	kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
@@ -87,6 +90,13 @@ verify_persistence() {
 		pass "${TEST_NAME}: ${label} marker file intact after pod restart"
 	else
 		fail "${TEST_NAME}: ${label} marker mismatch - wrote '${marker}', read '${read_marker}'"
+	fi
+
+	# Verify checksum data survived restart.
+	if verify_checksum_data "${new_pod}" "persist-${label}"; then
+		pass "${TEST_NAME}: ${label} checksum data intact"
+	else
+		fail "${TEST_NAME}: ${label} checksum data corrupted after restart"
 	fi
 
 	# Verify writes.log from the old pod still exists.
