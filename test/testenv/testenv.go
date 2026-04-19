@@ -105,12 +105,12 @@ func ApplyPartition( //nolint:revive // force is a test-only knob for apply sema
 ) error {
 	t.Helper()
 	obj := k8s.NewVolumeStatusApplyObj(name, []meshstorv1.MeshStorVolumePartition{partition})
-	opts := []client.SubResourcePatchOption{client.FieldOwner(manager)}
+	opts := []client.SubResourceApplyOption{client.FieldOwner(manager)}
 	if force {
 		opts = append(opts, client.ForceOwnership)
 	}
 
-	return cli.Status().Patch(context.Background(), obj, client.Apply, opts...)
+	return cli.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(obj), opts...)
 }
 
 func repoDeployDir(t *testing.T) string {

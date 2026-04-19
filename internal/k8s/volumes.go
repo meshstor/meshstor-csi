@@ -737,10 +737,9 @@ func (c *Client) ApplyVolumeIntentPartition(
 
 	applyObj := NewVolumeStatusApplyObj(name, []meshstorv1.MeshStorVolumePartition{partition})
 
-	return c.inner.Status().Patch(
+	return c.inner.Status().Apply(
 		ctx,
-		applyObj,
-		client.Apply,
+		client.ApplyConfigurationFromUnstructured(applyObj),
 		client.FieldOwner(intentManagerForPartition(partition)),
 		client.ForceOwnership,
 	)
@@ -789,10 +788,9 @@ func (c *Client) ApplyVolumeObservedPartitions(
 
 	applyObj := NewVolumeStatusApplyObj(name, entries)
 
-	return c.inner.Status().Patch(
+	return c.inner.Status().Apply(
 		ctx,
-		applyObj,
-		client.Apply,
+		client.ApplyConfigurationFromUnstructured(applyObj),
 		client.FieldOwner(FieldManagerObserved),
 		client.ForceOwnership,
 	)
