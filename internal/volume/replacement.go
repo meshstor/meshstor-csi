@@ -243,7 +243,7 @@ func initiateExpansionReplacement(
 	}
 
 	spareDevice := deviceByName[spare]
-	csilog.LogInfoS(ctx, "expansion: partition replacement initiated",
+	csilog.LogInfoS(ctx, "initiated expansion partition replacement",
 		"oldPartition", nvmeof.NiceMeshstorPartitionName(*old),
 		"newPartition", nvmeof.NicePartitionName(spareDevice, localNodeID),
 	)
