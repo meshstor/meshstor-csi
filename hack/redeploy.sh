@@ -16,6 +16,10 @@ kubectl delete -f deploy || :
 for node in $(kubectl get nodes -o jsonpath='{.items[*].status.addresses[?(@.type=="InternalIP")].address}'); do
   ssh "$node" sudo crictl rmi ghcr.io/meshstor/meshstor-csi:edge || :
 done
+kubectl wait --for=delete ns/meshstor --timeout=2m || :
+kubectl wait --for=delete ns/meshstor-e2e --timeout=2m || :
+kubectl create ns meshstor --dry-run=client -o yaml | kubectl apply -f -
+kubectl create ns meshstor-e2e --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f deploy
 
 # watch -n 1 kubectl get -A -o wide pods,pvc,pv,msvol,msnd
