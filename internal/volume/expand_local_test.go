@@ -121,7 +121,7 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 		},
 	}
 
-	for _, tt := range tests {
+	for _, tt := range tests { //nolint:paralleltest // gomonkey patches are global
 		t.Run(tt.name, func(t *testing.T) {
 			patches := gomonkey.NewPatches()
 			patches.ApplyFunc(FindMDDeviceByVolumeID,
@@ -147,6 +147,7 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 				if err == nil {
 					t.Fatal("expected error, got nil")
 				}
+
 				return
 			}
 			if err != nil {

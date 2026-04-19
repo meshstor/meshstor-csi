@@ -46,7 +46,7 @@ func AddImportedPartitions(
 
 	healthyMDDevices, unhealthyMDDevices := ClassifyMDDevices(ctx, devices)
 	assembleMDDevices := IntegrateNonEmptyPartitions(ctx, nonEmptyPartitions, localNodeID, volumeCRs, healthyMDDevices, unhealthyMDDevices)
-	IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
+	IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices, devices)
 
 	for volumeID, partitions := range assembleMDDevices {
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeID)
@@ -157,6 +157,7 @@ func IntegrateEmptyPartitions(
 	localNodeID string,
 	volumeCRs []meshstorv1.MeshStorVolume,
 	healthyMDDevices map[string]blkid.DeviceInfo,
+	devices []blkid.DeviceInfo,
 ) {
 	for _, partition := range emptyPartitions {
 		volumeCR, err := FindVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
@@ -176,11 +177,19 @@ func IntegrateEmptyPartitions(
 			continue
 		}
 		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
-			if volumeCR.Status.Phase != k8s.PhaseExpanding {
-				// All members are present, no need to add the partition, member replacement is handled by ProcessMemberReplacements.
+			targetSize, sizeErr := k8s.GetPartitionCapacityBytes(volumeCR)
+			if sizeErr != nil {
+				csilog.LogErrorS(volCtx, sizeErr, "failed to get target partition size", "partition", nvmeof.NicePartitionName(partition, localNodeID))
+
 				continue
 			}
-			// PhaseExpanding: allow adding expansion partitions as spares even when all active members are present.
+			expectedMembers := volumeCR.Spec.NumberOfCopies * max(volumeCR.Spec.DrivesPerCopy, 1)
+			members := filterMDMembers(devices, &mdDevice)
+			if countResizedInSyncMembers(members, targetSize) >= expectedMembers {
+				// Array full and all members at target — nothing to add.
+				continue
+			}
+			// Array full but at least one member undersized — add as spare for expansion.
 		}
 		err = AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})
 		if err != nil {

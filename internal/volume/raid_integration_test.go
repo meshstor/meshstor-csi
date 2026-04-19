@@ -21,6 +21,8 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
+const testLocalNodeID = "local-node"
+
 func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 	t.Parallel()
 
@@ -83,15 +85,16 @@ func TestGetVolumeCustomResourceByPartitionUUID(t *testing.T) {
 	}
 }
 
-func TestIntegrateEmptyPartitions_AddsSparesDuringExpanding(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
+func TestIntegrateEmptyPartitions_AddsSparesWhenMemberUndersized(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
 	ctx := context.Background()
-	localNodeID := "local-node"
+	localNodeID := testLocalNodeID
 	formattedAt := metav1.Time{Time: time.Now()}
 
 	qualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, network.TransportTCP, "remote-node", localNodeID)
 	volumeCR := meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-expand-test"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
+			CapacityBytes:      2 << 30,
 			NumberOfCopies:     2,
 			DrivesPerCopy:      1,
 			NVMEoFNamespaceIDs: []uint32{1, 2, 3, 4},
@@ -122,7 +125,12 @@ func TestIntegrateEmptyPartitions_AddsSparesDuringExpanding(t *testing.T) { //no
 		},
 	}
 
-	// The expansion partition to be added as spare
+	// One local member undersized — drives the add-as-spare branch.
+	devices := []blkid.DeviceInfo{
+		{Name: "nvme0n1p3", Size: 1 << 30, MDState: "in_sync"},
+		{Name: "nvme1n1", Size: 2 << 30, MDState: "in_sync"},
+	}
+
 	emptyPartitions := []blkid.DeviceInfo{
 		{
 			Name:                "nvme2n1",
@@ -142,7 +150,7 @@ func TestIntegrateEmptyPartitions_AddsSparesDuringExpanding(t *testing.T) { //no
 		})
 	t.Cleanup(patches.Reset)
 
-	volume.IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
+	volume.IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices, devices)
 
 	if len(addedPartitions) != 1 {
 		t.Fatalf("expected 1 partition added, got %d", len(addedPartitions))
@@ -152,15 +160,16 @@ func TestIntegrateEmptyPartitions_AddsSparesDuringExpanding(t *testing.T) { //no
 	}
 }
 
-func TestIntegrateEmptyPartitions_SkipsWhenNotExpanding(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
+func TestIntegrateEmptyPartitions_SkipsWhenAllMembersAtTarget(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
 	ctx := context.Background()
-	localNodeID := "local-node"
+	localNodeID := testLocalNodeID
 	formattedAt := metav1.Time{Time: time.Now()}
 
 	qualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, network.TransportTCP, "remote-node", localNodeID)
 	volumeCR := meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-synced-test"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
+			CapacityBytes:      2 << 30,
 			NumberOfCopies:     2,
 			DrivesPerCopy:      1,
 			NVMEoFNamespaceIDs: []uint32{1, 2},
@@ -190,6 +199,12 @@ func TestIntegrateEmptyPartitions_SkipsWhenNotExpanding(t *testing.T) { //nolint
 		},
 	}
 
+	// All members at target — nothing to add, regardless of phase.
+	devices := []blkid.DeviceInfo{
+		{Name: "nvme0n1p3", Size: 2 << 30, MDState: "in_sync"},
+		{Name: "nvme1n1", Size: 2 << 30, MDState: "in_sync"},
+	}
+
 	emptyPartitions := []blkid.DeviceInfo{
 		{
 			Name:                "nvme2n1",
@@ -209,9 +224,86 @@ func TestIntegrateEmptyPartitions_SkipsWhenNotExpanding(t *testing.T) { //nolint
 		})
 	t.Cleanup(patches.Reset)
 
-	volume.IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
+	volume.IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices, devices)
 
 	if addCalled {
-		t.Fatal("expected AddPartitionsToMDDevice NOT to be called when not expanding and all members present")
+		t.Fatal("expected AddPartitionsToMDDevice to NOT be called when all members at target")
+	}
+}
+
+func TestIntegrateEmptyPartitions_SelfHealsAfterPhaseFlip(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
+	ctx := context.Background()
+	localNodeID := testLocalNodeID
+	formattedAt := metav1.Time{Time: time.Now()}
+
+	qualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, network.TransportTCP, "remote-node", localNodeID)
+	volumeCR := meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-phase-flip-test"},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			CapacityBytes:      2 << 30,
+			NumberOfCopies:     2,
+			DrivesPerCopy:      1,
+			NVMEoFNamespaceIDs: []uint32{1, 2},
+			FormattedAt:        &formattedAt,
+		},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			// Phase has flipped to Synced prematurely — the self-heal case.
+			Phase:    k8s.PhaseSynced,
+			NodeName: localNodeID,
+			Partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "remote-node", PartitionUUID: "uuid-old", State: k8s.StateSynced, NVMEoFNamespaceID: 1},
+				{NodeID: "remote-node", PartitionUUID: "uuid-new", State: k8s.StateCreated, NVMEoFNamespaceID: 2},
+			},
+		},
+	}
+	volumeCRs := []meshstorv1.MeshStorVolume{volumeCR}
+
+	mdDeviceUUID := volumeid.GetMDDeviceUUID("pvc-phase-flip-test")
+	healthyMDDevices := map[string]blkid.DeviceInfo{
+		mdDeviceUUID: {
+			Name:   "md0",
+			MDUUID: mdDeviceUUID,
+			MDMembers: map[string]string{
+				"nvme0n1p3": "in_sync",
+				"nvme1n1":   "in_sync",
+			},
+			MDState:  "active",
+			MDAction: "idle",
+		},
+	}
+
+	// One member still undersized — adding the fresh partition is the correct
+	// action despite phase being Synced.
+	devices := []blkid.DeviceInfo{
+		{Name: "nvme0n1p3", Size: 2 << 30, MDState: "in_sync"},
+		{Name: "nvme1n1", Size: 1 << 30, MDState: "in_sync"},
+	}
+
+	emptyPartitions := []blkid.DeviceInfo{
+		{
+			Name:                "nvme2n1",
+			PartitionUUID:       "uuid-new",
+			NVMEoFQualifiedName: qualifiedName,
+			NVMEoFNamespaceID:   2,
+		},
+	}
+
+	var addedPartitions []blkid.DeviceInfo
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volume.AddPartitionsToMDDevice,
+		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
+			addedPartitions = partitions
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	volume.IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices, devices)
+
+	if len(addedPartitions) != 1 {
+		t.Fatalf("expected 1 partition added (self-heal), got %d", len(addedPartitions))
+	}
+	if addedPartitions[0].PartitionUUID != "uuid-new" {
+		t.Fatalf("expected uuid-new, got %s", addedPartitions[0].PartitionUUID)
 	}
 }
