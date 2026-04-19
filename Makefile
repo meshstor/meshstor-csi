@@ -86,14 +86,15 @@ shellcheck: ## Run shellcheck against code.
 	shellcheck --shell=bash --exclude=SC1091 ./test/e2e/*.sh
 
 .PHONY: test
-test: sync-kubebuilder-tags manifests generate fmt vet ## Run tests.
+test: sync-kubebuilder-tags manifests generate fmt vet setup-envtest ## Run tests.
 	mdadm --stop /dev/md777 || :
 	losetup -d /dev/loop777 || :
 	rm -rf /tmp/disk.img /tmp/csi-mount /tmp/csi-staging
 	dd if=/dev/zero of=/tmp/disk.img bs=1M count=514
 	losetup -P /dev/loop777 /tmp/disk.img
 	parted /dev/loop777 mklabel gpt
-	TEST_DEVICE=/dev/loop777 go test -count=1 -gcflags="all=-l" $$(go list ./... | grep -v /spec) -coverprofile cover.out
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
+		TEST_DEVICE=/dev/loop777 go test -count=1 -gcflags="all=-l" $$(go list ./... | grep -v /spec) -coverprofile cover.out
 	mdadm --stop /dev/md777 || :
 	losetup -d /dev/loop777 || :
 	rm -rf /tmp/disk.img /tmp/csi-mount
@@ -191,6 +192,7 @@ GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 GO_LICENSES = $(LOCALBIN)/go-licenses
 COPYWRITE = $(LOCALBIN)/copywrite
 SHFMT = $(LOCALBIN)/shfmt
+SETUP_ENVTEST ?= $(LOCALBIN)/setup-envtest
 
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.20.0
@@ -198,6 +200,8 @@ GO_LICENSES_VERSION ?= v2.0.1
 COPYWRITE_VERSION ?= v0.24.2
 SHFMT_VERSION ?= v3.12.0
 GOLANGCI_LINT_VERSION ?= v2.8.0
+SETUP_ENVTEST_VERSION ?= latest
+ENVTEST_K8S_VERSION ?= 1.34.x
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
@@ -223,6 +227,18 @@ $(SHFMT): $(LOCALBIN)
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
 $(GOLANGCI_LINT): $(LOCALBIN)
 	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+
+.PHONY: setup-envtest
+setup-envtest: $(SETUP_ENVTEST) ## Download setup-envtest locally if necessary.
+$(SETUP_ENVTEST): $(LOCALBIN)
+	@[ -f "$(SETUP_ENVTEST)-$(SETUP_ENVTEST_VERSION)" ] || { \
+	set -e ;\
+	echo "Downloading sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)" ;\
+	rm -f $(SETUP_ENVTEST) || true ;\
+	GOBIN=$(LOCALBIN) GOTOOLCHAIN=auto go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION) ;\
+	mv $(SETUP_ENVTEST) $(SETUP_ENVTEST)-$(SETUP_ENVTEST_VERSION) ;\
+	} ;\
+	ln -sf $(SETUP_ENVTEST)-$(SETUP_ENVTEST_VERSION) $(SETUP_ENVTEST)
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary
