@@ -89,6 +89,22 @@ _TEST_LOG_DIR=""
 _LOG_PIDS=""
 _LOG_START_TIME=""
 
+# write_version_header writes the container's "Driver version info" startup
+# line as the first line of the given log file, so each per-test log records
+# which build produced it. The line is captured from the container's full log
+# (not the tailed window), since it is emitted only at NewDriver startup.
+# Falls back to a placeholder if the line cannot be retrieved.
+write_version_header() {
+	local pod="$1" log_file="$2" version_line
+	version_line=$(kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin 2>/dev/null \
+		| grep -m1 "Driver version info") || version_line=""
+	if [ -n "${version_line}" ]; then
+		printf '%s\n' "${version_line}" >"${log_file}"
+	else
+		printf 'Driver version info: unavailable for %s\n' "${pod}" >"${log_file}"
+	fi
+}
+
 # start_log_collection creates a temporary directory and tails logs from
 # the controller and all node pods into separate files. Call this at the
 # beginning of each test.
@@ -104,23 +120,27 @@ start_log_collection() {
 	_LOG_PIDS=""
 	_LOG_START_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-	local controller_pods node_pods
+	local controller_pods node_pods log_file
 	controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${STS_NAME}" \
 		-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
 	node_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}" \
 		-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
 
 	for pod in ${controller_pods}; do
+		log_file="${_TEST_LOG_DIR}/controller-${pod}.log"
+		write_version_header "${pod}" "${log_file}"
 		kubectl logs -f -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
 			--since-time="${_LOG_START_TIME}" \
-			>"${_TEST_LOG_DIR}/controller-${pod}.log" 2>&1 &
+			>>"${log_file}" 2>&1 &
 		_LOG_PIDS="${_LOG_PIDS} $!"
 	done
 
 	for pod in ${node_pods}; do
+		log_file="${_TEST_LOG_DIR}/node-${pod}.log"
+		write_version_header "${pod}" "${log_file}"
 		kubectl logs -f -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
 			--since-time="${_LOG_START_TIME}" \
-			>"${_TEST_LOG_DIR}/node-${pod}.log" 2>&1 &
+			>>"${log_file}" 2>&1 &
 		_LOG_PIDS="${_LOG_PIDS} $!"
 	done
 
