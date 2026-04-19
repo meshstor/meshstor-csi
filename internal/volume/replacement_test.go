@@ -998,6 +998,9 @@ func TestProcessPartitionReplacement_ExpansionReplace(t *testing.T) { //nolint:p
 	if updatedState != k8s.StateReplacing {
 		t.Fatalf("expected state %s, got %s", k8s.StateReplacing, updatedState)
 	}
+	if volumeCR.Status.Phase != k8s.PhaseExpanding {
+		t.Errorf("expected Phase = %q (preserved), got %q", k8s.PhaseExpanding, volumeCR.Status.Phase)
+	}
 }
 
 func TestProcessPartitionReplacement_ExpansionFailRemove(t *testing.T) { //nolint:paralleltest,funlen // gomonkey, test setup
@@ -1055,5 +1058,8 @@ func TestProcessPartitionReplacement_ExpansionFailRemove(t *testing.T) { //nolin
 	}
 	if updatedState != k8s.StateReplacing {
 		t.Fatalf("expected state %s, got %s", k8s.StateReplacing, updatedState)
+	}
+	if volumeCR.Status.Phase != k8s.PhaseExpanding {
+		t.Errorf("expected Phase = %q (preserved), got %q", k8s.PhaseExpanding, volumeCR.Status.Phase)
 	}
 }

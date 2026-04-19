@@ -224,7 +224,6 @@ func initiateExpansionReplacement(
 
 		csilog.LogInfoS(ctx, "expansion: marking undersized member for fail+remove",
 			"partition", nvmeof.NiceMeshstorPartitionName(*old))
-		volumeCR.Status.Phase = k8s.PhaseReplacing
 
 		return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, old.PartitionUUID, k8s.StateReplacing)
 	}
@@ -248,7 +247,6 @@ func initiateExpansionReplacement(
 		"oldPartition", nvmeof.NiceMeshstorPartitionName(*old),
 		"newPartition", nvmeof.NicePartitionName(spareDevice, localNodeID),
 	)
-	volumeCR.Status.Phase = k8s.PhaseReplacing
 
 	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, old.PartitionUUID, k8s.StateReplacing)
 }
