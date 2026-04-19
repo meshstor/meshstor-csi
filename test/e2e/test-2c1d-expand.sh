@@ -1,0 +1,223 @@
+#!/bin/bash
+# Copyright 2026 Mykola Marzhan
+# SPDX-License-Identifier: Apache-2.0
+
+#
+# Test: volume expansion (online resize) with continuous I/O verification.
+#
+# WHY THIS TEST EXISTS:
+# Volume expansion involves a complex multi-phase flow: ControllerExpandVolume
+# updates the CR capacity, NodeExpandVolume grows local partitions (in-place or
+# via mdadm --replace), the reconciler handles remote partition expansion, then
+# MD RAID and XFS are grown. All of this must happen while the workload
+# continues writing without interruption. This test validates:
+#
+# 1. In-place expansion (5Gi -> 7Gi): partition growth with I/O continuity
+# 2. Blocker volume: 3Gi volume on all nodes consumes free space
+# 3. Blocked expansion (7Gi -> 10Gi): forces mdadm replacement path
+# 4. Idempotency (10Gi -> 10Gi): re-patching to same size is a no-op
+# 5. Expansion with disruption (10Gi -> 12Gi + CSI restart)
+
+. "$(dirname "$0")/lib.sh"
+init_test
+
+TEST_NAME="2c1d-expand"
+SC_NAME="mesh-tcp-expand-e2e"
+wl_name="expand"
+pvc="e2e-pvc-${wl_name}"
+
+BLOCKER_SC_NAME="mesh-tcp-blocker-e2e"
+blocker_wl_name="blocker"
+blocker_pvc="e2e-pvc-${blocker_wl_name}"
+
+# ---------- cleanup on exit ----------
+cleanup_expand() {
+	delete_workload "${blocker_wl_name}" 2>/dev/null || true
+	delete_pvc "${blocker_pvc}" 2>/dev/null || true
+	delete_storageclass "${BLOCKER_SC_NAME}" 2>/dev/null || true
+	delete_workload "${wl_name}" 2>/dev/null || true
+	delete_pvc "${pvc}" 2>/dev/null || true
+	delete_storageclass "${SC_NAME}" 2>/dev/null || true
+}
+if [ -z "${E2E_ENV_READY:-}" ]; then
+	# shellcheck disable=SC2154
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_expand; cleanup_all; exit "$_e"' EXIT
+else
+	trap '_e=$?; stop_log_collection "$_e"; cleanup_expand; exit "$_e"' EXIT
+fi
+
+ok=true
+check() {
+	local desc="$1" value="$2" condition="$3"
+	if eval "${condition}"; then
+		log "  OK: ${desc} = ${value}"
+	else
+		log "  FAIL: ${desc} = '${value}' (condition: ${condition})"
+		ok=false
+	fi
+}
+
+# verify_expand validates that an expansion completed correctly.
+# Arguments: $1 = label, $2 = expected PVC size, $3 = pre-expand UID,
+#            $4 = pre-expand restart count, $5 = pre-expand write count
+verify_expand() {
+	local label="$1" expected_size="$2" pre_uid="$3" pre_restarts="$4" pre_writes="$5"
+
+	log "--- Verifying expand: ${label} ---"
+	ok=true
+
+	# Wait for PVC capacity to update.
+	wait_pvc_capacity "${pvc}" "${expected_size}" 600 \
+		|| die "PVC capacity did not reach ${expected_size}"
+
+	# Verify CR capacity updated.
+	local expected_bytes
+	expected_bytes=$(parse_human_size "${expected_size}")
+	local capacity
+	capacity=$(get_msvol_field "${vol_name}" '{.spec.capacityBytes}')
+	check "spec.capacityBytes >= ${expected_bytes}" "${capacity}" \
+		'[ "${capacity}" -ge "${expected_bytes}" ]'
+
+	# Verify filesystem grew inside pod.
+	local fs_size
+	fs_size=$(get_pod_fs_size "${wl_name}" "/volume")
+	local min_fs=$((expected_bytes * 70 / 100))
+	check "filesystem size >= 70% of ${expected_size}" "${fs_size}" \
+		'[ "${fs_size}" -ge "${min_fs}" ]'
+
+	# Verify pod was not restarted.
+	local pod post_uid post_restarts post_writes
+	pod=$(get_workload_pod "${wl_name}")
+	post_uid=$(kubectl get pod "${pod}" -n "${TEST_NAMESPACE}" -o jsonpath='{.metadata.uid}')
+	post_restarts=$(kubectl get pod "${pod}" -n "${TEST_NAMESPACE}" \
+		-o jsonpath='{.status.containerStatuses[?(@.name=="writer")].restartCount}')
+	post_restarts="${post_restarts:-0}"
+	post_writes=$(get_write_count "${wl_name}")
+
+	check "pod UID unchanged" "${post_uid}" '[ "${post_uid}" = "${pre_uid}" ]'
+	check "restarts unchanged" "${post_restarts}" '[ "${post_restarts}" = "${pre_restarts}" ]'
+	check "writes progressed" "${post_writes}" '[ "${post_writes}" -gt "${pre_writes}" ]'
+
+	# Verify checksum data survived expansion.
+	verify_checksum_data "${pod}" "pre-expand" \
+		|| { log "  FAIL: checksum data corrupted after expansion"; ok=false; }
+
+	if [ "${ok}" = true ]; then
+		pass "${TEST_NAME}: ${label}"
+	else
+		fail "${TEST_NAME}: ${label}"
+	fi
+}
+
+# ==========================================================================
+#  Phase 1: Create volume at 5Gi
+# ==========================================================================
+
+create_storageclass "${SC_NAME}" "${NUMBER_OF_COPIES}" "${DRIVES_PER_COPY}"
+
+create_workload "${wl_name}" "${SC_NAME}"
+wait_workload_ready "${wl_name}"
+
+vol_name=$(get_pv_from_pvc "${pvc}")
+[ -z "${vol_name}" ] && die "PVC has no PV"
+log "Volume: ${vol_name}"
+
+wait_msvol_phase "${vol_name}" "Synced" 300 \
+	|| die "Volume did not reach Synced phase"
+
+# Record initial state.
+initial_pod=$(get_workload_pod "${wl_name}")
+initial_uid=$(kubectl get pod "${initial_pod}" -n "${TEST_NAMESPACE}" -o jsonpath='{.metadata.uid}')
+initial_restarts=$(kubectl get pod "${initial_pod}" -n "${TEST_NAMESPACE}" \
+	-o jsonpath='{.status.containerStatuses[?(@.name=="writer")].restartCount}')
+initial_restarts="${initial_restarts:-0}"
+initial_writes=$(get_write_count "${wl_name}")
+
+# Write checksum data that must survive all expansions.
+write_checksum_data "${initial_pod}" "pre-expand" 1
+
+pass "${TEST_NAME}: volume created at 5Gi"
+
+# ==========================================================================
+#  Phase 2: In-place expansion 5Gi -> 7Gi
+# ==========================================================================
+
+log "Expanding 5Gi -> 7Gi (in-place)"
+resize_pvc "${pvc}" "7Gi"
+
+verify_expand "5Gi->7Gi" "7Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
+
+# Refresh state for next phase.
+initial_writes=$(get_write_count "${wl_name}")
+
+# ==========================================================================
+#  Phase 3: Create blocker volume to consume free space
+# ==========================================================================
+
+node_count=$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')
+log "Creating blocker volume on all ${node_count} nodes"
+
+create_storageclass "${BLOCKER_SC_NAME}" "${node_count}" "1"
+create_workload "${blocker_wl_name}" "${BLOCKER_SC_NAME}" "3Gi"
+wait_workload_ready "${blocker_wl_name}"
+
+blocker_vol=$(get_pv_from_pvc "${blocker_pvc}")
+[ -z "${blocker_vol}" ] && die "Blocker PVC has no PV"
+wait_msvol_phase "${blocker_vol}" "Synced" 300 \
+	|| die "Blocker volume did not reach Synced phase"
+pass "${TEST_NAME}: blocker volume created"
+
+# ==========================================================================
+#  Phase 4: Blocked expansion 7Gi -> 10Gi (mdadm replacement path)
+# ==========================================================================
+
+log "Expanding 7Gi -> 10Gi (replacement path expected)"
+resize_pvc "${pvc}" "10Gi"
+
+verify_expand "7Gi->10Gi" "10Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
+
+# Clean up blocker.
+delete_workload "${blocker_wl_name}"
+delete_pvc "${blocker_pvc}"
+
+# Refresh state.
+initial_writes=$(get_write_count "${wl_name}")
+
+# ==========================================================================
+#  Phase 5: Idempotency (10Gi -> 10Gi)
+# ==========================================================================
+
+log "Re-patching to 10Gi (idempotency test)"
+resize_pvc "${pvc}" "10Gi"
+
+sleep 10
+
+pod=$(get_workload_pod "${wl_name}")
+post_writes=$(get_write_count "${wl_name}")
+if [ "${post_writes}" -gt "${initial_writes}" ]; then
+	pass "${TEST_NAME}: idempotent re-expand (writes continued)"
+else
+	fail "${TEST_NAME}: writes stalled during idempotent re-expand"
+fi
+
+# Refresh state.
+initial_writes=$(get_write_count "${wl_name}")
+
+# ==========================================================================
+#  Phase 6: Expansion with disruption (10Gi -> 12Gi + CSI restart)
+# ==========================================================================
+
+log "Expanding 10Gi -> 12Gi with CSI node restart"
+resize_pvc "${pvc}" "12Gi"
+
+# Restart CSI node immediately after resize.
+node=$(get_workload_node "${wl_name}")
+restart_csi_node_on "${node}"
+wait_csi_ready
+
+verify_expand "10Gi->12Gi+restart" "12Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
+
+log "All expand phases completed"
+
+# ---------- cleanup ----------
+cleanup_expand
