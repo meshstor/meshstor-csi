@@ -113,7 +113,30 @@ if [ "${used_final}" -lt "${used_after}" ]; then
 	log "  OK: usage decreased ${used_after}KB -> ${used_final}KB after delete"
 	pass "${TEST_NAME}: stats reflect file deletion"
 else
-	log "  WARNING: usage did not decrease after deletion (XFS delayed allocation?)"
+	log "  FAIL: usage did not decrease after deletion (${used_after}KB -> ${used_final}KB)"
+	fail "${TEST_NAME}: stats not reflecting file deletion"
+	ok=false
+fi
+
+# ---------- check inode stats ----------
+log "Checking inode stats"
+inode_output=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+	df -i /volume 2>/dev/null) || die "df -i failed inside pod"
+
+inode_total=$(echo "${inode_output}" | awk 'NR==2{print $2}')
+inode_used=$(echo "${inode_output}" | awk 'NR==2{print $3}')
+
+if [ -n "${inode_total}" ] && [ "${inode_total}" -gt 0 ]; then
+	log "  OK: total inodes=${inode_total}"
+else
+	log "  FAIL: total inodes=${inode_total}, expected >0"
+	ok=false
+fi
+if [ -n "${inode_used}" ] && [ "${inode_used}" -gt 0 ]; then
+	log "  OK: used inodes=${inode_used}"
+else
+	log "  FAIL: used inodes=${inode_used}, expected >0"
+	ok=false
 fi
 
 if [ "${ok}" = true ]; then

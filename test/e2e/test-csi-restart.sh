@@ -37,8 +37,52 @@ run_disruption() {
 	log "Post-disruption (${scenario}): ${after}"
 
 	assert_no_interruption "${scenario}" "${before}" "${after}"
+
+	# Verify CR state is consistent after restart.
+	local pvc="e2e-pvc-${wl}"
+	local vol_name
+	vol_name=$(get_pv_from_pvc "${pvc}")
+	if [ -n "${vol_name}" ]; then
+		local phase active total failed_devs
+		phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
+		active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
+		total=$(get_msvol_field "${vol_name}" '{.status.totalDevices}')
+		failed_devs=$(get_msvol_field "${vol_name}" '{.status.failedDevices}')
+		if [ "${phase}" != "Synced" ]; then
+			log "  FAIL: CR phase=${phase} after ${scenario} restart, expected Synced"
+		fi
+		if [ "${active}" != "${total}" ]; then
+			log "  FAIL: activeDevices=${active} != totalDevices=${total} after ${scenario} restart"
+		fi
+		if [ "${failed_devs:-0}" != "0" ]; then
+			log "  FAIL: failedDevices=${failed_devs} after ${scenario} restart"
+		fi
+	fi
 }
 
 run_disruption "controller"
 run_disruption "all-nodes"
 run_disruption "single-node"
+
+# Combined: restart controller + all nodes simultaneously (simulates rolling update).
+run_disruption_combined() {
+	local wl
+	wl=$(ensure_workload "combined")
+
+	local before
+	before=$(capture_state "${wl}")
+	log "Pre-disruption (combined): ${before}"
+
+	restart_csi_controller
+	restart_all_csi_nodes
+
+	wait_csi_ready
+	wait_writes_resume "${wl}" "$(write_count "${before}")"
+
+	local after
+	after=$(capture_state "${wl}")
+	log "Post-disruption (combined): ${after}"
+
+	assert_no_interruption "combined" "${before}" "${after}"
+}
+run_disruption_combined

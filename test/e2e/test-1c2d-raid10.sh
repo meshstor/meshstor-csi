@@ -109,6 +109,18 @@ else
 	log "  OK: 2 partitions found"
 fi
 
+# Verify 2 partitions are on different physical drives.
+if [ "${partition_count}" = "2" ]; then
+	p0_device=$(get_msvol_field "${vol_name}" '{.status.partitions[0].deviceName}')
+	p1_device=$(get_msvol_field "${vol_name}" '{.status.partitions[1].deviceName}')
+	if [ -n "${p0_device}" ] && [ -n "${p1_device}" ] && [ "${p0_device}" != "${p1_device}" ]; then
+		log "  OK: partitions on different drives: ${p0_device}, ${p1_device}"
+	elif [ -n "${p0_device}" ] && [ -n "${p1_device}" ]; then
+		log "  FAIL: both partitions on same drive: ${p0_device}"
+		ok=false
+	fi
+fi
+
 # ---------- inspect RAID level on the node ----------
 node=$(get_workload_node "${wl_name}")
 [ -z "${node}" ] && die "Cannot determine workload node"
@@ -151,6 +163,15 @@ else
 	echo "${gap_output}" | while read -r line; do log "    ${line}"; done
 	ok=false
 fi
+
+# Verify data survives pod restart (RAID10 reassembly path).
+write_checksum_data "${pod}" "raid10-persist" 1
+log "Killing pod to test RAID10 reassembly..."
+kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
+wait_workload_ready "${wl_name}" 300
+new_pod=$(get_workload_pod "${wl_name}")
+verify_checksum_data "${new_pod}" "raid10-persist" \
+	|| { log "  FAIL: RAID10 data lost after pod restart"; ok=false; }
 
 if [ "${ok}" = true ]; then
 	pass "${TEST_NAME}"

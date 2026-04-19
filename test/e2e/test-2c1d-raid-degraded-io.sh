@@ -46,6 +46,7 @@ marker="DEGRADED_IO_MARKER_$(date +%s)"
 kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 	sh -c "echo '${marker}' > /volume/degraded-marker.txt"
 log "Marker written: ${marker}"
+write_checksum_data "${pod}" "degraded-io" 1
 
 before=$(capture_state "${wl}")
 log "Pre-disruption: ${before}"
@@ -99,6 +100,21 @@ else
 	degraded_ok=false
 fi
 
+# Verify write gaps during degraded state stay within acceptable bounds.
+if gap_output=$(detect_write_gaps "${pod}" "${pre_count}" "${current_count}"); then
+	log "  OK: no write gaps > ${GAP_THRESHOLD}s during degraded state"
+else
+	# Use DEGRADED_GAP_THRESHOLD for degraded state (more lenient).
+	degraded_gaps=$(echo "${gap_output}" | awk -F'=' '{split($2,a,"s"); if(a[1]>'"${DEGRADED_GAP_THRESHOLD}"') print}')
+	if [ -n "${degraded_gaps}" ]; then
+		log "  FAIL: write gaps > ${DEGRADED_GAP_THRESHOLD}s during degraded state:"
+		echo "${degraded_gaps}" | while IFS= read -r line; do log "    ${line}"; done
+		degraded_ok=false
+	else
+		log "  OK: write gaps within degraded threshold (${DEGRADED_GAP_THRESHOLD}s)"
+	fi
+fi
+
 # Verify marker data is intact.
 read_marker=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 	sh -c 'cat /volume/degraded-marker.txt 2>/dev/null || echo MISSING') || read_marker="ERROR"
@@ -121,5 +137,10 @@ wait_writes_resume "${wl}" "$(write_count "${before}")"
 
 after=$(capture_state "${wl}")
 log "Post-rebuild: ${after}"
+
+# Verify checksum data survived degraded period + rebuild.
+pod=$(get_workload_pod "${wl}")
+verify_checksum_data "${pod}" "degraded-io" \
+	|| fail "${TEST_NAME}: checksum data corrupted after degraded + rebuild"
 
 assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"

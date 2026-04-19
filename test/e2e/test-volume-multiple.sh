@@ -117,6 +117,25 @@ verify_multi_volumes() {
 		fi
 	done
 
+	# Verify NVMe-oF namespace IDs are unique across volumes.
+	local all_nsids=""
+	for vol in ${vol_names}; do
+		local nsids
+		nsids=$(kubectl get msvol "${vol}" \
+			-o jsonpath='{.spec.nvmeofNamespaceIDs}' 2>/dev/null \
+			| python3 -c "import sys,json; [print(x) for x in json.load(sys.stdin)]" 2>/dev/null) || true
+		all_nsids="${all_nsids} ${nsids}"
+	done
+	local unique_nsid_count total_nsid_count
+	total_nsid_count=$(echo ${all_nsids} | tr ' ' '\n' | grep -c . || echo 0)
+	unique_nsid_count=$(echo ${all_nsids} | tr ' ' '\n' | sort -u | grep -c . || echo 0)
+	if [ "${total_nsid_count}" -gt 0 ] && [ "${unique_nsid_count}" = "${total_nsid_count}" ]; then
+		log "  OK: all ${total_nsid_count} NVMe-oF namespace IDs are unique"
+	elif [ "${total_nsid_count}" -gt 0 ]; then
+		log "  FAIL: NVMe-oF namespace ID collision: ${unique_nsid_count} unique out of ${total_nsid_count}"
+		ok=false
+	fi
+
 	# Verify all workloads are writing.
 	i=1
 	while [ "${i}" -le "${VOLUME_COUNT}" ]; do

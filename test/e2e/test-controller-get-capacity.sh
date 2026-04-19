@@ -145,6 +145,25 @@ else
 	log "  WARNING: no device CR has a recent updatedAt (reconciler may be slow)"
 fi
 
-# ---------- cleanup ----------
+# ---------- verify capacity reclamation after deletion ----------
 delete_workload "${wl_name}"
 delete_pvc "${pvc}"
+
+log "Waiting for reconciler to reclaim capacity..."
+elapsed=0
+while [ "${elapsed}" -lt "${capacity_timeout}" ]; do
+	reclaimed_volume_count=$(get_total_volume_count)
+	[ "${reclaimed_volume_count}" -le "${baseline_volume_count}" ] && break
+	sleep 5
+	elapsed=$((elapsed + 5))
+done
+
+reclaimed_volume_count=$(get_total_volume_count)
+log "Post-deletion volume count: ${reclaimed_volume_count} (baseline was ${baseline_volume_count})"
+
+if [ "${reclaimed_volume_count}" -le "${baseline_volume_count}" ]; then
+	pass "${TEST_NAME}: capacity reclaimed after deletion"
+else
+	delta=$((reclaimed_volume_count - baseline_volume_count))
+	fail "${TEST_NAME}: ${delta} volume(s) still counted after deletion"
+fi

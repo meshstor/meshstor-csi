@@ -46,6 +46,9 @@ wait_msvol_active_devices "${vol_name}" 180 \
 before=$(capture_state "${wl}")
 log "Pre-disruption: ${before}"
 
+pod_pre=$(get_workload_pod "${wl}")
+write_checksum_data "${pod_pre}" "all-remotes-dc" 1
+
 # ---------- disconnect ALL remote members ----------
 partition_nodes=$(kubectl get msvol "${vol_name}" \
 	-o jsonpath='{.status.partitions[*].nodeID}' 2>/dev/null)
@@ -124,5 +127,9 @@ wait_writes_resume "${wl}" "$(write_count "${before}")"
 
 after=$(capture_state "${wl}")
 log "Post-rebuild: ${after}"
+
+pod_post=$(get_workload_pod "${wl}")
+verify_checksum_data "${pod_post}" "all-remotes-dc" \
+	|| fail "${TEST_NAME}: checksum data corrupted after all-remote disconnect + rebuild"
 
 assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"

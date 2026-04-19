@@ -147,5 +147,54 @@ else
 	log "  SKIP: could not find remote NQN for degradation test"
 fi
 
+# ---------- test 2-of-3 members disconnected ----------
+# After full rebuild from previous test, disconnect 2 members.
+wait_msvol_phase "${vol_name}" "Synced" 300 || true
+
+# Find and disconnect 2 remote members.
+dc_count=0
+partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
+for remote_node in ${partition_nodes}; do
+	[ "${remote_node}" = "${node}" ] && continue
+	[ "${dc_count}" -ge 2 ] && break
+	nqn=$(exec_on_csi_pod "${node}" \
+		sh -c "cat /sys/class/nvme/*/subsysnqn 2>/dev/null" \
+		| grep "meshstor.*:${remote_node}:" | head -1 || true)
+	if [ -n "${nqn}" ]; then
+		log "Disconnecting member from ${remote_node}: ${nqn}"
+		disconnect_nvmeof_subsystem "${node}" "${nqn}" || true
+		dc_count=$((dc_count + 1))
+	fi
+done
+
+if [ "${dc_count}" -ge 2 ]; then
+	sleep 10
+	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
+	log "Active devices after 2 disconnects: ${active}/3"
+
+	# With 1 of 3 members, RAID1 should still serve reads.
+	two_dc_pod=$(get_workload_pod "${wl_name}")
+	if [ -n "${two_dc_pod}" ]; then
+		read_test=$(kubectl exec -n "${TEST_NAMESPACE}" "${two_dc_pod}" -c writer -- \
+			sh -c 'cat /volume/writes.log 2>/dev/null | tail -1' 2>/dev/null) || read_test=""
+		if [ -n "${read_test}" ]; then
+			pass "${TEST_NAME}: reads work with 2 of 3 members disconnected"
+		else
+			fail "${TEST_NAME}: reads failed with only 1 member active"
+		fi
+	fi
+
+	# Wait for rebuild.
+	elapsed=0
+	while [ "${elapsed}" -lt 300 ]; do
+		active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
+		[ "${active}" = "3" ] && break
+		sleep 10
+		elapsed=$((elapsed + 10))
+	done
+else
+	log "  SKIP: could not disconnect 2 remote members"
+fi
+
 # ---------- cleanup ----------
 cleanup_three

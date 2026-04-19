@@ -93,6 +93,24 @@ done
 
 log "Full options: ${mount_opts}"
 
+# Verify mount options survive pod restart (restage path).
+log "Killing pod to verify mount options after restage"
+kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
+wait_workload_ready "${wl}"
+new_pod=$(get_workload_pod "${wl}")
+
+new_mount_line=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
+	sh -c 'grep " /volume " /proc/mounts 2>/dev/null || true') || new_mount_line=""
+new_mount_opts=$(echo "${new_mount_line}" | awk '{print $4}')
+
+for opt in noatime nodiratime "logbufs=8" "logbsize=256k" inode64 largeio; do
+	if ! echo "${new_mount_opts}" | grep -q "${opt}"; then
+		log "  FAIL: ${opt} missing after restage"
+		ok=false
+	fi
+done
+log "Post-restart options: ${new_mount_opts}"
+
 if [ "${ok}" = true ]; then
 	pass "${TEST_NAME}"
 else

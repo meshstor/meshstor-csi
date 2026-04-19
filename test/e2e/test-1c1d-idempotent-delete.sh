@@ -28,7 +28,7 @@ init_test
 TEST_NAME="1c1d-idempotent-delete"
 SC_NAME="mesh-tcp-1c1d-idem-e2e"
 wl_name_prefix="1c1d-idem"
-CYCLES=3
+CYCLES=5
 
 # ---------- cleanup ----------
 cleanup_idem() {
@@ -51,6 +51,8 @@ fi
 create_storageclass "${SC_NAME}" 1 1
 
 ok=true
+
+snapshot_resources "before-idem-cycles"
 
 i=1
 while [ "${i}" -le "${CYCLES}" ]; do
@@ -108,6 +110,15 @@ while [ "${i}" -le "${CYCLES}" ]; do
 
 	i=$((i + 1))
 done
+
+# Verify no resources leaked across all cycles.
+snapshot_resources "after-idem-cycles"
+if assert_no_resource_leaks "before-idem-cycles" "after-idem-cycles"; then
+	log "  OK: no resource leaks after ${CYCLES} cycles"
+else
+	log "  FAIL: resource leaks detected after ${CYCLES} create/delete cycles"
+	ok=false
+fi
 
 if [ "${ok}" = true ]; then
 	pass "${TEST_NAME}: ${CYCLES} create/delete cycles succeeded"

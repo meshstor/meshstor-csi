@@ -31,6 +31,9 @@ wait_msvol_active_devices "${vol_name}" 180 \
 before=$(capture_state "${wl}")
 log "Pre-disruption: ${before}"
 
+pod=$(get_workload_pod "${wl}")
+write_checksum_data "${pod}" "member-reconnect" 1
+
 # Find and disconnect a remote NVMe-oF member.
 nqn=$(find_remote_member_nqn "${node}" "${vol_name}") \
 	|| die "Could not find a remote NVMe-oF subsystem to disconnect"
@@ -63,5 +66,10 @@ wait_writes_resume "${wl}" "$(write_count "${before}")"
 
 after=$(capture_state "${wl}")
 log "Post-disruption: ${after}"
+
+# Verify data integrity survived disconnect + rebuild.
+pod=$(get_workload_pod "${wl}")
+verify_checksum_data "${pod}" "member-reconnect" \
+	|| fail "member-reconnect: checksum data corrupted after rebuild"
 
 assert_no_interruption "member-reconnect" "${before}" "${after}" "${vol_name}"
