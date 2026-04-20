@@ -509,7 +509,8 @@ write_checksum_data() {
 		sh -c "mkdir -p /volume/integrity && \
 			dd if=/dev/urandom bs=1M count=${size_mb} 2>/dev/null | \
 			tee /volume/integrity/${name}.bin | \
-			sha256sum | awk '{print \$1}' > /volume/integrity/${name}.sha256"
+			sha256sum | awk '{print \$1}' > /volume/integrity/${name}.sha256 && \
+			sync /volume/integrity/${name}.bin /volume/integrity/${name}.sha256"
 }
 
 # verify_checksum_data re-checksums the data file and compares to stored hash.
@@ -925,6 +926,32 @@ wait_msvol_active_devices() {
 	local active
 	active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
 	log "Timed out: volume ${vol_name} has ${active}/${EXPECTED_DEVICES} active devices after ${timeout}s"
+	return 1
+}
+
+# wait_msvol_active_devices_below waits for status.activeDevices to drop below
+# a threshold. Useful immediately after a disruption to let the driver observe
+# the failure before polling for recovery (which would otherwise return on
+# stale pre-disruption status). Returns 0 on observed drop, 1 on timeout.
+wait_msvol_active_devices_below() {
+	local vol_name="$1" threshold="$2" timeout="${3:-30}"
+	log "Waiting up to ${timeout}s for ${vol_name} active devices to drop below ${threshold}..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local active
+		active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
+		active="${active:-0}"
+		if [ "${active}" -lt "${threshold}" ]; then
+			log "Volume ${vol_name} observed at ${active} active devices (<${threshold})"
+			return 0
+		fi
+		sleep 2
+		elapsed=$((elapsed + 2))
+	done
+	local active
+	active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
+	log "Drop below ${threshold} not observed within ${timeout}s (current: ${active})"
 	return 1
 }
 

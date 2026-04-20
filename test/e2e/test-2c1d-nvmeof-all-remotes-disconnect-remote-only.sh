@@ -141,6 +141,12 @@ for N in ${ALL_NODES}; do
 			|| die "${cycle_tag}: expected ${EXPECTED_DEVICES} NQNs to disconnect, got ${disconnect_count}"
 		log "Disconnected ${disconnect_count} remote NVMe-oF subsystem(s)"
 
+		# Wait for the driver to observe the disruption before polling for
+		# recovery. Without this, status.activeDevices is stale (still 2/2
+		# from before the disconnect) and the recovery wait returns instantly.
+		wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 60 \
+			|| log "WARN: ${cycle_tag}: drop not observed in 60s (driver may have auto-healed)"
+
 		# --- driver evicts pod; replacement pod is scheduled back on N
 		# (nodeSelector); driver re-imports NVMe-oF; NodeStage reassembles MD.
 		# Wait for the full recovery: activeDevices back to expected, workload
