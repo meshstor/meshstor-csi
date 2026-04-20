@@ -3,7 +3,17 @@
 
 package k8s
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
+
+// TickInterval is how often the reconciler's ReconcileNode is invoked,
+// driven by the kubelet CSI Probe. It MUST match the
+// livenessProbe.periodSeconds values in deploy/statefulset.yaml and
+// deploy/daemonset.yaml. Changing one side without the other silently
+// drifts driver-alive detection out of tune.
+const TickInterval = 10 * time.Second
 
 const (
 	SelectedBlockDevicesLabelKey = "meshstor.io/selected-block-devices"
