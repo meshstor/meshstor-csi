@@ -926,6 +926,11 @@ get_msvol_partition_nodes() {
 		-o jsonpath='{.status.partitions[*].nodeID}' 2>/dev/null
 }
 
+# get_cluster_nodes returns all worker node names, space-separated.
+get_cluster_nodes() {
+	kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null
+}
+
 # ---------- workload helpers ----------
 
 # ensure_workload sets up the workload, reusing the shared one in orchestrated
