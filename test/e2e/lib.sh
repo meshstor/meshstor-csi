@@ -1123,6 +1123,18 @@ write_count() {
 
 # ---------- volume helpers ----------
 
+# derive_md_uuid: compute the expected MD device UUID for a PVC.
+# Mirrors internal/volumeid/identity.go GetMDDeviceUUID:
+#   MDPrefix ("77777771-") + volumeID[13:40]
+# The prefix replaces the "pvc-XXXXXXXX" head of the volume ID (13 chars)
+# and preserves the remaining 27 characters (4-4-4-12 uuid tail).
+# Input:  pvc-3b953d47-1a44-48d7-81dd-8e11629195fe
+# Output: 77777771-1a44-48d7-81dd-8e11629195fe
+derive_md_uuid() {
+	local volume_id="$1"
+	printf '77777771-%s\n' "${volume_id:13:27}"
+}
+
 # get_pv_from_pvc retrieves the PV name bound to a PVC.
 get_pv_from_pvc() {
 	local pvc="$1"

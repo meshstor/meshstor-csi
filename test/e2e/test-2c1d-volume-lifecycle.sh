@@ -290,14 +290,17 @@ for node in ${all_nodes}; do
 	fi
 done
 
-# Verify no MD device with this volume's UUID remains.
-md_uuid_prefix="77777771"
+# Verify no MD device with this specific volume's UUID remains on any
+# node. Using the test's derived UUID — not the 77777771 prefix —
+# avoids flagging unrelated active meshstor volumes (e.g. a shared
+# workload held by the orchestrator) as leaks.
+expected_md_uuid=$(derive_md_uuid "${vol_name}")
 for node in ${all_nodes}; do
 	md_devices=$(exec_on_csi_pod "${node}" \
 		sh -c 'for md in /sys/block/md*/md/uuid; do echo "$(basename $(dirname $(dirname $md))) $(cat $md 2>/dev/null)"; done 2>/dev/null' \
 		2>/dev/null) || true
-	if echo "${md_devices}" | grep -q "${md_uuid_prefix}"; then
-		leaked_md=$(echo "${md_devices}" | grep "${md_uuid_prefix}")
+	if echo "${md_devices}" | grep -qF "${expected_md_uuid}"; then
+		leaked_md=$(echo "${md_devices}" | grep -F "${expected_md_uuid}")
 		log "  FAIL: leaked MD device on ${node}: ${leaked_md}"
 		ok=false
 	fi
