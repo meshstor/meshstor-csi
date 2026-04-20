@@ -536,6 +536,27 @@ func requestMissingPartitionsForVolume(
 		return nil
 	}
 
+	// Step 4b: Wait for owner nodes to drain their StateDeleting queues
+	// before appending replacements, so len(Status.Partitions) == expected
+	// is maintained during transient disruptions. Escape hatch: if the
+	// owner node is absent from the nodes map or its CSI driver is dead
+	// (both covered by CanCleanupDeletions), cleanup will not run there,
+	// so proceed with the append.
+	for _, p := range volumeCR.Status.Partitions {
+		if p.State != k8s.StateDeleting {
+			continue
+		}
+		nodeInfoEntry, present := nodes[p.NodeID]
+		if !present {
+			continue
+		}
+		if !nodeInfoEntry.CanCleanupDeletions() {
+			continue
+		}
+
+		return nil
+	}
+
 	// Steps 5-7: Select nodes and append StateRequested entries
 	return selectAndRequestPartitions(volCtx, k8sClient, volumeCR, nodeID, nodes, deficit, now)
 }

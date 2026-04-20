@@ -16,6 +16,11 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 )
 
+const (
+	testNodeA = "node-a"
+	testNodeC = "node-c"
+)
+
 //nolint:paralleltest,funlen // gomonkey patches global functions
 func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 	ctx := context.Background()
@@ -29,7 +34,7 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &fresh},
+		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &fresh},
 		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateMissing, UpdatedAt: &expired},
 	}
 
@@ -44,12 +49,12 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 		})
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
-			return []nodeinfo.NodeScore{{NodeID: "node-c", HasEnoughSpace: true}}
+			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
 		})
 	t.Cleanup(patches.Reset)
 
-	nodes := map[string]nodeinfo.NodeInfo{"node-a": {}, "node-c": {}}
-	err := requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, "node-a", nodes)
+	nodes := map[string]nodeinfo.NodeInfo{testNodeA: {}, testNodeC: {}}
+	err := requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, testNodeA, nodes)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -65,7 +70,7 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 
 	// Last apply should be a StateRequested partition on node-c
 	lastApply := applied[len(applied)-1]
-	if lastApply.State != k8s.StateRequested || lastApply.NodeID != "node-c" {
+	if lastApply.State != k8s.StateRequested || lastApply.NodeID != testNodeC {
 		t.Errorf("expected last apply = {node-c, Requested}, got {%q, %q}",
 			lastApply.NodeID, lastApply.State)
 	}
@@ -83,7 +88,7 @@ func TestRequestMissingPartitions_NumberOfCopiesIncreased(t *testing.T) {
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
+		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
 		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, UpdatedAt: &now},
 	}
 
@@ -98,16 +103,16 @@ func TestRequestMissingPartitions_NumberOfCopiesIncreased(t *testing.T) {
 		})
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
-			return []nodeinfo.NodeScore{{NodeID: "node-c", HasEnoughSpace: true}}
+			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
 		})
 	t.Cleanup(patches.Reset)
 
 	nodes := map[string]nodeinfo.NodeInfo{
-		"node-a": {},
-		"node-c": {},
+		testNodeA: {},
+		testNodeC: {},
 	}
 
-	err := requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, "node-a", nodes)
+	err := requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, testNodeA, nodes)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -135,13 +140,13 @@ func TestRequestMissingPartitions_SkipsWhenReplacing(t *testing.T) {
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &expired},
+		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &expired},
 		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateReplacing, UpdatedAt: &expired},
 	}
 
 	// hasReplacing=true, deficit=0 (only Deleting/Replacing excluded from active count,
 	// and no partitions transitioned to Deleting), so function returns early with no update.
-	err := requestMissingPartitionsForVolume(ctx, nil, volumeCR, "node-a", nil)
+	err := requestMissingPartitionsForVolume(ctx, nil, volumeCR, testNodeA, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -158,12 +163,12 @@ func TestRequestMissingPartitions_NoDeficit(t *testing.T) {
 	volumeCR.Spec.DrivesPerCopy = 1
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
+		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
 		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, UpdatedAt: &now},
 	}
 
 	// deficit = 2 - 2 = 0 → no action
-	err := requestMissingPartitionsForVolume(ctx, nil, volumeCR, "node-a", nil)
+	err := requestMissingPartitionsForVolume(ctx, nil, volumeCR, testNodeA, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -182,7 +187,7 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
+		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
 		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateMissing, UpdatedAt: &expired},
 	}
 
@@ -201,18 +206,18 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{
 				{NodeID: "node-b", HasEnoughSpace: true},
-				{NodeID: "node-c", HasEnoughSpace: true},
+				{NodeID: testNodeC, HasEnoughSpace: true},
 			}
 		})
 	t.Cleanup(patches.Reset)
 
 	nodes := map[string]nodeinfo.NodeInfo{
-		"node-a": {},
-		"node-b": {},
-		"node-c": {},
+		testNodeA: {},
+		"node-b":  {},
+		testNodeC: {},
 	}
 
-	err := requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, "node-a", nodes)
+	err := requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, testNodeA, nodes)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -221,7 +226,7 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 		if p.State == k8s.StateRequested && p.NodeID == "node-b" {
 			t.Error("node-b should be excluded (has existing partition)")
 		}
-		if p.State == k8s.StateRequested && p.NodeID == "node-c" {
+		if p.State == k8s.StateRequested && p.NodeID == testNodeC {
 			return // success
 		}
 	}
@@ -239,13 +244,156 @@ func TestRequestMissingPartitions_NoReRequestWhenPending(t *testing.T) {
 	volumeCR.Spec.DrivesPerCopy = 1
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
-		{NodeID: "node-c", State: k8s.StateRequested, UpdatedAt: &now},
+		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
+		{NodeID: testNodeC, State: k8s.StateRequested, UpdatedAt: &now},
 	}
 
 	// StateRequested counts as active, deficit = 2 - 2 = 0 → no action
-	err := requestMissingPartitionsForVolume(ctx, nil, volumeCR, "node-a", nil)
+	err := requestMissingPartitionsForVolume(ctx, nil, volumeCR, testNodeA, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_DeletingOnLiveNode_NoAppend(t *testing.T) {
+	ctx := context.Background()
+	now := metav1.Time{Time: time.Now()}
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.CapacityBytes = 1 << 30
+	volumeCR.Spec.MemberMissingTimeout = 900
+	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	volumeCR.Status.NodeName = testNodeA
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
+		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateDeleting, UpdatedAt: &now},
+	}
+
+	var applied []meshstorv1.MeshStorVolumePartition
+	k8sClient := &k8s.Client{}
+	patches := gomonkey.NewPatches()
+	patches.ApplyMethodFunc(k8sClient, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			applied = append(applied, partition)
+			return nil
+		})
+	patches.ApplyFunc(nodeinfo.ScoreNodes,
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
+			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
+		})
+	t.Cleanup(patches.Reset)
+
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		"node-b":  {NodeID: "node-b", Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+	}
+	err := requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(applied) != 0 {
+		t.Fatalf("expected no applies (live owner should drain Deleting first), got %d: %+v", len(applied), applied)
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_DeletingOnStaleNode_Appends(t *testing.T) {
+	ctx := context.Background()
+	now := metav1.Time{Time: time.Now()}
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.CapacityBytes = 1 << 30
+	volumeCR.Spec.MemberMissingTimeout = 900
+	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	volumeCR.Status.NodeName = testNodeA
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
+		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateDeleting, UpdatedAt: &now},
+	}
+
+	var applied []meshstorv1.MeshStorVolumePartition
+	k8sClient := &k8s.Client{}
+	patches := gomonkey.NewPatches()
+	patches.ApplyMethodFunc(k8sClient, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			applied = append(applied, partition)
+			return nil
+		})
+	patches.ApplyFunc(nodeinfo.ScoreNodes,
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
+			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
+		})
+	t.Cleanup(patches.Reset)
+
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		"node-b":  {NodeID: "node-b", Ready: false},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+	}
+	err := requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(applied) == 0 {
+		t.Fatal("expected a StateRequested apply on node-c (owner driver is stale, escape hatch)")
+	}
+	last := applied[len(applied)-1]
+	if last.State != k8s.StateRequested || last.NodeID != testNodeC {
+		t.Errorf("expected last apply = {node-c, Requested}, got {%q, %q}", last.NodeID, last.State)
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_DeletingOnAbsentNode_Appends(t *testing.T) {
+	ctx := context.Background()
+	now := metav1.Time{Time: time.Now()}
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.NumberOfCopies = 2
+	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.CapacityBytes = 1 << 30
+	volumeCR.Spec.MemberMissingTimeout = 900
+	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	volumeCR.Status.NodeName = testNodeA
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
+		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateDeleting, UpdatedAt: &now},
+	}
+
+	var applied []meshstorv1.MeshStorVolumePartition
+	k8sClient := &k8s.Client{}
+	patches := gomonkey.NewPatches()
+	patches.ApplyMethodFunc(k8sClient, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			applied = append(applied, partition)
+			return nil
+		})
+	patches.ApplyFunc(nodeinfo.ScoreNodes,
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
+			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
+		})
+	t.Cleanup(patches.Reset)
+
+	// node-b is intentionally absent from the map; guard's !present branch fires.
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+	}
+	err := requestMissingPartitionsForVolume(ctx, k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(applied) == 0 {
+		t.Fatal("expected a StateRequested apply on node-c (owner absent from nodes map, escape hatch)")
+	}
+	last := applied[len(applied)-1]
+	if last.State != k8s.StateRequested || last.NodeID != testNodeC {
+		t.Errorf("expected last apply = {node-c, Requested}, got {%q, %q}", last.NodeID, last.State)
 	}
 }

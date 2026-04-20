@@ -57,7 +57,8 @@ func (n NodeInfo) CanHostNewPartitions() bool {
 }
 
 // CanCleanupDeletions: we can trust this node's reconciler to drain its
-// StateDeleting queue.
+// StateDeleting queue. Ready already encodes k8s-Ready AND driver heartbeat
+// freshness, so the check is a single-field read.
 func (n NodeInfo) CanCleanupDeletions() bool {
 	return n.Ready
 }
