@@ -61,12 +61,14 @@ help: ## Display this help.
 ##@ Development
 
 .PHONY: manifests
-manifests: controller-gen ## Generate ClusterRole and CustomResourceDefinition objects.
+manifests: controller-gen ## Generate ClusterRole and CustomResourceDefinition objects into config/.
 	CGO_ENABLED=0 $(CONTROLLER_GEN) \
-	rbac:roleName=meshstor-csi-node,fileName=clusterrole-node.yaml \
-	crd \
-	paths="./..." \
-	output:dir=deploy
+	  rbac:roleName=meshstor-csi-node,fileName=clusterrole-node.yaml \
+	  crd \
+	  paths="./..." \
+	  output:crd:artifacts:config=config/crd/bases \
+	  output:rbac:artifacts:config=config/rbac
+	$(MAKE) helm-sync
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
@@ -115,13 +117,21 @@ cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
 lint: go-licenses copywrite golangci-lint ## Run golangci-lint linter
 	$(GO_LICENSES) check --include_tests ./... \
 		--allowed_licenses Apache-2.0,MIT,BSD-3-Clause,BSD-2-Clause,ISC \
-		--ignore github.com/modern-go/reflect2,github.com/klauspost/compress,github.com/pierrec/lz4,golang.org/x/sys/unix,github.com/agiledragon/gomonkey/v2
+		--ignore github.com/modern-go/reflect2,github.com/klauspost/compress,github.com/pierrec/lz4,golang.org/x/sys/unix,github.com/agiledragon/gomonkey/v2,github.com/cespare/xxhash/v2
 	$(COPYWRITE) headers
 	$(GOLANGCI_LINT) run
 
 .PHONY: sync-kubebuilder-tags
 sync-kubebuilder-tags: ## Sync file-level kubebuilder RBAC tags from function-level annotations.
 	hack/sync-kubebuilder-tags.sh
+
+.PHONY: helm-sync
+helm-sync: yq ## Regenerate chart CRDs and RBAC rule fragments from config/.
+	./hack/helm-sync.sh
+
+.PHONY: helm-lint
+helm-lint: ## Run helm lint against the meshstor-csi chart.
+	helm lint charts/meshstor-csi --strict
 
 ##@ Build
 
@@ -193,6 +203,7 @@ GO_LICENSES = $(LOCALBIN)/go-licenses
 COPYWRITE = $(LOCALBIN)/copywrite
 SHFMT = $(LOCALBIN)/shfmt
 SETUP_ENVTEST ?= $(LOCALBIN)/setup-envtest
+YQ ?= $(LOCALBIN)/yq
 
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.20.0
@@ -202,6 +213,7 @@ SHFMT_VERSION ?= v3.12.0
 GOLANGCI_LINT_VERSION ?= v2.8.0
 SETUP_ENVTEST_VERSION ?= latest
 ENVTEST_K8S_VERSION ?= 1.34.x
+YQ_VERSION ?= v4.45.1
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
@@ -227,6 +239,11 @@ $(SHFMT): $(LOCALBIN)
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
 $(GOLANGCI_LINT): $(LOCALBIN)
 	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+
+.PHONY: yq
+yq: $(YQ) ## Download yq locally if necessary.
+$(YQ): $(LOCALBIN)
+	$(call go-install-tool,$(YQ),github.com/mikefarah/yq/v4,$(YQ_VERSION))
 
 .PHONY: setup-envtest
 setup-envtest: $(SETUP_ENVTEST) ## Download setup-envtest locally if necessary.

@@ -1,0 +1,192 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["registry", "repository", "pullPolicy"],
+      "properties": {
+        "registry": { "type": "string", "minLength": 1 },
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "sidecar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image"],
+      "properties": {
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["registry", "repository", "tag", "pullPolicy"],
+          "properties": {
+            "registry":   { "type": "string", "minLength": 1 },
+            "repository": { "type": "string", "minLength": 1 },
+            "tag":        { "type": "string", "minLength": 1 },
+            "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+          }
+        },
+        "resources": { "type": "object" }
+      }
+    },
+    "podSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "priorityClassName":  { "type": "string" },
+        "podAnnotations":     { "type": "object" },
+        "podLabels":          { "type": "object" },
+        "podSecurityContext": { "type": "object" },
+        "nodeSelector":       { "type": "object" },
+        "tolerations":        { "type": "array",  "items": { "type": "object" } },
+        "affinity":           { "type": "object" },
+        "resources":          { "type": "object" },
+        "extraEnv":           { "type": "array",  "items": { "type": "object" } },
+        "extraVolumes":       { "type": "array",  "items": { "type": "object" } },
+        "extraVolumeMounts":  { "type": "array",  "items": { "type": "object" } }
+      }
+    },
+    "podDisruptionBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled":        { "type": "boolean" },
+        "minAvailable":   { "type": ["integer", "string"] },
+        "maxUnavailable": { "type": ["integer", "string"] }
+      }
+    },
+    "storageClass": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name":                 { "type": "string", "minLength": 1 },
+        "isDefault":            { "type": "boolean" },
+        "reclaimPolicy":        { "type": "string", "enum": ["Delete", "Retain"] },
+        "allowVolumeExpansion": { "type": "boolean" },
+        "volumeBindingMode":    { "type": "string", "enum": ["Immediate", "WaitForFirstConsumer"] },
+        "annotations":          { "type": "object" },
+        "labels":               { "type": "object" },
+        "mountOptions":         { "type": "array", "items": { "type": "string" } },
+        "allowedTopologies":    { "type": "array", "items": { "type": "object" } },
+        "parameters":           { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "serviceAccountSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create":      { "type": "boolean" },
+        "name":        { "type": "string" },
+        "annotations": { "type": "object" }
+      }
+    }
+  },
+  "properties": {
+    "nameOverride":     { "type": "string" },
+    "fullnameOverride": { "type": "string" },
+    "image":            { "$ref": "#/definitions/image" },
+    "imagePullSecrets": {
+      "anyOf": [
+        { "type": "string" },
+        {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "required": ["name"],
+                "additionalProperties": false,
+                "properties": { "name": { "type": "string", "minLength": 1 } }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "sidecars": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provisioner":         { "$ref": "#/definitions/sidecar" },
+        "resizer":             { "$ref": "#/definitions/sidecar" },
+        "nodeDriverRegistrar": { "$ref": "#/definitions/sidecar" },
+        "livenessprobe":       { "$ref": "#/definitions/sidecar" }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": { "type": "boolean" }
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "controller": { "$ref": "#/definitions/serviceAccountSpec" },
+        "node":       { "$ref": "#/definitions/serviceAccountSpec" }
+      }
+    },
+    "controller": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicaCount":        { "type": "integer", "minimum": 1 },
+        "priorityClassName":   { "type": "string" },
+        "podAnnotations":      { "type": "object" },
+        "podLabels":           { "type": "object" },
+        "podSecurityContext":  { "type": "object" },
+        "nodeSelector":        { "type": "object" },
+        "tolerations":         { "type": "array",  "items": { "type": "object" } },
+        "affinity":            { "type": "object" },
+        "resources":           { "type": "object" },
+        "extraEnv":            { "type": "array",  "items": { "type": "object" } },
+        "extraVolumes":        { "type": "array",  "items": { "type": "object" } },
+        "extraVolumeMounts":   { "type": "array",  "items": { "type": "object" } },
+        "podDisruptionBudget": { "$ref": "#/definitions/podDisruptionBudget" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "priorityClassName":  { "type": "string" },
+        "podAnnotations":     { "type": "object" },
+        "podLabels":          { "type": "object" },
+        "podSecurityContext": { "type": "object" },
+        "nodeSelector":       { "type": "object" },
+        "tolerations":        { "type": "array",  "items": { "type": "object" } },
+        "affinity":           { "type": "object" },
+        "resources":          { "type": "object" },
+        "extraEnv":           { "type": "array",  "items": { "type": "object" } },
+        "extraVolumes":       { "type": "array",  "items": { "type": "object" } },
+        "extraVolumeMounts":  { "type": "array",  "items": { "type": "object" } },
+        "kubeletDir":         { "type": "string", "minLength": 1 }
+      }
+    },
+    "crds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled":     { "type": "boolean" },
+        "keep":        { "type": "boolean" },
+        "annotations": { "type": "object" }
+      }
+    },
+    "storageClasses": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/storageClass" }
+    },
+    "extraObjects": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    }
+  }
+}

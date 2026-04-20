@@ -1,0 +1,115 @@
+{{- if .Values.crds.enabled -}}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    {{- if .Values.crds.keep }}
+    helm.sh/resource-policy: keep
+    {{- end }}
+    {{- with .Values.crds.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    controller-gen.kubebuilder.io/version: v0.20.0
+  name: meshstornodedevices.csi.meshstor.io
+spec:
+  group: csi.meshstor.io
+  names:
+    kind: MeshStorNodeDevice
+    listKind: MeshStorNodeDeviceList
+    plural: meshstornodedevices
+    shortNames:
+    - msnd
+    singular: meshstornodedevice
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.model
+      name: Model
+      type: string
+    - jsonPath: .spec.serial
+      name: Serial
+      type: string
+    - jsonPath: .status.numberOfVolumes
+      name: NumberOfVolumes
+      type: number
+    - jsonPath: .status.numberOfUnknownVolumes
+      name: NumberOfUnknownVolumes
+      type: number
+    - jsonPath: .spec.multiQueue
+      name: MultiQueue
+      type: number
+    - jsonPath: .status.biggestUsableFreeSpace
+      name: BiggestUsableFreeSpace
+      type: string
+    - jsonPath: .spec.size
+      name: Size
+      type: string
+    - jsonPath: .spec.sectorSize
+      name: SectorSize
+      type: number
+    - jsonPath: .status.updatedAt
+      name: UpdatedAt
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: MeshStorNodeDevice is the Schema for the meshstornodedevices
+          API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MeshStorNodeDeviceSpec defines the desired state of MeshStorNodeDevice.
+            properties:
+              device:
+                type: string
+              model:
+                type: string
+              multiQueue:
+                type: integer
+              node:
+                type: string
+              sectorSize:
+                type: integer
+              serial:
+                type: string
+              size:
+                type: string
+              usedAlias:
+                type: string
+            type: object
+          status:
+            description: MeshStorNodeDeviceStatus defines the observed state of MeshStorNodeDevice.
+            properties:
+              biggestUsableFreeSpace:
+                type: string
+              numberOfUnknownVolumes:
+                type: integer
+              numberOfVolumes:
+                type: integer
+              updatedAt:
+                format: date-time
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+{{- end }}

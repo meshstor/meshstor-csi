@@ -1,0 +1,33 @@
+{{- range $sc := .Values.storageClasses }}
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ $sc.name }}
+  labels:
+    {{- include "meshstor.labels" $ | nindent 4 }}
+    {{- with $sc.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  annotations:
+    {{- if $sc.isDefault }}
+    storageclass.kubernetes.io/is-default-class: "true"
+    {{- end }}
+    {{- with $sc.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+provisioner: io.meshstor.csi.mesh
+reclaimPolicy: {{ $sc.reclaimPolicy | default "Delete" }}
+allowVolumeExpansion: {{ $sc.allowVolumeExpansion | default false }}
+volumeBindingMode: {{ $sc.volumeBindingMode | default "Immediate" }}
+{{- with $sc.mountOptions }}
+mountOptions:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $sc.allowedTopologies }}
+allowedTopologies:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+parameters:
+  {{- toYaml $sc.parameters | nindent 2 }}
+{{- end }}

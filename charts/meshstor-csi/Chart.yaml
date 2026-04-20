@@ -1,0 +1,27 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: v2
+type: application
+name: meshstor-csi
+description: |
+  meshstor-csi is a Kubernetes CSI driver that provides distributed block
+  storage using NVMe-oF transport and Linux MD RAID.
+home: https://github.com/meshstor/meshstor-csi
+icon: https://raw.githubusercontent.com/meshstor/meshstor-csi/main/docs/docs/assets/logo.svg
+sources:
+  - https://github.com/meshstor/meshstor-csi
+keywords:
+  - storage
+  - csi
+  - block-storage
+  - distributed
+  - nvme
+  - nvme-of
+  - md-raid
+maintainers:
+  - name: Mykola Marzhan
+    email: mykola@meshstor.io
+kubeVersion: ">=1.27.0-0"
+version: 0.1.0
+appVersion: "0.1.0"

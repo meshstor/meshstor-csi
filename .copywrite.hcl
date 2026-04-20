@@ -17,7 +17,9 @@ project {
     ".cursorrules",
     ".golangci.yml",
     "test/workload-image/Dockerfile",
-    "deploy/clusterrole-node.yaml",
-    "deploy/csi.meshstor.io_meshstor*.yaml"
+    "config/rbac/clusterrole-node.yaml",
+    "config/crd/bases/csi.meshstor.io_meshstor*.yaml",
+    "charts/meshstor-csi/templates/**",
+    "charts/meshstor-csi/.helmignore"
   ]
 }

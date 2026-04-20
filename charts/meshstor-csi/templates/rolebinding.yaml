@@ -1,0 +1,18 @@
+{{- if .Values.rbac.create }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "meshstor.fullname" . }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "meshstor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "meshstor.fullname" . }}-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "meshstor.controllerServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
