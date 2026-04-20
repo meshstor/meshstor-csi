@@ -334,7 +334,14 @@ func ImportPartitions(
 
 				continue
 			}
-			csilog.LogErrorS(ctx, err, "failed to connect to node", "nodeID", partitionForImporting.RemoteNodeID)
+			// Suppress the connect-failure log entirely when the owner is known
+			// unhealthy. A cordoned/NotReady/dead owner will legitimately fail to
+			// accept imports, and logging a red error every tick drowns out real
+			// problems. We still attempt the connect above so recovery is automatic
+			// once the owner comes back.
+			if nodes[partitionForImporting.RemoteNodeID].ShouldLogImportErrors() {
+				csilog.LogErrorS(ctx, err, "failed to connect to node", "nodeID", partitionForImporting.RemoteNodeID)
+			}
 
 			continue
 		}
