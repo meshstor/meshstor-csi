@@ -1,0 +1,140 @@
+snapshot matches:
+  1: |
+    apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      labels:
+        app.kubernetes.io/component: controller
+        app.kubernetes.io/instance: RELEASE-NAME
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: meshstor-csi
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: meshstor-csi-0.1.0
+      name: RELEASE-NAME-meshstor-csi-controller
+      namespace: NAMESPACE
+    spec:
+      replicas: 1
+      selector:
+        matchLabels:
+          app.kubernetes.io/component: controller
+          app.kubernetes.io/instance: RELEASE-NAME
+          app.kubernetes.io/name: meshstor-csi
+      serviceName: RELEASE-NAME-meshstor-csi-controller
+      template:
+        metadata:
+          annotations:
+            kubectl.kubernetes.io/default-container: csi-plugin
+          labels:
+            app.kubernetes.io/component: controller
+            app.kubernetes.io/instance: RELEASE-NAME
+            app.kubernetes.io/name: meshstor-csi
+        spec:
+          containers:
+            - args:
+                - --endpoint=$(CSI_ENDPOINT)
+                - --nodeid=$(NODE_NAME)
+              env:
+                - name: CSI_ENDPOINT
+                  value: unix:///var/lib/csi/sockets/pluginproxy/csi.sock
+                - name: NODE_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: spec.nodeName
+              image: ghcr.io/meshstor/meshstor-csi:0.1.0
+              imagePullPolicy: IfNotPresent
+              livenessProbe:
+                failureThreshold: 5
+                httpGet:
+                  path: /healthz
+                  port: healthz
+                initialDelaySeconds: 10
+                periodSeconds: 10
+                timeoutSeconds: 3
+              name: csi-plugin
+              ports:
+                - containerPort: 9909
+                  name: healthz
+                  protocol: TCP
+              securityContext:
+                capabilities:
+                  add:
+                    - SYS_ADMIN
+                privileged: true
+              volumeMounts:
+                - mountPath: /var/lib/csi/sockets/pluginproxy/
+                  name: socket-dir
+                - mountPath: /run/udev
+                  name: udev
+                - mountPath: /dev
+                  name: dev
+            - args:
+                - --csi-address=$(ADDRESS)
+                - --timeout=60s
+                - --v=5
+              env:
+                - name: ADDRESS
+                  value: /var/lib/csi/sockets/pluginproxy/csi.sock
+              image: registry.k8s.io/sig-storage/csi-provisioner:v6.2.0
+              imagePullPolicy: IfNotPresent
+              name: csi-provisioner
+              volumeMounts:
+                - mountPath: /var/lib/csi/sockets/pluginproxy/
+                  name: socket-dir
+            - args:
+                - --v=5
+                - --csi-address=$(ADDRESS)
+                - --leader-election
+                - --http-endpoint=:8080
+              env:
+                - name: ADDRESS
+                  value: /var/lib/csi/sockets/pluginproxy/csi.sock
+              image: registry.k8s.io/sig-storage/csi-resizer:v2.1.0
+              imagePullPolicy: IfNotPresent
+              livenessProbe:
+                failureThreshold: 1
+                httpGet:
+                  path: /healthz/leader-election
+                  port: http-endpoint
+                  scheme: HTTP
+                initialDelaySeconds: 10
+                periodSeconds: 20
+                successThreshold: 1
+                timeoutSeconds: 10
+              name: csi-resizer
+              ports:
+                - containerPort: 8080
+                  name: http-endpoint
+                  protocol: TCP
+              volumeMounts:
+                - mountPath: /var/lib/csi/sockets/pluginproxy/
+                  name: socket-dir
+            - args:
+                - --csi-address=$(ADDRESS)
+                - --health-port=$(HEALTH_PORT)
+              env:
+                - name: ADDRESS
+                  value: /csi/csi.sock
+                - name: HEALTH_PORT
+                  value: "9909"
+              image: registry.k8s.io/sig-storage/livenessprobe:v2.18.0
+              imagePullPolicy: IfNotPresent
+              name: liveness-probe
+              volumeMounts:
+                - mountPath: /csi
+                  name: socket-dir
+          priorityClassName: system-cluster-critical
+          serviceAccountName: RELEASE-NAME-meshstor-csi-controller
+          tolerations:
+            - key: CriticalAddonsOnly
+              operator: Exists
+          volumes:
+            - emptyDir: {}
+              name: socket-dir
+            - hostPath:
+                path: /run/udev
+                type: Directory
+              name: udev
+            - hostPath:
+                path: /dev
+                type: Directory
+              name: dev

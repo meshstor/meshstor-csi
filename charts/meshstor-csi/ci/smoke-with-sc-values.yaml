@@ -1,0 +1,14 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+# Fixture for PVC round-trip in install-smoke.sh — ensures a StorageClass
+# exists even if the default `storageClasses` list changes.
+storageClasses:
+  - name: smoke-sc
+    isDefault: true
+    reclaimPolicy: Delete
+    allowVolumeExpansion: true
+    volumeBindingMode: Immediate
+    parameters:
+      numberOfCopies: "1"
+      drivesPerCopy: "1"

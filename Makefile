@@ -133,6 +133,22 @@ helm-sync: yq ## Regenerate chart CRDs and RBAC rule fragments from config/.
 helm-lint: ## Run helm lint against the meshstor-csi chart.
 	helm lint charts/meshstor-csi --strict
 
+.PHONY: helm-unittest
+helm-unittest: ## Run helm-unittest against the meshstor-csi chart.
+	@helm plugin list | grep -q unittest || helm plugin install --verify=false https://github.com/helm-unittest/helm-unittest
+	helm unittest charts/meshstor-csi -f 'tests/*_test.yaml' -f 'tests/**/*_test.yaml'
+
+.PHONY: helm-kubeconform
+helm-kubeconform: kubeconform ## kubeconform against latest K8s version only (fast local feedback).
+	KUBECONFORM=$(KUBECONFORM) ./test/helm/kubeconform-matrix.sh 1.33.0
+
+.PHONY: helm-test
+helm-test: helm-lint helm-unittest helm-kubeconform ## Run all fast helm tests.
+
+.PHONY: helm-install-smoke
+helm-install-smoke: ## Run helm install/uninstall smoke against the current kube-context.
+	./test/helm/install-smoke.sh
+
 ##@ Build
 
 .PHONY: build
@@ -204,6 +220,7 @@ COPYWRITE = $(LOCALBIN)/copywrite
 SHFMT = $(LOCALBIN)/shfmt
 SETUP_ENVTEST ?= $(LOCALBIN)/setup-envtest
 YQ ?= $(LOCALBIN)/yq
+KUBECONFORM ?= $(LOCALBIN)/kubeconform
 
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.20.0
@@ -214,6 +231,7 @@ GOLANGCI_LINT_VERSION ?= v2.8.0
 SETUP_ENVTEST_VERSION ?= latest
 ENVTEST_K8S_VERSION ?= 1.34.x
 YQ_VERSION ?= v4.45.1
+KUBECONFORM_VERSION ?= v0.6.7
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
@@ -244,6 +262,11 @@ $(GOLANGCI_LINT): $(LOCALBIN)
 yq: $(YQ) ## Download yq locally if necessary.
 $(YQ): $(LOCALBIN)
 	$(call go-install-tool,$(YQ),github.com/mikefarah/yq/v4,$(YQ_VERSION))
+
+.PHONY: kubeconform
+kubeconform: $(KUBECONFORM) ## Download kubeconform locally if necessary.
+$(KUBECONFORM): $(LOCALBIN)
+	$(call go-install-tool,$(KUBECONFORM),github.com/yannh/kubeconform/cmd/kubeconform,$(KUBECONFORM_VERSION))
 
 .PHONY: setup-envtest
 setup-envtest: $(SETUP_ENVTEST) ## Download setup-envtest locally if necessary.

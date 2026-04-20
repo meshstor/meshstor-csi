@@ -1,0 +1,21 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: CSIDriver
+templates:
+  - csidriver.yaml
+tests:
+  - it: renders one CSIDriver
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: kind
+          value: CSIDriver
+      - equal:
+          path: metadata.name
+          value: io.meshstor.csi.mesh
+
+  - it: snapshot matches
+    asserts:
+      - matchSnapshot: {}

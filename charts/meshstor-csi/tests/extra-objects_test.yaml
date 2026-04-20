@@ -1,0 +1,63 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: extraObjects escape hatch
+templates:
+  - extra-objects.yaml
+tests:
+  - it: empty list renders nothing
+    set:
+      extraObjects: []
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: single ConfigMap renders
+    set:
+      extraObjects:
+        - apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: cm-from-extra
+          data:
+            foo: bar
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: kind
+          value: ConfigMap
+      - equal:
+          path: data.foo
+          value: bar
+
+  - it: multiple entries each render as separate documents
+    set:
+      extraObjects:
+        - apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: cm-1
+        - apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: cm-2
+    asserts:
+      - hasDocuments:
+          count: 2
+
+  - it: template expressions in entry body evaluate against release context
+    release:
+      name: my-release
+    set:
+      extraObjects:
+        - apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: cm-release-ref
+          data:
+            release: '{{ .Release.Name }}'
+    asserts:
+      - equal:
+          path: data.release
+          value: my-release

@@ -1,0 +1,15 @@
+snapshot matches:
+  1: |
+    apiVersion: storage.k8s.io/v1
+    kind: CSIDriver
+    metadata:
+      labels:
+        app.kubernetes.io/instance: RELEASE-NAME
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: meshstor-csi
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: meshstor-csi-0.1.0
+      name: io.meshstor.csi.mesh
+    spec:
+      attachRequired: false
+      podInfoOnMount: false

@@ -1,0 +1,67 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: node DaemonSet
+templates:
+  - node-daemonset.yaml
+tests:
+  - it: priorityClassName defaults to system-node-critical
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: system-node-critical
+
+  - it: csi-plugin container is privileged
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: csi-plugin
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.privileged
+          value: true
+
+  - it: host /dev volume is mounted
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: dev
+            hostPath:
+              path: /dev
+              type: Directory
+
+  - it: kubelet dir is configurable
+    set:
+      node:
+        kubeletDir: /var/data/kubelet
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: kubelet-dir
+            hostPath:
+              path: /var/data/kubelet
+              type: Directory
+
+  - it: default tolerations land on all nodes (operator Exists)
+    asserts:
+      - equal:
+          path: spec.template.spec.tolerations[0].operator
+          value: Exists
+
+  - it: extraEnv propagates to csi-plugin container
+    set:
+      node:
+        extraEnv:
+          - name: MESHSTOR_LOG_LEVEL
+            value: debug
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MESHSTOR_LOG_LEVEL
+            value: debug
+
+  - it: snapshot matches
+    asserts:
+      - matchSnapshot: {}

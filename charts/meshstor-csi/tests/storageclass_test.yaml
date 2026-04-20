@@ -1,0 +1,70 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: StorageClasses
+templates:
+  - storageclass.yaml
+tests:
+  - it: empty array emits nothing
+    set:
+      storageClasses: []
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: default values emit two classes
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.name
+          value: meshstor-replicated
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: meshstor-local-storage
+        documentIndex: 1
+
+  - it: isDefault=true sets the is-default-class annotation
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: metadata.annotations["storageclass.kubernetes.io/is-default-class"]
+          value: "true"
+
+  - it: parameters propagate from values.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: parameters.numberOfCopies
+          value: "2"
+
+  - it: reclaimPolicy and volumeBindingMode propagate
+    set:
+      storageClasses:
+        - name: retain-sc
+          reclaimPolicy: Retain
+          volumeBindingMode: WaitForFirstConsumer
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: reclaimPolicy
+          value: Retain
+      - equal:
+          path: volumeBindingMode
+          value: WaitForFirstConsumer
+
+  - it: mountOptions propagate
+    set:
+      storageClasses:
+        - name: mo-sc
+          mountOptions:
+            - noatime
+            - nodiratime
+    asserts:
+      - equal:
+          path: mountOptions
+          value:
+            - noatime
+            - nodiratime

@@ -1,0 +1,59 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: helpers
+templates:
+  - controller-statefulset.yaml
+tests:
+  - it: fullname uses release + chart name when release doesn't contain chart name
+    release:
+      name: prod
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: ^prod-meshstor-csi
+
+  - it: fullname omits the chart-name prefix when release already contains it
+    release:
+      name: meshstor-csi-prod
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: ^meshstor-csi-prod
+
+  - it: labels include chart, managed-by, and instance
+    release:
+      name: prod
+    asserts:
+      - equal:
+          path: metadata.labels["app.kubernetes.io/instance"]
+          value: prod
+      - matchRegex:
+          path: metadata.labels["helm.sh/chart"]
+          pattern: ^meshstor-csi-[0-9]
+      - equal:
+          path: metadata.labels["app.kubernetes.io/managed-by"]
+          value: Helm
+
+  - it: selectorLabels do not include version
+    asserts:
+      - notExists:
+          path: spec.selector.matchLabels["app.kubernetes.io/version"]
+
+  - it: image defaults to Chart.AppVersion when tag is empty
+    set:
+      image:
+        tag: ""
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ^ghcr\.io/meshstor/meshstor-csi:0\.[0-9]
+
+  - it: image honors explicit tag
+    set:
+      image:
+        tag: dev-abc123
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/meshstor/meshstor-csi:dev-abc123

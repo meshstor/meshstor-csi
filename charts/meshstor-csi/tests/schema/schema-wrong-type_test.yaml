@@ -1,0 +1,21 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: values schema — wrong type rejected
+templates:
+  - controller-statefulset.yaml
+tests:
+  - it: rejects non-integer replicaCount
+    set:
+      controller:
+        replicaCount: "one"
+    asserts:
+      - failedTemplate:
+          errorPattern: "controller/replicaCount"
+  - it: rejects unknown pullPolicy
+    set:
+      image:
+        pullPolicy: Sometimes
+    asserts:
+      - failedTemplate:
+          errorPattern: "image/pullPolicy"

@@ -1,0 +1,96 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: controller StatefulSet
+templates:
+  - controller-statefulset.yaml
+tests:
+  - it: default replica count is 1
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 1
+
+  - it: custom replicaCount propagates
+    set:
+      controller:
+        replicaCount: 3
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+
+  - it: serviceAccountName defaults to {fullname}-controller
+    release:
+      name: prod
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.serviceAccountName
+          pattern: ^prod-meshstor-csi-controller
+
+  - it: priorityClassName defaults to system-cluster-critical
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: system-cluster-critical
+
+  - it: nodeSelector propagates
+    set:
+      controller:
+        nodeSelector:
+          disktype: nvme
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector.disktype
+          value: nvme
+
+  - it: tolerations propagate
+    set:
+      controller:
+        tolerations:
+          - key: foo
+            operator: Equal
+            value: bar
+    asserts:
+      - equal:
+          path: spec.template.spec.tolerations[0].key
+          value: foo
+
+  - it: affinity propagates
+    set:
+      controller:
+        affinity:
+          podAntiAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    app: meshstor
+                topologyKey: kubernetes.io/hostname
+    asserts:
+      - exists:
+          path: spec.template.spec.affinity.podAntiAffinity
+
+  - it: controller pod has 4 containers (manager + 3 sidecars)
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 4
+
+  - it: podAnnotations and podLabels propagate
+    set:
+      controller:
+        podAnnotations:
+          prometheus.io/scrape: "true"
+        podLabels:
+          team: storage
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["prometheus.io/scrape"]
+          value: "true"
+      - equal:
+          path: spec.template.metadata.labels.team
+          value: storage
+
+  - it: snapshot matches
+    asserts:
+      - matchSnapshot: {}

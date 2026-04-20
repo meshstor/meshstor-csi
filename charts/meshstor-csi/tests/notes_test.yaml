@@ -1,0 +1,17 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: NOTES.txt
+templates:
+  - NOTES.txt
+tests:
+  - it: substitutes release name
+    release:
+      name: my-release
+    asserts:
+      - matchRegexRaw:
+          pattern: my-release
+  - it: mentions the default StorageClass name
+    asserts:
+      - matchRegexRaw:
+          pattern: meshstor-replicated

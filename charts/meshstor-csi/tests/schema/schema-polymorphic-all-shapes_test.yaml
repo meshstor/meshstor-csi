@@ -1,0 +1,36 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: values schema — imagePullSecrets polymorphism
+templates:
+  - controller-statefulset.yaml
+tests:
+  - it: accepts bare string
+    set:
+      imagePullSecrets: ghcr-io
+    asserts:
+      - hasDocuments:
+          count: 1
+  - it: accepts list of strings
+    set:
+      imagePullSecrets:
+        - ghcr-io
+        - backup-registry
+    asserts:
+      - hasDocuments:
+          count: 1
+  - it: accepts list of dicts
+    set:
+      imagePullSecrets:
+        - name: ghcr-io
+        - name: backup-registry
+    asserts:
+      - hasDocuments:
+          count: 1
+  - it: rejects list of integers
+    set:
+      imagePullSecrets:
+        - 123
+    asserts:
+      - failedTemplate:
+          errorPattern: "imagePullSecrets"

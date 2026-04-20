@@ -1,0 +1,20 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+storageClasses:
+  - name: sc-a
+    isDefault: true
+    parameters:
+      numberOfCopies: "2"
+      drivesPerCopy: "1"
+  - name: sc-b
+    isDefault: false
+    reclaimPolicy: Retain
+    parameters:
+      numberOfCopies: "3"
+      drivesPerCopy: "2"
+  - name: sc-c
+    volumeBindingMode: WaitForFirstConsumer
+    parameters:
+      numberOfCopies: "1"
+      drivesPerCopy: "1"
