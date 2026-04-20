@@ -26,11 +26,7 @@ cleanup_stale() {
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
 }
-if [ -z "${E2E_ENV_READY:-}" ]; then
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_stale; cleanup_all; exit "$_e"' EXIT
-else
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_stale; exit "$_e"' EXIT
-fi
+_TEST_CLEANUP_FN=cleanup_stale
 
 # ==========================================================================
 #  Setup

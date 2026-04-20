@@ -50,8 +50,6 @@ declare -A SAVED_LABELS
 current_N=""
 
 cleanup_remote_only() {
-	local rc=$?
-	trap - EXIT
 	for n in ${ALL_NODES}; do
 		if [ -n "${SAVED_LABELS[${n}]:-}" ]; then
 			restore_selected_block_devices_label "${n}" "${SAVED_LABELS[${n}]}"
@@ -61,13 +59,8 @@ cleanup_remote_only() {
 		delete_workload "remote-only-${current_N}" 2>/dev/null || true
 		delete_pvc "e2e-pvc-remote-only-${current_N}" 2>/dev/null || true
 	fi
-	stop_log_collection "${rc}"
-	if [ "${E2E_ENV_READY:-}" != "true" ]; then
-		cleanup_all
-	fi
-	exit "${rc}"
 }
-trap cleanup_remote_only EXIT
+_TEST_CLEANUP_FN=cleanup_remote_only
 
 for N in ${ALL_NODES}; do
 	current_N="${N}"

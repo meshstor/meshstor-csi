@@ -32,13 +32,11 @@ cleanup_churn() {
 		i=$((i + 1))
 	done
 }
-if [ -z "${E2E_ENV_READY:-}" ]; then
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_churn; cleanup_all; exit "$_e"' EXIT
-else
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_churn; exit "$_e"' EXIT
-fi
+_TEST_CLEANUP_FN=cleanup_churn
 
-# Record baseline resources.
+# Record baseline resources. The producer of any preceding disruption test
+# is responsible for leaving the shared volume healthy (enforced by the
+# universal post-test auto-heal guard in on_test_exit).
 snapshot_resources "churn-baseline"
 
 ok=true

@@ -35,11 +35,7 @@ cleanup_to_part_node() {
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
 }
-if [ -z "${E2E_ENV_READY:-}" ]; then
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_to_part_node; cleanup_all; exit "$_e"' EXIT
-else
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_to_part_node; exit "$_e"' EXIT
-fi
+_TEST_CLEANUP_FN=cleanup_to_part_node
 
 # ---------- create workload and write marker ----------
 create_workload "${wl_name}"

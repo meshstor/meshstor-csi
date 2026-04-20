@@ -44,11 +44,7 @@ cleanup_three() {
 	delete_pvc "${pvc}" 2>/dev/null || true
 	delete_storageclass "${SC_NAME}" 2>/dev/null || true
 }
-if [ -z "${E2E_ENV_READY:-}" ]; then
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_three; cleanup_all; exit "$_e"' EXIT
-else
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_three; exit "$_e"' EXIT
-fi
+_TEST_CLEANUP_FN=cleanup_three
 
 # ---------- create 3-way StorageClass ----------
 create_storageclass "${SC_NAME}" 3 1

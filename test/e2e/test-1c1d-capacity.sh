@@ -40,12 +40,7 @@ cleanup_cap() {
 	delete_pvc "${pvc}" 2>/dev/null || true
 	delete_storageclass "${SC_NAME}" 2>/dev/null || true
 }
-if [ -z "${E2E_ENV_READY:-}" ]; then
-	# shellcheck disable=SC2154
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_cap; cleanup_all; exit "$_e"' EXIT
-else
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_cap; exit "$_e"' EXIT
-fi
+_TEST_CLEANUP_FN=cleanup_cap
 
 # ---------- record baseline ----------
 log "Recording baseline device capacity"

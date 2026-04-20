@@ -52,11 +52,7 @@ _net_part_remote="${remote_node}"
 cleanup_net_part() {
 	restore_network "${_net_part_node}" "${_net_part_remote}" 2>/dev/null || true
 }
-if [ -z "${E2E_ENV_READY:-}" ]; then
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_net_part; cleanup_all; exit "$_e"' EXIT
-else
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_net_part; exit "$_e"' EXIT
-fi
+_TEST_CLEANUP_FN=cleanup_net_part
 
 # Write checksum data before disruption.
 pod=$(get_workload_pod "${wl}")

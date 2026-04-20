@@ -43,12 +43,7 @@ cleanup_multi() {
 	done
 	delete_storageclass "${SC_NAME_1C}" 2>/dev/null || true
 }
-if [ -z "${E2E_ENV_READY:-}" ]; then
-	# shellcheck disable=SC2154
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_multi; cleanup_all; exit "$_e"' EXIT
-else
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_multi; exit "$_e"' EXIT
-fi
+_TEST_CLEANUP_FN=cleanup_multi
 
 # verify_multi_volumes creates N volumes with a given prefix, waits for sync,
 # verifies each is healthy and writing, then cleans up.

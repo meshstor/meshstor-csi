@@ -36,12 +36,7 @@ cleanup_persist() {
 	delete_pvc "e2e-pvc-data-persist-1c" 2>/dev/null || true
 	delete_storageclass "${SC_NAME_1C}" 2>/dev/null || true
 }
-if [ -z "${E2E_ENV_READY:-}" ]; then
-	# shellcheck disable=SC2154
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_persist; cleanup_all; exit "$_e"' EXIT
-else
-	trap '_e=$?; stop_log_collection "$_e"; cleanup_persist; exit "$_e"' EXIT
-fi
+_TEST_CLEANUP_FN=cleanup_persist
 
 # verify_persistence runs the marker-survives-restart check for a given workload.
 # Arguments: $1 = workload name, $2 = test label

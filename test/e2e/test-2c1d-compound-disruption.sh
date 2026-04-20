@@ -146,11 +146,13 @@ for pn in ${partition_nodes}; do
 done
 [ -z "${remote3}" ] && die "No remote partition node"
 
-# Cleanup trap for network restoration.
+# Cleanup function for network restoration.
 _compound3_node="${node3}"
 _compound3_remote="${remote3}"
-# shellcheck disable=SC2154
-trap '_e=$?; restore_network "${_compound3_node}" "${_compound3_remote}" 2>/dev/null || true; stop_log_collection "$_e"; exit "$_e"' EXIT
+cleanup_compound3() {
+	restore_network "${_compound3_node}" "${_compound3_remote}" 2>/dev/null || true
+}
+_TEST_CLEANUP_FN=cleanup_compound3
 
 pod3=$(get_workload_pod "${wl3}")
 write_checksum_data "${pod3}" "compound-3" 1

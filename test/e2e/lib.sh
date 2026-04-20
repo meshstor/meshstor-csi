@@ -396,8 +396,92 @@ cleanup_all() {
 	kubectl delete storageclass "${STORAGE_CLASS}" --ignore-not-found 2>/dev/null || true
 }
 
-# init_test sets up the environment, starts log collection, and registers a
-# trap for individual test scripts. When run from all.sh (E2E_ENV_READY=true),
+# Tests register their per-test cleanup function by assigning its name to
+# _TEST_CLEANUP_FN after init_test. on_test_exit invokes it.
+_TEST_CLEANUP_FN=""
+
+# assert_shared_volume_healed verifies the shared workload's volume returned
+# to Synced with all EXPECTED_DEVICES active. Waits up to `timeout` seconds
+# for auto-heal. Returns 0 on healthy/healed, 1 on timeout.
+#
+# Rationale: when tests run orchestrated from all.sh they reuse a single
+# shared workload. A disruptive test that leaves the shared volume degraded
+# silently corrupts the baseline of whichever test runs next. Running this
+# at the END of every test attributes the damage to the producer, and the
+# auto-heal window gives the reconciler time to recover on its own before
+# we fail the suite. In standalone mode there is no shared volume — callers
+# should gate the invocation on E2E_ENV_READY.
+assert_shared_volume_healed() {
+	local timeout="${1:-300}"
+	local shared_name="${E2E_WORKLOAD:-shared}"
+	local shared_pvc="e2e-pvc-${shared_name}"
+
+	local shared_vol
+	shared_vol=$(get_pv_from_pvc "${shared_pvc}")
+	if [ -z "${shared_vol}" ]; then
+		log "  post-test: shared PVC ${shared_pvc} has no bound PV (skipping auto-heal check)"
+		return 0
+	fi
+
+	local phase active
+	phase=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
+	active=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
+	active="${active:-0}"
+	if [ "${phase}" = "Synced" ] && [ "${active}" = "${EXPECTED_DEVICES}" ]; then
+		return 0
+	fi
+
+	log "WARNING: post-test shared volume ${shared_vol} unhealthy (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}); waiting up to ${timeout}s for auto-heal"
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		sleep 10
+		elapsed=$((elapsed + 10))
+		phase=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
+		active=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
+		active="${active:-0}"
+		if [ "${phase}" = "Synced" ] && [ "${active}" = "${EXPECTED_DEVICES}" ]; then
+			log "WARNING: post-test shared volume auto-healed after ${elapsed}s — previous test left it degraded"
+			return 0
+		fi
+	done
+
+	log "FAIL: post-test shared volume ${shared_vol} did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES})"
+	return 1
+}
+
+# on_test_exit is the standard EXIT trap handler installed by init_test. It:
+#   1. runs the test's registered cleanup function (${_TEST_CLEANUP_FN})
+#   2. runs the post-test shared-volume auto-heal guard (orchestrated mode)
+#   3. calls stop_log_collection, which also asserts no CSI restarts
+#   4. runs cleanup_all in standalone mode
+#   5. exits with the worst-of exit code
+on_test_exit() {
+	local exit_code="$1"
+
+	if [ -n "${_TEST_CLEANUP_FN}" ] && declare -F "${_TEST_CLEANUP_FN}" >/dev/null; then
+		"${_TEST_CLEANUP_FN}" 2>/dev/null || true
+	fi
+
+	if [ "${E2E_ENV_READY:-}" = "true" ]; then
+		if ! assert_shared_volume_healed 300; then
+			[ "${exit_code}" -eq 0 ] && exit_code=1
+		fi
+	fi
+
+	# stop_log_collection re-raises to 1 when it detects a CSI restart;
+	# `|| exit_code=$?` captures that without tripping `set -e`.
+	stop_log_collection "${exit_code}" || exit_code=$?
+
+	if [ -z "${E2E_ENV_READY:-}" ]; then
+		cleanup_all || true
+	fi
+
+	exit "${exit_code}"
+}
+
+# init_test sets up the environment, starts log collection, and registers the
+# standard EXIT trap (on_test_exit). When run from all.sh (E2E_ENV_READY=true),
 # only workloads are cleaned up. When run standalone, the full environment is
 # created and torn down. Logs are preserved on failure and removed on success.
 init_test() {
@@ -405,21 +489,13 @@ init_test() {
 	test_name=$(basename "$0" .sh)
 	test_name="${test_name#test-}"
 
-	if [ "${E2E_ENV_READY:-}" = "true" ]; then
-		start_log_collection "${test_name}"
-		snapshot_csi_restart_baseline
-		# stop_log_collection returns its own exit code (max of input and
-		# restart-check result); re-read $? so a clean test that suffered
-		# a CSI restart still fails.
-		# shellcheck disable=SC2154
-		trap '_e=$?; stop_log_collection "$_e"; _e=$?; exit "$_e"' EXIT
-	else
+	if [ -z "${E2E_ENV_READY:-}" ]; then
 		setup_test_env
-		start_log_collection "${test_name}"
-		snapshot_csi_restart_baseline
-		# shellcheck disable=SC2154
-		trap '_e=$?; stop_log_collection "$_e"; _e=$?; cleanup_all; exit "$_e"' EXIT
 	fi
+	start_log_collection "${test_name}"
+	snapshot_csi_restart_baseline
+	# shellcheck disable=SC2154
+	trap '_e=$?; on_test_exit "$_e"' EXIT
 }
 
 # ---------- CSI readiness ----------
