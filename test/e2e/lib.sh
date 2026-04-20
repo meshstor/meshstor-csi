@@ -1278,3 +1278,30 @@ wait_pod_on_different_node() {
 	done
 	die "Workload ${name} did not move off ${original_node} after ${timeout}s"
 }
+
+# wait_pod_on_node waits for a Running workload pod to land on the given node.
+# Fails if the timeout elapses with no Running pod on target_node. If the
+# deployment is multi-replica and a pod is Running on a different node, that
+# does not satisfy this check — the target_node must host a Running pod.
+wait_pod_on_node() {
+	local name="$1" target_node="$2" timeout="${3:-300}"
+	log "Waiting up to ${timeout}s for workload ${name} to run on node ${target_node}..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local nodes
+		nodes=$(kubectl get pods -n "${TEST_NAMESPACE}" -l "app=e2e-workload-${name}" \
+			--field-selector=status.phase=Running \
+			-o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' 2>/dev/null) || nodes=""
+		local n
+		for n in ${nodes}; do
+			if [ "${n}" = "${target_node}" ]; then
+				log "Workload ${name} is on node ${target_node} (${elapsed}s)"
+				return 0
+			fi
+		done
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	die "Workload ${name} did not land on ${target_node} after ${timeout}s"
+}
