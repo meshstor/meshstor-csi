@@ -49,9 +49,18 @@ func ScoreNodes(
 		// Check RDMA reachability - prefer RDMA-capable nodes
 		score.HasRDMA = node.IsRDMAReachable
 
-		// Check connectivity - node must be reachable via at least one transport
-		if !node.IsTCPReachable && !node.IsRDMAReachable {
-			csilog.LogWarningS(ctx, "node is not reachable via any transport, skipping", "nodeID", nodeID)
+		// Node must be Ready, schedulable, and reachable via at least one transport.
+		// CanHostNewPartitions encapsulates all three so a cordoned or unhealthy
+		// node can never be picked as a placement target for new partitions.
+		if !node.CanHostNewPartitions() {
+			csilog.LogWarningS(ctx, "node cannot host new partitions, skipping",
+				"nodeID", nodeID,
+				"ready", node.Ready,
+				"unschedulable", node.Unschedulable,
+				"tcpReachable", node.IsTCPReachable,
+				"rdmaReachable", node.IsRDMAReachable,
+			)
+
 			continue
 		}
 

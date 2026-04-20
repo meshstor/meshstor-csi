@@ -27,6 +27,7 @@ func TestScoreNodes(t *testing.T) {
 		},
 		"rdma-node": {
 			NodeID:          "rdma-node",
+			Ready:           true,
 			IsTCPReachable:  true,
 			IsRDMAReachable: true,
 			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
@@ -44,6 +45,7 @@ func TestScoreNodes(t *testing.T) {
 		},
 		"tcp-node": {
 			NodeID:          "tcp-node",
+			Ready:           true,
 			IsTCPReachable:  true,
 			IsRDMAReachable: false,
 			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
@@ -56,6 +58,7 @@ func TestScoreNodes(t *testing.T) {
 		},
 		"small-node": {
 			NodeID:          "small-node",
+			Ready:           true,
 			IsTCPReachable:  true,
 			IsRDMAReachable: false,
 			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
@@ -68,8 +71,36 @@ func TestScoreNodes(t *testing.T) {
 		},
 		"unreachable-node": {
 			NodeID:          "unreachable-node",
+			Ready:           true,
 			IsTCPReachable:  false,
 			IsRDMAReachable: false,
+		},
+		"cordoned-node": {
+			NodeID:          "cordoned-node",
+			Ready:           true,
+			Unschedulable:   true,
+			IsTCPReachable:  true,
+			IsRDMAReachable: true,
+			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "cordoned-node-nvme0n1"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Node: "cordoned-node"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+				},
+			},
+		},
+		"notready-node": {
+			NodeID:          "notready-node",
+			Ready:           false,
+			IsTCPReachable:  true,
+			IsRDMAReachable: true,
+			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "notready-node-nvme0n1"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Node: "notready-node"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+				},
+			},
 		},
 	}
 
@@ -117,6 +148,34 @@ func TestScoreNodes(t *testing.T) {
 		for _, nodeID := range ranked {
 			if nodeID == "unreachable-node" {
 				t.Fatalf("unreachable-node should not be in ranked nodes, got: %v", ranked)
+			}
+		}
+	})
+
+	t.Run("filters_unschedulable_nodes", func(t *testing.T) {
+		t.Parallel()
+
+		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		ranked := nodeinfo.RankedNodeIDs(scores)
+
+		for _, nodeID := range ranked {
+			if nodeID == "cordoned-node" {
+				t.Fatalf("cordoned-node should not be in ranked nodes, got: %v", ranked)
+			}
+		}
+	})
+
+	t.Run("filters_notready_nodes", func(t *testing.T) {
+		t.Parallel()
+
+		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		ranked := nodeinfo.RankedNodeIDs(scores)
+
+		for _, nodeID := range ranked {
+			if nodeID == "notready-node" {
+				t.Fatalf("notready-node should not be in ranked nodes, got: %v", ranked)
 			}
 		}
 	})
