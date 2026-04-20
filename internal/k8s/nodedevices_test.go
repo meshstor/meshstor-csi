@@ -1,0 +1,96 @@
+// Copyright 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package k8s_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
+)
+
+const testDeviceName = "node-a-nvme0n1"
+
+func newFakeClientWithDevice(t *testing.T, dev *meshstorv1.MeshStorNodeDevice) *k8s.Client {
+	t.Helper()
+	scheme := newTestScheme(t)
+	builder := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&meshstorv1.MeshStorNodeDevice{})
+	if dev != nil {
+		builder = builder.WithObjects(dev)
+	}
+
+	return k8s.NewClient(builder.Build())
+}
+
+func makeDevice(numberOfVolumes uint16) *meshstorv1.MeshStorNodeDevice {
+	nodeLabel, err := k8s.GetNodeLabelFromName(testNodeA)
+	if err != nil {
+		panic(err)
+	}
+
+	return &meshstorv1.MeshStorNodeDevice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   testDeviceName,
+			Labels: map[string]string{nodeLabel: testNodeA},
+		},
+		Spec: meshstorv1.MeshStorNodeDeviceSpec{
+			Node:   testNodeA,
+			Device: "nvme0n1",
+		},
+		Status: meshstorv1.MeshStorNodeDeviceStatus{
+			NumberOfVolumes: numberOfVolumes,
+			UpdatedAt:       &metav1.Time{Time: metav1.Now().Time},
+		},
+	}
+}
+
+func getDevice(t *testing.T, cli *k8s.Client) *meshstorv1.MeshStorNodeDevice {
+	t.Helper()
+	devices, err := cli.ListNodeDevices(context.Background())
+	require.NoError(t, err)
+	dev, ok := devices[testNodeA+"-nvme0n1"]
+	require.True(t, ok, "device %s should exist", testDeviceName)
+
+	return &dev
+}
+
+func TestUpdateDeviceStats_ClearsVolumeCountOnZero(t *testing.T) {
+	t.Parallel()
+
+	seeded := makeDevice(2)
+	cli := newFakeClientWithDevice(t, seeded)
+
+	// Simulate a reconcile tick after the last volume on this device was
+	// deleted: computed status has NumberOfVolumes == 0. Prior to the
+	// RawPatch fix, encoding/json would drop the zero value via omitempty
+	// and the field on the CR would remain at 2.
+	fresh := &meshstorv1.MeshStorNodeDevice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   testDeviceName,
+			Labels: seeded.Labels,
+		},
+		Spec: seeded.Spec,
+		Status: meshstorv1.MeshStorNodeDeviceStatus{
+			NumberOfVolumes:        0,
+			NumberOfUnknownVolumes: 0,
+			BiggestUsableFreeSpace: "100Gi",
+			UpdatedAt:              &metav1.Time{Time: metav1.Now().Time},
+		},
+	}
+	err := cli.UpdateDeviceStats(context.Background(), testNodeA, []meshstorv1.MeshStorNodeDevice{*fresh})
+	require.NoError(t, err)
+
+	got := getDevice(t, cli)
+	assert.Equal(t, uint16(0), got.Status.NumberOfVolumes,
+		"numberOfVolumes must be reset to 0 after all volumes deleted")
+	assert.Equal(t, "100Gi", got.Status.BiggestUsableFreeSpace)
+}

@@ -9,12 +9,14 @@ package k8s
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"slices"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -171,12 +173,24 @@ func (c *Client) UpdateDeviceStats(ctx context.Context, nodeID string, selectedD
 			return err
 		}
 
-		deviceStatusCR := &meshstorv1.MeshStorNodeDevice{
-			ObjectMeta: metav1.ObjectMeta{Name: deviceCR.Name},
-			Status:     computedStatus,
+		// Build an explicit merge patch: status fields carry `omitempty`,
+		// so client.Apply would drop zero values via encoding/json and
+		// never reset counters back to 0 after a volume is deleted.
+		// RawPatch bypasses the tag and writes every field verbatim.
+		body := map[string]any{
+			"biggestUsableFreeSpace": computedStatus.BiggestUsableFreeSpace,
+			"numberOfVolumes":        computedStatus.NumberOfVolumes,
+			"numberOfUnknownVolumes": computedStatus.NumberOfUnknownVolumes,
+			"updatedAt":              computedStatus.UpdatedAt,
 		}
-		deviceStatusCR.SetGroupVersionKind(meshstorv1.GroupVersion.WithKind("MeshStorNodeDevice"))
-		err = c.inner.Status().Patch(ctx, deviceStatusCR, client.Apply, client.ForceOwnership, client.FieldOwner(nodeID)) //nolint:staticcheck // skip for now
+		raw, err := json.Marshal(map[string]any{"status": body})
+		if err != nil {
+			return err
+		}
+		statusCR := &meshstorv1.MeshStorNodeDevice{ObjectMeta: metav1.ObjectMeta{Name: deviceCR.Name}}
+		err = c.inner.Status().Patch(ctx, statusCR,
+			client.RawPatch(types.MergePatchType, raw),
+			client.FieldOwner(nodeID))
 		if err != nil {
 			return err
 		}
