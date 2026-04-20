@@ -14,6 +14,11 @@
 # 3. Network partition + CSI restart simultaneously
 
 . "$(dirname "$0")/lib.sh"
+
+# This test deliberately restarts CSI pods; opt out of the harness
+# restart-detection assertion (see assert_no_csi_restarts in lib.sh).
+export E2E_ALLOW_RESTARTS=true
+
 init_test
 
 TEST_NAME="2c1d-compound-disruption"

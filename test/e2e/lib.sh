@@ -195,6 +195,14 @@ stop_log_collection() {
 		done
 	fi
 
+	# Restart assertion runs after --previous logs are captured so panic
+	# traces are already on disk by the time the failure is reported.
+	local restart_status=0
+	assert_no_csi_restarts || restart_status=1
+	if [ "${restart_status}" -ne 0 ] && [ "${exit_code}" -eq 0 ]; then
+		exit_code=1
+	fi
+
 	# Remove empty log files to reduce noise.
 	find "${_TEST_LOG_DIR}" -maxdepth 1 -type f -empty -delete 2>/dev/null || true
 
@@ -207,6 +215,127 @@ stop_log_collection() {
 		log "Test passed - logs cleaned up"
 	fi
 	_TEST_LOG_DIR=""
+	return "${exit_code}"
+}
+
+# ---------- restart detection ----------
+
+_RESTART_BASELINE_FILE=""
+
+# snapshot_csi_restart_baseline writes one line per
+# (pod_name, container_name, pod_uid, restart_count) tuple covering every
+# controller and node CSI pod into ${_TEST_LOG_DIR}/restart-baseline.txt.
+# Called by init_test after start_log_collection so assert_no_csi_restarts
+# can later detect any restart that happened during the test window.
+snapshot_csi_restart_baseline() {
+	if [ -z "${_TEST_LOG_DIR}" ]; then
+		log "WARNING: snapshot_csi_restart_baseline called before start_log_collection"
+		return 0
+	fi
+	_RESTART_BASELINE_FILE="${_TEST_LOG_DIR}/restart-baseline.txt"
+	: >"${_RESTART_BASELINE_FILE}"
+
+	local label
+	for label in "app=${STS_NAME}" "app=${DS_NAME}"; do
+		kubectl get pods -n "${CSI_NAMESPACE}" -l "${label}" \
+			-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{"\n"}{range .status.containerStatuses[*]}{"  "}{.name}{" "}{.restartCount}{"\n"}{end}{end}' \
+			2>/dev/null \
+			| awk -v out="${_RESTART_BASELINE_FILE}" '
+				/^[^ ]/ { pod = $1; uid = $2; next }
+				/^  / { printf "%s %s %s %s\n", pod, $1, uid, $2 >> out }
+			' || true
+	done
+
+	local count
+	count=$(wc -l <"${_RESTART_BASELINE_FILE}" 2>/dev/null || echo 0)
+	log "Restart baseline captured: ${count} container(s) tracked"
+}
+
+# assert_no_csi_restarts diffs the current CSI pod state against the baseline
+# captured by snapshot_csi_restart_baseline. Returns 0 if no restarts (or if
+# E2E_ALLOW_RESTARTS=true), 1 if any restart, pod-replacement, or pod-vanish
+# is detected. Logs a structured failure report per offending container so
+# the test output points at the exact pod, exit code, and previous-log path.
+assert_no_csi_restarts() {
+	if [ "${E2E_ALLOW_RESTARTS:-false}" = "true" ]; then
+		log "Restart detection skipped (E2E_ALLOW_RESTARTS=true)"
+		return 0
+	fi
+	if [ -z "${_RESTART_BASELINE_FILE}" ] || [ ! -f "${_RESTART_BASELINE_FILE}" ]; then
+		log "WARNING: no restart baseline; skipping restart check"
+		return 0
+	fi
+
+	local current_file="${_TEST_LOG_DIR}/restart-current.txt"
+	: >"${current_file}"
+	local label
+	for label in "app=${STS_NAME}" "app=${DS_NAME}"; do
+		kubectl get pods -n "${CSI_NAMESPACE}" -l "${label}" \
+			-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{"\n"}{range .status.containerStatuses[*]}{"  "}{.name}{" "}{.restartCount}{"\n"}{end}{end}' \
+			2>/dev/null \
+			| awk -v out="${current_file}" '
+				/^[^ ]/ { pod = $1; uid = $2; next }
+				/^  / { printf "%s %s %s %s\n", pod, $1, uid, $2 >> out }
+			' || true
+	done
+
+	local failed=0
+	while IFS=' ' read -r pod container baseline_uid baseline_rc; do
+		[ -z "${pod}" ] && continue
+		local current_line
+		current_line=$(awk -v p="${pod}" -v c="${container}" '$1 == p && $2 == c { print; exit }' "${current_file}")
+		if [ -z "${current_line}" ]; then
+			_report_csi_restart "${pod}" "${container}" "${baseline_rc}" "vanished" "" "" "" "pod no longer present"
+			failed=1
+			continue
+		fi
+		local current_uid current_rc
+		current_uid=$(echo "${current_line}" | awk '{print $3}')
+		current_rc=$(echo "${current_line}" | awk '{print $4}')
+		if [ "${current_uid}" != "${baseline_uid}" ]; then
+			_report_csi_restart "${pod}" "${container}" "${baseline_rc}" "${current_rc}" \
+				"${baseline_uid}" "${current_uid}" "" "pod recreated (UID changed)"
+			failed=1
+			continue
+		fi
+		if [ "${current_rc}" -gt "${baseline_rc}" ]; then
+			local terminated
+			terminated=$(kubectl get pod -n "${CSI_NAMESPACE}" "${pod}" \
+				-o jsonpath="{.status.containerStatuses[?(@.name=='${container}')].lastState.terminated}" \
+				2>/dev/null) || terminated=""
+			_report_csi_restart "${pod}" "${container}" "${baseline_rc}" "${current_rc}" \
+				"${baseline_uid}" "${current_uid}" "${terminated}" "in-place container restart"
+			failed=1
+		fi
+	done <"${_RESTART_BASELINE_FILE}"
+
+	if [ "${failed}" -ne 0 ]; then
+		log "FAIL: unexpected CSI pod restart(s) detected during test"
+		return 1
+	fi
+	log "OK: no CSI pod restarts during test"
+	return 0
+}
+
+# _report_csi_restart prints a structured restart report via log().
+# Args: pod container baseline_rc current_rc baseline_uid current_uid terminated_json reason_summary
+_report_csi_restart() {
+	local pod="$1" container="$2" baseline_rc="$3" current_rc="$4"
+	local baseline_uid="$5" current_uid="$6" terminated="$7" reason_summary="$8"
+	log "RESTART DETECTED: pod=${pod} container=${container}"
+	log "  reason: ${reason_summary}"
+	log "  restartCount: ${baseline_rc} -> ${current_rc}"
+	if [ -n "${baseline_uid}" ] && [ -n "${current_uid}" ] && [ "${baseline_uid}" != "${current_uid}" ]; then
+		log "  pod UID: ${baseline_uid} -> ${current_uid}"
+	fi
+	if [ -n "${terminated}" ]; then
+		log "  lastState.terminated: ${terminated}"
+	fi
+	local prefix="node"
+	case "${pod}" in
+	*"${STS_NAME}"*) prefix="controller" ;;
+	esac
+	log "  previous logs: ${_TEST_LOG_DIR}/${prefix}-${pod}-previous.log"
 }
 
 # ---------- cluster setup / teardown ----------
@@ -278,13 +407,18 @@ init_test() {
 
 	if [ "${E2E_ENV_READY:-}" = "true" ]; then
 		start_log_collection "${test_name}"
+		snapshot_csi_restart_baseline
+		# stop_log_collection returns its own exit code (max of input and
+		# restart-check result); re-read $? so a clean test that suffered
+		# a CSI restart still fails.
 		# shellcheck disable=SC2154
-		trap '_e=$?; stop_log_collection "$_e"; exit "$_e"' EXIT
+		trap '_e=$?; stop_log_collection "$_e"; _e=$?; exit "$_e"' EXIT
 	else
 		setup_test_env
 		start_log_collection "${test_name}"
+		snapshot_csi_restart_baseline
 		# shellcheck disable=SC2154
-		trap '_e=$?; stop_log_collection "$_e"; cleanup_all; exit "$_e"' EXIT
+		trap '_e=$?; stop_log_collection "$_e"; _e=$?; cleanup_all; exit "$_e"' EXIT
 	fi
 }
 
