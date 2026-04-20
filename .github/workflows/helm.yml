@@ -1,0 +1,87 @@
+# Copyright Mykola Marzhan 2026
+# SPDX-License-Identifier: Apache-2.0
+name: helm
+
+on:
+  pull_request:
+    paths:
+      - charts/meshstor-csi/**
+      - test/helm/**
+      - config/**
+      - hack/openapi2jsonschema.py
+      - hack/helm-sync.sh
+      - .github/workflows/helm.yml
+  push:
+    branches: [main, feat/helm-chart]
+    paths:
+      - charts/meshstor-csi/**
+
+permissions:
+  contents: read
+
+jobs:
+  lint-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.14.4
+      - name: install helm-unittest
+        run: helm plugin install --verify=false https://github.com/helm-unittest/helm-unittest
+      - run: make helm-lint
+      - run: make helm-unittest
+
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make manifests helm-sync
+      - name: verify no drift
+        run: |
+          if ! git diff --exit-code charts/meshstor-csi/templates config; then
+            echo "::error::make manifests helm-sync produced changes. Run it locally and commit."
+            exit 1
+          fi
+
+  kubeconform:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        k8s: ['1.27.0', '1.30.0', '1.33.0']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.14.4
+      - run: make kubeconform
+      - name: run kubeconform matrix
+        env:
+          KUBECONFORM: ${{ github.workspace }}/bin/kubeconform
+        run: ./test/helm/kubeconform-matrix.sh ${{ matrix.k8s }}
+
+  install-smoke:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        k8s: ['1.27.0', '1.30.0', '1.33.0']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.14.4
+      - uses: helm/kind-action@v1
+        with:
+          version: v0.23.0
+          node_image: kindest/node:v${{ matrix.k8s }}
+          cluster_name: helm-smoke
+      - name: run install smoke
+        run: ./test/helm/install-smoke.sh
