@@ -74,9 +74,13 @@ while [ "${i}" -le "${CHURN_CYCLES}" ]; do
 	fi
 
 	# Delete immediately — don't wait for cleanup to complete.
+	# wait only on these two PIDs; a bare `wait` would block on the
+	# kubectl log tailers started by start_log_collection.
 	kubectl delete deploy "e2e-workload-${wl}" -n "${TEST_NAMESPACE}" --ignore-not-found 2>/dev/null &
+	del_deploy_pid=$!
 	kubectl delete pvc "${pvc}" -n "${TEST_NAMESPACE}" --ignore-not-found 2>/dev/null &
-	wait
+	del_pvc_pid=$!
+	wait "${del_deploy_pid}" "${del_pvc_pid}"
 
 	log "Cycle ${i}: deletion initiated (not waiting for completion)"
 	i=$((i + 1))
@@ -96,7 +100,7 @@ else
 fi
 
 # Verify no orphaned CRs.
-remaining_crs=$(kubectl get msvol --no-headers 2>/dev/null | grep -c "churn" || echo 0)
+remaining_crs=$(kubectl get msvol --no-headers 2>/dev/null | grep -c "churn" || true)
 if [ "${remaining_crs}" -gt 0 ]; then
 	log "  FAIL: ${remaining_crs} orphaned MeshStorVolume CRs"
 	ok=false
