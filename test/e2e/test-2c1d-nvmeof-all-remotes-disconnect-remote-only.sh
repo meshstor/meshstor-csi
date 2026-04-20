@@ -98,14 +98,20 @@ for N in ${ALL_NODES}; do
 	[ -z "${pod_pre}" ] && die "${TEST_NAME}: no running pod after initial sync"
 	write_checksum_data "${pod_pre}" "remote-only-${N}-pre" 1
 
-	# --- 5. Cordon the two partition nodes. The driver detects the cordoned+
-	# occupied state and evicts the pod via EvictPod (internal/k8s/pods.go),
-	# which reschedules onto N (the only schedulable node left).
+	# --- 5. Cordon the two partition nodes and delete the pod so the scheduler
+	# reschedules it on N (the only schedulable node left). Cordoning alone
+	# does not move the pod — the CSI driver's EvictPod path only triggers
+	# on faulty MD members. This matches the reschedule pattern used in
+	# test-2c1d-data-persistence-across-nodes.sh.
 	original_node=$(get_workload_node "${wl}")
 	log "Workload initially on ${original_node}; cordoning partition nodes"
 	for pn in ${partition_nodes}; do
 		cordon_node "${pn}"
 	done
+
+	orig_pod=$(get_workload_pod "${wl}")
+	log "Deleting pod ${orig_pod} to trigger reschedule onto ${N}"
+	kubectl delete pod -n "${TEST_NAMESPACE}" "${orig_pod}" --grace-period=0 >/dev/null 2>&1 || true
 
 	wait_pod_on_node "${wl}" "${N}" 300
 	wait_workload_ready "${wl}" 300
@@ -204,8 +210,11 @@ for N in ${ALL_NODES}; do
 		GAP_THRESHOLD="${prev_gap}"
 	done
 
-	# Teardown: not implemented yet.
-
+	# --- teardown this iteration so the cluster is clean for the next N.
+	delete_workload "${wl}"
+	delete_pvc "${pvc}"
+	restore_selected_block_devices_label "${N}" "${SAVED_LABELS[${N}]}"
+	unset 'SAVED_LABELS[${N}]'
 	current_N=""
 done
 
