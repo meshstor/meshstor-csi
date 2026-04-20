@@ -43,6 +43,23 @@ log "Volume: ${vol_name}"
 wait_msvol_active_devices "${vol_name}" 180 \
 	|| die "Volume did not reach ${EXPECTED_DEVICES} active devices"
 
+# Precondition: this test covers the "local partition survives" path. It
+# requires the workload node to hold one of the partitions. If the scheduler
+# placed the pod on a non-partition node, the disconnect loop below would
+# remove ALL members and we would drift into the zero-member-survival path
+# covered by test-2c1d-nvmeof-all-remotes-disconnect-remote-only.sh. Fail
+# loud rather than silently exercising the wrong scenario.
+partition_nodes=$(kubectl get msvol "${vol_name}" \
+	-o jsonpath='{.status.partitions[*].nodeID}' 2>/dev/null)
+case " ${partition_nodes} " in
+*" ${node} "*)
+	log "Workload on partition node ${node} (partitions: ${partition_nodes})"
+	;;
+*)
+	die "${TEST_NAME}: workload on ${node} but partitions on [${partition_nodes}]; this test needs a local partition on the workload node"
+	;;
+esac
+
 before=$(capture_state "${wl}")
 log "Pre-disruption: ${before}"
 
@@ -50,9 +67,6 @@ pod_pre=$(get_workload_pod "${wl}")
 write_checksum_data "${pod_pre}" "all-remotes-dc" 1
 
 # ---------- disconnect ALL remote members ----------
-partition_nodes=$(kubectl get msvol "${vol_name}" \
-	-o jsonpath='{.status.partitions[*].nodeID}' 2>/dev/null)
-
 disconnect_count=0
 for remote_node in ${partition_nodes}; do
 	[ "${remote_node}" = "${node}" ] && continue
@@ -68,16 +82,20 @@ for remote_node in ${partition_nodes}; do
 	done
 done
 
-[ "${disconnect_count}" -eq 0 ] && die "No remote members found to disconnect"
+expected_disconnect=$((EXPECTED_DEVICES - 1))
+[ "${disconnect_count}" -eq "${expected_disconnect}" ] \
+	|| die "${TEST_NAME}: expected to disconnect ${expected_disconnect} remote(s) (EXPECTED_DEVICES=${EXPECTED_DEVICES} minus 1 local), got ${disconnect_count}"
 log "Disconnected ${disconnect_count} remote NVMe-oF subsystem(s)"
 
-# Wait for RAID to detect all remotes gone.
-log "Waiting for RAID to report degraded state..."
+# Wait for RAID to observe the degraded (not zero-member) state: exactly
+# EXPECTED_DEVICES-1 active. Without this precise check, a buggy driver that
+# drops the local member alongside the remotes would still satisfy active<=1.
+log "Waiting for RAID to report degraded state (${expected_disconnect} active)..."
 elapsed=0
 while [ "${elapsed}" -lt 60 ]; do
 	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
 	active="${active:-0}"
-	if [ "${active}" -le 1 ]; then
+	if [ "${active}" = "${expected_disconnect}" ]; then
 		log "RAID running on local partition only: ${active} active device(s)"
 		break
 	fi
