@@ -1204,6 +1204,38 @@ uncordon_node() {
 	kubectl uncordon "${node}"
 }
 
+# ---------- node label helpers ----------
+
+# strip_selected_block_devices_label removes the meshstor.io/selected-block-devices
+# label from a node and prints the previous value to stdout so callers can save
+# it for restore. Prints an empty line if the label was absent. The node is then
+# excluded from partition placement because PreSelectedDevices is empty.
+strip_selected_block_devices_label() {
+	local node="$1"
+	local value
+	value=$(kubectl get node "${node}" \
+		-o jsonpath='{.metadata.labels.meshstor\.io/selected-block-devices}' 2>/dev/null) || value=""
+	if [ -n "${value}" ]; then
+		log "Stripping meshstor.io/selected-block-devices from ${node} (was ${value})"
+		kubectl label node "${node}" meshstor.io/selected-block-devices- >/dev/null 2>&1 || true
+	else
+		log "Node ${node} has no meshstor.io/selected-block-devices label"
+	fi
+	printf '%s' "${value}"
+}
+
+# restore_selected_block_devices_label writes value back to the
+# meshstor.io/selected-block-devices label on node. No-op if value is empty.
+restore_selected_block_devices_label() {
+	local node="$1" value="$2"
+	if [ -z "${value}" ]; then
+		return 0
+	fi
+	log "Restoring meshstor.io/selected-block-devices=${value} on ${node}"
+	kubectl label node "${node}" \
+		"meshstor.io/selected-block-devices=${value}" --overwrite >/dev/null 2>&1 || true
+}
+
 # drain_node evicts pods from a node (standard Kubernetes maintenance).
 # Uses --ignore-daemonsets so CSI node pods stay running for unstage.
 # Arguments: $1 = node
