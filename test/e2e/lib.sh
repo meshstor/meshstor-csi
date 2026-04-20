@@ -321,11 +321,13 @@ create_workload() {
 	local name="$1"
 	local sc="${2:-${STORAGE_CLASS}}"
 	local size="${3:-${PVC_SIZE}}"
+	local node="${4:-}"
 	local pvc="e2e-pvc-${name}"
 	local deploy="e2e-workload-${name}"
 
-	log "Creating workload: ${name}"
-	cat <<EOF | kubectl apply -n "${TEST_NAMESPACE}" -f - >&2
+	log "Creating workload: ${name}${node:+ (pinned to ${node})}"
+	{
+		cat <<EOF
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -357,6 +359,14 @@ spec:
         app: ${deploy}
         meshstor-e2e: workload
     spec:
+EOF
+		if [ -n "${node}" ]; then
+			cat <<EOF
+      nodeSelector:
+        kubernetes.io/hostname: ${node}
+EOF
+		fi
+		cat <<EOF
       containers:
       - name: writer
         image: ${WORKLOAD_IMAGE}
@@ -370,6 +380,7 @@ spec:
         persistentVolumeClaim:
           claimName: ${pvc}
 EOF
+	} | kubectl apply -n "${TEST_NAMESPACE}" -f - >&2
 }
 
 delete_workload() {

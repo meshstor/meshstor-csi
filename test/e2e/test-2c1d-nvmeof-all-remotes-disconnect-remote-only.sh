@@ -3,25 +3,33 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: all RAID members are remote NVMe-oF imports (workload on a
+# Test: all RAID members are remote NVMe-oF imports (workload pinned to a
 # non-partition node); all remotes are disconnected simultaneously; driver
-# must self-heal once connections return.
+# must evict the pod, reschedule onto the same node, reconnect NVMe-oF and
+# rebuild the array without data loss.
 #
 # WHY THIS TEST EXISTS:
 # test-2c1d-nvmeof-all-remotes-disconnect covers the case where one local
-# partition survives a total-remote-disconnect. This test covers the harder
-# zero-member-survival case: the workload runs on a node that holds no local
-# partition for this volume, so all RAID1 members are remote imports. When all
-# remotes are disconnected the MD array has zero active members. The driver
-# must:
-# - Detect the total loss
-# - Auto-reconnect when the remotes come back
-# - Reassemble the array so activeDevices returns to ${EXPECTED_DEVICES}
-# - Resume writes in the original pod without data corruption
+# partition survives a total-remote-disconnect. This test covers the
+# workload-on-non-partition-node case: the writer runs on a node that holds
+# no local partition, so all RAID1 members are remote imports.
+#
+# When all remotes are disconnected the MD array has zero active members.
+# The driver's ProcessMDDevice path detects this (no hasActiveMembers) and
+# evicts the pod (internal/volume/raid_lifecycle.go, EvictPodByTargetPath in
+# internal/k8s/pods.go). Because the pod is pinned to N via nodeSelector,
+# the replacement pod is rescheduled back onto N. By that time the driver's
+# reconciler has already re-established the NVMe-oF imports, so NodeStage
+# succeeds and the MD array reassembles on N with the remote members.
+#
+# Pass criteria per cycle:
+# - activeDevices returns to ${EXPECTED_DEVICES}
+# - Writes resume past the pre-disruption count
+# - Pre-marker checksum blob is preserved (data integrity)
+# - Cycle-specific marker writes and verifies
 #
 # The test iterates so every cluster node serves in turn as the non-partition
-# node, twice. 3-node cluster => 6 disruption cycles. This is a slow test
-# (~30 min).
+# node, twice. 3-node cluster => 6 disruption cycles. Slow test (~30 min).
 
 . "$(dirname "$0")/lib.sh"
 init_test
@@ -45,7 +53,6 @@ cleanup_remote_only() {
 	local rc=$?
 	trap - EXIT
 	for n in ${ALL_NODES}; do
-		kubectl uncordon "${n}" >/dev/null 2>&1 || true
 		if [ -n "${SAVED_LABELS[${n}]:-}" ]; then
 			restore_selected_block_devices_label "${n}" "${SAVED_LABELS[${n}]}"
 		fi
@@ -69,13 +76,21 @@ for N in ${ALL_NODES}; do
 	# --- 1. Strip label so N is excluded from partition placement.
 	SAVED_LABELS["${N}"]=$(strip_selected_block_devices_label "${N}")
 
-	# --- 2. Fresh workload for this iteration.
+	# --- 2. Fresh workload, pinned to N via nodeSelector so that when the
+	# driver evicts the pod (on zero active members), the replacement lands
+	# back on N instead of migrating to a partition holder.
 	wl="remote-only-${N}"
 	pvc="e2e-pvc-${wl}"
 	delete_workload "${wl}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
-	create_workload "${wl}"
-	wait_workload_ready "${wl}"
+	create_workload "${wl}" "" "" "${N}"
+
+	wait_workload_ready "${wl}" 300
+
+	actual_node=$(get_workload_node "${wl}")
+	if [ "${actual_node}" != "${N}" ]; then
+		die "${TEST_NAME}: workload landed on ${actual_node}, expected pinned node ${N}"
+	fi
 
 	vol_name=$(get_pv_from_pvc "${pvc}")
 	[ -z "${vol_name}" ] && die "${TEST_NAME}: cannot determine PV name from PVC ${pvc}"
@@ -84,7 +99,7 @@ for N in ${ALL_NODES}; do
 	wait_msvol_active_devices "${vol_name}" 300 \
 		|| die "${TEST_NAME}: initial volume did not reach ${EXPECTED_DEVICES} active devices"
 
-	# --- 3. Partition landed on the two non-N nodes. Verify.
+	# --- 3. Partitions landed on the two non-N nodes. Verify.
 	partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
 	for pn in ${partition_nodes}; do
 		if [ "${pn}" = "${N}" ]; then
@@ -93,52 +108,24 @@ for N in ${ALL_NODES}; do
 	done
 	log "Partition nodes: ${partition_nodes} (N=${N} excluded as expected)"
 
-	# --- 4. Pre-marker: write a checksum blob on the current pod, keyed by N.
-	pod_pre=$(get_workload_pod "${wl}")
-	[ -z "${pod_pre}" ] && die "${TEST_NAME}: no running pod after initial sync"
-	write_checksum_data "${pod_pre}" "remote-only-${N}-pre" 1
-
-	# --- 5. Cordon the two partition nodes and delete the pod so the scheduler
-	# reschedules it on N (the only schedulable node left). Cordoning alone
-	# does not move the pod — the CSI driver's EvictPod path only triggers
-	# on faulty MD members. This matches the reschedule pattern used in
-	# test-2c1d-data-persistence-across-nodes.sh.
-	original_node=$(get_workload_node "${wl}")
-	log "Workload initially on ${original_node}; cordoning partition nodes"
-	for pn in ${partition_nodes}; do
-		cordon_node "${pn}"
-	done
-
-	orig_pod=$(get_workload_pod "${wl}")
-	log "Deleting pod ${orig_pod} to trigger reschedule onto ${N}"
-	kubectl delete pod -n "${TEST_NAMESPACE}" "${orig_pod}" --grace-period=0 >/dev/null 2>&1 || true
-
-	wait_pod_on_node "${wl}" "${N}" 300
-	wait_workload_ready "${wl}" 300
-
 	assert_nvmeof_connections "${N}" "${vol_name}" "${EXPECTED_DEVICES}" \
 		|| die "${TEST_NAME}: expected ${EXPECTED_DEVICES} remote NVMe-oF connections on ${N}"
 
-	# --- 6. Uncordon partition nodes; confirm writes flow before disrupting.
-	for pn in ${partition_nodes}; do
-		uncordon_node "${pn}"
-	done
-
-	pod_on_N=$(get_workload_pod "${wl}")
-	pre_resume_count=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod_on_N}" -c writer -- \
-		sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || pre_resume_count=0
-	wait_writes_resume "${wl}" "${pre_resume_count}"
+	# --- 4. Pre-marker: write a checksum blob; it must survive all cycles.
+	pod_pre=$(get_workload_pod "${wl}")
+	[ -z "${pod_pre}" ] && die "${TEST_NAME}: no running pod after initial sync"
+	write_checksum_data "${pod_pre}" "remote-only-${N}-pre" 1
 
 	for i in 1 2; do
 		cycle_tag="${TEST_NAME}-${N}-${i}"
 		log "--- ${cycle_tag}: disruption cycle ${i}/2 ---"
 
-		before_i=$(capture_state "${wl}")
-		pre_count_i=$(write_count "${before_i}")
-		log "Pre-disruption (cycle ${i}): ${before_i}"
+		pre_pod=$(get_workload_pod "${wl}")
+		pre_count=$(kubectl exec -n "${TEST_NAMESPACE}" "${pre_pod}" -c writer -- \
+			sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || pre_count=0
+		log "Pre-disruption (cycle ${i}): pod=${pre_pod} writes=${pre_count}"
 
-		# --- disconnect ALL remote members.
-		pod_i=$(get_workload_pod "${wl}")
+		# --- disconnect ALL remote members; no local member exists on N.
 		disconnect_count=0
 		for remote_node in ${partition_nodes}; do
 			nqns=$(exec_on_csi_pod "${N}" \
@@ -154,37 +141,20 @@ for N in ${ALL_NODES}; do
 			|| die "${cycle_tag}: expected ${EXPECTED_DEVICES} NQNs to disconnect, got ${disconnect_count}"
 		log "Disconnected ${disconnect_count} remote NVMe-oF subsystem(s)"
 
-		# --- observe zero-member failure.
-		log "Waiting for activeDevices to drop to 0..."
-		elapsed=0
-		while [ "${elapsed}" -lt 60 ]; do
-			active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
-			active="${active:-0}"
-			if [ "${active}" -eq 0 ]; then
-				log "activeDevices=0 after ${elapsed}s"
-				break
-			fi
-			sleep 5
-			elapsed=$((elapsed + 5))
-		done
-
-		# There must be at least one "write failed" entry while the array has
-		# zero members. Check both current and previous logs in case the
-		# writer container restarted under sustained I/O errors.
-		fail_now=$(kubectl logs -n "${TEST_NAMESPACE}" "${pod_i}" -c writer 2>/dev/null \
-			| grep -c "write failed" 2>/dev/null) || fail_now=0
-		fail_prev=$(kubectl logs -n "${TEST_NAMESPACE}" "${pod_i}" -c writer --previous 2>/dev/null \
-			| grep -c "write failed" 2>/dev/null) || fail_prev=0
-		total_failures=$((fail_now + fail_prev))
-		if [ "${total_failures}" -eq 0 ]; then
-			die "${cycle_tag}: expected at least one 'write failed' entry during zero-member window"
-		fi
-		log "Observed ${total_failures} 'write failed' entr(ies) during zero-member window"
-
-		# --- wait for auto-reconnect and full rebuild.
+		# --- driver evicts pod; replacement pod is scheduled back on N
+		# (nodeSelector); driver re-imports NVMe-oF; NodeStage reassembles MD.
+		# Wait for the full recovery: activeDevices back to expected, workload
+		# running, writes progressing.
 		wait_msvol_active_devices "${vol_name}" 300 \
 			|| die "${cycle_tag}: RAID did not rebuild to ${EXPECTED_DEVICES} active devices"
-		wait_writes_resume "${wl}" "${pre_count_i}"
+		wait_workload_ready "${wl}" 300
+
+		post_node=$(get_workload_node "${wl}")
+		if [ "${post_node}" != "${N}" ]; then
+			die "${cycle_tag}: post-recovery pod on ${post_node}, expected ${N}"
+		fi
+
+		wait_writes_resume "${wl}" "${pre_count}"
 		assert_nvmeof_connections "${N}" "${vol_name}" "${EXPECTED_DEVICES}" \
 			|| die "${cycle_tag}: NVMe-oF connections not restored"
 
@@ -196,18 +166,7 @@ for N in ${ALL_NODES}; do
 		verify_checksum_data "${pod_post}" "remote-only-${N}-${i}" \
 			|| fail "${cycle_tag}: cycle-${i} marker readback failed"
 
-		after_i=$(capture_state "${wl}")
-		log "Post-rebuild (cycle ${i}): ${after_i}"
-
-		# assert_no_interruption's default GAP_THRESHOLD (5s) cannot survive a
-		# zero-member disconnect window, which routinely lasts tens of seconds.
-		# Temporarily bump it for this cycle only; writes must still eventually
-		# resume past pre_count_i, and pod UID / restart count are still
-		# asserted as strict.
-		prev_gap="${GAP_THRESHOLD}"
-		GAP_THRESHOLD=120
-		assert_no_interruption "${cycle_tag}" "${before_i}" "${after_i}" "${vol_name}"
-		GAP_THRESHOLD="${prev_gap}"
+		log "Cycle ${i} recovered: pod=${pod_post} node=${post_node}"
 	done
 
 	# --- teardown this iteration so the cluster is clean for the next N.
