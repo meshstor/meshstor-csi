@@ -34,11 +34,11 @@ import (
 //	KUBEBUILDER_ASSETS="$(setup-envtest use 1.34.x -p path)" go test ./...
 func Start(t *testing.T) client.Client { //nolint:ireturn // controller-runtime client.Client is an interface by design
 	t.Helper()
-	deployDir := repoDeployDir(t)
+	crdDir := repoCRDDir(t)
 	env := &envtest.Environment{
 		CRDDirectoryPaths: []string{
-			filepath.Join(deployDir, "csi.meshstor.io_meshstorvolumes.yaml"),
-			filepath.Join(deployDir, "csi.meshstor.io_meshstornodedevices.yaml"),
+			filepath.Join(crdDir, "csi.meshstor.io_meshstorvolumes.yaml"),
+			filepath.Join(crdDir, "csi.meshstor.io_meshstornodedevices.yaml"),
 		},
 		ErrorIfCRDPathMissing: true,
 	}
@@ -113,11 +113,11 @@ func ApplyPartition( //nolint:revive // force is a test-only knob for apply sema
 	return cli.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(obj), opts...)
 }
 
-func repoDeployDir(t *testing.T) string {
+func repoCRDDir(t *testing.T) string {
 	t.Helper()
-	abs, err := filepath.Abs(filepath.Join("..", "..", "deploy"))
+	abs, err := filepath.Abs(filepath.Join("..", "..", "config", "crd", "bases"))
 	if err != nil {
-		t.Fatalf("resolve deploy dir: %v", err)
+		t.Fatalf("resolve CRD dir: %v", err)
 	}
 
 	return abs

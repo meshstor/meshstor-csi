@@ -12,7 +12,8 @@ make lint || :
 sudo make test
 # echo "$GHCR_PASSWORD" | buildah login --password-stdin --username meshkola ghcr.io
 make docker-push
-kubectl delete -f deploy || :
+kubectl delete ns meshstor || :
+helm uninstall --namespace meshstor meshstor || :
 for node in $(kubectl get nodes -o jsonpath='{.items[*].status.addresses[?(@.type=="InternalIP")].address}'); do
   ssh "$node" sudo crictl rmi ghcr.io/meshstor/meshstor-csi:edge || :
 done
@@ -20,7 +21,9 @@ kubectl wait --for=delete ns/meshstor --timeout=2m || :
 kubectl wait --for=delete ns/meshstor-e2e --timeout=2m || :
 kubectl create ns meshstor --dry-run=client -o yaml | kubectl apply -f -
 kubectl create ns meshstor-e2e --dry-run=client -o yaml | kubectl apply -f -
-kubectl apply -f deploy
+kubectl create secret -n meshstor docker-registry ghcr.io --docker-server=ghcr.io --docker-email=mykola@meshstor.io --docker-username=meshkola --docker-password=$GHCR_PASSWORD
+kubectl create secret -n meshstor-e2e docker-registry ghcr.io --docker-server=ghcr.io --docker-email=mykola@meshstor.io --docker-username=meshkola --docker-password=$GHCR_PASSWORD
+helm install meshstor ./charts/meshstor-csi  --namespace meshstor --set image.tag=edge --set crds.keep=false --set imagePullSecrets=ghcr.io
 
 # watch -n 1 kubectl get -A -o wide pods,pvc,pv,msvol,msnd
 # kubectl logs -n meshstor -c csi-plugin pod/meshstor-csi-node-xxxxx -f | egrep -v 'call started|call finished'
