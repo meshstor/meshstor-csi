@@ -35,7 +35,7 @@ var (
 	}
 )
 
-func (n *NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64) ([]meshstorv1.MeshStorNodeDevice, error) {
+func (n NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64) ([]meshstorv1.MeshStorNodeDevice, error) {
 	if !n.IsLocal {
 		return n.PreSelectedDevices, nil
 	}
@@ -84,7 +84,7 @@ func (n *NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64)
 	return selectedDevices, nil
 }
 
-func (n *NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, capacityBytes uint64) ([]meshstorv1.MeshStorNodeDevice, error) {
+func (n NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, capacityBytes uint64) ([]meshstorv1.MeshStorNodeDevice, error) {
 	selectedDevices, err := n.GetSelectedDevices(ctx, capacityBytes)
 	if err != nil {
 		return nil, err
@@ -107,7 +107,7 @@ func (n *NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volume
 	return selectedDevices, nil
 }
 
-func (n *NodeInfo) GetMultiQueueRatio(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, capacityBytes uint64) (float64, error) {
+func (n NodeInfo) GetMultiQueueRatio(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, capacityBytes uint64) (float64, error) {
 	selectedDevices, err := n.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, capacityBytes)
 	if err != nil {
 		return math.MaxFloat64, err

@@ -5,6 +5,7 @@ package nodeinfo
 
 import (
 	"context"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,7 +23,57 @@ type NodeInfo struct {
 	IsTCPReachable     bool
 	IsLocal            bool
 	Unschedulable      bool
+	Ready              bool
 	PreSelectedDevices []meshstorv1.MeshStorNodeDevice
+}
+
+// DriverAliveThreshold bounds how recent an MSND.Status.UpdatedAt must
+// be for us to consider the node's CSI driver alive. 6 ticks (= 60s)
+// tolerates brief kubelet hiccups without flapping, and is still far
+// under MemberMissingTimeout (15 min).
+const DriverAliveThreshold = 6 * k8s.TickInterval
+
+// driverAlive reports whether at least one device status was updated
+// within DriverAliveThreshold. An empty or all-nil slice is treated
+// as "no heartbeat yet" and returns false.
+func driverAlive(devices []meshstorv1.MeshStorNodeDevice, now time.Time) bool {
+	for _, d := range devices {
+		if d.Status.UpdatedAt == nil {
+			continue
+		}
+		if now.Sub(d.Status.UpdatedAt.Time) < DriverAliveThreshold {
+			return true
+		}
+	}
+
+	return false
+}
+
+// CanHostNewPartitions: this node is a legal placement target for new
+// partitions. Used by ScoreNodes and NodeStageVolume. Capacity is
+// checked separately by the scorer's countDrivesWithCapacity.
+func (n NodeInfo) CanHostNewPartitions() bool {
+	return n.Ready && !n.Unschedulable && (n.IsTCPReachable || n.IsRDMAReachable)
+}
+
+// CanCleanupDeletions: we can trust this node's reconciler to drain its
+// StateDeleting queue.
+func (n NodeInfo) CanCleanupDeletions() bool {
+	return n.Ready
+}
+
+// PreferredDrainSource: drain MD members from this node first. Fires
+// for cordoned nodes (intentional drain) and for unhealthy ones
+// (driver dead or NotReady).
+func (n NodeInfo) PreferredDrainSource() bool {
+	return n.Unschedulable || !n.Ready
+}
+
+// ShouldLogImportErrors: emit import-failure log entries only when the
+// owner is known healthy; otherwise noise floods the logs during
+// legitimate node outages.
+func (n NodeInfo) ShouldLogImportErrors() bool {
+	return n.Ready
 }
 
 //nolint:funlen // it is just long, not complex
@@ -60,15 +111,11 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 		}
 	}
 
+	now := time.Now()
+
 	for _, node := range nodes {
 		nodeInfo := NodeInfo{NodeID: node.GetName()}
 		nodeInfo.Unschedulable = node.Spec.Unschedulable
-
-		// skip node if it is offline
-		if !k8s.IsNodeReady(node) {
-			// no log entry here, because lack of node is should be logged on upper level only if node is nessesary
-			continue
-		}
 
 		// add pre-selected block devices
 		preSelectedBlockDevices := k8s.ParseSelectedBlockDevicesLabelValue(node.GetLabels())
@@ -91,6 +138,10 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 			nodeInfo.PreSelectedDevices = append(nodeInfo.PreSelectedDevices, nodeDevice)
 		}
 
+		// Ready = k8s Ready condition AND driver heartbeat fresh.
+		// Local node's driver is trivially alive (we are it), handled below.
+		nodeInfo.Ready = k8s.IsNodeReady(node) && driverAlive(nodeInfo.PreSelectedDevices, now)
+
 		// add network addresses
 		nodeInfo.TCPAddresses, nodeInfo.RDMAAddresses = k8s.GetNodeNetworkAddress(ctx, node)
 		if node.GetName() == localNodeID {
@@ -99,6 +150,9 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 			nodeInfo.IsTCPReachable = nodeInfo.TCPAddresses != ""
 			nodeInfo.IsRDMAReachable = nodeInfo.RDMAAddresses != ""
 			nodeInfo.IsLocal = true
+			// Local: the driver that populated PreSelectedDevices.Status is us.
+			// Ignore driverAlive and trust k8s Ready alone.
+			nodeInfo.Ready = k8s.IsNodeReady(node)
 			resultNodes[node.GetName()] = nodeInfo
 
 			continue
@@ -127,6 +181,10 @@ func GetLocalNode(ctx context.Context, k8sClient *k8s.Client, localNodeID string
 	}
 
 	nodeInfo := NodeInfo{NodeID: node.GetName(), IsLocal: true}
+	nodeInfo.Unschedulable = node.Spec.Unschedulable
+	// Local: the driver that would populate MSND.Status is this process.
+	// Ignore driverAlive and trust k8s Ready alone.
+	nodeInfo.Ready = k8s.IsNodeReady(node)
 	preSelectedBlockDevices := k8s.ParseSelectedBlockDevicesLabelValue(node.GetLabels())
 	for _, device := range preSelectedBlockDevices {
 		nodeDevice := meshstorv1.MeshStorNodeDevice{
@@ -165,7 +223,7 @@ func getLocalNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, 
 	return localNodeTCPAddresses, localNodeRDMAAddresses, nil
 }
 
-func (n *NodeInfo) GetNetworkLatency() float64 {
+func (n NodeInfo) GetNetworkLatency() float64 {
 	// TODO: implement network latency measurement
 	return 0.0
 }
