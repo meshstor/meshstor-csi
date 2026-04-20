@@ -201,6 +201,37 @@ func TestUpdateVolumeMDStats_PatchesStatsAndPhase(t *testing.T) {
 	assert.Equal(t, k8s.PhaseSyncing, got.Status.Phase)
 }
 
+func TestUpdateVolumeMDStats_ClearsCountersOnRecovery(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Status.FailedDevices = 1
+	vol.Status.DownDevices = 1
+	vol.Status.ActiveDevices = 1
+	vol.Status.TotalDevices = 2
+	vol.Status.MDState = "active"
+	vol.Status.SyncPercentage = "50%"
+	cli := newFakeClientWithVolume(t, vol)
+
+	healthy := &procfs.MDStat{
+		ActivityState:   "active",
+		DisksTotal:      2,
+		DisksActive:     2,
+		DisksFailed:     0,
+		DisksDown:       0,
+		BlocksSyncedPct: 100.0,
+	}
+	err := cli.UpdateVolumeMDStats(context.Background(), testVolumeName, healthy, k8s.PhaseSynced)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, int64(0), got.Status.FailedDevices)
+	assert.Equal(t, int64(0), got.Status.DownDevices)
+	assert.Equal(t, int64(2), got.Status.ActiveDevices)
+	assert.Equal(t, int64(2), got.Status.TotalDevices)
+	assert.Equal(t, "100%", got.Status.SyncPercentage)
+	assert.Equal(t, k8s.PhaseSynced, got.Status.Phase)
+}
+
 func TestUpdateVolumeMDStats_NilStatIsNoop(t *testing.T) {
 	t.Parallel()
 	vol := makeVolume()

@@ -13,6 +13,7 @@ package k8s
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -199,24 +200,29 @@ func (c *Client) UpdateVolumeMDStats(
 		return nil
 	}
 
-	base := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	// Seed base with a placeholder MDState so MergeFrom computes an explicit
-	// diff even when the new value happens to equal the zero value.
-	base.Status.MDState = "__diff__"
-	patch := client.MergeFrom(base.DeepCopy())
-
-	updated := base.DeepCopy()
-	updated.Status.MDState = mdStat.ActivityState
-	updated.Status.TotalDevices = mdStat.DisksTotal
-	updated.Status.ActiveDevices = mdStat.DisksActive
-	updated.Status.FailedDevices = mdStat.DisksFailed
-	updated.Status.DownDevices = mdStat.DisksDown
-	updated.Status.SyncPercentage = fmt.Sprintf("%.0f%%", mdStat.BlocksSyncedPct)
+	// Build the merge patch manually: the status counters carry `omitempty`,
+	// so encoding/json would drop zero values and a client.MergeFrom patch
+	// could never reset FailedDevices or DownDevices back to 0 after a
+	// member recovers. RawPatch bypasses the tag and writes every field.
+	body := map[string]any{
+		"mdState":        mdStat.ActivityState,
+		"totalDevices":   mdStat.DisksTotal,
+		"activeDevices":  mdStat.DisksActive,
+		"failedDevices":  mdStat.DisksFailed,
+		"downDevices":    mdStat.DisksDown,
+		"syncPercentage": fmt.Sprintf("%.0f%%", mdStat.BlocksSyncedPct),
+	}
 	if phase != "" {
-		updated.Status.Phase = phase
+		body["phase"] = phase
+	}
+	raw, err := json.Marshal(map[string]any{"status": body})
+	if err != nil {
+		return err
 	}
 
-	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+	obj := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
+
+	return c.inner.Status().Patch(ctx, obj, client.RawPatch(types.MergePatchType, raw), client.FieldOwner(FieldManagerNonPartition))
 }
 
 // ReplaceVolumeStatusPartitions replaces .status.partitions with the
