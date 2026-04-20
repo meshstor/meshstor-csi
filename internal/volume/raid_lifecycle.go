@@ -30,7 +30,8 @@ const keepAliveTimeout = 1 * time.Second
 
 // FindFaultyOrSlowestPartition measures NVMe controller latency for all remote
 // partitions in the MD device and returns the one with the highest latency.
-// Partitions on draining (unschedulable) nodes are prioritized over latency.
+// Partitions on preferred-drain-source nodes (cordoned or unhealthy) are
+// prioritized over latency so members on those nodes get evicted first.
 func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDeviceName string, nodes map[string]nodeinfo.NodeInfo) (*blkid.DeviceInfo, error) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
@@ -55,10 +56,10 @@ func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDev
 			continue
 		}
 
-		// Prioritize partitions on draining (unschedulable) nodes
+		// Prioritize partitions on drain-source nodes (cordoned or unhealthy)
 		sourceNodeID := nvmeof.ParseRemoteNodeIDFromNQN(device.NVMEoFQualifiedName)
 		if drainingPartition == nil {
-			if node, found := nodes[sourceNodeID]; found && node.Unschedulable {
+			if node, found := nodes[sourceNodeID]; found && node.PreferredDrainSource() {
 				d := device
 				drainingPartition = &d
 

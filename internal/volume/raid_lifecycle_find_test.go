@@ -24,6 +24,7 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 	mdDeviceName := "md0"
 	remoteNQN := "nqn.2025-12.io.meshstor:tcp:remote-node:local-node"
 	drainingNQN := "nqn.2025-12.io.meshstor:tcp:draining-node:local-node"
+	unhealthyNQN := "nqn.2025-12.io.meshstor:tcp:unhealthy-node:local-node"
 
 	tests := []struct {
 		name        string
@@ -40,7 +41,7 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
 				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "faulty", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-2"},
 			},
-			nodes:    map[string]nodeinfo.NodeInfo{"remote-node": {}},
+			nodes:    map[string]nodeinfo.NodeInfo{"remote-node": {Ready: true}},
 			wantName: "nvme1n1p1",
 		},
 		{
@@ -50,8 +51,21 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: drainingNQN, PartitionUUID: "uuid-2"},
 			},
 			nodes: map[string]nodeinfo.NodeInfo{
-				"remote-node":   {},
-				"draining-node": {Unschedulable: true},
+				"remote-node":   {Ready: true},
+				"draining-node": {Ready: true, Unschedulable: true},
+			},
+			latencies: map[string]time.Duration{"nvme0n1p1": 500 * time.Millisecond},
+			wantName:  "nvme1n1p1",
+		},
+		{
+			name: "unhealthy_node_prioritized_over_slow",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: unhealthyNQN, PartitionUUID: "uuid-2"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node":    {Ready: true},
+				"unhealthy-node": {Ready: false},
 			},
 			latencies: map[string]time.Duration{"nvme0n1p1": 500 * time.Millisecond},
 			wantName:  "nvme1n1p1",
@@ -63,8 +77,8 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:other-node:local-node", PartitionUUID: "uuid-2"},
 			},
 			nodes: map[string]nodeinfo.NodeInfo{
-				"remote-node": {},
-				"other-node":  {},
+				"remote-node": {Ready: true},
+				"other-node":  {Ready: true},
 			},
 			latencies: map[string]time.Duration{
 				"nvme0n1p1": 100 * time.Millisecond,
@@ -79,8 +93,8 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:other-node:local-node", PartitionUUID: "uuid-2"},
 			},
 			nodes: map[string]nodeinfo.NodeInfo{
-				"remote-node": {},
-				"other-node":  {},
+				"remote-node": {Ready: true},
+				"other-node":  {Ready: true},
 			},
 			latencies:   map[string]time.Duration{"nvme1n1p1": 100 * time.Millisecond},
 			latencyErrs: map[string]error{"nvme0n1p1": errors.New("nvme timeout")}, //nolint:err113
@@ -99,7 +113,7 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 			devices: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", Holders: []string{"md1"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
 			},
-			nodes:   map[string]nodeinfo.NodeInfo{"remote-node": {}},
+			nodes:   map[string]nodeinfo.NodeInfo{"remote-node": {Ready: true}},
 			wantNil: true,
 		},
 		{
@@ -107,7 +121,7 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 			devices: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
 			},
-			nodes:       map[string]nodeinfo.NodeInfo{"remote-node": {}},
+			nodes:       map[string]nodeinfo.NodeInfo{"remote-node": {Ready: true}},
 			latencyErrs: map[string]error{"nvme0n1p1": errors.New("nvme timeout")}, //nolint:err113
 			wantName:    "nvme0n1p1",
 		},
