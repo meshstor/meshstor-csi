@@ -103,9 +103,15 @@ new_mount_line=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
 	sh -c 'grep " /volume " /proc/mounts 2>/dev/null || true') || new_mount_line=""
 new_mount_opts=$(echo "${new_mount_line}" | awk '{print $4}')
 
-for opt in noatime nodiratime "logbufs=8" "logbsize=256k" inode64 largeio; do
+for opt in noatime nodiratime "logbufs=8" "logbsize=256k" inode64; do
 	if ! echo "${new_mount_opts}" | grep -q "${opt}"; then
 		log "  FAIL: ${opt} missing after restage"
+		ok=false
+	fi
+done
+for banned_opt in largeio swalloc allocsize; do
+	if echo "${new_mount_opts}" | grep -q "${banned_opt}"; then
+		log "  FAIL: ${banned_opt} unexpectedly present after restage"
 		ok=false
 	fi
 done
