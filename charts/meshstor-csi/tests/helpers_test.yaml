@@ -5,21 +5,37 @@ suite: helpers
 templates:
   - controller-statefulset.yaml
 tests:
-  - it: fullname uses release + chart name when release doesn't contain chart name
+  - it: fullname defaults to chart name regardless of release name
     release:
       name: prod
     asserts:
-      - matchRegex:
+      - equal:
           path: metadata.name
-          pattern: ^prod-meshstor-csi
+          value: meshstor-csi-controller
 
-  - it: fullname omits the chart-name prefix when release already contains it
+  - it: fullname is stable across release names (matches storage-peer convention)
     release:
-      name: meshstor-csi-prod
+      name: anything
     asserts:
-      - matchRegex:
+      - equal:
           path: metadata.name
-          pattern: ^meshstor-csi-prod
+          value: meshstor-csi-controller
+
+  - it: fullnameOverride replaces the base name
+    set:
+      fullnameOverride: custom
+    asserts:
+      - equal:
+          path: metadata.name
+          value: custom-controller
+
+  - it: nameOverride replaces the chart name default
+    set:
+      nameOverride: meshcsi
+    asserts:
+      - equal:
+          path: metadata.name
+          value: meshcsi-controller
 
   - it: labels include chart, managed-by, and instance
     release:

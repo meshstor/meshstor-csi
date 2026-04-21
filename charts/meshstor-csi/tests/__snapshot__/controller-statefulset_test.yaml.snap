@@ -10,7 +10,7 @@ snapshot matches:
         app.kubernetes.io/name: meshstor-csi
         app.kubernetes.io/version: 0.1.0
         helm.sh/chart: meshstor-csi-0.1.0
-      name: RELEASE-NAME-meshstor-csi-controller
+      name: meshstor-csi-controller
       namespace: NAMESPACE
     spec:
       replicas: 1
@@ -19,7 +19,7 @@ snapshot matches:
           app.kubernetes.io/component: controller
           app.kubernetes.io/instance: RELEASE-NAME
           app.kubernetes.io/name: meshstor-csi
-      serviceName: RELEASE-NAME-meshstor-csi-controller
+      serviceName: meshstor-csi-controller
       template:
         metadata:
           annotations:
@@ -123,7 +123,7 @@ snapshot matches:
                 - mountPath: /csi
                   name: socket-dir
           priorityClassName: system-cluster-critical
-          serviceAccountName: RELEASE-NAME-meshstor-csi-controller
+          serviceAccountName: meshstor-csi-controller
           tolerations:
             - key: CriticalAddonsOnly
               operator: Exists

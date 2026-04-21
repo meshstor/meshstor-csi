@@ -10,7 +10,7 @@ snapshot matches:
         app.kubernetes.io/name: meshstor-csi
         app.kubernetes.io/version: 0.1.0
         helm.sh/chart: meshstor-csi-0.1.0
-      name: RELEASE-NAME-meshstor-csi-node
+      name: meshstor-csi-node
       namespace: NAMESPACE
     spec:
       selector:
@@ -111,7 +111,7 @@ snapshot matches:
           dnsPolicy: ClusterFirstWithHostNet
           hostNetwork: true
           priorityClassName: system-node-critical
-          serviceAccountName: RELEASE-NAME-meshstor-csi-node
+          serviceAccountName: meshstor-csi-node
           tolerations:
             - operator: Exists
           volumes:

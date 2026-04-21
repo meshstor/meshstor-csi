@@ -24,9 +24,9 @@ tests:
     release:
       name: prod
     asserts:
-      - matchRegex:
+      - equal:
           path: spec.template.spec.serviceAccountName
-          pattern: ^prod-meshstor-csi-controller
+          value: meshstor-csi-controller
 
   - it: priorityClassName defaults to system-cluster-critical
     asserts:

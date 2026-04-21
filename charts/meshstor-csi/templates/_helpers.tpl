@@ -6,20 +6,18 @@ Expand the name of the chart.
 {{- end }}
 
 {{/*
-Create a default fully qualified app name. Truncated to 63 chars because
-Kubernetes name fields are bounded at 63 chars. If the release name already
-contains the chart name, skip the prefix to avoid "meshstor-meshstor".
+Fully qualified app name. Defaults to the chart name (e.g., "meshstor-csi")
+so workload names are stable regardless of release name — matching the
+convention used by cluster-singleton storage charts (aws-ebs-csi-driver,
+aws-efs-csi-driver, longhorn, rook-ceph). Truncated to 63 chars for the
+Kubernetes name bound. Use `fullnameOverride` to run multiple instances
+in the same namespace.
 */}}
 {{- define "meshstor.fullname" -}}
 {{- if .Values.fullnameOverride }}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
 {{- else }}
-{{- $name := default .Chart.Name .Values.nameOverride }}
-{{- if contains $name .Release.Name }}
-{{- .Release.Name | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
-{{- end }}
+{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
 {{- end }}
 

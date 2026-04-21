@@ -1,9 +1,13 @@
 {{ include "meshstor.fullname" . }} has been installed.
 
-Driver name: io.meshstor.csi.mesh
+Release:     {{ .Release.Name }}
 Namespace:   {{ .Release.Namespace }}
+Driver name: io.meshstor.csi.mesh
 Chart:       {{ .Chart.Name }}-{{ .Chart.Version }}
 Image tag:   {{ default .Chart.AppVersion .Values.image.tag }}
+
+Inspect with:
+  helm status {{ .Release.Name }} --namespace {{ .Release.Namespace }}
 {{ if .Values.storageClasses }}
 StorageClasses created:
 {{- range .Values.storageClasses }}
