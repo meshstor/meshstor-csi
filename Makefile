@@ -89,10 +89,11 @@ shellcheck: ## Run shellcheck against code.
 
 .PHONY: test
 test: sync-kubebuilder-tags manifests generate fmt vet setup-envtest ## Run tests.
+	sysctl -w fs.inotify.max_user_instances=1024
 	mdadm --stop /dev/md777 || :
 	losetup -d /dev/loop777 || :
 	rm -rf /tmp/disk.img /tmp/csi-mount /tmp/csi-staging
-	dd if=/dev/zero of=/tmp/disk.img bs=1M count=514
+	dd if=/dev/zero of=/tmp/disk.img bs=1M count=640
 	losetup -P /dev/loop777 /tmp/disk.img
 	parted /dev/loop777 mklabel gpt
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
