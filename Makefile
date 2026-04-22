@@ -136,7 +136,7 @@ helm-docs: helm-docs-bin ## Regenerate chart README.md from values.yaml annotati
 
 .PHONY: helm-schema
 helm-schema: helm-values-schema-json-bin ## Regenerate chart values.schema.json from values.yaml annotations.
-	cd charts/meshstor-csi && $(HELM_VALUES_SCHEMA_JSON) -f values.yaml --output values.schema.json --draft 7 --indent 2 --use-helm-docs
+	cd charts/meshstor-csi && $(HELM_VALUES_SCHEMA_JSON) -f values.yaml --output values.schema.json --draft 7 --indent 2 --use-helm-docs --schema-root.additional-properties=false
 
 .PHONY: helm-lint
 helm-lint: ## Run helm lint against the meshstor-csi chart.

@@ -210,12 +210,25 @@
       "description": "Override the full name used for all resources. When set, takes precedence over `nameOverride` and the chart name.",
       "type": "string"
     },
+    "global": {
+      "description": "Global values shared between all subcharts",
+      "$comment": "Added automatically by 'helm schema' to allow this chart to be used as a Helm dependency, as the `additionalProperties` setting would otherwise collide with Helm's special 'global' values key.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
     "image": {
       "description": "Manager binary image. `tag` defaults to the chart's `appVersion`.",
       "type": "object",
       "properties": {
         "pullPolicy": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
         },
         "registry": {
           "type": "string"
@@ -438,7 +451,12 @@
               "type": "object",
               "properties": {
                 "pullPolicy": {
-                  "type": "string"
+                  "type": "string",
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
                 },
                 "registry": {
                   "type": "string"
@@ -463,7 +481,12 @@
               "type": "object",
               "properties": {
                 "pullPolicy": {
-                  "type": "string"
+                  "type": "string",
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
                 },
                 "registry": {
                   "type": "string"
@@ -488,7 +511,12 @@
               "type": "object",
               "properties": {
                 "pullPolicy": {
-                  "type": "string"
+                  "type": "string",
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
                 },
                 "registry": {
                   "type": "string"
@@ -513,7 +541,12 @@
               "type": "object",
               "properties": {
                 "pullPolicy": {
-                  "type": "string"
+                  "type": "string",
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
                 },
                 "registry": {
                   "type": "string"
@@ -591,7 +624,12 @@
           "type": "object",
           "properties": {
             "pullPolicy": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
             },
             "registry": {
               "type": "string"
@@ -613,5 +651,6 @@
         }
       }
     }
-  }
+  },
+  "additionalProperties": false
 }
