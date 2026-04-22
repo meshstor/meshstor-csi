@@ -160,7 +160,7 @@ if [ -n "${remote_node}" ]; then
 
 		# Verify driver is not crash-looping.
 		sleep 10
-		csi_pod=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}" \
+		csi_pod=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
 			--field-selector="spec.nodeName=${node}" \
 			-o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || true
 		if [ -n "${csi_pod}" ]; then

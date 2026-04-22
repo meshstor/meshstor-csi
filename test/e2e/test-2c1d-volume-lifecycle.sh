@@ -273,7 +273,7 @@ done <<<"${nodes_and_uuids}"
 # Verify CSI pods are still healthy on all nodes.
 all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
 for node in ${all_nodes}; do
-	csi_pod=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}" \
+	csi_pod=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
 		--field-selector="spec.nodeName=${node}" \
 		-o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || true
 	if [ -n "${csi_pod}" ]; then

@@ -10,6 +10,7 @@ kubectl delete ns meshstor-e2e || :
 make
 make lint || :
 sudo make test
+make helm-test
 # echo "$GHCR_PASSWORD" | buildah login --password-stdin --username meshkola ghcr.io
 make docker-push
 kubectl delete ns meshstor || :

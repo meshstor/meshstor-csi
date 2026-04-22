@@ -27,6 +27,11 @@ EXPECTED_DEVICES=$(($NUMBER_OF_COPIES * $DRIVES_PER_COPY))
 PROVISIONER="io.meshstor.csi.mesh"
 DS_NAME="meshstor-csi-node"
 STS_NAME="meshstor-csi-controller"
+# Pod label selectors emitted by the Helm chart (recommended Kubernetes
+# labels). The DS_NAME / STS_NAME constants above are still used to query
+# the DaemonSet / StatefulSet objects by name.
+CSI_NODE_SELECTOR="app.kubernetes.io/name=meshstor-csi,app.kubernetes.io/component=node"
+CSI_CONTROLLER_SELECTOR="app.kubernetes.io/name=meshstor-csi,app.kubernetes.io/component=controller"
 
 E2E_PASS=0
 E2E_FAIL=0
@@ -123,9 +128,9 @@ start_log_collection() {
 	_LOG_START_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
 	local controller_pods node_pods log_file
-	controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${STS_NAME}" \
+	controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_CONTROLLER_SELECTOR}" \
 		-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
-	node_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}" \
+	node_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
 		-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
 
 	for pod in ${controller_pods}; do
@@ -171,9 +176,9 @@ stop_log_collection() {
 	# Capture a final snapshot to cover pods that restarted mid-test.
 	if [ -n "${_LOG_START_TIME}" ]; then
 		local controller_pods node_pods
-		controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${STS_NAME}" \
+		controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_CONTROLLER_SELECTOR}" \
 			-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
-		node_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}" \
+		node_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
 			-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
 
 		for pod in ${controller_pods}; do
@@ -236,7 +241,7 @@ snapshot_csi_restart_baseline() {
 	: >"${_RESTART_BASELINE_FILE}"
 
 	local label
-	for label in "app=${STS_NAME}" "app=${DS_NAME}"; do
+	for label in "${CSI_CONTROLLER_SELECTOR}" "${CSI_NODE_SELECTOR}"; do
 		kubectl get pods -n "${CSI_NAMESPACE}" -l "${label}" \
 			-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{"\n"}{range .status.containerStatuses[*]}{"  "}{.name}{" "}{.restartCount}{"\n"}{end}{end}' \
 			2>/dev/null \
@@ -269,7 +274,7 @@ assert_no_csi_restarts() {
 	local current_file="${_TEST_LOG_DIR}/restart-current.txt"
 	: >"${current_file}"
 	local label
-	for label in "app=${STS_NAME}" "app=${DS_NAME}"; do
+	for label in "${CSI_CONTROLLER_SELECTOR}" "${CSI_NODE_SELECTOR}"; do
 		kubectl get pods -n "${CSI_NAMESPACE}" -l "${label}" \
 			-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{"\n"}{range .status.containerStatuses[*]}{"  "}{.name}{" "}{.restartCount}{"\n"}{end}{end}' \
 			2>/dev/null \
@@ -1015,7 +1020,7 @@ restart_csi_node_on() {
 	log "Deleting CSI node pod on node ${node}"
 	local pod
 	pod=$(
-		kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}" \
+		kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
 			--field-selector="spec.nodeName=${node}" \
 			-o jsonpath='{.items[0].metadata.name}' 2>/dev/null
 	)
@@ -1026,12 +1031,12 @@ restart_csi_node_on() {
 
 restart_all_csi_nodes() {
 	log "Deleting all CSI node pods"
-	kubectl delete pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}"
+	kubectl delete pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}"
 }
 
 restart_csi_controller() {
 	log "Deleting CSI controller pod"
-	kubectl delete pods -n "${CSI_NAMESPACE}" -l "app=${STS_NAME}"
+	kubectl delete pods -n "${CSI_NAMESPACE}" -l "${CSI_CONTROLLER_SELECTOR}"
 }
 
 # exec_on_csi_pod runs a command inside the csi-plugin container on a given node.
@@ -1040,7 +1045,7 @@ exec_on_csi_pod() {
 	shift
 	local pod
 	pod=$(
-		kubectl get pods -n "${CSI_NAMESPACE}" -l "app=${DS_NAME}" \
+		kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
 			--field-selector="spec.nodeName=${node}" \
 			-o jsonpath='{.items[0].metadata.name}' 2>/dev/null
 	)
