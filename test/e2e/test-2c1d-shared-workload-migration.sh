@@ -1,0 +1,96 @@
+#!/bin/bash
+# Copyright 2026 Mykola Marzhan
+# SPDX-License-Identifier: Apache-2.0
+#
+# Test: shared-workload pod migration retires the previous owner's partition.
+#
+# WHY THIS TEST EXISTS:
+# When a shared-workload pod migrates to a different node, the driver must
+# not leak the previous owner's local partition in status.partitions. The
+# driver flips the previous owner's entry to StateReplacing, which is then
+# driven to StateDeleting and torn down by the owner-node reconciler.
+# Regressions here contaminate the baseline of the next test's leak
+# detector (FATAL preconditions fail).
+
+. "$(dirname "$0")/lib.sh"
+init_test
+
+TEST_NAME="2c1d-shared-workload-migration"
+wl_name="${E2E_WORKLOAD:-shared}"
+pvc="e2e-pvc-${wl_name}"
+
+# ---------- cleanup ----------
+cleanup_shared_migration() {
+	all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
+	for n in ${all_nodes}; do
+		kubectl uncordon "${n}" 2>/dev/null || true
+	done
+}
+_TEST_CLEANUP_FN=cleanup_shared_migration
+
+# ---------- ensure shared workload exists and is ready ----------
+if ! kubectl get pvc -n "${TEST_NAMESPACE}" "${pvc}" >/dev/null 2>&1; then
+	die "${TEST_NAME}: shared PVC ${pvc} missing; run under orchestrated mode (all.sh)"
+fi
+wait_workload_ready "${wl_name}" 300
+
+original_node=$(get_workload_node "${wl_name}")
+[ -z "${original_node}" ] && die "${TEST_NAME}: cannot determine workload node"
+log "Shared workload running on node ${original_node}"
+
+vol_name=$(get_pv_from_pvc "${pvc}")
+[ -z "${vol_name}" ] && die "${TEST_NAME}: cannot determine PV name from PVC"
+log "Volume: ${vol_name}"
+
+wait_msvol_phase "${vol_name}" "Synced" 300 ||
+	die "${TEST_NAME}: volume did not reach Synced phase before migration"
+
+pre_partitions=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.partitions}' | jq 'length')
+if [ "${pre_partitions}" != "${EXPECTED_DEVICES}" ]; then
+	die "${TEST_NAME}: precondition failed: partitions=${pre_partitions}, expected=${EXPECTED_DEVICES}"
+fi
+
+# ---------- force migration to a different node ----------
+log "Cordoning ${original_node} to force reschedule"
+cordon_node "${original_node}"
+
+pod=$(get_workload_pod "${wl_name}")
+log "Deleting pod ${pod} to trigger reschedule"
+kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
+
+wait_pod_on_different_node "${wl_name}" "${original_node}" 300
+wait_workload_ready "${wl_name}" 300
+
+new_node=$(get_workload_node "${wl_name}")
+log "Shared workload rescheduled to node ${new_node}"
+if [ "${new_node}" = "${original_node}" ]; then
+	fail "${TEST_NAME}: pod did not migrate (still on ${original_node})"
+fi
+
+# ---------- uncordon original so auto-heal can tear down the stale partition ----------
+uncordon_node "${original_node}"
+
+# ---------- assert heal: phase Synced, activeDevices and partitions both == EXPECTED_DEVICES ----------
+log "Waiting for shared volume to heal with no surplus partitions"
+elapsed=0
+timeout=300
+phase=""
+active=0
+partitions=0
+while [ "${elapsed}" -lt "${timeout}" ]; do
+	sleep 10
+	elapsed=$((elapsed + 10))
+	phase=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
+	active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
+	active="${active:-0}"
+	partitions=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.partitions}' 2>/dev/null | jq 'length') || partitions=0
+	partitions="${partitions:-0}"
+	if [ "${phase}" = "Synced" ] &&
+		[ "${active}" = "${EXPECTED_DEVICES}" ] &&
+		[ "${partitions}" = "${EXPECTED_DEVICES}" ]; then
+		pass "${TEST_NAME}: healed in ${elapsed}s (phase=${phase}, active=${active}/${EXPECTED_DEVICES}, partitions=${partitions}/${EXPECTED_DEVICES})"
+		exit 0
+	fi
+done
+
+fail "${TEST_NAME}: did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${partitions}/${EXPECTED_DEVICES})"
