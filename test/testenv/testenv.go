@@ -115,7 +115,7 @@ func ApplyPartition( //nolint:revive // force is a test-only knob for apply sema
 
 func repoCRDDir(t *testing.T) string {
 	t.Helper()
-	abs, err := filepath.Abs(filepath.Join("..", "..", "config", "crd", "bases"))
+	abs, err := filepath.Abs(filepath.Join("..", "..", "config", "crd"))
 	if err != nil {
 		t.Fatalf("resolve CRD dir: %v", err)
 	}

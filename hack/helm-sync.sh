@@ -6,7 +6,7 @@
 # Run automatically by `make helm-sync` after `make manifests`.
 #
 # Artefacts written:
-#   charts/meshstor-csi/templates/crds/*.yaml          (from config/crd/bases/)
+#   charts/meshstor-csi/templates/crds/*.yaml          (from config/crd/)
 #   charts/meshstor-csi/templates/_generated-rules-node.tpl  (from config/rbac/)
 #
 # The controller ClusterRole stays hand-written because it contains CSI
@@ -30,9 +30,9 @@ echo "helm-sync: copying CRDs"
 CRDS_DST="$CHART_DIR/templates/crds"
 mkdir -p "$CRDS_DST"
 shopt -s nullglob
-crds=("$CONFIG_DIR"/crd/bases/csi.meshstor.io_*.yaml)
+crds=("$CONFIG_DIR"/crd/csi.meshstor.io_*.yaml)
 if [[ ${#crds[@]} -eq 0 ]]; then
-  echo "helm-sync: no CRDs in $CONFIG_DIR/crd/bases/ — run 'make manifests' first" >&2
+  echo "helm-sync: no CRDs in $CONFIG_DIR/crd/ — run 'make manifests' first" >&2
   exit 1
 fi
 for src in "${crds[@]}"; do

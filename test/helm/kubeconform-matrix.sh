@@ -24,7 +24,7 @@ else
 fi
 
 mkdir -p "$BUILD_DIR/schemas"
-for crd in "$CONFIG_DIR"/crd/bases/*.yaml; do
+for crd in "$CONFIG_DIR"/crd/*.yaml; do
   python3 "$REPO_ROOT/hack/openapi2jsonschema.py" "$crd" --output "$BUILD_DIR/schemas"
 done
 

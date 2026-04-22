@@ -66,7 +66,7 @@ manifests: controller-gen ## Generate ClusterRole and CustomResourceDefinition o
 	  rbac:roleName=meshstor-csi-node,fileName=clusterrole-node.yaml \
 	  crd \
 	  paths="./..." \
-	  output:crd:artifacts:config=config/crd/bases \
+	  output:crd:artifacts:config=config/crd \
 	  output:rbac:artifacts:config=config/rbac
 	$(MAKE) helm-sync
 
