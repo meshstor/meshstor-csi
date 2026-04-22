@@ -432,12 +432,12 @@ assert_shared_volume_healed() {
 	phase=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
 	active=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
 	active="${active:-0}"
-	partitions=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.partitions}' 2>/dev/null |
-		jq 'length' 2>/dev/null) || partitions=0
+	partitions=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.partitions}' 2>/dev/null \
+		| jq 'length' 2>/dev/null) || partitions=0
 	partitions="${partitions:-0}"
-	if [ "${phase}" = "Synced" ] &&
-		[ "${active}" = "${EXPECTED_DEVICES}" ] &&
-		[ "${partitions}" = "${EXPECTED_DEVICES}" ]; then
+	if [ "${phase}" = "Synced" ] \
+		&& [ "${active}" = "${EXPECTED_DEVICES}" ] \
+		&& [ "${partitions}" = "${EXPECTED_DEVICES}" ]; then
 		return 0
 	fi
 
@@ -450,12 +450,12 @@ assert_shared_volume_healed() {
 		phase=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
 		active=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
 		active="${active:-0}"
-		partitions=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.partitions}' 2>/dev/null |
-			jq 'length' 2>/dev/null) || partitions=0
+		partitions=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.partitions}' 2>/dev/null \
+			| jq 'length' 2>/dev/null) || partitions=0
 		partitions="${partitions:-0}"
-		if [ "${phase}" = "Synced" ] &&
-			[ "${active}" = "${EXPECTED_DEVICES}" ] &&
-			[ "${partitions}" = "${EXPECTED_DEVICES}" ]; then
+		if [ "${phase}" = "Synced" ] \
+			&& [ "${active}" = "${EXPECTED_DEVICES}" ] \
+			&& [ "${partitions}" = "${EXPECTED_DEVICES}" ]; then
 			log "WARNING: post-test shared volume auto-healed after ${elapsed}s — previous test left it degraded"
 			return 0
 		fi
