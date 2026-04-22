@@ -42,17 +42,46 @@ vol_name=$(get_pv_from_pvc "${pvc}")
 [ -z "${vol_name}" ] && die "${TEST_NAME}: cannot determine PV name from PVC"
 log "Volume: ${vol_name}"
 
-wait_msvol_phase "${vol_name}" "Synced" 300 ||
-	die "${TEST_NAME}: volume did not reach Synced phase before migration"
+wait_msvol_phase "${vol_name}" "Synced" 300 \
+	|| die "${TEST_NAME}: volume did not reach Synced phase before migration"
 
 pre_partitions=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.partitions}' | jq 'length')
 if [ "${pre_partitions}" != "${EXPECTED_DEVICES}" ]; then
 	die "${TEST_NAME}: precondition failed: partitions=${pre_partitions}, expected=${EXPECTED_DEVICES}"
 fi
 
-# ---------- force migration to a different node ----------
-log "Cordoning ${original_node} to force reschedule"
-cordon_node "${original_node}"
+# ---------- force migration to a node WITHOUT any partitions ----------
+# To actually exercise the stale-partition-leak path, the pod must land on
+# a node that has no existing partition for this volume. Otherwise the
+# migration is benign: the driver just re-mounts on an existing partition
+# node and never creates a new local partition.
+partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
+log "Partition nodes: ${partition_nodes}"
+
+nodes_to_cordon="${original_node}"
+for pn in ${partition_nodes}; do
+	case " ${nodes_to_cordon} " in
+	*" ${pn} "*) ;;
+	*) nodes_to_cordon="${nodes_to_cordon} ${pn}" ;;
+	esac
+done
+
+all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}')
+remaining=""
+for n in ${all_nodes}; do
+	case " ${nodes_to_cordon} " in
+	*" ${n} "*) ;;
+	*) remaining="${remaining} ${n}" ;;
+	esac
+done
+if [ -z "${remaining}" ]; then
+	die "${TEST_NAME}: no non-partition nodes available to migrate onto (need >=${EXPECTED_DEVICES}+1 nodes)"
+fi
+
+log "Cordoning workload + partition nodes: ${nodes_to_cordon}"
+for n in ${nodes_to_cordon}; do
+	cordon_node "${n}"
+done
 
 pod=$(get_workload_pod "${wl_name}")
 log "Deleting pod ${pod} to trigger reschedule"
@@ -63,12 +92,16 @@ wait_workload_ready "${wl_name}" 300
 
 new_node=$(get_workload_node "${wl_name}")
 log "Shared workload rescheduled to node ${new_node}"
-if [ "${new_node}" = "${original_node}" ]; then
-	fail "${TEST_NAME}: pod did not migrate (still on ${original_node})"
-fi
+for pn in ${partition_nodes}; do
+	if [ "${pn}" = "${new_node}" ]; then
+		fail "${TEST_NAME}: pod landed on a pre-existing partition node (${new_node}); cordoning logic failed to force non-partition landing"
+	fi
+done
 
-# ---------- uncordon original so auto-heal can tear down the stale partition ----------
-uncordon_node "${original_node}"
+# ---------- uncordon so auto-heal can tear down the stale partition ----------
+for n in ${nodes_to_cordon}; do
+	uncordon_node "${n}"
+done
 
 # ---------- assert heal: phase Synced, activeDevices and partitions both == EXPECTED_DEVICES ----------
 log "Waiting for shared volume to heal with no surplus partitions"
@@ -85,9 +118,9 @@ while [ "${elapsed}" -lt "${timeout}" ]; do
 	active="${active:-0}"
 	partitions=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.partitions}' 2>/dev/null | jq 'length') || partitions=0
 	partitions="${partitions:-0}"
-	if [ "${phase}" = "Synced" ] &&
-		[ "${active}" = "${EXPECTED_DEVICES}" ] &&
-		[ "${partitions}" = "${EXPECTED_DEVICES}" ]; then
+	if [ "${phase}" = "Synced" ] \
+		&& [ "${active}" = "${EXPECTED_DEVICES}" ] \
+		&& [ "${partitions}" = "${EXPECTED_DEVICES}" ]; then
 		pass "${TEST_NAME}: healed in ${elapsed}s (phase=${phase}, active=${active}/${EXPECTED_DEVICES}, partitions=${partitions}/${EXPECTED_DEVICES})"
 		exit 0
 	fi
