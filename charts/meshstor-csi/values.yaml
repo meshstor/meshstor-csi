@@ -235,13 +235,12 @@ storageClasses:
 tests:
   enabled: false
   image:
-    registry: docker.io
-    repository: library/busybox
-    tag: "1.37"
+    registry: ghcr.io
+    repository: meshstor/meshstor-test
+    tag: edge
     # @schema enum: [Always, IfNotPresent, Never]
     pullPolicy: IfNotPresent
-  # -- Defaults to the first entry in `.Values.storageClasses`.
-  storageClassName: ""
+  storageClassName: meshstor-replicated
   size: 1Gi
 
 # -- Escape hatch for arbitrary user-supplied resources. Each entry is
