@@ -2,55 +2,38 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "meshstor.controller.fullname" . }}
-  labels:
-    {{- include "meshstor.labels" . | nindent 4 }}
-    app.kubernetes.io/component: controller
-rules:
-  - apiGroups: [""]
-    resources: [nodes]
-    verbs: [get, list, patch]
-  - apiGroups: [""]
-    resources: [persistentvolumeclaims]
-    verbs: [get, list, watch]
-  - apiGroups: [""]
-    resources: [persistentvolumeclaims/status]
-    verbs: [patch]
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [list, watch]
-  - apiGroups: [""]
-    resources: [pods/eviction]
-    verbs: [create]
-  - apiGroups: [""]
-    resources: [persistentvolumes]
-    verbs: [list, watch, create, patch, delete]
-  - apiGroups: [""]
-    resources: [events]
-    verbs: [create]
-  - apiGroups: [storage.k8s.io]
-    resources: [storageclasses]
-    verbs: [list, watch]
-  - apiGroups: [csi.meshstor.io]
-    resources: [meshstornodedevices]
-    verbs: [create, delete, list, patch]
-  - apiGroups: [csi.meshstor.io]
-    resources: [meshstornodedevices/status]
-    verbs: [patch]
-  - apiGroups: [csi.meshstor.io]
-    resources: [meshstorvolumes]
-    verbs: [create, delete, get, list, update]
-  - apiGroups: [csi.meshstor.io]
-    resources: [meshstorvolumes/status]
-    verbs: [update]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
   name: {{ include "meshstor.node.fullname" . }}
   labels:
     {{- include "meshstor.labels" . | nindent 4 }}
     app.kubernetes.io/component: node
 rules:
 {{ include "meshstor.generated-rules-node" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "meshstor.controller.fullname" . }}
+  labels:
+    {{- include "meshstor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+rules:
+{{ include "meshstor.generated-rules-node" . }}
+- apiGroups: [""]
+  resources: [persistentvolumeclaims]
+  verbs: [list, watch]
+- apiGroups: [""]
+  resources: [persistentvolumeclaims/status]
+  verbs: [patch]
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [watch]
+- apiGroups: [""]
+  resources: [persistentvolumes]
+  verbs: [list, watch, create, patch, delete]
+- apiGroups: [""]
+  resources: [events]
+  verbs: [create]
+- apiGroups: [storage.k8s.io]
+  resources: [storageclasses]
+  verbs: [list, watch]
 {{- end }}
