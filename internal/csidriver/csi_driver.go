@@ -98,6 +98,17 @@ func (d *Driver) Run() error {
 		return err
 	}
 
+	// Sidecar containers run as root with all capabilities dropped (no
+	// CAP_DAC_OVERRIDE). The plugin runs as uid 65532, so the default
+	// socket mode 0755 leaves only the owner able to connect. Widen to
+	// 0666 so sidecars can reach us through DAC alone.
+	if scheme == "unix" {
+		err = os.Chmod(addr, 0o666)
+		if err != nil {
+			return fmt.Errorf("chmod unix socket %q: %w", addr, err)
+		}
+	}
+
 	d.grpcServer = grpc.NewServer(
 		grpc.UnaryInterceptor(addCacheAndLogging),
 	)
