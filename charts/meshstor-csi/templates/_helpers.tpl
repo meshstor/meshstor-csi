@@ -22,13 +22,44 @@ in the same namespace.
 {{- end }}
 
 {{/*
-Common labels applied to every rendered resource.
+Controller resource name — `<fullname>-controller`. Use in StatefulSet,
+controller Service, PDB, ClusterRole, (Cluster)RoleBinding, Role, ServiceAccount
+so every controller-scoped resource moves in lockstep with the StatefulSet.
+*/}}
+{{- define "meshstor.controller.fullname" -}}
+{{- printf "%s-controller" (include "meshstor.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end }}
+
+{{/*
+Node resource name — `<fullname>-node`. Used for the DaemonSet and its SA/RBAC.
+*/}}
+{{- define "meshstor.node.fullname" -}}
+{{- printf "%s-node" (include "meshstor.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end }}
+
+{{/*
+Common labels applied to every rendered resource. User-supplied
+`.Values.commonLabels` are merged in last and win on key collisions.
 */}}
 {{- define "meshstor.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 {{ include "meshstor.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- with .Values.commonLabels }}
+{{ toYaml . }}
+{{- end }}
+{{- end }}
+
+{{/*
+Common annotations applied to every rendered resource that opts in with
+`{{- include "meshstor.annotations" . | nindent N }}`. Emits nothing when
+`.Values.commonAnnotations` is empty.
+*/}}
+{{- define "meshstor.annotations" -}}
+{{- with .Values.commonAnnotations }}
+{{- toYaml . }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -58,25 +89,26 @@ Sidecar image reference. Pass a sidecar dict like .Values.sidecars.provisioner.
 {{- end }}
 
 {{/*
-Controller ServiceAccount name. Explicit override wins; otherwise
-{fullname}-controller.
+Controller ServiceAccount name. Explicit override wins; otherwise tracks
+the controller fullname.
 */}}
 {{- define "meshstor.controllerServiceAccountName" -}}
 {{- if .Values.serviceAccount.controller.name -}}
 {{- .Values.serviceAccount.controller.name -}}
 {{- else -}}
-{{- printf "%s-controller" (include "meshstor.fullname" .) -}}
+{{- include "meshstor.controller.fullname" . -}}
 {{- end -}}
 {{- end }}
 
 {{/*
-Node ServiceAccount name. Explicit override wins; otherwise {fullname}-node.
+Node ServiceAccount name. Explicit override wins; otherwise tracks the
+node fullname.
 */}}
 {{- define "meshstor.nodeServiceAccountName" -}}
 {{- if .Values.serviceAccount.node.name -}}
 {{- .Values.serviceAccount.node.name -}}
 {{- else -}}
-{{- printf "%s-node" (include "meshstor.fullname" .) -}}
+{{- include "meshstor.node.fullname" . -}}
 {{- end -}}
 {{- end }}
 

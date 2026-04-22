@@ -1,0 +1,67 @@
+{{- if .Values.tests.enabled -}}
+{{- $sc := .Values.tests.storageClassName -}}
+{{- if not $sc -}}
+{{- $sc = (index .Values.storageClasses 0).name -}}
+{{- end -}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "meshstor.fullname" . }}-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "meshstor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ $sc | quote }}
+  resources:
+    requests:
+      storage: {{ .Values.tests.size | quote }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "meshstor.fullname" . }}-test-mount
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "meshstor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
+spec:
+  restartPolicy: Never
+  {{- include "meshstor.imagePullSecrets" . | nindent 2 }}
+  containers:
+    - name: mount-test
+      image: "{{ .Values.tests.image.registry }}/{{ .Values.tests.image.repository }}:{{ .Values.tests.image.tag }}"
+      imagePullPolicy: {{ .Values.tests.image.pullPolicy }}
+      command:
+        - sh
+        - -c
+        - |
+          set -eu
+          echo "CSI volume mounted at /mnt" > /mnt/meshstor-test
+          cat /mnt/meshstor-test
+      volumeMounts:
+        - name: test
+          mountPath: /mnt
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+        readOnlyRootFilesystem: true
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: test
+      persistentVolumeClaim:
+        claimName: {{ include "meshstor.fullname" . }}-test
+{{- end }}

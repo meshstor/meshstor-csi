@@ -2,7 +2,7 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "meshstor.fullname" . }}-controller
+  name: {{ include "meshstor.controller.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "meshstor.labels" . | nindent 4 }}

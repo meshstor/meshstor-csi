@@ -1,14 +1,18 @@
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ include "meshstor.fullname" . }}-controller
+  name: {{ include "meshstor.controller.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "meshstor.labels" . | nindent 4 }}
     app.kubernetes.io/component: controller
+  {{- with (include "meshstor.annotations" .) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
 spec:
   replicas: {{ .Values.controller.replicaCount }}
-  serviceName: {{ include "meshstor.fullname" . }}-controller
+  serviceName: {{ include "meshstor.controller.fullname" . }}
   selector:
     matchLabels:
       {{- include "meshstor.selectorLabels" . | nindent 6 }}
@@ -67,22 +71,26 @@ spec:
             - containerPort: 9909
               name: healthz
               protocol: TCP
+          {{- with .Values.controller.livenessProbe }}
           livenessProbe:
-            failureThreshold: 5
-            httpGet:
-              path: /healthz
-              port: healthz
-            initialDelaySeconds: 10
-            periodSeconds: 10
-            timeoutSeconds: 3
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.controller.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.controller.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with .Values.controller.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- with .Values.controller.containerSecurityContext }}
           securityContext:
-            privileged: true
-            capabilities:
-              add: [SYS_ADMIN]
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - mountPath: /var/lib/csi/sockets/pluginproxy/
               name: socket-dir
@@ -103,6 +111,10 @@ spec:
           env:
             - name: ADDRESS
               value: /var/lib/csi/sockets/pluginproxy/csi.sock
+          {{- with .Values.controller.sidecarSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - mountPath: /var/lib/csi/sockets/pluginproxy/
               name: socket-dir
@@ -131,6 +143,10 @@ spec:
             periodSeconds: 20
             successThreshold: 1
             timeoutSeconds: 10
+          {{- with .Values.controller.sidecarSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - mountPath: /var/lib/csi/sockets/pluginproxy/
               name: socket-dir
@@ -145,6 +161,10 @@ spec:
               value: /csi/csi.sock
             - name: HEALTH_PORT
               value: "9909"
+          {{- with .Values.controller.sidecarSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - mountPath: /csi
               name: socket-dir

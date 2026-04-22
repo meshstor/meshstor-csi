@@ -1,11 +1,15 @@
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: {{ include "meshstor.fullname" . }}-node
+  name: {{ include "meshstor.node.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "meshstor.labels" . | nindent 4 }}
     app.kubernetes.io/component: node
+  {{- with (include "meshstor.annotations" .) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
 spec:
   selector:
     matchLabels:
@@ -71,20 +75,26 @@ spec:
             - containerPort: 9909
               name: healthz
               protocol: TCP
+          {{- with .Values.node.livenessProbe }}
           livenessProbe:
-            failureThreshold: 5
-            httpGet:
-              path: /healthz
-              port: healthz
-            initialDelaySeconds: 10
-            periodSeconds: 10
-            timeoutSeconds: 3
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.node.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.node.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with .Values.node.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- with .Values.node.containerSecurityContext }}
           securityContext:
-            privileged: true
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - mountPath: {{ .Values.node.kubeletDir }}
               mountPropagation: Bidirectional
@@ -115,6 +125,10 @@ spec:
               value: /csi/csi.sock
             - name: DRIVER_REG_SOCK_PATH
               value: {{ .Values.node.kubeletDir }}/plugins/io.meshstor.csi.mesh/csi.sock
+          {{- with .Values.node.sidecarSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - mountPath: /csi
               name: plugin-dir
@@ -131,6 +145,10 @@ spec:
               value: /csi/csi.sock
             - name: HEALTH_PORT
               value: "9909"
+          {{- with .Values.node.sidecarSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - mountPath: /csi
               name: plugin-dir

@@ -130,6 +130,14 @@ sync-kubebuilder-tags: ## Sync file-level kubebuilder RBAC tags from function-le
 helm-sync: yq ## Regenerate chart CRDs and RBAC rule fragments from config/.
 	./hack/helm-sync.sh
 
+.PHONY: helm-docs
+helm-docs: helm-docs-bin ## Regenerate chart README.md from values.yaml annotations.
+	$(HELM_DOCS) --chart-search-root charts --log-level warning
+
+.PHONY: helm-schema
+helm-schema: helm-values-schema-json-bin ## Regenerate chart values.schema.json from values.yaml annotations.
+	cd charts/meshstor-csi && $(HELM_VALUES_SCHEMA_JSON) -f values.yaml --output values.schema.json --draft 7 --indent 2 --use-helm-docs
+
 .PHONY: helm-lint
 helm-lint: ## Run helm lint against the meshstor-csi chart.
 	helm lint charts/meshstor-csi --strict
@@ -145,6 +153,13 @@ helm-kubeconform: kubeconform ## kubeconform against latest K8s version only (fa
 
 .PHONY: helm-test
 helm-test: helm-lint helm-unittest helm-kubeconform ## Run all fast helm tests.
+
+.PHONY: helm-docs-check
+helm-docs-check: helm-docs helm-schema ## Regenerate README.md / schema and fail if out of date.
+	@if ! git diff --exit-code charts/meshstor-csi/README.md charts/meshstor-csi/values.schema.json; then \
+	  echo "::error::helm-docs / helm-schema drift. Run 'make helm-docs helm-schema' and commit."; \
+	  exit 1; \
+	fi
 
 .PHONY: helm-install-smoke
 helm-install-smoke: ## Run helm install/uninstall smoke against the current kube-context.
@@ -222,6 +237,8 @@ SHFMT = $(LOCALBIN)/shfmt
 SETUP_ENVTEST ?= $(LOCALBIN)/setup-envtest
 YQ ?= $(LOCALBIN)/yq
 KUBECONFORM ?= $(LOCALBIN)/kubeconform
+HELM_DOCS ?= $(LOCALBIN)/helm-docs
+HELM_VALUES_SCHEMA_JSON ?= $(LOCALBIN)/helm-values-schema-json
 
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.20.0
@@ -233,6 +250,8 @@ SETUP_ENVTEST_VERSION ?= latest
 ENVTEST_K8S_VERSION ?= 1.34.x
 YQ_VERSION ?= v4.45.1
 KUBECONFORM_VERSION ?= v0.6.7
+HELM_DOCS_VERSION ?= v1.14.2
+HELM_VALUES_SCHEMA_JSON_VERSION ?= v2.3.1
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
@@ -268,6 +287,16 @@ $(YQ): $(LOCALBIN)
 kubeconform: $(KUBECONFORM) ## Download kubeconform locally if necessary.
 $(KUBECONFORM): $(LOCALBIN)
 	$(call go-install-tool,$(KUBECONFORM),github.com/yannh/kubeconform/cmd/kubeconform,$(KUBECONFORM_VERSION))
+
+.PHONY: helm-docs-bin
+helm-docs-bin: $(HELM_DOCS) ## Download helm-docs locally if necessary.
+$(HELM_DOCS): $(LOCALBIN)
+	$(call go-install-tool,$(HELM_DOCS),github.com/norwoodj/helm-docs/cmd/helm-docs,$(HELM_DOCS_VERSION))
+
+.PHONY: helm-values-schema-json-bin
+helm-values-schema-json-bin: $(HELM_VALUES_SCHEMA_JSON) ## Download helm-values-schema-json locally if necessary.
+$(HELM_VALUES_SCHEMA_JSON): $(LOCALBIN)
+	$(call go-install-tool,$(HELM_VALUES_SCHEMA_JSON),github.com/losisin/helm-values-schema-json/v2,$(HELM_VALUES_SCHEMA_JSON_VERSION))
 
 .PHONY: setup-envtest
 setup-envtest: $(SETUP_ENVTEST) ## Download setup-envtest locally if necessary.

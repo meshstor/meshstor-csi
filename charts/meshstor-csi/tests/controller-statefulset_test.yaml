@@ -76,6 +76,77 @@ tests:
           path: spec.template.spec.containers
           count: 4
 
+  - it: default nodeSelector targets Linux nodes
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector["kubernetes.io/os"]
+          value: linux
+
+  - it: pod-level seccompProfile defaults to RuntimeDefault
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+
+  - it: main container runs privileged with SYS_ADMIN
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.privileged
+          value: true
+      - contains:
+          path: spec.template.spec.containers[0].securityContext.capabilities.add
+          content: SYS_ADMIN
+
+  - it: sidecars are locked down (non-privileged, caps dropped, RO root)
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.allowPrivilegeEscalation
+          value: false
+      - contains:
+          path: spec.template.spec.containers[1].securityContext.capabilities.drop
+          content: ALL
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: livenessProbe is configurable via values
+    set:
+      controller:
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: healthz
+          initialDelaySeconds: 42
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.initialDelaySeconds
+          value: 42
+
+  - it: readinessProbe and startupProbe omitted by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].readinessProbe
+      - notExists:
+          path: spec.template.spec.containers[0].startupProbe
+
+  - it: commonLabels propagate to top-level labels
+    set:
+      commonLabels:
+        team: storage
+    asserts:
+      - equal:
+          path: metadata.labels.team
+          value: storage
+
+  - it: commonAnnotations propagate to workload metadata
+    set:
+      commonAnnotations:
+        ops.example.com/owner: storage-team
+    asserts:
+      - equal:
+          path: metadata.annotations["ops.example.com/owner"]
+          value: storage-team
+
   - it: podAnnotations and podLabels propagate
     set:
       controller:

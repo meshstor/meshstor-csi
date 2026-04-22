@@ -77,6 +77,14 @@ snapshot matches:
               image: registry.k8s.io/sig-storage/csi-provisioner:v6.2.0
               imagePullPolicy: IfNotPresent
               name: csi-provisioner
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+                seccompProfile:
+                  type: RuntimeDefault
               volumeMounts:
                 - mountPath: /var/lib/csi/sockets/pluginproxy/
                   name: socket-dir
@@ -105,6 +113,14 @@ snapshot matches:
                 - containerPort: 8080
                   name: http-endpoint
                   protocol: TCP
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+                seccompProfile:
+                  type: RuntimeDefault
               volumeMounts:
                 - mountPath: /var/lib/csi/sockets/pluginproxy/
                   name: socket-dir
@@ -119,10 +135,23 @@ snapshot matches:
               image: registry.k8s.io/sig-storage/livenessprobe:v2.18.0
               imagePullPolicy: IfNotPresent
               name: liveness-probe
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+                seccompProfile:
+                  type: RuntimeDefault
               volumeMounts:
                 - mountPath: /csi
                   name: socket-dir
+          nodeSelector:
+            kubernetes.io/os: linux
           priorityClassName: system-cluster-critical
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
           serviceAccountName: meshstor-csi-controller
           tolerations:
             - key: CriticalAddonsOnly

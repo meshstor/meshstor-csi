@@ -1,0 +1,76 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: helm test connection hook
+templates:
+  - tests/test-connection.yaml
+tests:
+  - it: omits resources when tests.enabled is false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders a PVC and Pod when tests.enabled is true
+    set:
+      tests:
+        enabled: true
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        equal:
+          path: kind
+          value: PersistentVolumeClaim
+      - documentIndex: 1
+        equal:
+          path: kind
+          value: Pod
+
+  - it: PVC defaults storageClassName to first storageClasses entry
+    set:
+      tests:
+        enabled: true
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.storageClassName
+          value: meshstor-replicated
+
+  - it: PVC honors explicit tests.storageClassName override
+    set:
+      tests:
+        enabled: true
+        storageClassName: custom-sc
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: spec.storageClassName
+          value: custom-sc
+
+  - it: hook resources carry helm.sh/hook=test
+    set:
+      tests:
+        enabled: true
+    asserts:
+      - documentIndex: 0
+        equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: test
+      - documentIndex: 1
+        equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: test
+
+  - it: test pod runs non-root with dropped capabilities
+    set:
+      tests:
+        enabled: true
+    asserts:
+      - documentIndex: 1
+        equal:
+          path: spec.containers[0].securityContext.runAsNonRoot
+          value: true
+      - documentIndex: 1
+        contains:
+          path: spec.containers[0].securityContext.capabilities.drop
+          content: ALL

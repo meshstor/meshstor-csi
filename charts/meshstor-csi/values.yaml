@@ -1,29 +1,36 @@
 # Copyright Mykola Marzhan 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-# Global identity
+# -- Override the chart name used to construct resource names.
 nameOverride: ""
+
+# -- Override the full name used for all resources. When set, takes
+# precedence over `nameOverride` and the chart name.
 fullnameOverride: ""
 
-# Manager binary image
+# -- Labels merged into every rendered resource (via the labels helper).
+# Useful for cost allocation tags, Argo CD app labels, etc.
+commonLabels: {}
+
+# -- Annotations merged into workload metadata (StatefulSet, DaemonSet).
+# Pod-level annotations belong under `<component>.podAnnotations`.
+commonAnnotations: {}
+
+# -- Manager binary image. `tag` defaults to the chart's `appVersion`.
 image:
   registry: ghcr.io
   repository: meshstor/meshstor-csi
-  tag: ""               # defaults to .Chart.AppVersion
+  tag: ""
   pullPolicy: IfNotPresent
 
-# Image pull secrets. Accepts any of the three shapes below:
-#   imagePullSecrets: ghcr.io                 # single secret name
-#   imagePullSecrets: [ghcr.io, other-secret] # list of names
-#   imagePullSecrets:                          # list of {name:} dicts
-#     - name: ghcr.io
-#     - name: other-secret
-# The chart references existing secrets only; it does NOT create them from
-# raw username/password values.
+# @schema type: [string, array]
+# -- Image pull secrets. Accepts a single name, a list of names, or a
+# list of `{name: ...}` dicts. The chart references existing secrets; it
+# does NOT create them from username/password.
 imagePullSecrets: []
 
-# CSI sidecar images. Versions are pinned in this file so that bumping a
-# sidecar is one focused change.
+# -- CSI sidecar images. Versions are pinned here so a sidecar bump is
+# one focused change.
 sidecars:
   provisioner:
     image:
@@ -54,31 +61,55 @@ sidecars:
       pullPolicy: IfNotPresent
     resources: {}
 
-# RBAC creation toggle. Set to false if cluster admins manage RBAC out of
-# band (Argo, sealed-secrets, vault, etc.).
+# -- RBAC creation toggle. Set to `false` if cluster admins manage RBAC
+# out of band (Argo, sealed-secrets, vault, etc.).
 rbac:
   create: true
 
-# ServiceAccount creation. Split per role so users can attach IRSA /
+# -- ServiceAccount creation. Split per role so users can attach IRSA /
 # Workload Identity annotations to only the controller SA, for example.
 serviceAccount:
   controller:
     create: true
-    name: ""              # defaults to {fullname}-controller
+    # -- Explicit controller SA name. Defaults to `{fullname}-controller`.
+    name: ""
     annotations: {}
   node:
     create: true
-    name: ""              # defaults to {fullname}-node
+    # -- Explicit node SA name. Defaults to `{fullname}-node`.
+    name: ""
     annotations: {}
 
-# Controller StatefulSet
+# -- Controller StatefulSet. Scaled to 1 replica by default.
 controller:
   replicaCount: 1
   priorityClassName: system-cluster-critical
   podAnnotations: {}
   podLabels: {}
-  podSecurityContext: {}
-  nodeSelector: {}
+  # -- Pod-level security context. RuntimeDefault seccomp is safe for
+  # privileged containers and required by Pod Security Admission baseline.
+  podSecurityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  # -- Security context for the main csi-plugin container. The driver
+  # needs SYS_ADMIN (mdadm, nvme-cli, mount) and bind-mounts /dev and
+  # /sys/kernel/config, so `privileged: true` is required.
+  containerSecurityContext:
+    privileged: true
+    capabilities:
+      add: [SYS_ADMIN]
+  # -- Security context applied to CSI sidecar containers
+  # (csi-provisioner, csi-resizer, livenessprobe). Sidecars don't need privilege.
+  sidecarSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: [ALL]
+    readOnlyRootFilesystem: true
+    seccompProfile:
+      type: RuntimeDefault
+  # -- Default to Linux nodes only; prevents scheduling to Windows nodes.
+  nodeSelector:
+    kubernetes.io/os: linux
   tolerations:
     - key: CriticalAddonsOnly
       operator: Exists
@@ -87,39 +118,85 @@ controller:
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
+  # -- Probes for the main csi-plugin container. Replace the entire map to override.
+  livenessProbe:
+    failureThreshold: 5
+    httpGet:
+      path: /healthz
+      port: healthz
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+  readinessProbe: {}
+  startupProbe: {}
+  # -- PodDisruptionBudget. Gated on `controller.replicaCount > 1`.
   podDisruptionBudget:
-    enabled: true         # gated on controller.replicaCount > 1
+    enabled: true
+    # @schema type: [integer, string]
     minAvailable: 1
+    # @schema type: [integer, string]
     maxUnavailable: ""
 
-# Node DaemonSet
+# -- Node DaemonSet. Scheduled on every Linux node by default.
 node:
   priorityClassName: system-node-critical
   podAnnotations: {}
   podLabels: {}
-  podSecurityContext: {}
-  nodeSelector: {}
+  # -- Pod-level security context. RuntimeDefault seccomp is safe for
+  # privileged containers and required by Pod Security Admission baseline.
+  podSecurityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  # -- Security context for the main csi-plugin container. Bind-mounts
+  # /dev, /sys/kernel/config, the kubelet dir with Bidirectional propagation,
+  # and runs mdadm/nvme-cli — `privileged: true` is required.
+  containerSecurityContext:
+    privileged: true
+  # -- Security context applied to CSI sidecar containers
+  # (node-driver-registrar, livenessprobe). Sidecars don't need privilege.
+  sidecarSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: [ALL]
+    readOnlyRootFilesystem: true
+    seccompProfile:
+      type: RuntimeDefault
+  # -- Default to Linux nodes only; prevents scheduling to Windows nodes.
+  nodeSelector:
+    kubernetes.io/os: linux
+  # -- Land on every node, including tainted ones.
   tolerations:
-    - operator: Exists    # land on every node, including tainted ones
+    - operator: Exists
   affinity: {}
   resources: {}
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
+  # -- Probes for the main csi-plugin container. Replace the entire map to override.
+  livenessProbe:
+    failureThreshold: 5
+    httpGet:
+      path: /healthz
+      port: healthz
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+  readinessProbe: {}
+  startupProbe: {}
   kubeletDir: /var/lib/kubelet
 
-# CRD lifecycle.
-# crds.enabled=false lets GitOps users manage CRDs out of band.
-# crds.keep=true adds helm.sh/resource-policy: keep so `helm uninstall`
-# does NOT delete CRDs. Setting keep=false allows uninstall to delete the
-# CRDs — this cascades to delete every MeshStorVolume and destroys data.
+# -- CRD lifecycle. `crds.enabled=false` lets GitOps users manage CRDs
+# out of band. `crds.keep=true` adds `helm.sh/resource-policy: keep` so
+# `helm uninstall` does NOT delete CRDs. Setting `keep=false` allows
+# uninstall to delete the CRDs — which cascades to delete every
+# MeshStorVolume and destroys data.
 crds:
   enabled: true
   keep: true
   annotations: {}
 
-# StorageClasses created by the chart. Each entry becomes one StorageClass.
-# Set to [] to skip StorageClass creation entirely.
+# -- StorageClasses created by the chart. Each entry becomes one
+# StorageClass. Set to `[]` to skip StorageClass creation entirely.
 storageClasses:
   - name: meshstor-replicated
     isDefault: true
@@ -146,8 +223,24 @@ storageClasses:
       numberOfCopies: "1"
       drivesPerCopy: "1"
 
-# Escape hatch for arbitrary user-supplied resources. Each entry is rendered
-# through `tpl` against the release context, so template expressions in the
-# entry body work as expected. Useful for NetworkPolicies, ConfigMaps, extra
-# StorageClasses, alert rules, etc., without forking the chart.
+# -- `helm test` resources. Disabled by default — `helm test` will
+# provision a PVC on the target cluster and attempt to mount it, which
+# requires working node hardware (NVMe drives, kernel nvmet). Enable
+# when running against a real cluster to smoke-test the driver end-to-end.
+tests:
+  enabled: false
+  image:
+    registry: docker.io
+    repository: library/busybox
+    tag: "1.37"
+    pullPolicy: IfNotPresent
+  # -- Defaults to the first entry in `.Values.storageClasses`.
+  storageClassName: ""
+  size: 1Gi
+
+# -- Escape hatch for arbitrary user-supplied resources. Each entry is
+# rendered through `tpl` against the release context, so template
+# expressions in the entry body work as expected. Useful for
+# NetworkPolicies, ConfigMaps, extra StorageClasses, alert rules, etc.,
+# without forking the chart.
 extraObjects: []

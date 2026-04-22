@@ -1,192 +1,617 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
-  "additionalProperties": false,
-  "definitions": {
-    "image": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["registry", "repository", "pullPolicy"],
-      "properties": {
-        "registry": { "type": "string", "minLength": 1 },
-        "repository": { "type": "string", "minLength": 1 },
-        "tag": { "type": "string" },
-        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
-      }
-    },
-    "sidecar": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["image"],
-      "properties": {
-        "image": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["registry", "repository", "tag", "pullPolicy"],
-          "properties": {
-            "registry":   { "type": "string", "minLength": 1 },
-            "repository": { "type": "string", "minLength": 1 },
-            "tag":        { "type": "string", "minLength": 1 },
-            "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
-          }
-        },
-        "resources": { "type": "object" }
-      }
-    },
-    "podSpec": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "priorityClassName":  { "type": "string" },
-        "podAnnotations":     { "type": "object" },
-        "podLabels":          { "type": "object" },
-        "podSecurityContext": { "type": "object" },
-        "nodeSelector":       { "type": "object" },
-        "tolerations":        { "type": "array",  "items": { "type": "object" } },
-        "affinity":           { "type": "object" },
-        "resources":          { "type": "object" },
-        "extraEnv":           { "type": "array",  "items": { "type": "object" } },
-        "extraVolumes":       { "type": "array",  "items": { "type": "object" } },
-        "extraVolumeMounts":  { "type": "array",  "items": { "type": "object" } }
-      }
-    },
-    "podDisruptionBudget": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "enabled":        { "type": "boolean" },
-        "minAvailable":   { "type": ["integer", "string"] },
-        "maxUnavailable": { "type": ["integer", "string"] }
-      }
-    },
-    "storageClass": {
-      "type": "object",
-      "required": ["name"],
-      "additionalProperties": false,
-      "properties": {
-        "name":                 { "type": "string", "minLength": 1 },
-        "isDefault":            { "type": "boolean" },
-        "reclaimPolicy":        { "type": "string", "enum": ["Delete", "Retain"] },
-        "allowVolumeExpansion": { "type": "boolean" },
-        "volumeBindingMode":    { "type": "string", "enum": ["Immediate", "WaitForFirstConsumer"] },
-        "annotations":          { "type": "object" },
-        "labels":               { "type": "object" },
-        "mountOptions":         { "type": "array", "items": { "type": "string" } },
-        "allowedTopologies":    { "type": "array", "items": { "type": "object" } },
-        "parameters":           { "type": "object", "additionalProperties": { "type": "string" } }
-      }
-    },
-    "serviceAccountSpec": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "create":      { "type": "boolean" },
-        "name":        { "type": "string" },
-        "annotations": { "type": "object" }
-      }
-    }
-  },
   "properties": {
-    "nameOverride":     { "type": "string" },
-    "fullnameOverride": { "type": "string" },
-    "image":            { "$ref": "#/definitions/image" },
-    "imagePullSecrets": {
-      "anyOf": [
-        { "type": "string" },
-        {
-          "type": "array",
-          "items": {
-            "oneOf": [
-              { "type": "string", "minLength": 1 },
-              {
-                "type": "object",
-                "required": ["name"],
-                "additionalProperties": false,
-                "properties": { "name": { "type": "string", "minLength": 1 } }
-              }
-            ]
-          }
-        }
-      ]
+    "commonAnnotations": {
+      "description": "Annotations merged into workload metadata (StatefulSet, DaemonSet). Pod-level annotations belong under `\u003ccomponent\u003e.podAnnotations`.",
+      "type": "object"
     },
-    "sidecars": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "provisioner":         { "$ref": "#/definitions/sidecar" },
-        "resizer":             { "$ref": "#/definitions/sidecar" },
-        "nodeDriverRegistrar": { "$ref": "#/definitions/sidecar" },
-        "livenessprobe":       { "$ref": "#/definitions/sidecar" }
-      }
-    },
-    "rbac": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "create": { "type": "boolean" }
-      }
-    },
-    "serviceAccount": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "controller": { "$ref": "#/definitions/serviceAccountSpec" },
-        "node":       { "$ref": "#/definitions/serviceAccountSpec" }
-      }
+    "commonLabels": {
+      "description": "Labels merged into every rendered resource (via the labels helper). Useful for cost allocation tags, Argo CD app labels, etc.",
+      "type": "object"
     },
     "controller": {
+      "description": "Controller StatefulSet. Scaled to 1 replica by default.",
       "type": "object",
-      "additionalProperties": false,
       "properties": {
-        "replicaCount":        { "type": "integer", "minimum": 1 },
-        "priorityClassName":   { "type": "string" },
-        "podAnnotations":      { "type": "object" },
-        "podLabels":           { "type": "object" },
-        "podSecurityContext":  { "type": "object" },
-        "nodeSelector":        { "type": "object" },
-        "tolerations":         { "type": "array",  "items": { "type": "object" } },
-        "affinity":            { "type": "object" },
-        "resources":           { "type": "object" },
-        "extraEnv":            { "type": "array",  "items": { "type": "object" } },
-        "extraVolumes":        { "type": "array",  "items": { "type": "object" } },
-        "extraVolumeMounts":   { "type": "array",  "items": { "type": "object" } },
-        "podDisruptionBudget": { "$ref": "#/definitions/podDisruptionBudget" }
-      }
-    },
-    "node": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "priorityClassName":  { "type": "string" },
-        "podAnnotations":     { "type": "object" },
-        "podLabels":          { "type": "object" },
-        "podSecurityContext": { "type": "object" },
-        "nodeSelector":       { "type": "object" },
-        "tolerations":        { "type": "array",  "items": { "type": "object" } },
-        "affinity":           { "type": "object" },
-        "resources":          { "type": "object" },
-        "extraEnv":           { "type": "array",  "items": { "type": "object" } },
-        "extraVolumes":       { "type": "array",  "items": { "type": "object" } },
-        "extraVolumeMounts":  { "type": "array",  "items": { "type": "object" } },
-        "kubeletDir":         { "type": "string", "minLength": 1 }
+        "affinity": {
+          "type": "object"
+        },
+        "containerSecurityContext": {
+          "description": "Security context for the main csi-plugin container. The driver needs SYS_ADMIN (mdadm, nvme-cli, mount) and bind-mounts /dev and /sys/kernel/config, so `privileged: true` is required.",
+          "type": "object",
+          "properties": {
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "add": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "privileged": {
+              "type": "boolean"
+            }
+          }
+        },
+        "extraEnv": {
+          "type": "array"
+        },
+        "extraVolumeMounts": {
+          "type": "array"
+        },
+        "extraVolumes": {
+          "type": "array"
+        },
+        "livenessProbe": {
+          "description": "Probes for the main csi-plugin container. Replace the entire map to override.",
+          "type": "object",
+          "properties": {
+            "failureThreshold": {
+              "type": "integer"
+            },
+            "httpGet": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "port": {
+                  "type": "string"
+                }
+              }
+            },
+            "initialDelaySeconds": {
+              "type": "integer"
+            },
+            "periodSeconds": {
+              "type": "integer"
+            },
+            "timeoutSeconds": {
+              "type": "integer"
+            }
+          }
+        },
+        "nodeSelector": {
+          "description": "Default to Linux nodes only; prevents scheduling to Windows nodes.",
+          "type": "object",
+          "properties": {
+            "kubernetes.io/os": {
+              "type": "string"
+            }
+          }
+        },
+        "podAnnotations": {
+          "type": "object"
+        },
+        "podDisruptionBudget": {
+          "description": "PodDisruptionBudget. Gated on `controller.replicaCount \u003e 1`.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxUnavailable": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "minAvailable": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            }
+          }
+        },
+        "podLabels": {
+          "type": "object"
+        },
+        "podSecurityContext": {
+          "description": "Pod-level security context. RuntimeDefault seccomp is safe for privileged containers and required by Pod Security Admission baseline.",
+          "type": "object",
+          "properties": {
+            "seccompProfile": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "readinessProbe": {
+          "type": "object"
+        },
+        "replicaCount": {
+          "type": "integer"
+        },
+        "resources": {
+          "type": "object"
+        },
+        "sidecarSecurityContext": {
+          "description": "Security context applied to CSI sidecar containers (csi-provisioner, csi-resizer, livenessprobe). Sidecars don't need privilege.",
+          "type": "object",
+          "properties": {
+            "allowPrivilegeEscalation": {
+              "type": "boolean"
+            },
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "drop": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "readOnlyRootFilesystem": {
+              "type": "boolean"
+            },
+            "seccompProfile": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "startupProbe": {
+          "type": "object"
+        },
+        "tolerations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "operator": {
+                "type": "string"
+              }
+            }
+          }
+        }
       }
     },
     "crds": {
+      "description": "CRD lifecycle. `crds.enabled=false` lets GitOps users manage CRDs out of band. `crds.keep=true` adds `helm.sh/resource-policy: keep` so `helm uninstall` does NOT delete CRDs. Setting `keep=false` allows uninstall to delete the CRDs — which cascades to delete every MeshStorVolume and destroys data.",
       "type": "object",
-      "additionalProperties": false,
       "properties": {
-        "enabled":     { "type": "boolean" },
-        "keep":        { "type": "boolean" },
-        "annotations": { "type": "object" }
+        "annotations": {
+          "type": "object"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "keep": {
+          "type": "boolean"
+        }
+      }
+    },
+    "extraObjects": {
+      "description": "Escape hatch for arbitrary user-supplied resources. Each entry is rendered through `tpl` against the release context, so template expressions in the entry body work as expected. Useful for NetworkPolicies, ConfigMaps, extra StorageClasses, alert rules, etc., without forking the chart.",
+      "type": "array"
+    },
+    "fullnameOverride": {
+      "description": "Override the full name used for all resources. When set, takes precedence over `nameOverride` and the chart name.",
+      "type": "string"
+    },
+    "image": {
+      "description": "Manager binary image. `tag` defaults to the chart's `appVersion`.",
+      "type": "object",
+      "properties": {
+        "pullPolicy": {
+          "type": "string"
+        },
+        "registry": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "description": "Image pull secrets. Accepts a single name, a list of names, or a list of `{name: ...}` dicts. The chart references existing secrets; it does NOT create them from username/password.",
+      "type": [
+        "string",
+        "array"
+      ]
+    },
+    "nameOverride": {
+      "description": "Override the chart name used to construct resource names.",
+      "type": "string"
+    },
+    "node": {
+      "description": "Node DaemonSet. Scheduled on every Linux node by default.",
+      "type": "object",
+      "properties": {
+        "affinity": {
+          "type": "object"
+        },
+        "containerSecurityContext": {
+          "description": "Security context for the main csi-plugin container. Bind-mounts /dev, /sys/kernel/config, the kubelet dir with Bidirectional propagation, and runs mdadm/nvme-cli — `privileged: true` is required.",
+          "type": "object",
+          "properties": {
+            "privileged": {
+              "type": "boolean"
+            }
+          }
+        },
+        "extraEnv": {
+          "type": "array"
+        },
+        "extraVolumeMounts": {
+          "type": "array"
+        },
+        "extraVolumes": {
+          "type": "array"
+        },
+        "kubeletDir": {
+          "type": "string"
+        },
+        "livenessProbe": {
+          "description": "Probes for the main csi-plugin container. Replace the entire map to override.",
+          "type": "object",
+          "properties": {
+            "failureThreshold": {
+              "type": "integer"
+            },
+            "httpGet": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "port": {
+                  "type": "string"
+                }
+              }
+            },
+            "initialDelaySeconds": {
+              "type": "integer"
+            },
+            "periodSeconds": {
+              "type": "integer"
+            },
+            "timeoutSeconds": {
+              "type": "integer"
+            }
+          }
+        },
+        "nodeSelector": {
+          "description": "Default to Linux nodes only; prevents scheduling to Windows nodes.",
+          "type": "object",
+          "properties": {
+            "kubernetes.io/os": {
+              "type": "string"
+            }
+          }
+        },
+        "podAnnotations": {
+          "type": "object"
+        },
+        "podLabels": {
+          "type": "object"
+        },
+        "podSecurityContext": {
+          "description": "Pod-level security context. RuntimeDefault seccomp is safe for privileged containers and required by Pod Security Admission baseline.",
+          "type": "object",
+          "properties": {
+            "seccompProfile": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "readinessProbe": {
+          "type": "object"
+        },
+        "resources": {
+          "type": "object"
+        },
+        "sidecarSecurityContext": {
+          "description": "Security context applied to CSI sidecar containers (node-driver-registrar, livenessprobe). Sidecars don't need privilege.",
+          "type": "object",
+          "properties": {
+            "allowPrivilegeEscalation": {
+              "type": "boolean"
+            },
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "drop": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "readOnlyRootFilesystem": {
+              "type": "boolean"
+            },
+            "seccompProfile": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "startupProbe": {
+          "type": "object"
+        },
+        "tolerations": {
+          "description": "Land on every node, including tainted ones.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "operator": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "rbac": {
+      "description": "RBAC creation toggle. Set to `false` if cluster admins manage RBAC out of band (Argo, sealed-secrets, vault, etc.).",
+      "type": "object",
+      "properties": {
+        "create": {
+          "type": "boolean"
+        }
+      }
+    },
+    "serviceAccount": {
+      "description": "ServiceAccount creation. Split per role so users can attach IRSA / Workload Identity annotations to only the controller SA, for example.",
+      "type": "object",
+      "properties": {
+        "controller": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "type": "object"
+            },
+            "create": {
+              "type": "boolean"
+            },
+            "name": {
+              "description": "Explicit controller SA name. Defaults to `{fullname}-controller`.",
+              "type": "string"
+            }
+          }
+        },
+        "node": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "type": "object"
+            },
+            "create": {
+              "type": "boolean"
+            },
+            "name": {
+              "description": "Explicit node SA name. Defaults to `{fullname}-node`.",
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "sidecars": {
+      "description": "CSI sidecar images. Versions are pinned here so a sidecar bump is one focused change.",
+      "type": "object",
+      "properties": {
+        "livenessprobe": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "pullPolicy": {
+                  "type": "string"
+                },
+                "registry": {
+                  "type": "string"
+                },
+                "repository": {
+                  "type": "string"
+                },
+                "tag": {
+                  "type": "string"
+                }
+              }
+            },
+            "resources": {
+              "type": "object"
+            }
+          }
+        },
+        "nodeDriverRegistrar": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "pullPolicy": {
+                  "type": "string"
+                },
+                "registry": {
+                  "type": "string"
+                },
+                "repository": {
+                  "type": "string"
+                },
+                "tag": {
+                  "type": "string"
+                }
+              }
+            },
+            "resources": {
+              "type": "object"
+            }
+          }
+        },
+        "provisioner": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "pullPolicy": {
+                  "type": "string"
+                },
+                "registry": {
+                  "type": "string"
+                },
+                "repository": {
+                  "type": "string"
+                },
+                "tag": {
+                  "type": "string"
+                }
+              }
+            },
+            "resources": {
+              "type": "object"
+            }
+          }
+        },
+        "resizer": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "pullPolicy": {
+                  "type": "string"
+                },
+                "registry": {
+                  "type": "string"
+                },
+                "repository": {
+                  "type": "string"
+                },
+                "tag": {
+                  "type": "string"
+                }
+              }
+            },
+            "resources": {
+              "type": "object"
+            }
+          }
+        }
       }
     },
     "storageClasses": {
+      "description": "StorageClasses created by the chart. Each entry becomes one StorageClass. Set to `[]` to skip StorageClass creation entirely.",
       "type": "array",
-      "items": { "$ref": "#/definitions/storageClass" }
+      "items": {
+        "type": "object",
+        "properties": {
+          "allowVolumeExpansion": {
+            "type": "boolean"
+          },
+          "allowedTopologies": {
+            "type": "array"
+          },
+          "annotations": {
+            "type": "object"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "labels": {
+            "type": "object"
+          },
+          "mountOptions": {
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "drivesPerCopy": {
+                "type": "string"
+              },
+              "numberOfCopies": {
+                "type": "string"
+              }
+            }
+          },
+          "reclaimPolicy": {
+            "type": "string"
+          },
+          "volumeBindingMode": {
+            "type": "string"
+          }
+        }
+      }
     },
-    "extraObjects": {
-      "type": "array",
-      "items": { "type": "object", "additionalProperties": true }
+    "tests": {
+      "description": "`helm test` resources. Disabled by default — `helm test` will provision a PVC on the target cluster and attempt to mount it, which requires working node hardware (NVMe drives, kernel nvmet). Enable when running against a real cluster to smoke-test the driver end-to-end.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "pullPolicy": {
+              "type": "string"
+            },
+            "registry": {
+              "type": "string"
+            },
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            }
+          }
+        },
+        "size": {
+          "type": "string"
+        },
+        "storageClassName": {
+          "description": "Defaults to the first entry in `.Values.storageClasses`.",
+          "type": "string"
+        }
+      }
     }
   }
 }

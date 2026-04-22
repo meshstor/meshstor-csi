@@ -89,6 +89,14 @@ snapshot matches:
               image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.16.0
               imagePullPolicy: IfNotPresent
               name: node-driver-registrar
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+                seccompProfile:
+                  type: RuntimeDefault
               volumeMounts:
                 - mountPath: /csi
                   name: plugin-dir
@@ -105,12 +113,25 @@ snapshot matches:
               image: registry.k8s.io/sig-storage/livenessprobe:v2.18.0
               imagePullPolicy: IfNotPresent
               name: liveness-probe
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+                seccompProfile:
+                  type: RuntimeDefault
               volumeMounts:
                 - mountPath: /csi
                   name: plugin-dir
           dnsPolicy: ClusterFirstWithHostNet
           hostNetwork: true
+          nodeSelector:
+            kubernetes.io/os: linux
           priorityClassName: system-node-critical
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
           serviceAccountName: meshstor-csi-node
           tolerations:
             - operator: Exists

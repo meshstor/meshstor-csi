@@ -2,14 +2,14 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "meshstor.fullname" . }}-controller
+  name: {{ include "meshstor.controller.fullname" . }}
   labels:
     {{- include "meshstor.labels" . | nindent 4 }}
     app.kubernetes.io/component: controller
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "meshstor.fullname" . }}-controller
+  name: {{ include "meshstor.controller.fullname" . }}
 subjects:
   - kind: ServiceAccount
     name: {{ include "meshstor.controllerServiceAccountName" . }}
@@ -18,14 +18,14 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "meshstor.fullname" . }}-node
+  name: {{ include "meshstor.node.fullname" . }}
   labels:
     {{- include "meshstor.labels" . | nindent 4 }}
     app.kubernetes.io/component: node
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "meshstor.fullname" . }}-node
+  name: {{ include "meshstor.node.fullname" . }}
 subjects:
   - kind: ServiceAccount
     name: {{ include "meshstor.nodeServiceAccountName" . }}
