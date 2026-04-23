@@ -53,7 +53,7 @@ type MeshStorVolumePartition struct {
 // +kubebuilder:printcolumn:name="FailedDevices",type=integer,JSONPath=".status.failedDevices"
 // +kubebuilder:printcolumn:name="DownDevices",type=integer,JSONPath=".status.downDevices"
 // +kubebuilder:printcolumn:name="Sync",type=string,JSONPath=".status.syncPercentage"
-// +kubebuilder:printcolumn:name="Partitions",type=string,JSONPath=".status.partitions[*].nodeID"
+// +kubebuilder:printcolumn:name="Node",type=string,JSONPath=".status.nodeName"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

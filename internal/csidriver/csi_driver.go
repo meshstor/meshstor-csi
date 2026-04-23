@@ -103,7 +103,7 @@ func (d *Driver) Run() error {
 	// socket mode 0755 leaves only the owner able to connect. Widen to
 	// 0666 so sidecars can reach us through DAC alone.
 	if scheme == "unix" {
-		err = os.Chmod(addr, 0o666)
+		err = os.Chmod(addr, 0o666) //nolint:gosec,mnd
 		if err != nil {
 			return fmt.Errorf("chmod unix socket %q: %w", addr, err)
 		}

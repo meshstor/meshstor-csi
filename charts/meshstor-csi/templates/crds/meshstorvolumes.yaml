@@ -45,8 +45,8 @@ spec:
     - jsonPath: .status.syncPercentage
       name: Sync
       type: string
-    - jsonPath: .status.partitions[*].nodeID
-      name: Partitions
+    - jsonPath: .status.nodeName
+      name: Node
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
