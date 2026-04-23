@@ -34,8 +34,13 @@ for testScriptPath in "${E2E_DIR}"/test-*.sh; do
 	testName="${testScriptName#test-}"
 	testName="${testName%.sh}"
 
+	testLogDir="${E2E_LOG_BASE}/${testName}"
+	mkdir -p "${testLogDir}"
+
 	echo "=== ${testName} ==="
-	if ! "${testScriptPath}"; then
+	"${testScriptPath}" 2>&1 | tee "${testLogDir}/script.log"
+	rc=${PIPESTATUS[0]}
+	if [ "${rc}" -ne 0 ]; then
 		failed="${failed} ${testName}"
 	fi
 	echo
