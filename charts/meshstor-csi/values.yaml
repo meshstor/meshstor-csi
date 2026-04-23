@@ -134,6 +134,10 @@ controller:
     timeoutSeconds: 3
   readinessProbe: {}
   startupProbe: {}
+  # -- Pod termination grace period. Must exceed worst-case in-flight
+  # NodeStageVolume (mdadm --create + mkfs.xfs + NVMe-oF connect retries)
+  # so a rolling upgrade doesn't SIGKILL mid-orchestration.
+  terminationGracePeriodSeconds: 300
   # -- PodDisruptionBudget. Gated on `controller.replicaCount > 1`.
   podDisruptionBudget:
     enabled: true
@@ -188,6 +192,10 @@ node:
     timeoutSeconds: 3
   readinessProbe: {}
   startupProbe: {}
+  # -- Pod termination grace period. Must exceed worst-case in-flight
+  # NodeStageVolume (mdadm --create + mkfs.xfs + NVMe-oF connect retries)
+  # so a rolling upgrade doesn't SIGKILL mid-orchestration.
+  terminationGracePeriodSeconds: 300
   kubeletDir: /var/lib/kubelet
 
 # -- CRD lifecycle. `crds.enabled=false` lets GitOps users manage CRDs

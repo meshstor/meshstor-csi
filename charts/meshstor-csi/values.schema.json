@@ -171,6 +171,11 @@
         "startupProbe": {
           "type": "object"
         },
+        "terminationGracePeriodSeconds": {
+          "description": "Pod termination grace period in seconds. Sized to cover worst-case in-flight NodeStageVolume.",
+          "type": "integer",
+          "minimum": 1
+        },
         "tolerations": {
           "type": "array",
           "items": {
@@ -380,6 +385,11 @@
         },
         "startupProbe": {
           "type": "object"
+        },
+        "terminationGracePeriodSeconds": {
+          "description": "Pod termination grace period in seconds. Sized to cover worst-case in-flight NodeStageVolume.",
+          "type": "integer",
+          "minimum": 1
         },
         "tolerations": {
           "description": "Land on every node, including tainted ones.",

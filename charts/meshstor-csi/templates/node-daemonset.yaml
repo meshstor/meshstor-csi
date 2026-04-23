@@ -11,6 +11,10 @@ metadata:
     {{- . | nindent 4 }}
   {{- end }}
 spec:
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
   selector:
     matchLabels:
       {{- include "meshstor.selectorLabels" . | nindent 6 }}
@@ -30,6 +34,7 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "meshstor.nodeServiceAccountName" . }}
+      terminationGracePeriodSeconds: {{ .Values.node.terminationGracePeriodSeconds }}
       priorityClassName: {{ .Values.node.priorityClassName }}
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet

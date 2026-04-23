@@ -1,0 +1,79 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+# Selector labels are immutable on StatefulSet/Deployment and force
+# DaemonSet pod recreation. Any label whose value depends on chart
+# version (helm.sh/chart, app.kubernetes.io/version) MUST stay out of
+# spec.selector.matchLabels and spec.template.metadata.labels — otherwise
+# every chart-version bump wedges the upgrade or churns every pod.
+#
+# One suite per template so the test count is unambiguous and a
+# regression in just one workload is not masked by the other.
+
+suite: selector label stability — DaemonSet
+templates:
+  - node-daemonset.yaml
+tests:
+  - it: app.kubernetes.io/version is present on metadata.labels
+    asserts:
+      - isNotEmpty:
+          path: metadata.labels["app.kubernetes.io/version"]
+
+  - it: app.kubernetes.io/version is absent from spec.selector.matchLabels
+    asserts:
+      - notExists:
+          path: spec.selector.matchLabels["app.kubernetes.io/version"]
+
+  - it: app.kubernetes.io/version is absent from spec.template.metadata.labels
+    asserts:
+      - notExists:
+          path: spec.template.metadata.labels["app.kubernetes.io/version"]
+
+  - it: helm.sh/chart is present on metadata.labels
+    asserts:
+      - isNotEmpty:
+          path: metadata.labels["helm.sh/chart"]
+
+  - it: helm.sh/chart is absent from spec.selector.matchLabels
+    asserts:
+      - notExists:
+          path: spec.selector.matchLabels["helm.sh/chart"]
+
+  - it: helm.sh/chart is absent from spec.template.metadata.labels
+    asserts:
+      - notExists:
+          path: spec.template.metadata.labels["helm.sh/chart"]
+---
+suite: selector label stability — StatefulSet
+templates:
+  - controller-statefulset.yaml
+tests:
+  - it: app.kubernetes.io/version is present on metadata.labels
+    asserts:
+      - isNotEmpty:
+          path: metadata.labels["app.kubernetes.io/version"]
+
+  - it: app.kubernetes.io/version is absent from spec.selector.matchLabels
+    asserts:
+      - notExists:
+          path: spec.selector.matchLabels["app.kubernetes.io/version"]
+
+  - it: app.kubernetes.io/version is absent from spec.template.metadata.labels
+    asserts:
+      - notExists:
+          path: spec.template.metadata.labels["app.kubernetes.io/version"]
+
+  - it: helm.sh/chart is present on metadata.labels
+    asserts:
+      - isNotEmpty:
+          path: metadata.labels["helm.sh/chart"]
+
+  - it: helm.sh/chart is absent from spec.selector.matchLabels
+    asserts:
+      - notExists:
+          path: spec.selector.matchLabels["helm.sh/chart"]
+
+  - it: helm.sh/chart is absent from spec.template.metadata.labels
+    asserts:
+      - notExists:
+          path: spec.template.metadata.labels["helm.sh/chart"]

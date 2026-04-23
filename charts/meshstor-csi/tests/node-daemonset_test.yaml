@@ -62,6 +62,30 @@ tests:
             name: MESHSTOR_LOG_LEVEL
             value: debug
 
+  - it: updateStrategy pins RollingUpdate with maxUnavailable 1
+    asserts:
+      - equal:
+          path: spec.updateStrategy.type
+          value: RollingUpdate
+      - equal:
+          path: spec.updateStrategy.rollingUpdate.maxUnavailable
+          value: 1
+
+  - it: terminationGracePeriodSeconds defaults to 300
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 300
+
+  - it: terminationGracePeriodSeconds override propagates
+    set:
+      node:
+        terminationGracePeriodSeconds: 600
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 600
+
   - it: snapshot matches
     asserts:
       - matchSnapshot: {}

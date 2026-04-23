@@ -162,6 +162,33 @@ tests:
           path: spec.template.metadata.labels.team
           value: storage
 
+  - it: podManagementPolicy is pinned to OrderedReady
+    asserts:
+      - equal:
+          path: spec.podManagementPolicy
+          value: OrderedReady
+
+  - it: updateStrategy is pinned to RollingUpdate
+    asserts:
+      - equal:
+          path: spec.updateStrategy.type
+          value: RollingUpdate
+
+  - it: terminationGracePeriodSeconds defaults to 300
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 300
+
+  - it: terminationGracePeriodSeconds override propagates
+    set:
+      controller:
+        terminationGracePeriodSeconds: 120
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 120
+
   - it: snapshot matches
     asserts:
       - matchSnapshot: {}

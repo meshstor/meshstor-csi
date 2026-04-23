@@ -13,6 +13,9 @@ metadata:
 spec:
   replicas: {{ .Values.controller.replicaCount }}
   serviceName: {{ include "meshstor.controller.fullname" . }}
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
   selector:
     matchLabels:
       {{- include "meshstor.selectorLabels" . | nindent 6 }}
@@ -32,6 +35,7 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "meshstor.controllerServiceAccountName" . }}
+      terminationGracePeriodSeconds: {{ .Values.controller.terminationGracePeriodSeconds }}
       priorityClassName: {{ .Values.controller.priorityClassName }}
       {{- with .Values.controller.podSecurityContext }}
       securityContext:

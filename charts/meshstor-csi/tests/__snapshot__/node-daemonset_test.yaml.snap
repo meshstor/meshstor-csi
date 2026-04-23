@@ -133,6 +133,7 @@ snapshot matches:
             seccompProfile:
               type: RuntimeDefault
           serviceAccountName: meshstor-csi-node
+          terminationGracePeriodSeconds: 300
           tolerations:
             - operator: Exists
           volumes:
@@ -160,3 +161,7 @@ snapshot matches:
                 path: /dev
                 type: Directory
               name: dev
+      updateStrategy:
+        rollingUpdate:
+          maxUnavailable: 1
+        type: RollingUpdate
