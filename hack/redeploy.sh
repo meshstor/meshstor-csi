@@ -26,6 +26,14 @@ kubectl create secret -n meshstor docker-registry ghcr.io --docker-server=ghcr.i
 kubectl create secret -n meshstor-e2e docker-registry ghcr.io --docker-server=ghcr.io --docker-email=mykola@meshstor.io --docker-username=meshkola --docker-password=$GHCR_PASSWORD
 helm install meshstor ./charts/meshstor-csi  --namespace meshstor --set image.tag=edge --set crds.keep=false --set imagePullSecrets=ghcr.io
 
+expected_sha=$(git rev-parse HEAD)
+kubectl wait --for=condition=ready pod/meshstor-csi-controller-0 -n meshstor --timeout=5m
+actual_sha=$(kubectl logs -n meshstor -c csi-plugin pod/meshstor-csi-controller-0 | grep -m1 'Driver version info' | sed -n 's/.*gitCommit="\([^"]*\)".*/\1/p')
+if [ "$(git rev-parse HEAD)" != "$actual_sha" ]; then
+  echo "git SHA mismatch" >&2
+  exit 1
+fi
+
 # watch -n 1 kubectl get -A -o wide pods,pvc,pv,msvol,msnd
 # kubectl logs -n meshstor -c csi-plugin pod/meshstor-csi-node-xxxxx -f | egrep -v 'call started|call finished'
 # kubectl exec -n meshstor -it pod/meshstor-test-xxxxxxxxxx-xxxxx -- /bin/sh
