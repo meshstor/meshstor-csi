@@ -200,6 +200,60 @@ tests:
       - notExists:
           path: spec.template.spec.containers[0].securityContext.capabilities
 
+  - it: sidecars.provisioner.resources propagates to csi-provisioner container
+    set:
+      sidecars:
+        provisioner:
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+            limits:
+              cpu: 100m
+              memory: 200Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: csi-provisioner
+      - equal:
+          path: spec.template.spec.containers[1].resources.requests.cpu
+          value: 10m
+      - equal:
+          path: spec.template.spec.containers[1].resources.limits.memory
+          value: 200Mi
+
+  - it: sidecars.resizer.resources propagates to csi-resizer container
+    set:
+      sidecars:
+        resizer:
+          resources:
+            requests:
+              cpu: 15m
+              memory: 25Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[2].name
+          value: csi-resizer
+      - equal:
+          path: spec.template.spec.containers[2].resources.requests.cpu
+          value: 15m
+
+  - it: sidecars.livenessprobe.resources propagates to liveness-probe container on controller
+    set:
+      sidecars:
+        livenessprobe:
+          resources:
+            requests:
+              cpu: 5m
+              memory: 10Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[3].name
+          value: liveness-probe
+      - equal:
+          path: spec.template.spec.containers[3].resources.requests.memory
+          value: 10Mi
+
   - it: snapshot matches
     asserts:
       - matchSnapshot: {}

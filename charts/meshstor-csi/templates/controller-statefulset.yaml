@@ -115,6 +115,10 @@ spec:
           env:
             - name: ADDRESS
               value: /var/lib/csi/sockets/pluginproxy/csi.sock
+          {{- with .Values.sidecars.provisioner.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with .Values.controller.sidecarSecurityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
@@ -147,6 +151,10 @@ spec:
             periodSeconds: 20
             successThreshold: 1
             timeoutSeconds: 10
+          {{- with .Values.sidecars.resizer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with .Values.controller.sidecarSecurityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
@@ -165,6 +173,10 @@ spec:
               value: /csi/csi.sock
             - name: HEALTH_PORT
               value: "9909"
+          {{- with .Values.sidecars.livenessprobe.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with .Values.controller.sidecarSecurityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
