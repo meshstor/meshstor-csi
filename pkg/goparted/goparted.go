@@ -602,7 +602,9 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, drivesPerC
 	if len(dataOpts) > 0 {
 		commandArgs = append(commandArgs, "-d", strings.Join(dataOpts, ","))
 	}
-	commandArgs = append(commandArgs, "-l", strings.Join(logOpts, ","))
+	if len(logOpts) > 0 {
+		commandArgs = append(commandArgs, "-l", strings.Join(logOpts, ","))
+	}
 	commandArgs = append(commandArgs, devicePath)
 
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk and freezing risk here
