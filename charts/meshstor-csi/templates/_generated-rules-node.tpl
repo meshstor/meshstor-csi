@@ -12,7 +12,6 @@ Edit the +kubebuilder:rbac markers in Go code, then run
   verbs:
     - get
     - list
-    - patch
 - apiGroups:
     - ""
   resources:

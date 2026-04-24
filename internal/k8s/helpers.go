@@ -9,6 +9,7 @@ import (
 	"hash/fnv"
 	"math"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -149,6 +150,39 @@ func GetNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, strin
 	}
 
 	return "", networkRDMAAddress
+}
+
+// AnnotationMatchesRDMAAddresses reports whether the current value of the RDMA
+// address annotation is equivalent as a set to the discovered address list.
+// Both sides are split on ",", trimmed, and sorted before comparison, so
+// ordering differences and stray whitespace do not trigger false mismatches.
+func AnnotationMatchesRDMAAddresses(current string, discovered []string) bool {
+	currentList := make([]string, 0)
+	for part := range strings.SplitSeq(current, ",") {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		currentList = append(currentList, trimmed)
+	}
+
+	discoveredList := make([]string, 0, len(discovered))
+	for _, addr := range discovered {
+		trimmed := strings.TrimSpace(addr)
+		if trimmed == "" {
+			continue
+		}
+		discoveredList = append(discoveredList, trimmed)
+	}
+
+	if len(currentList) != len(discoveredList) {
+		return false
+	}
+
+	sort.Strings(currentList)
+	sort.Strings(discoveredList)
+
+	return slices.Equal(currentList, discoveredList)
 }
 
 // ParseSelectedBlockDevicesLabelValue extracts device names from the selected-block-devices label.

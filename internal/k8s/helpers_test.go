@@ -530,3 +530,74 @@ func TestGetPartitionsFromVolumeCR(t *testing.T) {
 		t.Fatalf("remotePartitions=%v, want %v", remotePartitions, expectedRemotePartitions)
 	}
 }
+
+//nolint:funlen // table-driven test
+func TestAnnotationMatchesRDMAAddresses(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		annotation string
+		discovered []string
+		want       bool
+	}{
+		{
+			name:       "empty annotation with empty discovery matches",
+			annotation: "",
+			discovered: []string{},
+			want:       true,
+		},
+		{
+			name:       "empty annotation with one discovered address does not match",
+			annotation: "",
+			discovered: []string{"10.0.0.5"},
+			want:       false,
+		},
+		{
+			name:       "single address exact match",
+			annotation: "10.0.0.5",
+			discovered: []string{"10.0.0.5"},
+			want:       true,
+		},
+		{
+			name:       "two addresses same order match",
+			annotation: "10.0.0.5,10.0.1.5",
+			discovered: []string{"10.0.0.5", "10.0.1.5"},
+			want:       true,
+		},
+		{
+			name:       "two addresses reversed order still match",
+			annotation: "10.0.1.5,10.0.0.5",
+			discovered: []string{"10.0.0.5", "10.0.1.5"},
+			want:       true,
+		},
+		{
+			name:       "annotation has extra whitespace still matches",
+			annotation: " 10.0.0.5 , 10.0.1.5 ",
+			discovered: []string{"10.0.0.5", "10.0.1.5"},
+			want:       true,
+		},
+		{
+			name:       "annotation has fewer addresses does not match",
+			annotation: "10.0.0.5",
+			discovered: []string{"10.0.0.5", "10.0.1.5"},
+			want:       false,
+		},
+		{
+			name:       "annotation has different address does not match",
+			annotation: "10.0.0.6",
+			discovered: []string{"10.0.0.5"},
+			want:       false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := k8s.AnnotationMatchesRDMAAddresses(tt.annotation, tt.discovered)
+			if got != tt.want {
+				t.Fatalf("AnnotationMatchesRDMAAddresses(%q, %v) = %v, want %v", tt.annotation, tt.discovered, got, tt.want)
+			}
+		})
+	}
+}

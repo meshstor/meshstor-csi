@@ -690,6 +690,8 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 }
 
 // NodeGetInfo get the node info.
+//
+//nolint:funlen // orchestration function with clear sequential steps
 func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
 	// check RDMA addresses
 	rdmaAddresses, err := network.GetRDMAAddresses(ctx)
@@ -701,11 +703,19 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	if len(rdmaAddresses) == 0 {
 		csilog.LogInfoS(ctx, "no up RDMA interfaces found")
 	} else {
-		csilog.LogInfoS(ctx, "RDMA addresses", "node", n.nodeID, k8s.AddressRDMALabelKey, strings.Join(rdmaAddresses, ","))
-		err = n.k8sClient.UpdateNodeAnnotation(ctx, n.nodeID, rdmaAddresses)
+		node, err := n.k8sClient.GetNode(ctx, n.nodeID)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to update node annotation", "node", n.nodeID)
-			return nil, status.Errorf(codes.Unavailable, "Failed to update node annotation: %v", err)
+			csilog.LogErrorS(ctx, err, "failed to get node for RDMA annotation check", "node", n.nodeID)
+			return nil, status.Errorf(codes.Unavailable, "Failed to get node: %v", err)
+		}
+		current := node.Annotations[k8s.AddressRDMALabelKey]
+		if !k8s.AnnotationMatchesRDMAAddresses(current, rdmaAddresses) {
+			csilog.LogInfoS(ctx, "RDMA addresses detected; annotate node to enable NVMe-over-RDMA",
+				"node", n.nodeID,
+				"annotation", k8s.AddressRDMALabelKey,
+				"want", strings.Join(rdmaAddresses, ","),
+				"have", current,
+			)
 		}
 	}
 
