@@ -577,7 +577,7 @@
       }
     },
     "storageClasses": {
-      "description": "StorageClasses created by the chart. Each entry becomes one StorageClass. Set to `[]` to skip StorageClass creation entirely.",
+      "description": "StorageClasses created by the chart. Each entry becomes one StorageClass. Set to `[]` to skip StorageClass creation entirely.  volumeBindingMode is not configurable per SC: the driver does not consume CSI topology hints today, but WaitForFirstConsumer still defers CreateVolume until a pod is scheduled — avoiding zombie PVs from PVCs that are never claimed. Hardcoded to WaitForFirstConsumer.  allowedTopologies passes through to the StorageClass but is not honored by the driver: node placement is done by internal/nodeinfo independent of Kubernetes topology. Setting it will not constrain where MeshStor replicas land.",
       "type": "array",
       "items": {
         "type": "object",
@@ -609,15 +609,15 @@
               "drivesPerCopy": {
                 "type": "string"
               },
+              "memberMissingTimeout": {
+                "type": "string"
+              },
               "numberOfCopies": {
                 "type": "string"
               }
             }
           },
           "reclaimPolicy": {
-            "type": "string"
-          },
-          "volumeBindingMode": {
             "type": "string"
           }
         }

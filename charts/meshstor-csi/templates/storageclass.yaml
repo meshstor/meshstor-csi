@@ -19,7 +19,7 @@ metadata:
 provisioner: io.meshstor.csi.mesh
 reclaimPolicy: {{ $sc.reclaimPolicy | default "Delete" }}
 allowVolumeExpansion: {{ $sc.allowVolumeExpansion | default false }}
-volumeBindingMode: {{ $sc.volumeBindingMode | default "Immediate" }}
+volumeBindingMode: WaitForFirstConsumer
 {{- with $sc.mountOptions }}
 mountOptions:
   {{- toYaml . | nindent 2 }}

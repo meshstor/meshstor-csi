@@ -212,12 +212,21 @@ crds:
 
 # -- StorageClasses created by the chart. Each entry becomes one
 # StorageClass. Set to `[]` to skip StorageClass creation entirely.
+#
+# volumeBindingMode is not configurable per SC: the driver does not
+# consume CSI topology hints today, but WaitForFirstConsumer still
+# defers CreateVolume until a pod is scheduled — avoiding zombie PVs
+# from PVCs that are never claimed. Hardcoded to WaitForFirstConsumer.
+#
+# allowedTopologies passes through to the StorageClass but is not
+# honored by the driver: node placement is done by internal/nodeinfo
+# independent of Kubernetes topology. Setting it will not constrain
+# where MeshStor replicas land.
 storageClasses:
   - name: meshstor-replicated
     isDefault: true
     reclaimPolicy: Delete
     allowVolumeExpansion: true
-    volumeBindingMode: Immediate
     annotations: {}
     labels: {}
     mountOptions: []
@@ -225,11 +234,11 @@ storageClasses:
     parameters:
       numberOfCopies: "2"
       drivesPerCopy: "1"
+      memberMissingTimeout: "900"
   - name: meshstor-local-storage
     isDefault: false
     reclaimPolicy: Delete
     allowVolumeExpansion: true
-    volumeBindingMode: Immediate
     annotations: {}
     labels: {}
     mountOptions: []
@@ -237,6 +246,7 @@ storageClasses:
     parameters:
       numberOfCopies: "1"
       drivesPerCopy: "1"
+      memberMissingTimeout: "900"
 
 # -- `helm test` resources. Disabled by default — `helm test` will
 # provision a PVC on the target cluster and attempt to mount it, which

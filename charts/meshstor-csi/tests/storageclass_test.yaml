@@ -39,18 +39,34 @@ tests:
           path: parameters.numberOfCopies
           value: "2"
 
-  - it: reclaimPolicy and volumeBindingMode propagate
+  - it: reclaimPolicy propagates, volumeBindingMode is always WaitForFirstConsumer
     set:
       storageClasses:
         - name: retain-sc
           reclaimPolicy: Retain
-          volumeBindingMode: WaitForFirstConsumer
     asserts:
       - hasDocuments:
           count: 1
       - equal:
           path: reclaimPolicy
           value: Retain
+      - equal:
+          path: volumeBindingMode
+          value: WaitForFirstConsumer
+
+  - it: default StorageClasses use WaitForFirstConsumer
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: volumeBindingMode
+          value: WaitForFirstConsumer
+
+  - it: user-set volumeBindingMode is ignored — template always emits WaitForFirstConsumer
+    set:
+      storageClasses:
+        - name: attempt-immediate
+          volumeBindingMode: Immediate
+    asserts:
       - equal:
           path: volumeBindingMode
           value: WaitForFirstConsumer
@@ -68,3 +84,23 @@ tests:
           value:
             - noatime
             - nodiratime
+
+  - it: memberMissingTimeout parameter propagates from values.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: parameters.memberMissingTimeout
+          value: "900"
+
+  - it: memberMissingTimeout is user-configurable per StorageClass
+    set:
+      storageClasses:
+        - name: fast-timeout-sc
+          parameters:
+            numberOfCopies: "2"
+            drivesPerCopy: "1"
+            memberMissingTimeout: "120"
+    asserts:
+      - equal:
+          path: parameters.memberMissingTimeout
+          value: "120"
