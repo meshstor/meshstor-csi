@@ -587,7 +587,23 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 //	                               as of kernel 6.12).
 func FormatXFS(ctx context.Context, deviceName string, fsUUID string, drivesPerCopy int) error {
 	deviceSize := blkid.GetDeviceSize(deviceName)
-	commandArgs := buildMkfsXFSArgs(deviceName, fsUUID, drivesPerCopy, deviceSize)
+	devicePath := filepath.Join("/dev", deviceName)
+
+	commandArgs := []string{
+		"mkfs.xfs", "-f", "-K",
+		"-s", "size=4096",
+		"-b", "size=4096",
+		"-i", "size=512",
+		"-m", "crc=1,finobt=1,reflink=0,rmapbt=0,bigtime=1,inobtcount=1,uuid=" + fsUUID,
+	}
+
+	dataOpts, logOpts := buildDynamicOpts(drivesPerCopy, deviceSize)
+
+	if len(dataOpts) > 0 {
+		commandArgs = append(commandArgs, "-d", strings.Join(dataOpts, ","))
+	}
+	commandArgs = append(commandArgs, "-l", strings.Join(logOpts, ","))
+	commandArgs = append(commandArgs, devicePath)
 
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
@@ -598,7 +614,7 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, drivesPerC
 	return nil
 }
 
-func buildMkfsXFSArgs(deviceName string, fsUUID string, drivesPerCopy int, deviceSize uint64) []string {
+func buildDynamicOpts(drivesPerCopy int, deviceSize uint64) ([]string, []string) {
 	// Size thresholds below which research-recommended flags are
 	// downgraded to mkfs defaults so small volumes still format. See
 	// the size-gated options in the doc above FormatXFS.
@@ -608,15 +624,6 @@ func buildMkfsXFSArgs(deviceName string, fsUUID string, drivesPerCopy int, devic
 		largeLogRAID1ThresholdBytes  uint64 = 40 * 1024 * 1024 * 1024 //nolint:mnd // 40 GiB: 16 AGs × 2 GiB log × 1.25 margin
 		largeLogRAID10ThresholdBytes uint64 = 80 * 1024 * 1024 * 1024 //nolint:mnd // 80 GiB: 32 AGs × 2 GiB log × 1.25 margin
 	)
-
-	devicePath := filepath.Join("/dev", deviceName)
-	commandArgs := []string{
-		"mkfs.xfs", "-f", "-K",
-		"-s", "size=4096",
-		"-b", "size=4096",
-		"-i", "size=512",
-		"-m", "crc=1,finobt=1,reflink=0,rmapbt=0,bigtime=1,inobtcount=1,uuid=" + fsUUID,
-	}
 
 	dataOpts := []string{}
 	logOpts := []string{"internal", "version=2", "lazy-count=1"}
@@ -648,14 +655,7 @@ func buildMkfsXFSArgs(deviceName string, fsUUID string, drivesPerCopy int, devic
 		logOpts = append(logOpts, "size=2g")
 	}
 
-	if len(dataOpts) > 0 {
-		commandArgs = append(commandArgs, "-d", strings.Join(dataOpts, ","))
-	}
-	commandArgs = append(commandArgs, "-l", strings.Join(logOpts, ","))
-
-	commandArgs = append(commandArgs, devicePath)
-
-	return commandArgs
+	return dataOpts, logOpts
 }
 
 // GrowPartition grows an existing GPT partition to the new size by rewriting

@@ -6,10 +6,9 @@ package goparted //nolint:testpackage // testing unexported functions
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"os"
-	"strings"
+	"reflect"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -337,7 +336,7 @@ func TestEnsurePartitionDevNode_ReturnsPostWipeDeviceInfo(t *testing.T) {
 }
 
 //nolint:funlen // table-driven test with many cases
-func TestBuildMkfsXFSArgs(t *testing.T) {
+func TestBuildDynamicOpts(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -345,53 +344,69 @@ func TestBuildMkfsXFSArgs(t *testing.T) {
 		mib uint64 = 1024 * 1024
 	)
 
+	baseLog := []string{"internal", "version=2", "lazy-count=1"}
+	raid10BaseLog := []string{"internal", "version=2", "lazy-count=1", "su=4096"}
+
 	tests := []struct {
 		name          string
 		drivesPerCopy int
 		deviceSize    uint64
-		wantAGCount   string // "" means none expected
-		wantLogSize2g bool
-		wantStripe    bool // su=64k,sw=N for RAID10
+		wantDataOpts  []string
+		wantLogOpts   []string
 	}{
-		{"raid1_below_agcount", 1, 512 * mib, "", false, false},
-		{"raid1_agcount_only", 1, 2 * gib, "agcount=16", false, false},
-		{"raid1_just_below_log", 1, 39 * gib, "agcount=16", false, false},
-		{"raid1_at_log_threshold", 1, 40 * gib, "agcount=16", true, false},
-		{"raid10_below_agcount", 2, 1 * gib, "", false, true},
-		{"raid10_agcount_only", 2, 3 * gib, "agcount=32", false, true},
-		{"raid10_just_below_log", 2, 79 * gib, "agcount=32", false, true},
-		{"raid10_at_log_threshold", 2, 80 * gib, "agcount=32", true, true},
+		{
+			"raid1_below_agcount", 1, 512 * mib,
+			[]string{},
+			baseLog,
+		},
+		{
+			"raid1_agcount_only", 1, 2 * gib,
+			[]string{"agcount=16"},
+			baseLog,
+		},
+		{
+			"raid1_just_below_log", 1, 39 * gib,
+			[]string{"agcount=16"},
+			baseLog,
+		},
+		{
+			"raid1_at_log_threshold", 1, 40 * gib,
+			[]string{"agcount=16"},
+			append(append([]string{}, baseLog...), "size=2g"),
+		},
+		{
+			"raid10_below_agcount", 2, 1 * gib,
+			[]string{"su=64k", "sw=2"},
+			raid10BaseLog,
+		},
+		{
+			"raid10_agcount_only", 2, 3 * gib,
+			[]string{"su=64k", "sw=2", "agcount=32"},
+			raid10BaseLog,
+		},
+		{
+			"raid10_just_below_log", 2, 79 * gib,
+			[]string{"su=64k", "sw=2", "agcount=32"},
+			raid10BaseLog,
+		},
+		{
+			"raid10_at_log_threshold", 2, 80 * gib,
+			[]string{"su=64k", "sw=2", "agcount=32"},
+			append(append([]string{}, raid10BaseLog...), "size=2g"),
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			args := buildMkfsXFSArgs("md0", "00000000-0000-0000-0000-000000000000", tt.drivesPerCopy, tt.deviceSize)
-			joined := strings.Join(args, " ")
+			gotData, gotLog := buildDynamicOpts(tt.drivesPerCopy, tt.deviceSize)
 
-			if !strings.Contains(joined, "mkfs.xfs -f -K") {
-				t.Fatalf("missing base flags: %q", joined)
+			if !reflect.DeepEqual(gotData, tt.wantDataOpts) {
+				t.Fatalf("dataOpts: got %v, want %v", gotData, tt.wantDataOpts)
 			}
-			if !strings.HasSuffix(joined, "/dev/md0") {
-				t.Fatalf("device path missing or not last: %q", joined)
-			}
-
-			gotSize2g := strings.Contains(joined, "size=2g")
-			if gotSize2g != tt.wantLogSize2g {
-				t.Fatalf("size=2g: got %v, want %v: %q", gotSize2g, tt.wantLogSize2g, joined)
-			}
-
-			if tt.wantAGCount == "" && strings.Contains(joined, "agcount=") {
-				t.Fatalf("unexpected agcount: %q", joined)
-			}
-			if tt.wantAGCount != "" && !strings.Contains(joined, tt.wantAGCount) {
-				t.Fatalf("missing %s: %q", tt.wantAGCount, joined)
-			}
-
-			hasStripe := strings.Contains(joined, "su=64k") && strings.Contains(joined, fmt.Sprintf("sw=%d", tt.drivesPerCopy))
-			if hasStripe != tt.wantStripe {
-				t.Fatalf("stripe geometry: got %v, want %v: %q", hasStripe, tt.wantStripe, joined)
+			if !reflect.DeepEqual(gotLog, tt.wantLogOpts) {
+				t.Fatalf("logOpts: got %v, want %v", gotLog, tt.wantLogOpts)
 			}
 		})
 	}
