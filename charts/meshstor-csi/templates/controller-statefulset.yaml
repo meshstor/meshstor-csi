@@ -11,7 +11,7 @@ metadata:
     {{- . | nindent 4 }}
   {{- end }}
 spec:
-  replicas: {{ .Values.controller.replicaCount }}
+  replicas: 1
   serviceName: {{ include "meshstor.controller.fullname" . }}
   podManagementPolicy: OrderedReady
   updateStrategy:

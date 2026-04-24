@@ -85,9 +85,10 @@ serviceAccount:
     name: ""
     annotations: {}
 
-# -- Controller StatefulSet. Scaled to 1 replica by default.
+# -- Controller StatefulSet. Single replica — no leader election in the
+# driver binary or csi-provisioner sidecar, so >1 would cause duplicate
+# provision calls.
 controller:
-  replicaCount: 1
   priorityClassName: system-cluster-critical
   podAnnotations: {}
   podLabels: {}
@@ -138,13 +139,6 @@ controller:
   # NodeStageVolume (mdadm --create + mkfs.xfs + NVMe-oF connect retries)
   # so a rolling upgrade doesn't SIGKILL mid-orchestration.
   terminationGracePeriodSeconds: 300
-  # -- PodDisruptionBudget. Gated on `controller.replicaCount > 1`.
-  podDisruptionBudget:
-    enabled: true
-    # @schema type: [integer, string]
-    minAvailable: 1
-    # @schema type: [integer, string]
-    maxUnavailable: ""
 
 # -- Node DaemonSet. Scheduled on every Linux node by default.
 node:

@@ -1,17 +1,17 @@
-# Copyright Mykola Marzhan 2025, 2026
+# Copyright Mykola Marzhan 2026
 # SPDX-License-Identifier: Apache-2.0
 
 suite: values schema — wrong type rejected
 templates:
   - controller-statefulset.yaml
 tests:
-  - it: rejects non-integer replicaCount
+  - it: rejects non-integer terminationGracePeriodSeconds
     set:
       controller:
-        replicaCount: "one"
+        terminationGracePeriodSeconds: "three hundred"
     asserts:
       - failedTemplate:
-          errorPattern: "controller/replicaCount"
+          errorPattern: "controller/terminationGracePeriodSeconds"
   - it: rejects unknown pullPolicy
     set:
       image:

@@ -11,15 +11,6 @@ tests:
           path: spec.replicas
           value: 1
 
-  - it: custom replicaCount propagates
-    set:
-      controller:
-        replicaCount: 3
-    asserts:
-      - equal:
-          path: spec.replicas
-          value: 3
-
   - it: serviceAccountName defaults to {fullname}-controller
     release:
       name: prod

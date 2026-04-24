@@ -1,9 +1,0 @@
-# Copyright Mykola Marzhan 2025, 2026
-# SPDX-License-Identifier: Apache-2.0
-
-controller:
-  replicaCount: 3
-  podDisruptionBudget:
-    enabled: true
-    minAvailable: 2
-    maxUnavailable: ""
