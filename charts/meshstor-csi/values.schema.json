@@ -11,27 +11,16 @@
       "type": "object"
     },
     "controller": {
-      "description": "Controller StatefulSet. Scaled to 1 replica by default.",
+      "description": "Controller StatefulSet. Single replica — no leader election in the driver binary or csi-provisioner sidecar, so \u003e1 would cause duplicate provision calls.",
       "type": "object",
       "properties": {
         "affinity": {
           "type": "object"
         },
         "containerSecurityContext": {
-          "description": "Security context for the main csi-plugin container. The driver needs SYS_ADMIN (mdadm, nvme-cli, mount) and bind-mounts /dev and /sys/kernel/config, so `privileged: true` is required.",
+          "description": "Security context for the main csi-plugin container. The driver runs mdadm, nvme-cli, mount(2), and bind-mounts /dev and /sys/kernel/config, so `privileged: true` is required. `privileged: true` already grants all Linux capabilities, so `capabilities.add` is left empty by default. Users who set `privileged: false` will need to add SYS_ADMIN and anything else the driver depends on.",
           "type": "object",
           "properties": {
-            "capabilities": {
-              "type": "object",
-              "properties": {
-                "add": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              }
-            },
             "privileged": {
               "type": "boolean"
             }
@@ -87,27 +76,6 @@
         "podAnnotations": {
           "type": "object"
         },
-        "podDisruptionBudget": {
-          "description": "PodDisruptionBudget. Gated on `controller.replicaCount \u003e 1`.",
-          "type": "object",
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            },
-            "maxUnavailable": {
-              "type": [
-                "integer",
-                "string"
-              ]
-            },
-            "minAvailable": {
-              "type": [
-                "integer",
-                "string"
-              ]
-            }
-          }
-        },
         "podLabels": {
           "type": "object"
         },
@@ -130,9 +98,6 @@
         },
         "readinessProbe": {
           "type": "object"
-        },
-        "replicaCount": {
-          "type": "integer"
         },
         "resources": {
           "type": "object"
@@ -172,9 +137,8 @@
           "type": "object"
         },
         "terminationGracePeriodSeconds": {
-          "description": "Pod termination grace period in seconds. Sized to cover worst-case in-flight NodeStageVolume.",
-          "type": "integer",
-          "minimum": 1
+          "description": "Pod termination grace period. Must exceed worst-case in-flight so a rolling upgrade doesn't SIGKILL mid-orchestration.",
+          "type": "integer"
         },
         "tolerations": {
           "type": "array",
@@ -387,9 +351,8 @@
           "type": "object"
         },
         "terminationGracePeriodSeconds": {
-          "description": "Pod termination grace period in seconds. Sized to cover worst-case in-flight NodeStageVolume.",
-          "type": "integer",
-          "minimum": 1
+          "description": "Pod termination grace period. Must exceed worst-case in-flight so a rolling upgrade doesn't SIGKILL mid-orchestration.",
+          "type": "integer"
         },
         "tolerations": {
           "description": "Land on every node, including tainted ones.",
@@ -399,6 +362,23 @@
             "properties": {
               "operator": {
                 "type": "string"
+              }
+            }
+          }
+        },
+        "updateStrategy": {
+          "description": "DaemonSet rolling-update strategy. `maxUnavailable` controls how many node pods can be unavailable during upgrade. Integer or percent string.",
+          "type": "object",
+          "properties": {
+            "rollingUpdate": {
+              "type": "object",
+              "properties": {
+                "maxUnavailable": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                }
               }
             }
           }
@@ -656,7 +636,6 @@
           "type": "string"
         },
         "storageClassName": {
-          "description": "Defaults to the first entry in `.Values.storageClasses`.",
           "type": "string"
         }
       }
