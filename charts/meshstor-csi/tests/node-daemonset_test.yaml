@@ -86,6 +86,66 @@ tests:
           path: spec.template.spec.terminationGracePeriodSeconds
           value: 600
 
+  - it: default updateStrategy.rollingUpdate.maxUnavailable is 1
+    asserts:
+      - equal:
+          path: spec.updateStrategy.rollingUpdate.maxUnavailable
+          value: 1
+
+  - it: node.updateStrategy.rollingUpdate.maxUnavailable is configurable (integer)
+    set:
+      node:
+        updateStrategy:
+          rollingUpdate:
+            maxUnavailable: 3
+    asserts:
+      - equal:
+          path: spec.updateStrategy.rollingUpdate.maxUnavailable
+          value: 3
+
+  - it: node.updateStrategy.rollingUpdate.maxUnavailable is configurable (percent string)
+    set:
+      node:
+        updateStrategy:
+          rollingUpdate:
+            maxUnavailable: 10%
+    asserts:
+      - equal:
+          path: spec.updateStrategy.rollingUpdate.maxUnavailable
+          value: 10%
+
+  - it: sidecars.nodeDriverRegistrar.resources propagates on node DaemonSet
+    set:
+      sidecars:
+        nodeDriverRegistrar:
+          resources:
+            requests:
+              cpu: 5m
+              memory: 10Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: node-driver-registrar
+      - equal:
+          path: spec.template.spec.containers[1].resources.requests.cpu
+          value: 5m
+
+  - it: sidecars.livenessprobe.resources propagates on node DaemonSet
+    set:
+      sidecars:
+        livenessprobe:
+          resources:
+            requests:
+              cpu: 5m
+              memory: 10Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[2].name
+          value: liveness-probe
+      - equal:
+          path: spec.template.spec.containers[2].resources.requests.memory
+          value: 10Mi
+
   - it: snapshot matches
     asserts:
       - matchSnapshot: {}

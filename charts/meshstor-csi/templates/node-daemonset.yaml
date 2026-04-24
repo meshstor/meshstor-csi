@@ -14,7 +14,7 @@ spec:
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
-      maxUnavailable: 1
+      maxUnavailable: {{ .Values.node.updateStrategy.rollingUpdate.maxUnavailable }}
   selector:
     matchLabels:
       {{- include "meshstor.selectorLabels" . | nindent 6 }}
@@ -130,6 +130,10 @@ spec:
               value: /csi/csi.sock
             - name: DRIVER_REG_SOCK_PATH
               value: {{ .Values.node.kubeletDir }}/plugins/io.meshstor.csi.mesh/csi.sock
+          {{- with .Values.sidecars.nodeDriverRegistrar.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with .Values.node.sidecarSecurityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
@@ -150,6 +154,10 @@ spec:
               value: /csi/csi.sock
             - name: HEALTH_PORT
               value: "9909"
+          {{- with .Values.sidecars.livenessprobe.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with .Values.node.sidecarSecurityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}

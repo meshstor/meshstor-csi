@@ -192,6 +192,13 @@ node:
   # so a rolling upgrade doesn't SIGKILL mid-orchestration.
   terminationGracePeriodSeconds: 300
   kubeletDir: /var/lib/kubelet
+  # -- DaemonSet rolling-update strategy. `maxUnavailable` controls how
+  # many node pods can be unavailable during upgrade. Integer or percent
+  # string.
+  updateStrategy:
+    rollingUpdate:
+      # @schema type: [integer, string]
+      maxUnavailable: 1
 
 # -- CRD lifecycle. `crds.enabled=false` lets GitOps users manage CRDs
 # out of band. `crds.keep=true` adds `helm.sh/resource-policy: keep` so
