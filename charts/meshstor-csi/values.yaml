@@ -97,13 +97,14 @@ controller:
   podSecurityContext:
     seccompProfile:
       type: RuntimeDefault
-  # -- Security context for the main csi-plugin container. The driver
-  # needs SYS_ADMIN (mdadm, nvme-cli, mount) and bind-mounts /dev and
-  # /sys/kernel/config, so `privileged: true` is required.
+  # -- Security context for the main csi-plugin container. The driver runs
+  # mdadm, nvme-cli, mount(2), and bind-mounts /dev and /sys/kernel/config,
+  # so `privileged: true` is required. `privileged: true` already grants
+  # all Linux capabilities, so `capabilities.add` is left empty by default.
+  # Users who set `privileged: false` will need to add SYS_ADMIN and
+  # anything else the driver depends on.
   containerSecurityContext:
     privileged: true
-    capabilities:
-      add: [SYS_ADMIN]
   # -- Security context applied to CSI sidecar containers
   # (csi-provisioner, csi-resizer, livenessprobe). Sidecars don't need privilege.
   sidecarSecurityContext:

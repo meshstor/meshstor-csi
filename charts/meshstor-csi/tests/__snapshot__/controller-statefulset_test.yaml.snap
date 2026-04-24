@@ -57,9 +57,6 @@ snapshot matches:
                   name: healthz
                   protocol: TCP
               securityContext:
-                capabilities:
-                  add:
-                    - SYS_ADMIN
                 privileged: true
               volumeMounts:
                 - mountPath: /var/lib/csi/sockets/pluginproxy/

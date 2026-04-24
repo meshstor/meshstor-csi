@@ -79,11 +79,23 @@ tests:
           path: spec.template.spec.securityContext.seccompProfile.type
           value: RuntimeDefault
 
-  - it: main container runs privileged with SYS_ADMIN
+  - it: main container runs privileged by default
     asserts:
       - equal:
           path: spec.template.spec.containers[0].securityContext.privileged
           value: true
+
+  - it: capabilities.add is still configurable when user opts in (e.g. privileged=false)
+    set:
+      controller:
+        containerSecurityContext:
+          privileged: false
+          capabilities:
+            add: [SYS_ADMIN]
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.privileged
+          value: false
       - contains:
           path: spec.template.spec.containers[0].securityContext.capabilities.add
           content: SYS_ADMIN
@@ -179,6 +191,14 @@ tests:
       - equal:
           path: spec.template.spec.terminationGracePeriodSeconds
           value: 120
+
+  - it: csi-plugin container has no default capabilities.add (privileged=true already grants all caps)
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: csi-plugin
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.capabilities
 
   - it: snapshot matches
     asserts:
