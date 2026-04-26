@@ -25,9 +25,9 @@ import (
 )
 
 // HasAllLocalPartitions returns true when the number of local partitions
-// matches the volume's DrivesPerCopy spec (at least 1).
+// matches the volume's StripeWidth spec (at least 1).
 func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions []blkid.DeviceInfo) bool {
-	return len(localPartitions) >= max(volumeCR.Spec.DrivesPerCopy, 1)
+	return len(localPartitions) >= max(volumeCR.Spec.StripeWidth, 1)
 }
 
 func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localPartitions []blkid.DeviceInfo) (bool, error) {
@@ -135,7 +135,7 @@ func createPartitionsOnDevices(
 
 // CreateLocalPartitions creates partitions for the volume on local drives that don't already have one.
 // It skips drives that already hold a partition from localPartitions, creating only the remaining
-// partitions needed to reach drivesPerCopy. Returns all local partitions (existing + newly created).
+// partitions needed to reach stripeWidth. Returns all local partitions (existing + newly created).
 // Returns nil slice when no drives with sufficient capacity are available (the volume will use remote-only storage).
 func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo, localPartitions []blkid.DeviceInfo) ([]blkid.DeviceInfo, error) {
 	if localNode.NodeID == "" {
@@ -143,8 +143,8 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 	}
 	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 
-	drivesPerCopy := max(volumeCR.Spec.DrivesPerCopy, 1)
-	if len(localPartitions) >= drivesPerCopy {
+	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
+	if len(localPartitions) >= stripeWidth {
 		return localPartitions, nil
 	}
 
@@ -166,10 +166,10 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 	deviceNames := lo.Map(availableDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
 	csilog.LogInfoS(volCtx, "selected block devices", "devices", deviceNames)
 
-	remainingCount := drivesPerCopy - len(localPartitions)
+	remainingCount := stripeWidth - len(localPartitions)
 	if remainingCount > len(availableDevices) {
-		csilog.LogWarningS(volCtx, "not enough local drives for drivesPerCopy",
-			"drivesPerCopy", drivesPerCopy, "existingPartitions", len(localPartitions),
+		csilog.LogWarningS(volCtx, "not enough local drives for stripeWidth",
+			"stripeWidth", stripeWidth, "existingPartitions", len(localPartitions),
 			"remainingCount", remainingCount, "availableDrives", len(availableDevices))
 
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
@@ -180,7 +180,7 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		return nil, err
 	}
 
-	partitions := make([]blkid.DeviceInfo, 0, drivesPerCopy)
+	partitions := make([]blkid.DeviceInfo, 0, stripeWidth)
 	partitions = append(partitions, localPartitions...)
 	partitions = append(partitions, newPartitions...)
 
@@ -192,7 +192,7 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 }
 
 // CleanupLocalVolumeCR removes local partition entries from the volume CR and deletes
-// the CR if no partitions remain. With DrivesPerCopy > 1, multiple partitions may
+// the CR if no partitions remain. With StripeWidth > 1, multiple partitions may
 // need to be removed for the same node.
 func CleanupLocalVolumeCR(
 	ctx context.Context,

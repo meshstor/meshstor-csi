@@ -20,16 +20,16 @@ func TestInterleaveMDPartitions(t *testing.T) {
 
 	testCases := []struct {
 		name                string
-		numberOfCopies      int
-		drivesPerCopy       int
+		replicaCount        int
+		stripeWidth         int
 		localPartitions     []blkid.DeviceInfo
 		connectedPartitions []blkid.DeviceInfo
 		expectedPaths       []string
 	}{
 		{
-			name:           "raid10_2x2_local_first_per_group",
-			numberOfCopies: 2,
-			drivesPerCopy:  2,
+			name:         "raid10_2x2_local_first_per_group",
+			replicaCount: 2,
+			stripeWidth:  2,
 			localPartitions: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", PartitionUUID: "aaa"},
 				{Name: "nvme1n1p1", PartitionUUID: "bbb"},
@@ -44,9 +44,9 @@ func TestInterleaveMDPartitions(t *testing.T) {
 			},
 		},
 		{
-			name:           "raid10_3x2_three_copies",
-			numberOfCopies: 3,
-			drivesPerCopy:  2,
+			name:         "raid10_3x2_three_replicas",
+			replicaCount: 3,
+			stripeWidth:  2,
 			localPartitions: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", PartitionUUID: "aaa"},
 				{Name: "nvme1n1p1", PartitionUUID: "bbb"},
@@ -63,9 +63,9 @@ func TestInterleaveMDPartitions(t *testing.T) {
 			},
 		},
 		{
-			name:           "raid10_degraded_1x2_local_with_missing",
-			numberOfCopies: 1,
-			drivesPerCopy:  2,
+			name:         "raid10_degraded_1x2_local_with_missing",
+			replicaCount: 1,
+			stripeWidth:  2,
 			localPartitions: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", PartitionUUID: "aaa"},
 				{Name: "nvme1n1p1", PartitionUUID: "bbb"},
@@ -77,9 +77,9 @@ func TestInterleaveMDPartitions(t *testing.T) {
 			},
 		},
 		{
-			name:           "raid10_2x3_three_drives_per_copy",
-			numberOfCopies: 2,
-			drivesPerCopy:  3,
+			name:         "raid10_2x3_three_drives_per_stripe",
+			replicaCount: 2,
+			stripeWidth:  3,
 			localPartitions: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", PartitionUUID: "aaa"},
 				{Name: "nvme1n1p1", PartitionUUID: "bbb"},
@@ -98,8 +98,8 @@ func TestInterleaveMDPartitions(t *testing.T) {
 		},
 		{
 			name:            "raid10_2x2_no_local_partitions",
-			numberOfCopies:  2,
-			drivesPerCopy:   2,
+			replicaCount:    2,
+			stripeWidth:     2,
 			localPartitions: []blkid.DeviceInfo{},
 			connectedPartitions: []blkid.DeviceInfo{
 				{Name: "nvme2c0n1p1", NVMEoFNamespaceID: 1},
@@ -113,9 +113,9 @@ func TestInterleaveMDPartitions(t *testing.T) {
 			},
 		},
 		{
-			name:           "raid10_2x2_partial_remote",
-			numberOfCopies: 2,
-			drivesPerCopy:  2,
+			name:         "raid10_2x2_partial_remote",
+			replicaCount: 2,
+			stripeWidth:  2,
 			localPartitions: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", PartitionUUID: "aaa"},
 				{Name: "nvme1n1p1", PartitionUUID: "bbb"},
@@ -130,16 +130,16 @@ func TestInterleaveMDPartitions(t *testing.T) {
 		},
 		{
 			name:                "no_partitions_returns_nil",
-			numberOfCopies:      2,
-			drivesPerCopy:       2,
+			replicaCount:        2,
+			stripeWidth:         2,
 			localPartitions:     []blkid.DeviceInfo{},
 			connectedPartitions: []blkid.DeviceInfo{},
 			expectedPaths:       nil,
 		},
 		{
-			name:           "raid10_2x2_mduuid_mismatch_skipped",
-			numberOfCopies: 2,
-			drivesPerCopy:  2,
+			name:         "raid10_2x2_mduuid_mismatch_skipped",
+			replicaCount: 2,
+			stripeWidth:  2,
 			localPartitions: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", PartitionUUID: "aaa"},
 				{Name: "nvme1n1p1", PartitionUUID: "bbb", MDUUID: "77777771-wrong-uuid"},
@@ -159,7 +159,7 @@ func TestInterleaveMDPartitions(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			result := volume.InterleaveMDPartitions(ctx, testCase.numberOfCopies, testCase.drivesPerCopy, testCase.localPartitions, testCase.connectedPartitions, "")
+			result := volume.InterleaveMDPartitions(ctx, testCase.replicaCount, testCase.stripeWidth, testCase.localPartitions, testCase.connectedPartitions, "")
 
 			if !slices.Equal(result, testCase.expectedPaths) {
 				t.Errorf("InterleaveMDPartitions() =\n  %v\nwant:\n  %v", result, testCase.expectedPaths)

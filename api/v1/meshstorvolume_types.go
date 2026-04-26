@@ -12,8 +12,8 @@ import (
 // MeshStorVolumeSpec defines the desired state of MeshStorVolume.
 type MeshStorVolumeSpec struct {
 	CapacityBytes        int64        `json:"capacityBytes"`
-	NumberOfCopies       int          `json:"numberOfCopies"`
-	DrivesPerCopy        int          `json:"drivesPerCopy"`
+	ReplicaCount         int          `json:"replicaCount"`
+	StripeWidth          int          `json:"stripeWidth"`
 	MemberMissingTimeout int          `json:"memberMissingTimeout"`
 	FormattedAt          *metav1.Time `json:"formattedAt,omitempty"`
 	NVMEoFNamespaceIDs   []uint32     `json:"nvmeofNamespaceIDs"` //nolint:tagliatelle // CRD renders as int32 (OpenAPI limit, values in [1,8192])

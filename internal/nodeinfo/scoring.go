@@ -18,7 +18,7 @@ type NodeScore struct {
 	NodeID          string
 	HasEnoughSpace  bool
 	DrivesWithSpace int
-	DrivesPerCopy   int
+	StripeWidth     int
 	HasRDMA         bool
 	Latency         time.Duration
 }
@@ -33,7 +33,7 @@ func ScoreNodes(
 	nodes map[string]NodeInfo,
 	localNodeID string,
 	capacityBytes uint64,
-	drivesPerCopy int,
+	stripeWidth int,
 ) []NodeScore {
 	scores := make([]NodeScore, 0, len(nodes))
 	for nodeID, node := range nodes {
@@ -42,8 +42,8 @@ func ScoreNodes(
 		}
 
 		score := NodeScore{
-			NodeID:        nodeID,
-			DrivesPerCopy: drivesPerCopy,
+			NodeID:      nodeID,
+			StripeWidth: stripeWidth,
 		}
 
 		// Check RDMA reachability - prefer RDMA-capable nodes
@@ -69,13 +69,13 @@ func ScoreNodes(
 		// from the MeshStorNodeDevice status to avoid probing remote disks.
 		drivesWithSpace := countDrivesWithCapacity(node, capacityBytes)
 		score.DrivesWithSpace = drivesWithSpace
-		score.HasEnoughSpace = drivesWithSpace >= drivesPerCopy
+		score.HasEnoughSpace = drivesWithSpace >= stripeWidth
 
 		if !score.HasEnoughSpace {
 			csilog.LogWarningS(ctx, "node does not have enough drives with sufficient space",
 				"nodeID", nodeID,
 				"drivesWithSpace", drivesWithSpace,
-				"drivesPerCopy", drivesPerCopy,
+				"stripeWidth", stripeWidth,
 			)
 
 			continue

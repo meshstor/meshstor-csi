@@ -34,7 +34,7 @@ var (
 // undersized relative to the target capacity, it creates a new partition of
 // the target size and adds it to the CR as StateCreated. The function
 // is idempotent: it uses a count-based guard (non-Deleting entries for this
-// node > DrivesPerCopy) to detect expansion already in flight, and a
+// node > StripeWidth) to detect expansion already in flight, and a
 // find-or-create pattern to recover from CR update failures.
 //
 //nolint:funlen // it is just long, not complex
@@ -54,7 +54,7 @@ func ExpandRemotePartitions(
 		return fmt.Errorf("failed to get target partition size: %w", err)
 	}
 
-	drivesPerCopy := max(volumeCR.Spec.DrivesPerCopy, 1)
+	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
 
 	for _, partition := range volumeCR.Status.Partitions {
 		if partition.NodeID != localNode.NodeID || partition.State != k8s.StateSynced {
@@ -66,8 +66,8 @@ func ExpandRemotePartitions(
 		}
 
 		// Count-based idempotency: if non-Deleting entries for this node
-		// exceed DrivesPerCopy, expansion is already in flight.
-		if countNonDeletingPartitions(volumeCR.Status.Partitions, localNode.NodeID) > drivesPerCopy {
+		// exceed StripeWidth, expansion is already in flight.
+		if countNonDeletingPartitions(volumeCR.Status.Partitions, localNode.NodeID) > stripeWidth {
 			return nil
 		}
 
@@ -108,7 +108,7 @@ func ExpandRemotePartitions(
 
 // countNonDeletingPartitions counts partition entries for a node that are not
 // in StateDeleting. Used for count-based idempotency — if the count exceeds
-// DrivesPerCopy, an expansion is already in flight regardless of the exact
+// StripeWidth, an expansion is already in flight regardless of the exact
 // state (StateCreated may have transitioned to StateSyncing).
 func countNonDeletingPartitions(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) int {
 	count := 0

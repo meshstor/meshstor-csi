@@ -49,14 +49,14 @@ func ProcessPartitionReplacement(
 	}
 	if replacing != nil {
 		// Cancel replacement if the member is healthy and no longer needs
-		// removal. This handles NumberOfCopies increasing (former excess
+		// removal. This handles ReplicaCount increasing (former excess
 		// member is now needed) or a node being un-cordoned after drain.
 		cancelled, err := cancelReplacementIfObsolete(ctx, k8sClient, volumeCR, mdDevice, deviceByName, replacing)
 		if cancelled || err != nil {
 			return err
 		}
 
-		if volumeCR.Spec.NumberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
+		if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
 			return completeFailRemove(ctx, k8sClient, volumeCR, mdDevice, deviceByName, replacing)
 		}
 
@@ -69,7 +69,7 @@ func ProcessPartitionReplacement(
 	}
 
 	// No replacement in progress — check if we should start one
-	if volumeCR.Spec.NumberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
+	if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
 		return initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, localNodeID, nodes)
 	}
 
@@ -89,7 +89,7 @@ func findReplacingPartition(partitions []meshstorv1.MeshStorVolumePartition) *me
 
 // cancelReplacementIfObsolete reverts a StateReplacing partition back to its
 // kernel-observed state when the conditions that triggered the replacement no
-// longer hold. This can happen when NumberOfCopies is increased (the former
+// longer hold. This can happen when ReplicaCount is increased (the former
 // excess member is now needed) or a node is un-cordoned after drain was
 // initiated. Returns (true, nil) when cancellation occurred.
 func cancelReplacementIfObsolete(
@@ -109,7 +109,7 @@ func cancelReplacementIfObsolete(
 		return false, nil // kernel-side operation in progress, don't cancel
 	}
 
-	if mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+	if mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 		return false, nil // still excess members, replacement still needed
 	}
 
@@ -153,8 +153,8 @@ func recoverMissedCRUpdate(
 		// Phase 2: replacement completed — old member is faulty, want_replacement cleared.
 		// Distinguished from genuine disk failure by: excess members + array synced.
 		if mdraid.IsMemberFaulty(memberState) &&
-			mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) &&
-			mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+			mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) &&
+			mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 			csilog.LogInfoS(ctx, "recovering missed replacement CR update",
 				"partition", nvmeof.NicePartitionName(partition, localNodeID))
 			if volumeCR.Status.Phase != k8s.PhaseExpanding {
@@ -201,8 +201,8 @@ func findMDMemberByUUIDMap(mdMembers map[string]string, deviceByName map[string]
 }
 
 // initiateExpansionReplacement starts an expansion replacement using node-paired
-// candidate selection. For numberOfCopies >= 2, uses mdadm --replace. For
-// numberOfCopies == 1, waits for sync then marks the old partition StateReplacing.
+// candidate selection. For replicaCount >= 2, uses mdadm --replace. For
+// replicaCount == 1, waits for sync then marks the old partition StateReplacing.
 func initiateExpansionReplacement(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -216,9 +216,9 @@ func initiateExpansionReplacement(
 		return nil // no expansion pair ready, fall through
 	}
 
-	if volumeCR.Spec.NumberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
+	if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
 		// fail+remove path: wait for sync, then mark old as replacing
-		if !mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+		if !mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 			return nil // rebuild still in progress, wait
 		}
 
@@ -254,7 +254,7 @@ func initiateExpansionReplacement(
 // findExpansionReplacementPair finds an undersized MD member and a matching
 // expansion spare from the SAME node. Node-pairing is critical: without it,
 // mdadm --replace could pair node-a's old member with node-b's spare,
-// breaking fault isolation by placing both copies on the same node.
+// breaking fault isolation by placing both replicas on the same node.
 // Returns (oldPartition, spareMemberName) or (nil, "") if no pair is ready.
 func findExpansionReplacementPair(
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -293,9 +293,9 @@ func findExpansionReplacementPair(
 			continue // not undersized
 		}
 
-		// Find expansion partition from the SAME node — either idle spare (numberOfCopies >= 2)
-		// or in_sync member that meets target size (numberOfCopies == 1, after rebuild)
-		spare := findExpansionMemberFromNode(mdDevice, deviceByName, partitionByUUID, partition.NodeID, targetSize, volumeCR.Spec.NumberOfCopies)
+		// Find expansion partition from the SAME node — either idle spare (replicaCount >= 2)
+		// or in_sync member that meets target size (replicaCount == 1, after rebuild)
+		spare := findExpansionMemberFromNode(mdDevice, deviceByName, partitionByUUID, partition.NodeID, targetSize, volumeCR.Spec.ReplicaCount)
 		if spare == "" {
 			continue // expansion partition not in MD yet for this node
 		}
@@ -309,16 +309,16 @@ func findExpansionReplacementPair(
 // findExpansionMemberFromNode returns the device name of an expansion member
 // in the MD device that belongs to the given node and meets the target size.
 // Searches idle spares first (pre-rebuild), then in_sync members (post-rebuild
-// for numberOfCopies=1 where the spare promotes to in_sync after rebuild).
+// for replicaCount=1 where the spare promotes to in_sync after rebuild).
 func findExpansionMemberFromNode(
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
 	partitionByUUID map[string]*meshstorv1.MeshStorVolumePartition,
 	nodeID string,
 	targetSize uint64,
-	numberOfCopies int,
+	replicaCount int,
 ) string {
-	// First pass: look for idle spare (pre-rebuild, numberOfCopies >= 2)
+	// First pass: look for idle spare (pre-rebuild, replicaCount >= 2)
 	for memberName, memberState := range mdDevice.MDMembers {
 		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateIdleSpare) {
 			continue
@@ -329,9 +329,9 @@ func findExpansionMemberFromNode(
 		}
 	}
 
-	// Second pass: look for in_sync member (post-rebuild, numberOfCopies=1
+	// Second pass: look for in_sync member (post-rebuild, replicaCount=1
 	// where mdadm auto-promotes the spare into the missing slot)
-	if numberOfCopies == 1 { //nolint:mnd // numberOfCopies 1 takes the fail+remove path, 2+ take --replace
+	if replicaCount == 1 { //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
 		for memberName, memberState := range mdDevice.MDMembers {
 			if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
 				continue
@@ -375,7 +375,7 @@ func matchExpansionMember(
 	return ""
 }
 
-// initiateReplaceMember starts a --replace operation for numberOfCopies >= 2.
+// initiateReplaceMember starts a --replace operation for replicaCount >= 2.
 // Finds a spare member and a replacement candidate, then calls mdadm --replace.
 func initiateReplaceMember(
 	ctx context.Context,
@@ -459,7 +459,7 @@ func completeReplaceMember(
 	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
 }
 
-// initiateFailRemove starts the fail+remove path for numberOfCopies = 1.
+// initiateFailRemove starts the fail+remove path for replicaCount = 1.
 // Waits for all members to sync, then marks the old remote partition StateReplacing.
 func initiateFailRemove(
 	ctx context.Context,
@@ -469,11 +469,11 @@ func initiateFailRemove(
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) error {
-	if !mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+	if !mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 		return nil // no excess members, nothing to do
 	}
 
-	if !mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+	if !mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 		return nil // rebuild still in progress, wait
 	}
 
@@ -504,11 +504,11 @@ func completeFailRemove(
 	deviceByName map[string]blkid.DeviceInfo,
 	replacing *meshstorv1.MeshStorVolumePartition,
 ) error {
-	if !mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+	if !mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 		return nil // no excess members, nothing to do
 	}
 
-	if !mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+	if !mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 		return nil // rebuild still in progress, wait
 	}
 

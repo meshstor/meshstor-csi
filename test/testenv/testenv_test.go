@@ -26,8 +26,8 @@ func TestStart_ReturnsWorkingClient(t *testing.T) {
 	err := cli.Get(context.Background(), client.ObjectKey{Name: "pvc-smoke"}, &got)
 	require.NoError(t, err)
 	assert.Equal(t, "pvc-smoke", got.Name)
-	assert.Equal(t, 2, got.Spec.NumberOfCopies)
-	assert.Equal(t, 1, got.Spec.DrivesPerCopy)
+	assert.Equal(t, 2, got.Spec.ReplicaCount)
+	assert.Equal(t, 1, got.Spec.StripeWidth)
 	assert.Equal(t, []uint32{1, 2}, got.Spec.NVMEoFNamespaceIDs)
 }
 

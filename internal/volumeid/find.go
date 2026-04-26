@@ -14,7 +14,7 @@ import (
 )
 
 // FindPartitionsByVolumeID returns all local partitions that belong to the given volume.
-// With DrivesPerCopy > 1, a single node can host multiple partitions for the same volume
+// With StripeWidth > 1, a single node can host multiple partitions for the same volume
 // on different physical drives. Results are sorted by PartitionUUID to ensure stable
 // positional indexing into Spec.NVMEoFNamespaceIDs across reboots, regardless of
 // device enumeration order in /sys/block.

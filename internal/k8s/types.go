@@ -69,12 +69,12 @@ const (
 )
 
 const (
-	NumberOfCopiesContextKey         = "numberOfCopies"
-	NumberOfCopiesDefaultValue       = 2
-	NumberOfCopiesMinimumValue       = 1
-	DrivesPerCopyContextKey          = "drivesPerCopy"
-	DrivesPerCopyDefaultValue        = 1
-	DrivesPerCopyMinimumValue        = 1
+	ReplicaCountContextKey           = "replicaCount"
+	ReplicaCountDefaultValue         = 2
+	ReplicaCountMinimumValue         = 1
+	StripeWidthContextKey            = "stripeWidth"
+	StripeWidthDefaultValue          = 1
+	StripeWidthMinimumValue          = 1
 	MemberMissingTimeoutContextKey   = "memberMissingTimeout"
 	MemberMissingTimeoutDefaultValue = 900 // seconds (15 minutes)
 	MemberMissingTimeoutMinimumValue = 60  // seconds (1 minute)

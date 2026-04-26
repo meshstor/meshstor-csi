@@ -17,19 +17,19 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-func CreateMDDevice(ctx context.Context, volumeID string, numberOfCopies int, drivesPerCopy int, localPartitions []blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
+func CreateMDDevice(ctx context.Context, volumeID string, replicaCount int, stripeWidth int, localPartitions []blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
 	mdDeviceName := mdraid.CalculateNextDeviceName()
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
 	}
 
-	allPartitionPaths := InterleaveMDPartitions(ctx, numberOfCopies, drivesPerCopy, localPartitions, connectedPartitions, mdDeviceUUID)
+	allPartitionPaths := InterleaveMDPartitions(ctx, replicaCount, stripeWidth, localPartitions, connectedPartitions, mdDeviceUUID)
 	if len(allPartitionPaths) == 0 {
 		return "", ErrNoPartitionsFound
 	}
 
-	err := mdraid.Create(ctx, mdDeviceName, mdDeviceUUID, numberOfCopies, drivesPerCopy, allPartitionPaths)
+	err := mdraid.Create(ctx, mdDeviceName, mdDeviceUUID, replicaCount, stripeWidth, allPartitionPaths)
 	if err != nil {
 		return "", err
 	}
@@ -44,18 +44,18 @@ func CreateMDDevice(ctx context.Context, volumeID string, numberOfCopies int, dr
 }
 
 // InterleaveMDPartitions orders partitions so that each RAID10 mirror group
-// contains drives from different nodes. For layout n{effectiveCopies},
-// consecutive effectiveCopies devices form a mirror group. Local partitions
+// contains drives from different nodes. For layout n{effectiveReplicaCount},
+// consecutive effectiveReplicaCount devices form a mirror group. Local partitions
 // are placed first in each group for lower read latency.
 //
 // Without interleaving, all remote partitions come first followed by all local
 // ones, which puts same-node drives into the same mirror pair — losing an
 // entire mirror group if that node fails.
-func InterleaveMDPartitions(ctx context.Context, numberOfCopies int, drivesPerCopy int, localPartitions []blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo, mdDeviceUUID string) []string {
-	effectiveCopies := max(numberOfCopies, 2) //nolint:mnd // match DetermineRAIDLevel: at least 2 copies for resync support
+func InterleaveMDPartitions(ctx context.Context, replicaCount int, stripeWidth int, localPartitions []blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo, mdDeviceUUID string) []string {
+	effectiveReplicaCount := max(replicaCount, 2) //nolint:mnd // match DetermineRAIDLevel: at least 2 replicas for resync support
 
 	// Filter and group connected partitions by NVMEoFNamespaceID (= drive index).
-	connectedByNSID := make(map[uint32][]string, drivesPerCopy)
+	connectedByNSID := make(map[uint32][]string, stripeWidth)
 	for _, partition := range connectedPartitions {
 		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
@@ -87,11 +87,11 @@ func InterleaveMDPartitions(ctx context.Context, numberOfCopies int, drivesPerCo
 	}
 
 	// Build interleaved list: for each drive index, local partition first,
-	// then connected partitions, padded with "missing" to effectiveCopies.
-	raidDevices := effectiveCopies * drivesPerCopy
+	// then connected partitions, padded with "missing" to effectiveReplicaCount.
+	raidDevices := effectiveReplicaCount * stripeWidth
 	allPaths := make([]string, 0, raidDevices)
-	for driveIndex := range drivesPerCopy {
-		group := make([]string, 0, effectiveCopies)
+	for driveIndex := range stripeWidth {
+		group := make([]string, 0, effectiveReplicaCount)
 
 		// Local partition first (position in sorted slice = drive index).
 		if driveIndex < len(validLocalPaths) {
@@ -103,8 +103,8 @@ func InterleaveMDPartitions(ctx context.Context, numberOfCopies int, drivesPerCo
 			group = append(group, connectedByNSID[nsids[driveIndex]]...)
 		}
 
-		// Pad to effectiveCopies with "missing" placeholders.
-		for len(group) < effectiveCopies {
+		// Pad to effectiveReplicaCount with "missing" placeholders.
+		for len(group) < effectiveReplicaCount {
 			group = append(group, "missing")
 		}
 		allPaths = append(allPaths, group...)

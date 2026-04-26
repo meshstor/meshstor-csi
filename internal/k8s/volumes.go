@@ -43,7 +43,7 @@ var errNotEnoughNodesToRequestPartitions = errors.New("not enough nodes to reque
 //
 //nolint:interfacebloat // slightly big
 type Volumes interface {
-	CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int, memberMissingTimeout int) error
+	CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, replicaCount int, stripeWidth int, memberMissingTimeout int) error
 	GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error)
 	DeleteVolume(ctx context.Context, name string) error
 	ListVolumes(ctx context.Context) ([]meshstorv1.MeshStorVolume, error)
@@ -55,7 +55,7 @@ type Volumes interface {
 	UpdateVolumeNodeLabels(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error)
 	RequestVolumePartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume,
-		nodeID string, availableNodeIDs []string, localPartitions []blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) (int, error)
+		nodeID string, availableNodeIDs []string, localPartitions []blkid.DeviceInfo, replicaCount int, stripeWidth int) (int, error)
 	RequestVolumeAllPartitionsDeletion(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	RequestVolumePartitionStateUpdate(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, partitionUUID string, state string) error
 	UpdateVolumeCapacity(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, newCapacityBytes int64) error
@@ -69,14 +69,14 @@ type Volumes interface {
 
 // CreateVolume creates a new MeshStorVolume CR with the given parameters.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list;create
-func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, numberOfCopies int, drivesPerCopy int, memberMissingTimeout int) error {
+func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, replicaCount int, stripeWidth int, memberMissingTimeout int) error {
 	volumeCRList := &meshstorv1.MeshStorVolumeList{}
 	err := c.inner.List(ctx, volumeCRList)
 	if err != nil {
 		return err
 	}
 
-	nvmeofNamespaceIDs, err := calculateNVMEoFNamespaceIDs(volumeCRList.Items, volumeID, max(drivesPerCopy, 1))
+	nvmeofNamespaceIDs, err := calculateNVMEoFNamespaceIDs(volumeCRList.Items, volumeID, max(stripeWidth, 1))
 	if err != nil {
 		return err
 	}
@@ -88,8 +88,8 @@ func (c *Client) CreateVolume(ctx context.Context, volumeID string, capacityByte
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes:        capacityBytes,
 			NVMEoFNamespaceIDs:   nvmeofNamespaceIDs,
-			NumberOfCopies:       numberOfCopies,
-			DrivesPerCopy:        drivesPerCopy,
+			ReplicaCount:         replicaCount,
+			StripeWidth:          stripeWidth,
 			MemberMissingTimeout: memberMissingTimeout,
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
@@ -188,7 +188,7 @@ func (c *Client) UpdateVolumeFormattedAt(
 
 // UpdateVolumeMDStats updates MD RAID statistics in the volume status.
 // The caller is expected to pass corrected MDStat values (via mdraid.CorrectedMDStat)
-// that exclude the expected "missing" placeholder slots for numberOfCopies=1 arrays.
+// that exclude the expected "missing" placeholder slots for replicaCount=1 arrays.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) UpdateVolumeMDStats(
 	ctx context.Context,
@@ -393,7 +393,7 @@ func (c *Client) UpdateVolumeNodeLabels(
 		volumeCR.Labels[label] = ""
 	}
 
-	// With DrivesPerCopy > 1, a node can have multiple partitions.
+	// With StripeWidth > 1, a node can have multiple partitions.
 	// Concatenate partition UUIDs with ".." separator (consistent with ParseSelectedBlockDevicesLabelValue).
 	// Truncate to maxLabelValueLength (Kubernetes label value limit is 63 characters).
 	nodePartitionUUIDs := make(map[string]string)
@@ -506,10 +506,10 @@ func (c *Client) RequestVolumePartitions(
 	nodeID string,
 	availableNodeIDs []string,
 	localPartitions []blkid.DeviceInfo,
-	numberOfCopies int,
-	drivesPerCopy int,
+	replicaCount int,
+	stripeWidth int,
 ) (int, error) {
-	totalPartitions := numberOfCopies * drivesPerCopy
+	totalPartitions := replicaCount * stripeWidth
 	nodesFromVolumeCR := GetNodesFromVolumeCRPartitions(volumeCR.Status.Partitions, nodeID)
 	nodesToRequest := slices.Clone(availableNodeIDs)
 	nodesToRequest = slices.DeleteFunc(nodesToRequest, func(node string) bool {
@@ -537,7 +537,7 @@ func (c *Client) RequestVolumePartitions(
 		if len(planned) >= totalPartitions {
 			break
 		}
-		for driveIndex := range drivesPerCopy {
+		for driveIndex := range stripeWidth {
 			if len(planned) >= totalPartitions {
 				break
 			}

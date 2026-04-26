@@ -95,8 +95,8 @@ func TestIntegrateEmptyPartitions_AddsSparesWhenMemberUndersized(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-expand-test"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes:      2 << 30,
-			NumberOfCopies:     2,
-			DrivesPerCopy:      1,
+			ReplicaCount:       2,
+			StripeWidth:        1,
 			NVMEoFNamespaceIDs: []uint32{1, 2, 3, 4},
 			FormattedAt:        &formattedAt,
 		},
@@ -170,8 +170,8 @@ func TestIntegrateEmptyPartitions_SkipsWhenAllMembersAtTarget(t *testing.T) { //
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-synced-test"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes:      2 << 30,
-			NumberOfCopies:     2,
-			DrivesPerCopy:      1,
+			ReplicaCount:       2,
+			StripeWidth:        1,
 			NVMEoFNamespaceIDs: []uint32{1, 2},
 			FormattedAt:        &formattedAt,
 		},
@@ -241,8 +241,8 @@ func TestIntegrateEmptyPartitions_SelfHealsAfterPhaseFlip(t *testing.T) { //noli
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-phase-flip-test"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes:      2 << 30,
-			NumberOfCopies:     2,
-			DrivesPerCopy:      1,
+			ReplicaCount:       2,
+			StripeWidth:        1,
 			NVMEoFNamespaceIDs: []uint32{1, 2},
 			FormattedAt:        &formattedAt,
 		},

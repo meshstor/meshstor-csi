@@ -16,8 +16,8 @@ func TestDetermineRAIDLevel(t *testing.T) {
 
 	testCases := []struct {
 		name            string
-		numberOfCopies  int
-		drivesPerCopy   int
+		replicaCount    int
+		stripeWidth     int
 		wantLevel       string
 		wantLayout      string
 		wantRaidDevices int
@@ -25,89 +25,89 @@ func TestDetermineRAIDLevel(t *testing.T) {
 	}{
 		{
 			name:            "single_device_raid1",
-			numberOfCopies:  1,
-			drivesPerCopy:   1,
+			replicaCount:    1,
+			stripeWidth:     1,
 			wantLevel:       "1",
 			wantLayout:      "",
 			wantRaidDevices: 2,
 		},
 		{
-			name:            "two_copy_mirror",
-			numberOfCopies:  2,
-			drivesPerCopy:   1,
+			name:            "two_replica_mirror",
+			replicaCount:    2,
+			stripeWidth:     1,
 			wantLevel:       "1",
 			wantLayout:      "",
 			wantRaidDevices: 2,
 		},
 		{
-			name:            "three_copy_mirror",
-			numberOfCopies:  3,
-			drivesPerCopy:   1,
+			name:            "three_replica_mirror",
+			replicaCount:    3,
+			stripeWidth:     1,
 			wantLevel:       "1",
 			wantLayout:      "",
 			wantRaidDevices: 3,
 		},
 		{
 			name:            "raid10_degraded_two_drives",
-			numberOfCopies:  1,
-			drivesPerCopy:   2,
+			replicaCount:    1,
+			stripeWidth:     2,
 			wantLevel:       "10",
 			wantLayout:      "n2",
 			wantRaidDevices: 4,
 		},
 		{
 			name:            "raid10_degraded_four_drives",
-			numberOfCopies:  1,
-			drivesPerCopy:   4,
+			replicaCount:    1,
+			stripeWidth:     4,
 			wantLevel:       "10",
 			wantLayout:      "n2",
 			wantRaidDevices: 8,
 		},
 		{
 			name:            "raid10_2x2",
-			numberOfCopies:  2,
-			drivesPerCopy:   2,
+			replicaCount:    2,
+			stripeWidth:     2,
 			wantLevel:       "10",
 			wantLayout:      "n2",
 			wantRaidDevices: 4,
 		},
 		{
 			name:            "raid10_3x2",
-			numberOfCopies:  3,
-			drivesPerCopy:   2,
+			replicaCount:    3,
+			stripeWidth:     2,
 			wantLevel:       "10",
 			wantLayout:      "n3",
 			wantRaidDevices: 6,
 		},
 		{
 			name:            "raid10_2x4",
-			numberOfCopies:  2,
-			drivesPerCopy:   4,
+			replicaCount:    2,
+			stripeWidth:     4,
 			wantLevel:       "10",
 			wantLayout:      "n2",
 			wantRaidDevices: 8,
 		},
 		{
-			name:          "zero_copies",
-			drivesPerCopy: 1,
-			wantErr:       true,
+			name:        "zero_replicas",
+			stripeWidth: 1,
+			wantErr:     true,
 		},
 		{
-			name:           "zero_drives",
-			numberOfCopies: 1,
-			wantErr:        true,
+			name:         "zero_drives",
+			replicaCount: 1,
+			wantErr:      true,
 		},
 		{
-			name:           "negative_copies",
-			numberOfCopies: -1,
-			drivesPerCopy:  1,
-			wantErr:        true,
+			name:         "negative_replicas",
+			replicaCount: -1,
+			stripeWidth:  1,
+			wantErr:      true,
 		},
 		{
-			name:           "negative_drives",
-			numberOfCopies: 1,
-			drivesPerCopy:  -1,
-			wantErr:        true,
+			name:         "negative_drives",
+			replicaCount: 1,
+			stripeWidth:  -1,
+			wantErr:      true,
 		},
 		{
 			name:    "both_zero",
@@ -119,7 +119,7 @@ func TestDetermineRAIDLevel(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			level, layout, raidDevices, err := mdraid.DetermineRAIDLevel(testCase.numberOfCopies, testCase.drivesPerCopy)
+			level, layout, raidDevices, err := mdraid.DetermineRAIDLevel(testCase.replicaCount, testCase.stripeWidth)
 
 			if testCase.wantErr {
 				if err == nil {

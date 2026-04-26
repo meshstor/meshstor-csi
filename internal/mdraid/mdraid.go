@@ -19,11 +19,11 @@ import (
 )
 
 // Create runs `mdadm --create` to create a new MD RAID device with the given
-// partitions. The RAID level is determined by numberOfCopies and drivesPerCopy:
+// partitions. The RAID level is determined by replicaCount and stripeWidth:
 //
-//   - drivesPerCopy=1              → RAID1 (mirror)
-//   - numberOfCopies=1, drivesPerCopy≥2 → RAID10 (striped mirror, degraded)
-//   - numberOfCopies≥2, drivesPerCopy≥2 → RAID10 (striped mirror)
+//   - stripeWidth=1              → RAID1 (mirror)
+//   - replicaCount=1, stripeWidth≥2 → RAID10 (striped mirror, degraded)
+//   - replicaCount≥2, stripeWidth≥2 → RAID10 (striped mirror)
 //
 // partitionPaths must be absolute paths (e.g. /dev/nvme0n1p1). If fewer
 // partitions are provided than the RAID level requires, the remaining slots
@@ -121,14 +121,14 @@ import (
 //	                                CPU bottleneck > ~300k IOPS). Set via
 //	                                host udev rule, not mdadm CLI — see
 //	                                docs/getting-started/prerequisites.md.
-func Create(ctx context.Context, deviceName string, uuid string, numberOfCopies int, drivesPerCopy int, partitionPaths []string) error {
-	level, layout, raidDevices, err := DetermineRAIDLevel(numberOfCopies, drivesPerCopy)
+func Create(ctx context.Context, deviceName string, uuid string, replicaCount int, stripeWidth int, partitionPaths []string) error {
+	level, layout, raidDevices, err := DetermineRAIDLevel(replicaCount, stripeWidth)
 	if err != nil {
 		return err
 	}
 
 	// Pad with "missing" placeholders up to the effective raid-devices count
-	// (e.g. RAID10 degraded with numberOfCopies=1, drivesPerCopy=2 needs 4
+	// (e.g. RAID10 degraded with replicaCount=1, stripeWidth=2 needs 4
 	// devices but the caller may supply only 2 real partitions).
 	allPaths := partitionPaths
 	for len(allPaths) < raidDevices {

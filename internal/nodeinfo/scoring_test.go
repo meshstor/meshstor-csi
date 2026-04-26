@@ -194,17 +194,17 @@ func TestScoreNodes(t *testing.T) {
 		}
 	})
 
-	t.Run("filters_nodes_without_enough_drives_per_copy", func(t *testing.T) {
+	t.Run("filters_nodes_without_enough_drives_per_stripe", func(t *testing.T) {
 		t.Parallel()
 
 		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
-		// Request 2 drives per copy - tcp-node only has 1 drive
+		// Request 2 drives per stripe - tcp-node only has 1 drive
 		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 2)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 
 		for _, nodeID := range ranked {
 			if nodeID == "tcp-node" {
-				t.Fatalf("tcp-node should not be in ranked nodes when drivesPerCopy=2, got: %v", ranked)
+				t.Fatalf("tcp-node should not be in ranked nodes when stripeWidth=2, got: %v", ranked)
 			}
 		}
 

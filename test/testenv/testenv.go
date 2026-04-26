@@ -65,22 +65,22 @@ func Start(t *testing.T) client.Client { //nolint:ireturn // controller-runtime 
 	return cli
 }
 
-// SeedVolume creates a minimal MeshStorVolume: numberOfCopies=2,
-// drivesPerCopy=1, NVMEoFNamespaceIDs=[1,2], capacity 1 GiB. The real
+// SeedVolume creates a minimal MeshStorVolume: replicaCount=2,
+// stripeWidth=1, NVMEoFNamespaceIDs=[1,2], capacity 1 GiB. The real
 // apiserver strips the status subresource on Create; callers that need
 // status pre-populated must issue a follow-up cli.Status().Update.
 func SeedVolume(t *testing.T, cli client.Client, name string) {
 	t.Helper()
 	const (
-		oneGiB         = 1 << 30
-		numberOfCopies = 2
+		oneGiB       = 1 << 30
+		replicaCount = 2
 	)
 	vol := &meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes:      oneGiB,
-			NumberOfCopies:     numberOfCopies,
-			DrivesPerCopy:      1,
+			ReplicaCount:       replicaCount,
+			StripeWidth:        1,
 			NVMEoFNamespaceIDs: []uint32{1, 2},
 		},
 	}

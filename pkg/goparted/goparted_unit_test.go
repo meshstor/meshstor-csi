@@ -348,11 +348,11 @@ func TestBuildDynamicOpts(t *testing.T) {
 	raid10BaseLog := []string{"internal", "version=2", "lazy-count=1", "su=4096"}
 
 	tests := []struct {
-		name          string
-		drivesPerCopy int
-		deviceSize    uint64
-		wantDataOpts  []string
-		wantLogOpts   []string
+		name         string
+		stripeWidth  int
+		deviceSize   uint64
+		wantDataOpts []string
+		wantLogOpts  []string
 	}{
 		{
 			"raid1_below_agcount", 1, 512 * mib,
@@ -400,7 +400,7 @@ func TestBuildDynamicOpts(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			gotData, gotLog := buildDynamicOpts(tt.drivesPerCopy, tt.deviceSize)
+			gotData, gotLog := buildDynamicOpts(tt.stripeWidth, tt.deviceSize)
 
 			if !reflect.DeepEqual(gotData, tt.wantDataOpts) {
 				t.Fatalf("dataOpts: got %v, want %v", gotData, tt.wantDataOpts)

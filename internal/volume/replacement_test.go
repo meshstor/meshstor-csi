@@ -203,13 +203,13 @@ func TestCompleteFailRemoveIdempotent(t *testing.T) {
 			ctx := context.Background()
 
 			volumeCR := &meshstorv1.MeshStorVolume{}
-			volumeCR.Spec.NumberOfCopies = 1
-			volumeCR.Spec.DrivesPerCopy = 1
+			volumeCR.Spec.ReplicaCount = 1
+			volumeCR.Spec.StripeWidth = 1
 			volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 				{PartitionUUID: "uuid-1", State: k8s.StateReplacing},
 			}
 
-			// 2 members = excess for numberOfCopies=1; local member always in_sync
+			// 2 members = excess for replicaCount=1; local member always in_sync
 			mdDevice := blkid.DeviceInfo{
 				Name:      "md0",
 				MDAction:  "idle",
@@ -323,8 +323,8 @@ func TestInitiateFailRemoveNoExcessMembers(t *testing.T) {
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 1
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 1
+	volumeCR.Spec.StripeWidth = 1
 	mdDevice := blkid.DeviceInfo{
 		Name:      "md0",
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
@@ -342,10 +342,10 @@ func TestInitiateFailRemoveWaitsForSync(t *testing.T) {
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 1
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 1
+	volumeCR.Spec.StripeWidth = 1
 
-	// 2 members = excess for numberOfCopies=1, but MDAction is "recover" (not synced)
+	// 2 members = excess for replicaCount=1, but MDAction is "recover" (not synced)
 	mdDevice := blkid.DeviceInfo{
 		Name:      "md0",
 		MDAction:  "recover",
@@ -365,8 +365,8 @@ func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 	remoteNQN := "nqn.2025-12.io.meshstor:tcp:remote-node:local-node"
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 
 	mdDevice := blkid.DeviceInfo{
 		Name: "md0",
@@ -433,8 +433,8 @@ func TestRecoverMissedCRUpdateDuringSync(t *testing.T) {
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 
 	// Old member has want_replacement — replacement was initiated but CR update failed
 	mdDevice := blkid.DeviceInfo{
@@ -487,8 +487,8 @@ func TestRecoverMissedCRUpdateAfterCompletion(t *testing.T) {
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 
 	// Replacement completed: old member is faulty (want_replacement cleared by kernel),
 	// new member promoted to in_sync. Array has 3 members (excess) with 2 in_sync.
@@ -546,8 +546,8 @@ func TestRecoverMissedCRUpdateDuringSync_PreservesExpanding(t *testing.T) {
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 
 	mdDevice := blkid.DeviceInfo{
@@ -586,8 +586,8 @@ func TestRecoverMissedCRUpdateAfterCompletion_PreservesExpanding(t *testing.T) {
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 
 	mdDevice := blkid.DeviceInfo{
@@ -629,11 +629,11 @@ func TestRecoverMissedCRUpdateAfterCompletion_PreservesExpanding(t *testing.T) {
 func TestCancelReplacementIfObsolete(t *testing.T) {
 	ctx := context.Background()
 
-	// NumberOfCopies was 1, replacement was initiated (fail+remove path).
-	// Then NumberOfCopies increased to 2 — the member is now needed.
+	// ReplicaCount was 1, replacement was initiated (fail+remove path).
+	// Then ReplicaCount increased to 2 — the member is now needed.
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.Phase = k8s.PhaseReplacing
 	replacing := &meshstorv1.MeshStorVolumePartition{
 		PartitionUUID: "uuid-remote",
@@ -685,8 +685,8 @@ func TestCancelReplacementIfObsoleteSkipsActiveReplace(t *testing.T) {
 		State:         k8s.StateReplacing,
 	}
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 
 	mdDevice := blkid.DeviceInfo{
 		Name: "md0",
@@ -718,8 +718,8 @@ func TestCancelReplacementIfObsoleteSkipsExcessMembers(t *testing.T) {
 		State:         k8s.StateReplacing,
 	}
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 1
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 1
+	volumeCR.Spec.StripeWidth = 1
 
 	mdDevice := blkid.DeviceInfo{
 		Name: "md0",
@@ -748,8 +748,8 @@ func TestRecoverMissedCRUpdateNoRecoveryOnGenuineFailure(t *testing.T) {
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 
 	// Genuine disk failure: 2 members (expected count), 1 faulty, 1 in_sync.
 	// No excess members — this is NOT a replacement leftover.
@@ -783,13 +783,13 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 	expansionSpare := "nvme2n1"
 
 	tests := []struct {
-		name           string
-		numberOfCopies int
-		mdMembers      map[string]string
-		partitions     []meshstorv1.MeshStorVolumePartition
-		deviceByName   map[string]blkid.DeviceInfo
-		wantOldUUID    string
-		wantSpare      string
+		name         string
+		replicaCount int
+		mdMembers    map[string]string
+		partitions   []meshstorv1.MeshStorVolumePartition
+		deviceByName map[string]blkid.DeviceInfo
+		wantOldUUID  string
+		wantSpare    string
 	}{
 		{
 			name: "no_pair_ready",
@@ -849,8 +849,8 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 			wantSpare:   expansionSpare,
 		},
 		{
-			name:           "finds_in_sync_expansion_for_single_copy",
-			numberOfCopies: 1,
+			name:         "finds_in_sync_expansion_for_single_replica",
+			replicaCount: 1,
 			mdMembers: map[string]string{
 				"nvme0n1p3":    "in_sync",
 				expansionSpare: "in_sync",
@@ -867,8 +867,8 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 			wantSpare:   expansionSpare,
 		},
 		{
-			name:           "skips_in_sync_expansion_for_multi_copy",
-			numberOfCopies: 2,
+			name:         "skips_in_sync_expansion_for_multi_replica",
+			replicaCount: 2,
 			mdMembers: map[string]string{
 				"nvme0n1p3":    "in_sync",
 				"nvme1n1":      "in_sync",
@@ -894,9 +894,9 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 			t.Parallel()
 			volumeCR := &meshstorv1.MeshStorVolume{}
 			volumeCR.Spec.CapacityBytes = 2 << 30
-			volumeCR.Spec.DrivesPerCopy = 1
-			if tt.numberOfCopies > 0 {
-				volumeCR.Spec.NumberOfCopies = tt.numberOfCopies
+			volumeCR.Spec.StripeWidth = 1
+			if tt.replicaCount > 0 {
+				volumeCR.Spec.ReplicaCount = tt.replicaCount
 			}
 			volumeCR.Status.Partitions = tt.partitions
 
@@ -930,8 +930,8 @@ func TestProcessPartitionReplacement_ExpansionReplace(t *testing.T) { //nolint:p
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-expand-replace"
 	volumeCR.Spec.CapacityBytes = 2 << 30
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
@@ -1010,8 +1010,8 @@ func TestProcessPartitionReplacement_ExpansionFailRemove(t *testing.T) { //nolin
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-expand-failremove"
 	volumeCR.Spec.CapacityBytes = 2 << 30
-	volumeCR.Spec.NumberOfCopies = 1
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 1
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: "node-a", PartitionUUID: "uuid-small", State: k8s.StateSynced, SizeBytes: 1 << 30},

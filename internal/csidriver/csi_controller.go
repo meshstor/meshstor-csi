@@ -69,16 +69,16 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Error(codes.InvalidArgument, "Volume Capabilities cannot be empty")
 	}
 
-	numberOfCopies, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.NumberOfCopiesContextKey)
+	replicaCount, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.ReplicaCountContextKey)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to parse number of copies")
-		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of copies: %v", err)
+		csilog.LogErrorS(ctx, err, "failed to parse number of replicas")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of replicas: %v", err)
 	}
 
-	drivesPerCopy, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.DrivesPerCopyContextKey)
+	stripeWidth, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.StripeWidthContextKey)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to parse drives per copy")
-		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse drives per copy: %v", err)
+		csilog.LogErrorS(ctx, err, "failed to parse drives per stripe")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse drives per stripe: %v", err)
 	}
 
 	memberMissingTimeout, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.MemberMissingTimeoutContextKey)
@@ -94,12 +94,12 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	}
 
 	// Align per-partition size up to 1 MiB, then derive total capacity.
-	// When drivesPerCopy > 1 the volume is striped across multiple drives,
-	// so each partition holds requiredBytes/drivesPerCopy (aligned to MiB).
+	// When stripeWidth > 1 the volume is striped across multiple drives,
+	// so each partition holds requiredBytes/stripeWidth (aligned to MiB).
 	requiredBytes := capacityRange.GetRequiredBytes()
 	limitBytes := capacityRange.GetLimitBytes()
-	alignedPartitionSize := k8s.AlignToMiB(requiredBytes / int64(drivesPerCopy))
-	alignedCapacityBytes := alignedPartitionSize * int64(drivesPerCopy)
+	alignedPartitionSize := k8s.AlignToMiB(requiredBytes / int64(stripeWidth))
+	alignedCapacityBytes := alignedPartitionSize * int64(stripeWidth)
 	if requiredBytes <= 0 || limitBytes < 0 || alignedCapacityBytes < 0 || (limitBytes > 0 && alignedCapacityBytes > limitBytes) {
 		csilog.LogErrorS(ctx, nil, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)
 		return nil, status.Errorf(codes.OutOfRange, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)
@@ -112,13 +112,13 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, wrappedErr
 	} else if status.Code(wrappedErr) == codes.NotFound {
 		// Pre-flight: verify enough nodes have drives with sufficient free space per partition
-		err = d.k8sClient.CheckCapacity(ctx, "", numberOfCopies, drivesPerCopy, alignedPartitionSize)
+		err = d.k8sClient.CheckCapacity(ctx, "", replicaCount, stripeWidth, alignedPartitionSize)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "not enough space to create volume")
 			return nil, err
 		}
 
-		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, numberOfCopies, drivesPerCopy, memberMissingTimeout)
+		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth, memberMissingTimeout)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create volume CR")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)
@@ -332,19 +332,19 @@ func (d *controllerServer) GetCapacity(ctx context.Context, req *csi.GetCapacity
 		}
 	}
 
-	numberOfCopies, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.NumberOfCopiesContextKey)
+	replicaCount, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.ReplicaCountContextKey)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to parse number of copies")
-		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of copies: %v", err)
+		csilog.LogErrorS(ctx, err, "failed to parse number of replicas")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of replicas: %v", err)
 	}
 
-	drivesPerCopy, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.DrivesPerCopyContextKey)
+	stripeWidth, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.StripeWidthContextKey)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to parse number of copies")
-		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of copies: %v", err)
+		csilog.LogErrorS(ctx, err, "failed to parse number of replicas")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of replicas: %v", err)
 	}
 
-	availableBytes, maximumVolumeSize, err := d.k8sClient.GetDeviceCapacity(ctx, numberOfCopies, drivesPerCopy, MinimalVolumeSize)
+	availableBytes, maximumVolumeSize, err := d.k8sClient.GetDeviceCapacity(ctx, replicaCount, stripeWidth, MinimalVolumeSize)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get capacity from device CRs")
 		return nil, status.Errorf(codes.Unavailable, "Failed to get capacity from device CRs: %v", err)
@@ -392,16 +392,16 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 		return nil, wrappedErr
 	}
 
-	if volumeCR.Spec.DrivesPerCopy != 1 {
-		csilog.LogErrorS(ctx, nil, "volume expansion is only supported for DrivesPerCopy=1")
-		return nil, status.Error(codes.InvalidArgument, "Volume expansion is only supported for DrivesPerCopy=1")
+	if volumeCR.Spec.StripeWidth != 1 {
+		csilog.LogErrorS(ctx, nil, "volume expansion is only supported for StripeWidth=1")
+		return nil, status.Error(codes.InvalidArgument, "Volume expansion is only supported for StripeWidth=1")
 	}
 
 	// Align per-partition size up to 1 MiB, then derive total capacity
 	// (same formula as CreateVolume).
-	drivesPerCopy := max(volumeCR.Spec.DrivesPerCopy, 1)
-	alignedPartitionSize := k8s.AlignToMiB(requiredBytes / int64(drivesPerCopy))
-	alignedCapacityBytes := alignedPartitionSize * int64(drivesPerCopy)
+	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
+	alignedPartitionSize := k8s.AlignToMiB(requiredBytes / int64(stripeWidth))
+	alignedCapacityBytes := alignedPartitionSize * int64(stripeWidth)
 
 	if alignedCapacityBytes < volumeCR.Spec.CapacityBytes {
 		csilog.LogErrorS(ctx, nil, "volume shrinking is not supported")
@@ -419,7 +419,7 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	// Pre-flight: verify enough nodes have drives with sufficient free space for the
 	// per-partition growth delta. Existing partitions already occupy space on their drives,
 	// so we check for the additional bytes needed rather than the full new capacity.
-	err := d.k8sClient.CheckCapacity(ctx, volumeCR.Status.NodeName, volumeCR.Spec.NumberOfCopies, drivesPerCopy, alignedPartitionSize)
+	err := d.k8sClient.CheckCapacity(ctx, volumeCR.Status.NodeName, volumeCR.Spec.ReplicaCount, stripeWidth, alignedPartitionSize)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "not enough space to expand volume")
 		return nil, err

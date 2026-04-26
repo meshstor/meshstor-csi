@@ -48,8 +48,8 @@ func makeVolume(partitions ...meshstorv1.MeshStorVolumePartition) *meshstorv1.Me
 		ObjectMeta: metav1.ObjectMeta{Name: testVolumeName},
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes:      1 << 30,
-			NumberOfCopies:     2,
-			DrivesPerCopy:      1,
+			ReplicaCount:       2,
+			StripeWidth:        1,
 			NVMEoFNamespaceIDs: []uint32{1, 2},
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
@@ -373,8 +373,8 @@ func TestRequestVolumePartitionStateUpdate_UnknownUUIDIsNoop(t *testing.T) {
 func TestRequestVolumePartitions_AppliesLocalAndRequested(t *testing.T) {
 	t.Parallel()
 	vol := makeVolume()
-	vol.Spec.NumberOfCopies = 2
-	vol.Spec.DrivesPerCopy = 1
+	vol.Spec.ReplicaCount = 2
+	vol.Spec.StripeWidth = 1
 	vol.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	cli := newFakeClientWithVolume(t, vol)
 
@@ -400,8 +400,8 @@ func TestRequestVolumePartitions_AppliesLocalAndRequested(t *testing.T) {
 func TestRequestVolumePartitions_NotEnoughNodesReturnsError(t *testing.T) {
 	t.Parallel()
 	vol := makeVolume()
-	vol.Spec.NumberOfCopies = 3
-	vol.Spec.DrivesPerCopy = 1
+	vol.Spec.ReplicaCount = 3
+	vol.Spec.StripeWidth = 1
 	vol.Spec.NVMEoFNamespaceIDs = []uint32{1, 2, 3}
 	cli := newFakeClientWithVolume(t, vol)
 

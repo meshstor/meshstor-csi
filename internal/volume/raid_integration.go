@@ -57,8 +57,8 @@ func AddImportedPartitions(
 		}
 		volumeCRIndex := slices.IndexFunc(volumeCRs, func(v meshstorv1.MeshStorVolume) bool { return v.Name == volumeID })
 		if volumeCRIndex >= 0 && len(localPartitions) > 0 && !HasAllLocalPartitions(&volumeCRs[volumeCRIndex], localPartitions) {
-			csilog.LogWarningS(volCtx, "local partitions count does not match drivesPerCopy",
-				"localPartitions", len(localPartitions), "drivesPerCopy", max(volumeCRs[volumeCRIndex].Spec.DrivesPerCopy, 1))
+			csilog.LogWarningS(volCtx, "local partitions count does not match stripeWidth",
+				"localPartitions", len(localPartitions), "stripeWidth", max(volumeCRs[volumeCRIndex].Spec.StripeWidth, 1))
 		}
 		_, err = AssembleMDDevice(volCtx, localNodeID, volumeID, localPartitions, partitions)
 		if err != nil {
@@ -135,7 +135,7 @@ func IntegrateNonEmptyPartitions(
 
 			continue
 		}
-		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 			// All members are present, no need to add the partition, member replacement is handled by ProcessMemberReplacements.
 			continue
 		}
@@ -176,14 +176,14 @@ func IntegrateEmptyPartitions(
 			csilog.LogErrorS(volCtx, nil, "no healthy MD device found", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
 		}
-		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy) {
+		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 			targetSize, sizeErr := k8s.GetPartitionCapacityBytes(volumeCR)
 			if sizeErr != nil {
 				csilog.LogErrorS(volCtx, sizeErr, "failed to get target partition size", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 
 				continue
 			}
-			expectedMembers := volumeCR.Spec.NumberOfCopies * max(volumeCR.Spec.DrivesPerCopy, 1)
+			expectedMembers := volumeCR.Spec.ReplicaCount * max(volumeCR.Spec.StripeWidth, 1)
 			members := filterMDMembers(devices, &mdDevice)
 			if countResizedInSyncMembers(members, targetSize) >= expectedMembers {
 				// Array full and all members at target — nothing to add.

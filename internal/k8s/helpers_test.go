@@ -52,22 +52,22 @@ func TestPartitionSizeBytes(t *testing.T) {
 	testCases := []struct {
 		name          string
 		totalCapacity int64
-		drivesPerCopy int
+		stripeWidth   int
 		expected      int64
 	}{
-		{name: "single_drive", totalCapacity: 100 * mib, drivesPerCopy: 1, expected: 100 * mib},
-		{name: "two_drives", totalCapacity: 100 * mib, drivesPerCopy: 2, expected: 50 * mib},
-		{name: "three_drives", totalCapacity: 102 * mib, drivesPerCopy: 3, expected: 34 * mib},
-		{name: "zero_dpc_defaults_to_one", totalCapacity: 100 * mib, drivesPerCopy: 0, expected: 100 * mib},
+		{name: "single_drive", totalCapacity: 100 * mib, stripeWidth: 1, expected: 100 * mib},
+		{name: "two_drives", totalCapacity: 100 * mib, stripeWidth: 2, expected: 50 * mib},
+		{name: "three_drives", totalCapacity: 102 * mib, stripeWidth: 3, expected: 34 * mib},
+		{name: "zero_dpc_defaults_to_one", totalCapacity: 100 * mib, stripeWidth: 0, expected: 100 * mib},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			actual := k8s.PartitionSizeBytes(testCase.totalCapacity, testCase.drivesPerCopy)
+			actual := k8s.PartitionSizeBytes(testCase.totalCapacity, testCase.stripeWidth)
 			if actual != testCase.expected {
-				t.Fatalf("PartitionSizeBytes(%d, %d)=%d, want %d", testCase.totalCapacity, testCase.drivesPerCopy, actual, testCase.expected)
+				t.Fatalf("PartitionSizeBytes(%d, %d)=%d, want %d", testCase.totalCapacity, testCase.stripeWidth, actual, testCase.expected)
 			}
 		})
 	}
@@ -136,7 +136,7 @@ func TestGetPartitionCapacityBytes(t *testing.T) {
 	volumeResource := &meshstorv1.MeshStorVolume{
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes: 2048,
-			DrivesPerCopy: 1,
+			StripeWidth:   1,
 		},
 	}
 	partitionBytes, err := k8s.GetPartitionCapacityBytes(volumeResource)
@@ -150,7 +150,7 @@ func TestGetPartitionCapacityBytes(t *testing.T) {
 	stripedVolume := &meshstorv1.MeshStorVolume{
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			CapacityBytes: 4096,
-			DrivesPerCopy: 2,
+			StripeWidth:   2,
 		},
 	}
 	partitionBytes, err = k8s.GetPartitionCapacityBytes(stripedVolume)
@@ -361,25 +361,25 @@ func TestParseRequestedReplicas(t *testing.T) {
 		{
 			name:          "missing_key",
 			volumeContext: map[string]string{},
-			expected:      k8s.NumberOfCopiesDefaultValue,
+			expected:      k8s.ReplicaCountDefaultValue,
 			expectError:   false,
 		},
 		{
 			name:          "valid_value",
-			volumeContext: map[string]string{k8s.NumberOfCopiesContextKey: "3"},
+			volumeContext: map[string]string{k8s.ReplicaCountContextKey: "3"},
 			expected:      3,
 			expectError:   false,
 		},
 		{
 			name:          "invalid_value",
-			volumeContext: map[string]string{k8s.NumberOfCopiesContextKey: "not-a-number"},
-			expected:      k8s.NumberOfCopiesDefaultValue,
+			volumeContext: map[string]string{k8s.ReplicaCountContextKey: "not-a-number"},
+			expected:      k8s.ReplicaCountDefaultValue,
 			expectError:   true,
 		},
 		{
 			name:          "zero_value",
-			volumeContext: map[string]string{k8s.NumberOfCopiesContextKey: "0"},
-			expected:      k8s.NumberOfCopiesDefaultValue,
+			volumeContext: map[string]string{k8s.ReplicaCountContextKey: "0"},
+			expected:      k8s.ReplicaCountDefaultValue,
 			expectError:   true,
 		},
 	}
@@ -388,7 +388,7 @@ func TestParseRequestedReplicas(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			numberOfCopies, err := k8s.ParseVolumeContextValue(testCase.volumeContext, k8s.NumberOfCopiesContextKey)
+			replicaCount, err := k8s.ParseVolumeContextValue(testCase.volumeContext, k8s.ReplicaCountContextKey)
 			if testCase.expectError {
 				if err == nil {
 					t.Fatal("ParseVolumeContextValue expected error, got nil")
@@ -400,8 +400,8 @@ func TestParseRequestedReplicas(t *testing.T) {
 				t.Fatalf("ParseVolumeContextValue returned error: %v", err)
 			}
 
-			if numberOfCopies != testCase.expected {
-				t.Fatalf("numberOfCopies=%d, want %d", numberOfCopies, testCase.expected)
+			if replicaCount != testCase.expected {
+				t.Fatalf("replicaCount=%d, want %d", replicaCount, testCase.expected)
 			}
 		})
 	}

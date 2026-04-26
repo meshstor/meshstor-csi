@@ -20,21 +20,21 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 	testCases := []struct {
 		name             string
 		mdStatus         *procfs.MDStat
-		numberOfCopies   int
-		drivesPerCopy    int
+		replicaCount     int
+		stripeWidth      int
 		expectedAbnormal bool
 		expectedMessage  string
 	}{
 		{
 			name:             "missing_status",
 			mdStatus:         nil,
-			numberOfCopies:   1,
-			drivesPerCopy:    2,
+			replicaCount:     1,
+			stripeWidth:      2,
 			expectedAbnormal: true,
 			expectedMessage:  "Volume is not found in mdstat",
 		},
 		{
-			// Corrected values: for numberOfCopies=1, drivesPerCopy=2, raw procfs would show
+			// Corrected values: for replicaCount=1, stripeWidth=2, raw procfs would show
 			// DisksTotal=4, DisksDown=2, but CorrectedMDStat subtracts the 2 expected missing
 			// slots before this function is called.
 			name: "healthy_status_corrected",
@@ -45,13 +45,13 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 				DisksFailed:   0,
 				DisksDown:     0,
 			},
-			numberOfCopies:   1,
-			drivesPerCopy:    2,
+			replicaCount:     1,
+			stripeWidth:      2,
 			expectedAbnormal: false,
 			expectedMessage:  "State: active, Partitions: 2/2",
 		},
 		{
-			name: "two_copies_healthy",
+			name: "two_replicas_healthy",
 			mdStatus: &procfs.MDStat{
 				ActivityState: "active",
 				DisksActive:   2,
@@ -59,8 +59,8 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 				DisksFailed:   0,
 				DisksDown:     0,
 			},
-			numberOfCopies:   2,
-			drivesPerCopy:    1,
+			replicaCount:     2,
+			stripeWidth:      1,
 			expectedAbnormal: false,
 			expectedMessage:  "State: active, Partitions: 2/2",
 		},
@@ -71,8 +71,8 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 				DisksActive:   1,
 				DisksTotal:    1,
 			},
-			numberOfCopies:   1,
-			drivesPerCopy:    2,
+			replicaCount:     1,
+			stripeWidth:      2,
 			expectedAbnormal: true,
 			expectedMessage:  "State: unfulfilled, Partitions: 1/1",
 		},
@@ -85,8 +85,8 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 				DisksFailed:   1,
 				DisksDown:     1,
 			},
-			numberOfCopies:   2,
-			drivesPerCopy:    1,
+			replicaCount:     2,
+			stripeWidth:      1,
 			expectedAbnormal: true,
 			expectedMessage:  "State: degraded, Partitions: 1/2, Failed: 1, Down: 1",
 		},
@@ -96,7 +96,7 @@ func TestGetVolumeConditionFromMDStat(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			condition := volume.GetVolumeConditionFromMDStat(ctx, testCase.mdStatus, testCase.numberOfCopies, testCase.drivesPerCopy, nil)
+			condition := volume.GetVolumeConditionFromMDStat(ctx, testCase.mdStatus, testCase.replicaCount, testCase.stripeWidth, nil)
 			if condition.GetAbnormal() != testCase.expectedAbnormal {
 				t.Fatalf("Abnormal=%v, want %v", condition.GetAbnormal(), testCase.expectedAbnormal)
 			}

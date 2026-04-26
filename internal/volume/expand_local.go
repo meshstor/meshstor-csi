@@ -21,7 +21,7 @@ import (
 )
 
 // AllMDMembersExpanded returns true when the MD array for this volume has at
-// least NumberOfCopies*DrivesPerCopy members that are both in_sync and at or
+// least ReplicaCount*StripeWidth members that are both in_sync and at or
 // above targetSize. Reads devicecache (sysfs) — does not parse /proc/mdstat.
 func AllMDMembersExpanded(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, targetSize uint64) (bool, error) {
 	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeCR.Name)
@@ -33,7 +33,7 @@ func AllMDMembersExpanded(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 		return false, err
 	}
 
-	expected := volumeCR.Spec.NumberOfCopies * max(volumeCR.Spec.DrivesPerCopy, 1)
+	expected := volumeCR.Spec.ReplicaCount * max(volumeCR.Spec.StripeWidth, 1)
 	members := filterMDMembers(devices, mdDevice)
 
 	return countResizedInSyncMembers(members, targetSize) >= expected, nil
@@ -170,13 +170,13 @@ func growMembersInPlace(
 	allLocalPartitions []blkid.DeviceInfo,
 	mdDevice *blkid.DeviceInfo,
 	targetSize uint64,
-	drivesPerCopy int,
+	stripeWidth int,
 ) error {
 	resizedCount := countResizedPartitions(allLocalPartitions, targetSize)
 	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
 
 	for _, partition := range mdMembers {
-		if resizedCount >= drivesPerCopy {
+		if resizedCount >= stripeWidth {
 			break
 		}
 		if partition.Size >= targetSize {
@@ -230,7 +230,7 @@ func ExpandLocalPartitions(
 	localNode nodeinfo.NodeInfo,
 	targetSize uint64,
 ) error {
-	drivesPerCopy := max(volumeCR.Spec.DrivesPerCopy, 1)
+	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
 
 	allLocalPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
 	if err != nil {
@@ -247,14 +247,14 @@ func ExpandLocalPartitions(
 	// replacement don't count as "expanded" even though they're on disk.
 	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
 	resizedMembers := countResizedInSyncMembers(mdMembers, targetSize)
-	if resizedMembers >= drivesPerCopy {
+	if resizedMembers >= stripeWidth {
 		csilog.LogInfoS(ctx, "local partitions already expanded",
-			"resizedMembers", resizedMembers, "drivesPerCopy", drivesPerCopy)
+			"resizedMembers", resizedMembers, "stripeWidth", stripeWidth)
 
 		return nil
 	}
 
-	err = growMembersInPlace(ctx, k8sClient, volumeCR, localNode.NodeID, allLocalPartitions, mdDevice, targetSize, drivesPerCopy)
+	err = growMembersInPlace(ctx, k8sClient, volumeCR, localNode.NodeID, allLocalPartitions, mdDevice, targetSize, stripeWidth)
 	if err != nil {
 		return err
 	}
@@ -266,7 +266,7 @@ func ExpandLocalPartitions(
 	}
 
 	resizedCount := countResizedPartitions(allLocalPartitions, targetSize)
-	neededCount := drivesPerCopy - resizedCount
+	neededCount := stripeWidth - resizedCount
 
 	for range neededCount {
 		expansionPartition, createErr := findOrCreateExpansionPartition(ctx, volumeCR, localNode, targetSize)

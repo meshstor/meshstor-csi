@@ -115,7 +115,7 @@ func ConnectRemotePartitions(
 // connected via NVMe-oF. It returns all connected remote partitions (empty and
 // non-empty) and the latest fetched volume CR. If the timeout expires, it returns
 // whatever partitions are connected.
-// The expected member count is derived from the volume CR spec (numberOfCopies * drivesPerCopy).
+// The expected member count is derived from the volume CR spec (replicaCount * stripeWidth).
 //
 //nolint:funlen // it is long, but still readable
 func WaitForRequestedPartitions(
@@ -130,7 +130,7 @@ func WaitForRequestedPartitions(
 		csilog.LogWarningS(ctx, "failed to get volume CR for partition connection wait", "error", err)
 		return nil, nil, nil
 	}
-	expectedMemberCount := volumeCR.Spec.NumberOfCopies * volumeCR.Spec.DrivesPerCopy
+	expectedMemberCount := volumeCR.Spec.ReplicaCount * volumeCR.Spec.StripeWidth
 	csilog.LogInfoS(ctx, "waiting for requested remote partitions to connect", "expectedMemberCount", expectedMemberCount)
 	deadline := time.Now().Add(partitionConnectionTimeout)
 

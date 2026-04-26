@@ -26,7 +26,7 @@ import (
 // NodeDevices defines operations on MeshStorNodeDevice custom resources.
 type NodeDevices interface {
 	ListNodeDevices(ctx context.Context) (map[string]meshstorv1.MeshStorNodeDevice, error)
-	GetDeviceCapacity(ctx context.Context, numberOfCopies int, drivesPerCopy int, minVolumeSize int64) (availableCapacity int64, maximumVolumeSize int64, err error)
+	GetDeviceCapacity(ctx context.Context, replicaCount int, stripeWidth int, minVolumeSize int64) (availableCapacity int64, maximumVolumeSize int64, err error)
 	UpdateDeviceStats(ctx context.Context, nodeID string, selectedDevices []meshstorv1.MeshStorNodeDevice) error
 }
 
@@ -48,7 +48,7 @@ func (c *Client) ListNodeDevices(ctx context.Context) (map[string]meshstorv1.Mes
 
 // GetDeviceCapacity returns available and maximum volume capacity across node devices.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
-func (c *Client) GetDeviceCapacity(ctx context.Context, numberOfCopies int, drivesPerCopy int, minVolumeSize int64) (int64, int64, error) {
+func (c *Client) GetDeviceCapacity(ctx context.Context, replicaCount int, stripeWidth int, minVolumeSize int64) (int64, int64, error) {
 	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
 	err := c.inner.List(ctx, nodeDeviceList)
 	if err != nil {
@@ -73,7 +73,7 @@ func (c *Client) GetDeviceCapacity(ctx context.Context, numberOfCopies int, driv
 	fullCapacity := int64(0)
 	allNodesMaxCapacity := make([]int64, 0, len(nodeAllCapacities))
 	for nodeID := range nodeAllCapacities {
-		if len(nodeAllCapacities[nodeID]) < drivesPerCopy {
+		if len(nodeAllCapacities[nodeID]) < stripeWidth {
 			continue
 		}
 
@@ -81,35 +81,35 @@ func (c *Client) GetDeviceCapacity(ctx context.Context, numberOfCopies int, driv
 			return int(b - a) // Descending sort
 		})
 
-		allNodesMaxCapacity = append(allNodesMaxCapacity, nodeAllCapacities[nodeID][drivesPerCopy-1])
+		allNodesMaxCapacity = append(allNodesMaxCapacity, nodeAllCapacities[nodeID][stripeWidth-1])
 		for index := range len(nodeAllCapacities[nodeID]) {
 			fullCapacity += nodeAllCapacities[nodeID][index]
 		}
 	}
-	availableCapacity := int64(math.Round(float64(fullCapacity) / float64(numberOfCopies)))
+	availableCapacity := int64(math.Round(float64(fullCapacity) / float64(replicaCount)))
 
-	if len(allNodesMaxCapacity) < numberOfCopies {
-		return availableCapacity, 0, status.Errorf(codes.Unavailable, "not enough nodes to create volumes with %d copies and %d drives per copy", numberOfCopies, drivesPerCopy)
+	if len(allNodesMaxCapacity) < replicaCount {
+		return availableCapacity, 0, status.Errorf(codes.Unavailable, "not enough nodes to create volumes with %d replicas and %d drives per stripe", replicaCount, stripeWidth)
 	}
 
 	slices.SortFunc(allNodesMaxCapacity, func(a, b int64) int {
 		return int(b - a) // Descending sort
 	})
 
-	return availableCapacity, allNodesMaxCapacity[numberOfCopies-1], nil
+	return availableCapacity, allNodesMaxCapacity[replicaCount-1], nil
 }
 
 // CheckCapacity verifies that enough free space exists across nodes for the
 // requested volume capacity. It computes the per-partition size
-// (capacityBytes / drivesPerCopy) and checks that at least numberOfCopies
-// nodes each have drivesPerCopy drives with BiggestUsableFreeSpace >=
+// (capacityBytes / stripeWidth) and checks that at least replicaCount
+// nodes each have stripeWidth drives with BiggestUsableFreeSpace >=
 // that per-partition size. When ownerNodeID is non-empty, the owner node
 // is required to be among the qualifying nodes (used for expansion where
 // the volume is already attached). When ownerNodeID is empty, any qualifying
 // nodes are accepted (used for volume creation before a node is assigned).
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
-func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, numberOfCopies int, drivesPerCopy int, capacityBytes int64) error {
-	partitionSize := PartitionSizeBytes(capacityBytes, drivesPerCopy)
+func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, replicaCount int, stripeWidth int, capacityBytes int64) error {
+	partitionSize := PartitionSizeBytes(capacityBytes, stripeWidth)
 
 	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
 	err := c.inner.List(ctx, nodeDeviceList)
@@ -128,23 +128,23 @@ func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, numberOf
 	}
 
 	// When an owner node is specified, verify it has enough drives
-	if ownerNodeID != "" && nodeDrivesWithSpace[ownerNodeID] < drivesPerCopy {
+	if ownerNodeID != "" && nodeDrivesWithSpace[ownerNodeID] < stripeWidth {
 		return status.Errorf(codes.FailedPrecondition,
 			"Owner node %s does not have enough drives with %d bytes free space (has %d, need %d)",
-			ownerNodeID, partitionSize, nodeDrivesWithSpace[ownerNodeID], drivesPerCopy)
+			ownerNodeID, partitionSize, nodeDrivesWithSpace[ownerNodeID], stripeWidth)
 	}
 
 	// Count nodes with enough drives
 	nodesWithSpace := 0
 	for _, driveCount := range nodeDrivesWithSpace {
-		if driveCount >= drivesPerCopy {
+		if driveCount >= stripeWidth {
 			nodesWithSpace++
 		}
 	}
-	if nodesWithSpace < numberOfCopies {
+	if nodesWithSpace < replicaCount {
 		return status.Errorf(codes.FailedPrecondition,
-			"Not enough nodes with %d bytes free space for %d copies (have %d nodes, need %d)",
-			partitionSize, numberOfCopies, nodesWithSpace, numberOfCopies)
+			"Not enough nodes with %d bytes free space for %d replicas (have %d nodes, need %d)",
+			partitionSize, replicaCount, nodesWithSpace, replicaCount)
 	}
 
 	return nil

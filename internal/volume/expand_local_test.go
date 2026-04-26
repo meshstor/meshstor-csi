@@ -24,7 +24,7 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 
 	tests := []struct {
 		name          string
-		numberCopies  int
+		replicaCount  int
 		drivesPer     int
 		mdDevice      *blkid.DeviceInfo
 		findMDErr     error
@@ -36,7 +36,7 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 	}{
 		{
 			name:         "empty_array",
-			numberCopies: 2, drivesPer: 1,
+			replicaCount: 2, drivesPer: 1,
 			mdDevice:   &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{}},
 			devices:    []blkid.DeviceInfo{},
 			targetSize: 2 << 30,
@@ -44,7 +44,7 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 		},
 		{
 			name:         "all_in_sync_at_target",
-			numberCopies: 2, drivesPer: 1,
+			replicaCount: 2, drivesPer: 1,
 			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
 				"nvme0n1p5": mdraid.MemberStateInSync,
 				"nvme1n1":   mdraid.MemberStateInSync,
@@ -58,7 +58,7 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 		},
 		{
 			name:         "one_undersized",
-			numberCopies: 2, drivesPer: 1,
+			replicaCount: 2, drivesPer: 1,
 			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
 				"nvme0n1p5": mdraid.MemberStateInSync,
 				"nvme1n1":   mdraid.MemberStateInSync,
@@ -72,7 +72,7 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 		},
 		{
 			name:         "local_done_remote_not_yet",
-			numberCopies: 2, drivesPer: 1,
+			replicaCount: 2, drivesPer: 1,
 			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
 				"nvme0n1p5": mdraid.MemberStateInSync,
 			}},
@@ -84,7 +84,7 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 		},
 		{
 			name:         "spare_replacement_mid_sync",
-			numberCopies: 2, drivesPer: 1,
+			replicaCount: 2, drivesPer: 1,
 			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
 				"nvme0n1p4": mdraid.MemberStateInSync,
 				"nvme0n1p5": "spare,replacement",
@@ -98,7 +98,7 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 		},
 		{
 			name:         "faulty_old_plus_in_sync_at_target",
-			numberCopies: 2, drivesPer: 1,
+			replicaCount: 2, drivesPer: 1,
 			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
 				"nvme0n1p4": "faulty",
 				"nvme0n1p5": mdraid.MemberStateInSync,
@@ -114,7 +114,7 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 		},
 		{
 			name:         "find_md_device_error",
-			numberCopies: 2, drivesPer: 1,
+			replicaCount: 2, drivesPer: 1,
 			findMDErr:  ErrGetMDUUIDFailed,
 			targetSize: 2 << 30,
 			wantErr:    true,
@@ -136,8 +136,8 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 
 			volumeCR := &meshstorv1.MeshStorVolume{
 				Spec: meshstorv1.MeshStorVolumeSpec{
-					NumberOfCopies: tt.numberCopies,
-					DrivesPerCopy:  tt.drivesPer,
+					ReplicaCount: tt.replicaCount,
+					StripeWidth:  tt.drivesPer,
 				},
 			}
 			volumeCR.Name = "pvc-test"
@@ -279,7 +279,7 @@ func TestExpandLocalPartitions_SkipsWhenAlreadyExpanded(t *testing.T) { //nolint
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-already-expanded"
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.StripeWidth = 1
 
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
@@ -308,7 +308,7 @@ func TestExpandLocalPartitions_GrowsInPlace(t *testing.T) { //nolint:paralleltes
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-grow-inplace"
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.StripeWidth = 1
 
 	growCalled := false
 	patches := gomonkey.NewPatches()
@@ -356,7 +356,7 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-replace"
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.StripeWidth = 1
 
 	replaceCalled := false
 	addMemberCalled := false
@@ -442,7 +442,7 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-retry-replace"
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.StripeWidth = 1
 
 	addMemberCalled := false
 	replaceCalled := false

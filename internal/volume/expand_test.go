@@ -36,7 +36,7 @@ func TestExpandRemotePartitions_SkipsWhenExpansionInFlight(t *testing.T) {
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-volume"
 	volumeCR.Spec.CapacityBytes = 2 << 30 // 2 GiB target
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -44,7 +44,7 @@ func TestExpandRemotePartitions_SkipsWhenExpansionInFlight(t *testing.T) {
 		{NodeID: "node-a", PartitionUUID: "uuid-new", State: k8s.StateCreated, SizeBytes: 2 << 30},
 	}
 
-	// nonDeletingCount for node-a = 2, DrivesPerCopy = 1 → 2 > 1 → skip
+	// nonDeletingCount for node-a = 2, StripeWidth = 1 → 2 > 1 → skip
 	err := ExpandRemotePartitions(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -67,7 +67,7 @@ func TestExpandRemotePartitions_SkipsWhenPartitionAlreadyCorrectSize(t *testing.
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-volume"
 	volumeCR.Spec.CapacityBytes = 1 << 30 // 1 GiB target
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -96,7 +96,7 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-expand"
 	volumeCR.Spec.CapacityBytes = 2 << 30 // 2 GiB target
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -178,7 +178,7 @@ func TestExpandRemotePartitions_FindsExistingPartitionOnDisk(t *testing.T) { //n
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-findorcreate"
 	volumeCR.Spec.CapacityBytes = 2 << 30
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{

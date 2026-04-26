@@ -26,8 +26,8 @@ func TestGetVolumeConditionFromVolumeCR(t *testing.T) {
 			name: "active_healthy",
 			volumeCR: &meshstorv1.MeshStorVolume{
 				Spec: meshstorv1.MeshStorVolumeSpec{
-					NumberOfCopies: 2,
-					DrivesPerCopy:  1,
+					ReplicaCount: 2,
+					StripeWidth:  1,
 				},
 				Status: meshstorv1.MeshStorVolumeStatus{
 					MDState:       "active",
@@ -41,8 +41,8 @@ func TestGetVolumeConditionFromVolumeCR(t *testing.T) {
 			name: "clean_healthy",
 			volumeCR: &meshstorv1.MeshStorVolume{
 				Spec: meshstorv1.MeshStorVolumeSpec{
-					NumberOfCopies: 2,
-					DrivesPerCopy:  1,
+					ReplicaCount: 2,
+					StripeWidth:  1,
 				},
 				Status: meshstorv1.MeshStorVolumeStatus{
 					MDState:       "clean",
@@ -53,12 +53,12 @@ func TestGetVolumeConditionFromVolumeCR(t *testing.T) {
 			expectedAbnormal: false,
 		},
 		{
-			// numberOfCopies=1: CR stores corrected values (TotalDevices=1, DownDevices=0)
-			name: "single_copy_healthy_corrected",
+			// replicaCount=1: CR stores corrected values (TotalDevices=1, DownDevices=0)
+			name: "single_replica_healthy_corrected",
 			volumeCR: &meshstorv1.MeshStorVolume{
 				Spec: meshstorv1.MeshStorVolumeSpec{
-					NumberOfCopies: 1,
-					DrivesPerCopy:  1,
+					ReplicaCount: 1,
+					StripeWidth:  1,
 				},
 				Status: meshstorv1.MeshStorVolumeStatus{
 					MDState:       "clean",
@@ -72,8 +72,8 @@ func TestGetVolumeConditionFromVolumeCR(t *testing.T) {
 			name: "recovering_abnormal",
 			volumeCR: &meshstorv1.MeshStorVolume{
 				Spec: meshstorv1.MeshStorVolumeSpec{
-					NumberOfCopies: 2,
-					DrivesPerCopy:  1,
+					ReplicaCount: 2,
+					StripeWidth:  1,
 				},
 				Status: meshstorv1.MeshStorVolumeStatus{
 					MDState:       "recovering",
@@ -87,8 +87,8 @@ func TestGetVolumeConditionFromVolumeCR(t *testing.T) {
 			name: "failed_devices",
 			volumeCR: &meshstorv1.MeshStorVolume{
 				Spec: meshstorv1.MeshStorVolumeSpec{
-					NumberOfCopies: 2,
-					DrivesPerCopy:  1,
+					ReplicaCount: 2,
+					StripeWidth:  1,
 				},
 				Status: meshstorv1.MeshStorVolumeStatus{
 					MDState:       "active",
@@ -103,8 +103,8 @@ func TestGetVolumeConditionFromVolumeCR(t *testing.T) {
 			name: "unfulfilled_too_few_total",
 			volumeCR: &meshstorv1.MeshStorVolume{
 				Spec: meshstorv1.MeshStorVolumeSpec{
-					NumberOfCopies: 3,
-					DrivesPerCopy:  1,
+					ReplicaCount: 3,
+					StripeWidth:  1,
 				},
 				Status: meshstorv1.MeshStorVolumeStatus{
 					MDState:       "active",

@@ -28,8 +28,8 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.CapacityBytes = 1 << 30 // 1 GiB
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
@@ -77,13 +77,13 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 }
 
 //nolint:paralleltest // gomonkey patches global functions
-func TestRequestMissingPartitions_NumberOfCopiesIncreased(t *testing.T) {
+func TestRequestMissingPartitions_ReplicaCountIncreased(t *testing.T) {
 	ctx := context.Background()
 	now := metav1.Time{Time: time.Now()}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 3 // increased from 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 3 // increased from 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.CapacityBytes = 1 << 30
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
@@ -135,8 +135,8 @@ func TestRequestMissingPartitions_SkipsWhenReplacing(t *testing.T) {
 	expired := metav1.Time{Time: time.Now().Add(-20 * time.Minute)}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -159,8 +159,8 @@ func TestRequestMissingPartitions_NoDeficit(t *testing.T) {
 	now := metav1.Time{Time: time.Now()}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
@@ -181,8 +181,8 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 	now := metav1.Time{Time: time.Now()}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.CapacityBytes = 1 << 30
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
@@ -240,8 +240,8 @@ func TestRequestMissingPartitions_NoReRequestWhenPending(t *testing.T) {
 	now := metav1.Time{Time: time.Now()}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
@@ -261,8 +261,8 @@ func TestRequestMissingPartitions_DeletingOnLiveNode_NoAppend(t *testing.T) {
 	now := metav1.Time{Time: time.Now()}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.CapacityBytes = 1 << 30
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
@@ -306,8 +306,8 @@ func TestRequestMissingPartitions_DeletingOnStaleNode_Appends(t *testing.T) {
 	now := metav1.Time{Time: time.Now()}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.CapacityBytes = 1 << 30
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
@@ -355,8 +355,8 @@ func TestRequestMissingPartitions_DeletingOnAbsentNode_Appends(t *testing.T) {
 	now := metav1.Time{Time: time.Now()}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.NumberOfCopies = 2
-	volumeCR.Spec.DrivesPerCopy = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.CapacityBytes = 1 << 30
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}

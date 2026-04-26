@@ -60,11 +60,11 @@ func GetVolumeConditionFromVolumeCR(ctx context.Context, volumeCR *meshstorv1.Me
 		DisksDown:     volumeCR.Status.DownDevices,
 	}
 
-	return GetVolumeConditionFromMDStat(volCtx, &mdStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy, nil)
+	return GetVolumeConditionFromMDStat(volCtx, &mdStat, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth, nil)
 }
 
-func GetVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, numberOfCopies int, drivesPerCopy int, mdMembers map[string]string) *csi.VolumeCondition {
-	expectedMembers := int64(numberOfCopies * drivesPerCopy)
+func GetVolumeConditionFromMDStat(ctx context.Context, stat *procfs.MDStat, replicaCount int, stripeWidth int, mdMembers map[string]string) *csi.VolumeCondition {
+	expectedMembers := int64(replicaCount * stripeWidth)
 	if stat == nil {
 		return &csi.VolumeCondition{
 			Abnormal: true,

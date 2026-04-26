@@ -72,26 +72,26 @@ spec:
               capacityBytes:
                 format: int64
                 type: integer
-              drivesPerCopy:
-                type: integer
               formattedAt:
                 format: date-time
                 type: string
               memberMissingTimeout:
-                type: integer
-              numberOfCopies:
                 type: integer
               nvmeofNamespaceIDs:
                 items:
                   format: int32
                   type: integer
                 type: array
+              replicaCount:
+                type: integer
+              stripeWidth:
+                type: integer
             required:
             - capacityBytes
-            - drivesPerCopy
             - memberMissingTimeout
-            - numberOfCopies
             - nvmeofNamespaceIDs
+            - replicaCount
+            - stripeWidth
             type: object
           status:
             description: MeshStorVolumeStatus defines the observed state of MeshStorVolume.

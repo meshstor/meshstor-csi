@@ -93,13 +93,13 @@ func HasActiveMembers(mdDevice blkid.DeviceInfo) bool {
 }
 
 // ExpectedMissingMembers returns the number of "missing" placeholder slots
-// in the MD array. When numberOfCopies=1, the array is created with
-// effectiveCopies=2 (extra "missing" slots for future volume relocation),
+// in the MD array. When replicaCount=1, the array is created with
+// effectiveReplicaCount=2 (extra "missing" slots for future volume relocation),
 // so the missing slots are expected and not a sign of degradation.
-func ExpectedMissingMembers(numberOfCopies, drivesPerCopy int) int64 {
-	//nolint:mnd // mirrors DetermineRAIDLevel logic: at least 2 copies for relocation support.
-	effectiveMembers := int64(max(numberOfCopies, 2) * drivesPerCopy)
-	realMembers := int64(numberOfCopies * drivesPerCopy)
+func ExpectedMissingMembers(replicaCount, stripeWidth int) int64 {
+	//nolint:mnd // mirrors DetermineRAIDLevel logic: at least 2 replicas for relocation support.
+	effectiveMembers := int64(max(replicaCount, 2) * stripeWidth)
+	realMembers := int64(replicaCount * stripeWidth)
 
 	return effectiveMembers - realMembers
 }
@@ -107,20 +107,20 @@ func ExpectedMissingMembers(numberOfCopies, drivesPerCopy int) int64 {
 // HasAllMembers checks if an MD device has all expected members present.
 // MDMembers only contains real devices from sysfs (dev-* directories), not
 // the "missing" placeholder slots created by mdadm --create. So we compare
-// against the real member count (numberOfCopies * drivesPerCopy), not the
+// against the real member count (replicaCount * stripeWidth), not the
 // effective count that includes placeholders.
-func HasAllMembers(mdDevice blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) bool {
-	expectedMembers := numberOfCopies * drivesPerCopy
+func HasAllMembers(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth int) bool {
+	expectedMembers := replicaCount * stripeWidth
 	return len(mdDevice.MDMembers) >= expectedMembers
 }
 
 // HasExcessMembers checks if an MD device has more members than the user
-// requested (numberOfCopies * drivesPerCopy). This happens after volume
+// requested (replicaCount * stripeWidth). This happens after volume
 // relocation fills the "missing" placeholder slots that were reserved by
-// effectiveCopies = max(numberOfCopies, 2). The excess remote member must
+// effectiveReplicaCount = max(replicaCount, 2). The excess remote member must
 // be removed once the new local member finishes syncing.
-func HasExcessMembers(mdDevice blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) bool {
-	expectedMembers := numberOfCopies * drivesPerCopy
+func HasExcessMembers(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth int) bool {
+	expectedMembers := replicaCount * stripeWidth
 	return len(mdDevice.MDMembers) > expectedMembers
 }
 
@@ -175,17 +175,17 @@ func IsSyncInProgress(mdStat *procfs.MDStat) bool {
 }
 
 // CorrectedMDStat returns a copy of the MDStat with device counts adjusted
-// to exclude the expected "missing" placeholder slots. When numberOfCopies=1,
-// the MD array is created with effectiveCopies=2 (extra "missing" slots for
+// to exclude the expected "missing" placeholder slots. When replicaCount=1,
+// the MD array is created with effectiveReplicaCount=2 (extra "missing" slots for
 // future volume relocation). This function subtracts those expected missing
 // slots from DisksTotal and DisksDown so external consumers see values that
 // reflect only the real (user-requested) devices.
-func CorrectedMDStat(mdStat *procfs.MDStat, numberOfCopies, drivesPerCopy int) *procfs.MDStat {
+func CorrectedMDStat(mdStat *procfs.MDStat, replicaCount, stripeWidth int) *procfs.MDStat {
 	if mdStat == nil {
 		return nil
 	}
 
-	expectedMissing := ExpectedMissingMembers(numberOfCopies, drivesPerCopy)
+	expectedMissing := ExpectedMissingMembers(replicaCount, stripeWidth)
 	corrected := *mdStat
 	corrected.DisksTotal -= expectedMissing
 	corrected.DisksDown = max(corrected.DisksDown-expectedMissing, 0)
@@ -199,8 +199,8 @@ func CorrectedMDStat(mdStat *procfs.MDStat, numberOfCopies, drivesPerCopy int) *
 //
 // Uses MDAction (from sync_action sysfs) for sync detection, MDState (from
 // array_state sysfs) for array health, and MDMembers for disk counts.
-func AreDeviceMembersSynced(mdDevice blkid.DeviceInfo, numberOfCopies int, drivesPerCopy int) bool {
-	realMembers := numberOfCopies * drivesPerCopy
+func AreDeviceMembersSynced(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth int) bool {
+	realMembers := replicaCount * stripeWidth
 	if realMembers <= 0 {
 		return false
 	}
@@ -228,12 +228,12 @@ func AreDeviceMembersSynced(mdDevice blkid.DeviceInfo, numberOfCopies int, drive
 // AreExpectedMembersSynced checks if the MD device has all expected members
 // synced and is in a healthy active/clean state.
 //
-// When numberOfCopies=1, the MD array is created with effectiveCopies=2
+// When replicaCount=1, the MD array is created with effectiveReplicaCount=2
 // (1 real device + 1 "missing" slot) to support future volume relocation.
 // The function accounts for this by checking that real partitions are active,
 // while allowing the expected "missing" slots in DisksTotal and DisksDown.
-func AreExpectedMembersSynced(mdStat *procfs.MDStat, numberOfCopies int, drivesPerCopy int) bool {
-	realMembers := int64(numberOfCopies * drivesPerCopy)
+func AreExpectedMembersSynced(mdStat *procfs.MDStat, replicaCount int, stripeWidth int) bool {
+	realMembers := int64(replicaCount * stripeWidth)
 	if mdStat == nil || realMembers <= 0 {
 		return false
 	}
@@ -244,10 +244,10 @@ func AreExpectedMembersSynced(mdStat *procfs.MDStat, numberOfCopies int, drivesP
 		return false
 	}
 
-	// effectiveCopies mirrors DetermineRAIDLevel: at least 2 copies so the
+	// effectiveReplicaCount mirrors DetermineRAIDLevel: at least 2 replicas so the
 	// array can resync data when a volume relocates to another node.
 	//nolint:mnd // mirrors DetermineRAIDLevel logic
-	effectiveMembers := int64(max(numberOfCopies, 2) * drivesPerCopy)
+	effectiveMembers := int64(max(replicaCount, 2) * stripeWidth)
 	expectedDown := effectiveMembers - realMembers
 
 	if mdStat.DisksActive < realMembers || mdStat.DisksTotal != effectiveMembers {

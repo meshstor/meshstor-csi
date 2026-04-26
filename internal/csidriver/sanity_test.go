@@ -46,7 +46,7 @@ func TestSanity(t *testing.T) {
 	volumeid.FSPrefix = "87777772-"
 
 	patches := gomonkey.NewPatches()
-	// force only one copy of the volume
+	// force only one replica of the volume
 	patches.ApplyFunc(k8s.ParseVolumeContextValue, func(map[string]string, string) (int, error) { return 1, nil })
 	// force md777 device path
 	patches.ApplyFunc(mdraid.CalculateNextDeviceName, func() string { return "md777" })

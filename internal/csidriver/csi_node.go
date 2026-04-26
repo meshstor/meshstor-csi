@@ -104,7 +104,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
 	}
 
-	// find local partitions (a node can host multiple partitions per volume when DrivesPerCopy > 1)
+	// find local partitions (a node can host multiple partitions per volume when StripeWidth > 1)
 	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID")
@@ -170,7 +170,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 	}
 
-	// If local partitions count does not match drivesPerCopy, we need to create them locally in cases:
+	// If local partitions count does not match stripeWidth, we need to create them locally in cases:
 	// - If it is a brand new PV;
 	// - If there are remote partitions with data.
 	// We should not create a local partition if PV was formatted and we have not connected any remote partitions with data
@@ -223,15 +223,15 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// request remote block devices
-	numberOfCopies, err := k8s.ParseVolumeContextValue(req.GetVolumeContext(), k8s.NumberOfCopiesContextKey)
+	replicaCount, err := k8s.ParseVolumeContextValue(req.GetVolumeContext(), k8s.ReplicaCountContextKey)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to parse number of copies")
-		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of copies: %v", err)
+		csilog.LogErrorS(ctx, err, "failed to parse number of replicas")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of replicas: %v", err)
 	}
-	drivesPerCopy, err := k8s.ParseVolumeContextValue(req.GetVolumeContext(), k8s.DrivesPerCopyContextKey)
+	stripeWidth, err := k8s.ParseVolumeContextValue(req.GetVolumeContext(), k8s.StripeWidthContextKey)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to parse drives per copy")
-		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse drives per copy: %v", err)
+		csilog.LogErrorS(ctx, err, "failed to parse drives per stripe")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse drives per stripe: %v", err)
 	}
 
 	partitionSize, err := k8s.GetPartitionCapacityBytes(volumeCR)
@@ -240,13 +240,13 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to get partition capacity bytes: %v", err)
 	}
 
-	// Score and rank remote nodes: prefer nodes with enough drivesPerCopy,
+	// Score and rank remote nodes: prefer nodes with enough stripeWidth,
 	// enough space, RDMA connectivity, and lowest latency.
-	nodeScores := nodeinfo.ScoreNodes(ctx, nodes, n.nodeID, partitionSize, drivesPerCopy)
+	nodeScores := nodeinfo.ScoreNodes(ctx, nodes, n.nodeID, partitionSize, stripeWidth)
 	rankedNodeIDs := nodeinfo.RankedNodeIDs(nodeScores)
 	csilog.LogInfoS(ctx, "ranked remote nodes for partition placement", "rankedNodeIDs", rankedNodeIDs)
 
-	requestedPartitionCount, err := n.k8sClient.RequestVolumePartitions(ctx, volumeCR, n.nodeID, rankedNodeIDs, localPartitions, numberOfCopies, drivesPerCopy)
+	requestedPartitionCount, err := n.k8sClient.RequestVolumePartitions(ctx, volumeCR, n.nodeID, rankedNodeIDs, localPartitions, replicaCount, stripeWidth)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to request volume CR partitions")
 		return nil, status.Errorf(codes.Unavailable, "Failed to request volume CR partitions: %v", err)
@@ -269,7 +269,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, status.Errorf(codes.Unavailable, "No partitions ready, skipping MD device creation")
 		}
 
-		mdDeviceName, err = volume.CreateMDDevice(ctx, req.GetVolumeId(), numberOfCopies, drivesPerCopy, localPartitions, emptyPartitions)
+		mdDeviceName, err = volume.CreateMDDevice(ctx, req.GetVolumeId(), replicaCount, stripeWidth, localPartitions, emptyPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create MD device: %v", err)
@@ -285,7 +285,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	if volumeCR.Spec.FormattedAt.IsZero() {
 		fsUUID := volumeid.GetFilesystemUUID(req.GetVolumeId())
-		err = goparted.FormatXFS(ctx, mdDeviceName, fsUUID, drivesPerCopy)
+		err = goparted.FormatXFS(ctx, mdDeviceName, fsUUID, stripeWidth)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to format MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to format MD device: %v", err)
@@ -520,10 +520,10 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	}
 
 	// Correct MDStat values for external reporting: subtract the expected
-	// "missing" placeholder slots that exist when numberOfCopies=1.
+	// "missing" placeholder slots that exist when replicaCount=1.
 	// Internal checks (IsSyncInProgress, AreExpectedMembersSynced) use raw values.
-	correctedMDStat := mdraid.CorrectedMDStat(rawMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy)
-	volumeCondition := volume.GetVolumeConditionFromMDStat(ctx, correctedMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy, mdDevice.MDMembers)
+	correctedMDStat := mdraid.CorrectedMDStat(rawMDStat, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth)
+	volumeCondition := volume.GetVolumeConditionFromMDStat(ctx, correctedMDStat, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth, mdDevice.MDMembers)
 
 	prev, loaded := lastLoggedVolumeCondition.Load(req.GetVolumeId())
 	prevMessage, ok := prev.(string)
@@ -546,7 +546,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		if volumeCR.Status.Phase != k8s.PhaseReplacing && volumeCR.Status.Phase != k8s.PhaseExpanding {
 			phase = k8s.PhaseSyncing
 		}
-	case mdraid.AreExpectedMembersSynced(rawMDStat, volumeCR.Spec.NumberOfCopies, volumeCR.Spec.DrivesPerCopy):
+	case mdraid.AreExpectedMembersSynced(rawMDStat, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth):
 		// Don't transition to Synced during expansion — NodeExpandVolume
 		// sets Synced after MD grow + XFS grow are complete.
 		if volumeCR.Status.Phase != k8s.PhaseExpanding {
@@ -612,9 +612,9 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, wrappedErr
 	}
 
-	if volumeCR.Spec.DrivesPerCopy != 1 {
-		csilog.LogErrorS(ctx, nil, "volume expansion is only supported for DrivesPerCopy=1")
-		return nil, status.Error(codes.FailedPrecondition, "Volume expansion is only supported for DrivesPerCopy=1")
+	if volumeCR.Spec.StripeWidth != 1 {
+		csilog.LogErrorS(ctx, nil, "volume expansion is only supported for StripeWidth=1")
+		return nil, status.Error(codes.FailedPrecondition, "Volume expansion is only supported for StripeWidth=1")
 	}
 
 	// Step 1: Idempotent early return — if not expanding, already done.

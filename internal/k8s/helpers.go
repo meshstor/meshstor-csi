@@ -41,21 +41,21 @@ func AlignToMiB(bytes int64) int64 {
 }
 
 // PartitionSizeBytes returns the per-partition size for a volume by dividing
-// the total capacity evenly across drivesPerCopy drives. The total capacity
+// the total capacity evenly across stripeWidth drives. The total capacity
 // is expected to be pre-aligned so that the division yields a clean MiB value.
-func PartitionSizeBytes(totalCapacityBytes int64, drivesPerCopy int) int64 {
-	return totalCapacityBytes / int64(max(drivesPerCopy, 1))
+func PartitionSizeBytes(totalCapacityBytes int64, stripeWidth int) int64 {
+	return totalCapacityBytes / int64(max(stripeWidth, 1))
 }
 
 // GetPartitionCapacityBytes returns the per-partition capacity for a volume CR
-// by dividing the total capacity by drivesPerCopy. Returns an error if the
+// by dividing the total capacity by stripeWidth. Returns an error if the
 // total capacity is negative.
 func GetPartitionCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
 	if volumeCR.Spec.CapacityBytes < 0 {
 		return 0, fmt.Errorf("%w: %d", ErrInvalidVolumeCapacityBytes, volumeCR.Spec.CapacityBytes)
 	}
 
-	return uint64(PartitionSizeBytes(volumeCR.Spec.CapacityBytes, volumeCR.Spec.DrivesPerCopy)), nil //nolint:gosec // we checked value above
+	return uint64(PartitionSizeBytes(volumeCR.Spec.CapacityBytes, volumeCR.Spec.StripeWidth)), nil //nolint:gosec // we checked value above
 }
 
 // GetHumanReadableSize converts a byte value to a human-readable string (e.g., "1.5Gi").
@@ -223,12 +223,12 @@ func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) 
 	var defaultValue, minimumValue int
 
 	switch fieldName {
-	case NumberOfCopiesContextKey:
-		defaultValue = NumberOfCopiesDefaultValue
-		minimumValue = NumberOfCopiesMinimumValue
-	case DrivesPerCopyContextKey:
-		defaultValue = DrivesPerCopyDefaultValue
-		minimumValue = DrivesPerCopyMinimumValue
+	case ReplicaCountContextKey:
+		defaultValue = ReplicaCountDefaultValue
+		minimumValue = ReplicaCountMinimumValue
+	case StripeWidthContextKey:
+		defaultValue = StripeWidthDefaultValue
+		minimumValue = StripeWidthMinimumValue
 	case MemberMissingTimeoutContextKey:
 		defaultValue = MemberMissingTimeoutDefaultValue
 		minimumValue = MemberMissingTimeoutMinimumValue
@@ -332,10 +332,10 @@ func RunningContainers(pod *corev1.Pod) []string {
 }
 
 // calculateNVMEoFNamespaceIDs computes unique NVMEoF namespace IDs for a volume.
-// Allocates 2x drivesPerCopy IDs so that replacement partitions created during
+// Allocates 2x stripeWidth IDs so that replacement partitions created during
 // expansion can coexist with old partitions on the same node.
 // Each ID is in range [1, 8192] and does not collide with any ID from existing volumes.
-func calculateNVMEoFNamespaceIDs(existingVolumes []meshstorv1.MeshStorVolume, volumeID string, drivesPerCopy int) ([]uint32, error) {
+func calculateNVMEoFNamespaceIDs(existingVolumes []meshstorv1.MeshStorVolume, volumeID string, stripeWidth int) ([]uint32, error) {
 	usedNSIDs := make(map[uint32]bool)
 	for _, volumeCR := range existingVolumes {
 		for _, nsid := range volumeCR.Spec.NVMEoFNamespaceIDs {
@@ -343,7 +343,7 @@ func calculateNVMEoFNamespaceIDs(existingVolumes []meshstorv1.MeshStorVolume, vo
 		}
 	}
 
-	nsidsPerNode := drivesPerCopy * 2 //nolint:mnd // yes, magic number
+	nsidsPerNode := stripeWidth * 2 //nolint:mnd // yes, magic number
 	result := make([]uint32, 0, nsidsPerNode)
 	for i := range nsidsPerNode {
 		nsid, err := hashNVMEoFNamespaceID(usedNSIDs, volumeID+strconv.Itoa(i))
@@ -380,7 +380,7 @@ func hashNVMEoFNamespaceID(usedNSIDs map[uint32]bool, input string) (uint32, err
 }
 
 // GetPartitionsFromVolumeCR extracts local partition UUIDs and remote partitions from volume CR partitions.
-// With DrivesPerCopy > 1, a single node can have multiple local partitions for the same volume.
+// With StripeWidth > 1, a single node can have multiple local partitions for the same volume.
 // Each partition carries its own NVMEoFNamespaceID assigned at partition request time.
 func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) ([]string, []RemotePartition) {
 	var localPartitionUUIDs []string

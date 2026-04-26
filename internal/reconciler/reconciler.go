@@ -447,7 +447,7 @@ func ProcessPartitionReplacements(
 }
 
 // RequestMissingPartitions checks consumer volumes for partition deficits
-// caused by timed-out Missing partitions or increased NumberOfCopies, and
+// caused by timed-out Missing partitions or increased ReplicaCount, and
 // requests new partitions on healthy nodes to fill the gap.
 func RequestMissingPartitions(
 	ctx context.Context,
@@ -525,7 +525,7 @@ func requestMissingPartitionsForVolume(
 	}
 
 	// Step 3: Compute deficit
-	expected := volumeCR.Spec.NumberOfCopies * volumeCR.Spec.DrivesPerCopy
+	expected := volumeCR.Spec.ReplicaCount * volumeCR.Spec.StripeWidth
 	deficit := expected - activeCount
 	if deficit <= 0 {
 		return nil
@@ -583,7 +583,7 @@ func selectAndRequestPartitions(
 		return err
 	}
 
-	nodeScores := nodeinfo.ScoreNodes(volCtx, nodes, nodeID, partitionSize, volumeCR.Spec.DrivesPerCopy)
+	nodeScores := nodeinfo.ScoreNodes(volCtx, nodes, nodeID, partitionSize, volumeCR.Spec.StripeWidth)
 	rankedNodeIDs := make([]string, 0, len(nodeScores))
 	for _, score := range nodeScores {
 		if !excludedNodes[score.NodeID] {
@@ -600,13 +600,13 @@ func selectAndRequestPartitions(
 
 	// Step 6-7: Append and apply each new StateRequested entry via
 	// intent-owner SSA so ownership is scoped to the new list-map keys.
-	drivesPerCopy := volumeCR.Spec.DrivesPerCopy
+	stripeWidth := volumeCR.Spec.StripeWidth
 	requested := 0
 	for _, selectedNode := range rankedNodeIDs {
 		if requested >= deficit {
 			break
 		}
-		for driveIndex := range drivesPerCopy {
+		for driveIndex := range stripeWidth {
 			if requested >= deficit {
 				break
 			}

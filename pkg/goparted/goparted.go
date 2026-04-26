@@ -545,7 +545,7 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 //	                               allocations on files > 512 KiB, so
 //	                               large segment files align cleanly
 //	                               across all mirror pairs.
-//	-d sw=<drivesPerCopy>          number of data copies per stripe. For
+//	-d sw=<stripeWidth>          number of data copies per stripe. For
 //	                               RAID10 n2 with 4 members sw=2.
 //	-l su=4096                     log stripe unit pinned to the FS block
 //	                               size. A large log su pads every small
@@ -585,7 +585,7 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 //
 //	-b size=8192/16384             see -b above (LBS not production-ready
 //	                               as of kernel 6.12).
-func FormatXFS(ctx context.Context, deviceName string, fsUUID string, drivesPerCopy int) error {
+func FormatXFS(ctx context.Context, deviceName string, fsUUID string, stripeWidth int) error {
 	deviceSize := blkid.GetDeviceSize(deviceName)
 	devicePath := filepath.Join("/dev", deviceName)
 
@@ -597,7 +597,7 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, drivesPerC
 		"-m", "crc=1,finobt=1,reflink=0,rmapbt=0,bigtime=1,inobtcount=1,uuid=" + fsUUID,
 	}
 
-	dataOpts, logOpts := buildDynamicOpts(drivesPerCopy, deviceSize)
+	dataOpts, logOpts := buildDynamicOpts(stripeWidth, deviceSize)
 
 	if len(dataOpts) > 0 {
 		commandArgs = append(commandArgs, "-d", strings.Join(dataOpts, ","))
@@ -616,7 +616,7 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, drivesPerC
 	return nil
 }
 
-func buildDynamicOpts(drivesPerCopy int, deviceSize uint64) ([]string, []string) {
+func buildDynamicOpts(stripeWidth int, deviceSize uint64) ([]string, []string) {
 	// Size thresholds below which research-recommended flags are
 	// downgraded to mkfs defaults so small volumes still format. See
 	// the size-gated options in the doc above FormatXFS.
@@ -637,9 +637,9 @@ func buildDynamicOpts(drivesPerCopy int, deviceSize uint64) ([]string, []string)
 		agCountValue      string
 		largeLogThreshold uint64
 	)
-	if drivesPerCopy >= 2 { //nolint:mnd,revive // drivesPerCopy ≥ 2 indicates a RAID10 stripe
+	if stripeWidth >= 2 { //nolint:mnd,revive // stripeWidth ≥ 2 indicates a RAID10 stripe
 		// Stripe geometry must match the md chunk regardless of size.
-		dataOpts = append(dataOpts, "su=64k", fmt.Sprintf("sw=%d", drivesPerCopy))
+		dataOpts = append(dataOpts, "su=64k", fmt.Sprintf("sw=%d", stripeWidth))
 		logOpts = append(logOpts, "su=4096")
 		agCountThreshold = agCountRAID10ThresholdBytes
 		agCountValue = "agcount=32"

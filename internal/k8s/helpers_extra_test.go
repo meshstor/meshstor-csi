@@ -326,20 +326,20 @@ func TestGetNodeLabelFromName(t *testing.T) {
 	}
 }
 
-func TestParseVolumeContextValue_DrivesPerCopy(t *testing.T) {
+func TestParseVolumeContextValue_StripeWidth(t *testing.T) {
 	t.Parallel()
 
 	// Default value when missing
-	val, err := k8s.ParseVolumeContextValue(map[string]string{}, k8s.DrivesPerCopyContextKey)
+	val, err := k8s.ParseVolumeContextValue(map[string]string{}, k8s.StripeWidthContextKey)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if val != k8s.DrivesPerCopyDefaultValue {
-		t.Fatalf("default value=%d, want %d", val, k8s.DrivesPerCopyDefaultValue)
+	if val != k8s.StripeWidthDefaultValue {
+		t.Fatalf("default value=%d, want %d", val, k8s.StripeWidthDefaultValue)
 	}
 
 	// Valid value
-	val, err = k8s.ParseVolumeContextValue(map[string]string{k8s.DrivesPerCopyContextKey: "2"}, k8s.DrivesPerCopyContextKey)
+	val, err = k8s.ParseVolumeContextValue(map[string]string{k8s.StripeWidthContextKey: "2"}, k8s.StripeWidthContextKey)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
