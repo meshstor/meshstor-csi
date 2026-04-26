@@ -45,10 +45,13 @@ log "Volume: ${vol_name}"
 wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "${TEST_NAME}: volume did not reach Synced phase before migration"
 
-pre_partitions=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.partitions}' | jq 'length')
-if [ "${pre_partitions}" != "${EXPECTED_DEVICES}" ]; then
-	die "${TEST_NAME}: precondition failed: partitions=${pre_partitions}, expected=${EXPECTED_DEVICES}"
+pre_snap=$(snapshot_msvol_partitions "${vol_name}")
+pre_count=$(echo "${pre_snap}" | grep -c . || true)
+if [ "${pre_count}" != "${EXPECTED_DEVICES}" ]; then
+	die "${TEST_NAME}: precondition failed: partitions=${pre_count}, expected=${EXPECTED_DEVICES}"
 fi
+log "Pre-migration partition snapshot:"
+echo "${pre_snap}" | while IFS= read -r line; do log "  ${line}"; done
 
 # ---------- force migration to a node WITHOUT any partitions ----------
 # To actually exercise the stale-partition-leak path, the pod must land on
@@ -103,27 +106,46 @@ for n in ${nodes_to_cordon}; do
 	uncordon_node "${n}"
 done
 
-# ---------- assert heal: phase Synced, activeDevices and partitions both == EXPECTED_DEVICES ----------
+# ---------- assert heal: phase Synced, activeDevices full, AND partition set is correct ----------
 log "Waiting for shared volume to heal with no surplus partitions"
 elapsed=0
 timeout=300
 phase=""
 active=0
-partitions=0
+healed=false
+current_count=0
 while [ "${elapsed}" -lt "${timeout}" ]; do
 	sleep 10
 	elapsed=$((elapsed + 10))
 	phase=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
 	active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
 	active="${active:-0}"
-	partitions=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.partitions}' 2>/dev/null | jq 'length') || partitions=0
-	partitions="${partitions:-0}"
+	current_nodes=$(snapshot_msvol_partition_nodes "${vol_name}" | tr '\n' ' ')
+	current_count=$(echo "${current_nodes}" | wc -w | tr -d ' ')
 	if [ "${phase}" = "Synced" ] \
 		&& [ "${active}" = "${EXPECTED_DEVICES}" ] \
-		&& [ "${partitions}" = "${EXPECTED_DEVICES}" ]; then
-		pass "${TEST_NAME}: healed in ${elapsed}s (phase=${phase}, active=${active}/${EXPECTED_DEVICES}, partitions=${partitions}/${EXPECTED_DEVICES})"
-		exit 0
+		&& [ "${current_count}" = "${EXPECTED_DEVICES}" ]; then
+		healed=true
+		break
 	fi
 done
 
-fail "${TEST_NAME}: did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${partitions}/${EXPECTED_DEVICES})"
+if [ "${healed}" != true ]; then
+	fail "${TEST_NAME}: did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${current_count}/${EXPECTED_DEVICES})"
+	exit 1
+fi
+log "Healed in ${elapsed}s; verifying partition relocation..."
+
+assert_msvol_partition_set_consistent "${TEST_NAME}" "${vol_name}" \
+	|| exit 1
+assert_msvol_partition_nodes_excludes "${TEST_NAME}" "${vol_name}" "${original_node}" \
+	|| exit 1
+assert_msvol_partition_nodes_includes "${TEST_NAME}" "${vol_name}" "${new_node}" \
+	|| exit 1
+
+post_snap=$(snapshot_msvol_partitions "${vol_name}")
+if [ "${pre_snap}" = "${post_snap}" ]; then
+	fail "${TEST_NAME}: expected partition relocation, snapshot unchanged"
+	exit 1
+fi
+pass "${TEST_NAME}: partitions relocated correctly after migration"
