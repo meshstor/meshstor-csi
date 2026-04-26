@@ -563,17 +563,20 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 // Size-gated options (applied only once the filesystem is large enough
 // that they fit and stop being counter-productive on small volumes):
 //
-//	-l size=2g                     recommended 2 GiB log for heavy OLTP
-//	                               metadata bursts. mkfs.xfs requires
-//	                               the log to fit inside a single
-//	                               allocation group (AG), so the
-//	                               threshold is layout-dependent:
-//	                               agcount × ~2 GiB plus margin.
-//	                               Applied when FS ≥ 40 GiB (RAID1,
-//	                               16 AGs) or FS ≥ 80 GiB (RAID10,
-//	                               32 AGs). Below those thresholds
-//	                               mkfs.xfs auto-sizes the log
-//	                               (≈10–200 MiB).
+//	-l size=1g                     1 GiB log for heavy OLTP metadata
+//	                               bursts; this is XFS_MAX_LOG_BYTES,
+//	                               the hard upper bound enforced by
+//	                               mkfs.xfs (xfsprogs caps
+//	                               -l size=… at 1 GiB regardless of
+//	                               layout). mkfs.xfs additionally
+//	                               requires the log to fit inside a
+//	                               single allocation group (AG), so
+//	                               AG size must be ≥ 2 GiB. Applied
+//	                               when FS ≥ 40 GiB (RAID1, 16 AGs ×
+//	                               2.5 GiB) or FS ≥ 80 GiB (RAID10,
+//	                               32 AGs × 2.5 GiB). Below those
+//	                               thresholds mkfs.xfs auto-sizes the
+//	                               log (≈10–200 MiB).
 //	-d agcount=16 (RAID1)          recommended ~one AG per hardware
 //	                               thread. Each AG has a 16 MiB minimum;
 //	                               applied only when FS ≥ 1 GiB so each
@@ -623,8 +626,8 @@ func buildDynamicOpts(stripeWidth int, deviceSize uint64) ([]string, []string) {
 	const (
 		agCountRAID1ThresholdBytes   uint64 = 1 * 1024 * 1024 * 1024  //nolint:mnd // 1 GiB: 16 AGs × ≥64 MiB
 		agCountRAID10ThresholdBytes  uint64 = 2 * 1024 * 1024 * 1024  //nolint:mnd // 2 GiB: 32 AGs × ≥64 MiB
-		largeLogRAID1ThresholdBytes  uint64 = 40 * 1024 * 1024 * 1024 //nolint:mnd // 40 GiB: 16 AGs × 2 GiB log × 1.25 margin
-		largeLogRAID10ThresholdBytes uint64 = 80 * 1024 * 1024 * 1024 //nolint:mnd // 80 GiB: 32 AGs × 2 GiB log × 1.25 margin
+		largeLogRAID1ThresholdBytes  uint64 = 40 * 1024 * 1024 * 1024 //nolint:mnd // 40 GiB: 16 AGs × 2 GiB AG fits 1 GiB log × 1.25 margin
+		largeLogRAID10ThresholdBytes uint64 = 80 * 1024 * 1024 * 1024 //nolint:mnd // 80 GiB: 32 AGs × 2 GiB AG fits 1 GiB log × 1.25 margin
 	)
 
 	dataOpts := []string{}
@@ -654,7 +657,7 @@ func buildDynamicOpts(stripeWidth int, deviceSize uint64) ([]string, []string) {
 		dataOpts = append(dataOpts, agCountValue)
 	}
 	if deviceSize >= largeLogThreshold {
-		logOpts = append(logOpts, "size=2g")
+		logOpts = append(logOpts, "size=1g")
 	}
 
 	return dataOpts, logOpts

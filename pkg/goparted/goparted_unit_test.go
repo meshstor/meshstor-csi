@@ -372,7 +372,7 @@ func TestBuildDynamicOpts(t *testing.T) {
 		{
 			"raid1_at_log_threshold", 1, 40 * gib,
 			[]string{"agcount=16"},
-			append(append([]string{}, baseLog...), "size=2g"),
+			append(append([]string{}, baseLog...), "size=1g"),
 		},
 		{
 			"raid10_below_agcount", 2, 1 * gib,
@@ -392,7 +392,7 @@ func TestBuildDynamicOpts(t *testing.T) {
 		{
 			"raid10_at_log_threshold", 2, 80 * gib,
 			[]string{"su=64k", "sw=2", "agcount=32"},
-			append(append([]string{}, raid10BaseLog...), "size=2g"),
+			append(append([]string{}, raid10BaseLog...), "size=1g"),
 		},
 	}
 
