@@ -1189,6 +1189,124 @@ get_msvol_partition_nodes() {
 		-o jsonpath='{.status.partitions[*].nodeID}' 2>/dev/null
 }
 
+# snapshot_msvol_partition_nodes prints sorted, newline-separated nodeIDs
+# from status.partitions[*]. Use for relocation assertions where node
+# identity matters but partition UUIDs may legitimately change.
+snapshot_msvol_partition_nodes() {
+	local vol_name="$1"
+	kubectl get msvol "${vol_name}" \
+		-o jsonpath='{range .status.partitions[*]}{.nodeID}{"\n"}{end}' 2>/dev/null \
+		| sort
+}
+
+# snapshot_msvol_partitions prints sorted, newline-separated
+# "<nodeID> <partitionUUID>" lines from status.partitions[*]. Captures
+# both location and identity so a silent rebuild (UUID change) is
+# detected even when the node set is unchanged.
+snapshot_msvol_partitions() {
+	local vol_name="$1"
+	kubectl get msvol "${vol_name}" \
+		-o jsonpath='{range .status.partitions[*]}{.nodeID}{" "}{.partitionUUID}{"\n"}{end}' 2>/dev/null \
+		| sort
+}
+
+# wait_msvol_partition_nodes polls until snapshot_msvol_partition_nodes
+# matches the expected sorted whitespace-separated node list. Returns 0
+# on match, 1 on timeout.
+wait_msvol_partition_nodes() {
+	local vol_name="$1" expected="$2" timeout="${3:-300}"
+	local expected_sorted
+	expected_sorted=$(printf '%s\n' ${expected} | sort)
+	log "Waiting up to ${timeout}s for ${vol_name} partition nodes to equal: $(echo ${expected_sorted} | tr '\n' ' ')"
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local current
+		current=$(snapshot_msvol_partition_nodes "${vol_name}")
+		if [ "${current}" = "${expected_sorted}" ]; then
+			log "Volume ${vol_name} partition nodes match expected (${elapsed}s)"
+			return 0
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	local current
+	current=$(snapshot_msvol_partition_nodes "${vol_name}")
+	log "Timed out: ${vol_name} partition nodes=$(echo ${current} | tr '\n' ' '), expected=$(echo ${expected_sorted} | tr '\n' ' ')"
+	return 1
+}
+
+# assert_msvol_partitions_unchanged asserts the current
+# (nodeID, partitionUUID) snapshot equals a previously-captured snapshot.
+# Used for transient and drain-staging buckets — catches both location
+# drift and silent UUID-changing rebuilds.
+assert_msvol_partitions_unchanged() {
+	local test_name="$1" vol_name="$2" pre_snapshot="$3"
+	local post_snapshot
+	post_snapshot=$(snapshot_msvol_partitions "${vol_name}")
+	if [ "${pre_snapshot}" = "${post_snapshot}" ]; then
+		pass "${test_name}: partition set+UUIDs unchanged"
+		return 0
+	fi
+	log "  pre:  $(echo "${pre_snapshot}" | tr '\n' ';')"
+	log "  post: $(echo "${post_snapshot}" | tr '\n' ';')"
+	fail "${test_name}: partition snapshot changed after disruption"
+	return 1
+}
+
+# assert_msvol_partition_nodes_excludes asserts that node is NOT in
+# status.partitions[*].nodeID.
+assert_msvol_partition_nodes_excludes() {
+	local test_name="$1" vol_name="$2" node="$3"
+	local nodes
+	nodes=$(snapshot_msvol_partition_nodes "${vol_name}" | tr '\n' ' ')
+	case " ${nodes}" in
+	*" ${node} "*)
+		fail "${test_name}: partition still on excluded node ${node} (nodes: ${nodes})"
+		return 1
+		;;
+	esac
+	pass "${test_name}: partition set excludes ${node}"
+	return 0
+}
+
+# assert_msvol_partition_nodes_includes asserts that node IS in
+# status.partitions[*].nodeID.
+assert_msvol_partition_nodes_includes() {
+	local test_name="$1" vol_name="$2" node="$3"
+	local nodes
+	nodes=$(snapshot_msvol_partition_nodes "${vol_name}" | tr '\n' ' ')
+	case " ${nodes}" in
+	*" ${node} "*)
+		pass "${test_name}: partition set includes ${node}"
+		return 0
+		;;
+	esac
+	fail "${test_name}: partition not on expected node ${node} (nodes: ${nodes})"
+	return 1
+}
+
+# assert_msvol_partition_set_consistent asserts exactly EXPECTED_DEVICES
+# partitions exist on EXPECTED_DEVICES distinct nodes (no duplicates,
+# correct count). Cheap consistency check usable in any bucket.
+assert_msvol_partition_set_consistent() {
+	local test_name="$1" vol_name="$2"
+	local nodes count distinct
+	nodes=$(snapshot_msvol_partition_nodes "${vol_name}")
+	count=$(echo "${nodes}" | grep -c . || true)
+	distinct=$(echo "${nodes}" | sort -u | grep -c . || true)
+	if [ "${count}" != "${EXPECTED_DEVICES}" ]; then
+		fail "${test_name}: partition count=${count}, expected ${EXPECTED_DEVICES}"
+		return 1
+	fi
+	if [ "${distinct}" != "${count}" ]; then
+		fail "${test_name}: ${count} partitions on ${distinct} distinct nodes (duplicates)"
+		return 1
+	fi
+	pass "${test_name}: partition set consistent (${count} on ${distinct} nodes)"
+	return 0
+}
+
 # get_cluster_nodes returns all worker node names, space-separated.
 get_cluster_nodes() {
 	kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null
