@@ -68,6 +68,16 @@ func ProcessPartitionReplacement(
 		return initiateExpansionReplacement(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID)
 	}
 
+	// Try retiring CR-only orphans before kernel-mutating paths. This step is
+	// safe to run first because it only fires when AreDeviceMembersSynced is
+	// true and the candidate has no kernel representation, so it cannot race
+	// with the mdadm-driven flows below. When it acts, return immediately so
+	// the Probe advances only one step.
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	if err != nil || acted {
+		return err
+	}
+
 	// No replacement in progress — check if we should start one
 	if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
 		return initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, localNodeID, nodes)
@@ -198,6 +208,28 @@ func findMDMemberByUUIDMap(mdMembers map[string]string, deviceByName map[string]
 	}
 
 	return nil, ""
+}
+
+// isPartitionInArray reports whether the given partition UUID is currently a
+// member of the MD device. Empty UUIDs return false. Used to detect
+// "CR-only" orphan partitions whose entry exists in volumeCR.Status.Partitions
+// but has no corresponding kernel member — these are safe to retire via a
+// pure CR transition because no kernel state can race with the change.
+func isPartitionInArray(mdMembers map[string]string, deviceByName map[string]blkid.DeviceInfo, partitionUUID string) bool {
+	if partitionUUID == "" {
+		return false
+	}
+	for memberName := range mdMembers {
+		device, found := deviceByName[memberName]
+		if !found {
+			continue
+		}
+		if device.PartitionUUID == partitionUUID {
+			return true
+		}
+	}
+
+	return false
 }
 
 // initiateExpansionReplacement starts an expansion replacement using node-paired
@@ -543,4 +575,112 @@ func completeFailRemove(
 		"partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
 	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
+}
+
+// initiateRetireOrphan retires CR partitions that exist in
+// volumeCR.Status.Partitions but have no kernel member. Such "orphans"
+// arise when a workload migrates from a partition-host node to a
+// non-partition node: the new local partition auto-fills the slot of
+// the disconnected previous host, leaving the old CR entry with no
+// kernel representation. The existing replacement state machine cannot
+// retire these entries (no excess kernel members; no idle spare).
+//
+// Safety: retirement never proceeds while sync is in progress, so a
+// partial-sync survivor is never deleted before its data has been
+// fully replicated to a different InSync member. See
+// AreDeviceMembersSynced for the precise condition.
+//
+// Returns (true, err) when a CR mutation was issued, (false, nil)
+// otherwise. The caller short-circuits the rest of the replacement
+// dispatch when acted is true so each Probe advances at most one step.
+func initiateRetireOrphan(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+) (bool, error) {
+	replicaCount := volumeCR.Spec.ReplicaCount
+	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
+	if replicaCount <= 0 {
+		return false, nil
+	}
+
+	// Guard 1: array must be fully synced and idle. The InSync gate
+	// inside AreDeviceMembersSynced is the load-bearing data-loss
+	// protection — a partially-synced destination is NOT counted there,
+	// so retirement is impossible while a member is still rebuilding.
+	if !mdraid.AreDeviceMembersSynced(mdDevice, replicaCount, stripeWidth) {
+		return false, nil
+	}
+
+	// Guard 2: every kernel member must be resolvable in deviceByName.
+	// If any lookup fails, the device cache is incomplete (e.g.
+	// devicecache.GetDevices errored and buildMemberUUIDMap returned an
+	// empty map). Without this check, isPartitionInArray would return
+	// false for a real kernel member, and we could misclassify it as an
+	// orphan and retire a partition that actually holds data.
+	for memberName := range mdDevice.MDMembers {
+		if _, ok := deviceByName[memberName]; !ok {
+			return false, nil
+		}
+	}
+
+	// Guard 3: pick a candidate that is in CR but not in the kernel
+	// array, and not on the workload host. Only StateMissing and
+	// StateFaulty are eligible — they are the two CR states that mean
+	// "kernel decided this member is gone." Other states (Synced,
+	// Created, Syncing, IdleSpare) on a partition that is absent from
+	// the kernel array indicate a transient mismatch between observed
+	// and intent — wait for the next observation pass rather than
+	// retiring something that may be about to re-appear.
+	//
+	// Prefer Missing first (strongest signal of disconnection);
+	// deterministic tiebreak by NodeID then PartitionUUID so concurrent
+	// Probes converge.
+	var candidate *meshstorv1.MeshStorVolumePartition
+	for i := range volumeCR.Status.Partitions {
+		partition := &volumeCR.Status.Partitions[i]
+		if partition.State != k8s.StateMissing && partition.State != k8s.StateFaulty {
+			continue
+		}
+		if partition.NodeID == volumeCR.Status.NodeName {
+			continue
+		}
+		if isPartitionInArray(mdDevice.MDMembers, deviceByName, partition.PartitionUUID) {
+			continue
+		}
+		if candidate == nil || isBetterOrphanCandidate(partition, candidate) {
+			candidate = partition
+		}
+	}
+	if candidate == nil {
+		return false, nil
+	}
+
+	csilog.LogInfoS(ctx, "retiring orphan partition (CR-only, not in MD array)",
+		"partition", nvmeof.NiceMeshstorPartitionName(*candidate),
+		"state", candidate.State,
+	)
+
+	return true, k8sClient.RequestVolumePartitionStateUpdate(
+		ctx, volumeCR, candidate.PartitionUUID, k8s.StateDeleting)
+}
+
+// isBetterOrphanCandidate reports whether candidate should be preferred over
+// current as the orphan to retire. Preference order:
+//  1. StateMissing wins over any other state.
+//  2. Lower NodeID wins.
+//  3. Lower PartitionUUID wins.
+func isBetterOrphanCandidate(candidate, current *meshstorv1.MeshStorVolumePartition) bool {
+	candidateMissing := candidate.State == k8s.StateMissing
+	currentMissing := current.State == k8s.StateMissing
+	if candidateMissing != currentMissing {
+		return candidateMissing
+	}
+	if candidate.NodeID != current.NodeID {
+		return candidate.NodeID < current.NodeID
+	}
+
+	return candidate.PartitionUUID < current.PartitionUUID
 }
