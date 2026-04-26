@@ -232,8 +232,8 @@ storageClasses:
     mountOptions: []
     allowedTopologies: []
     parameters:
-      numberOfCopies: "2"
-      drivesPerCopy: "1"
+      replicaCount: "2"
+      stripeWidth: "1"
       memberMissingTimeout: "900"
   - name: meshstor-local-storage
     isDefault: false
@@ -244,8 +244,8 @@ storageClasses:
     mountOptions: []
     allowedTopologies: []
     parameters:
-      numberOfCopies: "1"
-      drivesPerCopy: "1"
+      replicaCount: "1"
+      stripeWidth: "1"
       memberMissingTimeout: "900"
 
 # -- `helm test` resources. Disabled by default — `helm test` will

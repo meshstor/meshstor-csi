@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: capacity accounting for numberOfCopies=1 volumes.
+# Test: capacity accounting for replicaCount=1 volumes.
 #
 # WHY THIS TEST EXISTS:
 # The existing test-2c1d-capacity.sh validates capacity with
-# numberOfCopies=2, where creating a volume consumes space on 2 nodes.
-# With numberOfCopies=1, the volume uses only 1 partition on the staging
+# replicaCount=2, where creating a volume consumes space on 2 nodes.
+# With replicaCount=1, the volume uses only 1 partition on the staging
 # node, so capacity impact is fundamentally different:
 # - Only 1 MeshStorNodeDevice should see numberOfVolumes increase (not 2)
 # - Free space decreases on only the staging node's drive
@@ -70,7 +70,7 @@ wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
 
 # ---------- wait for reconciler ----------
-# numberOfCopies=1, drivesPerCopy=1: exactly 1 local partition.
+# replicaCount=1, stripeWidth=1: exactly 1 local partition.
 expected_increase=1
 expected_total=$((baseline_volume_count + expected_increase))
 capacity_timeout=120

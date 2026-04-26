@@ -586,13 +586,13 @@
           "parameters": {
             "type": "object",
             "properties": {
-              "drivesPerCopy": {
-                "type": "string"
-              },
               "memberMissingTimeout": {
                 "type": "string"
               },
-              "numberOfCopies": {
+              "replicaCount": {
+                "type": "string"
+              },
+              "stripeWidth": {
                 "type": "string"
               }
             }

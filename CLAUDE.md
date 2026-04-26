@@ -51,7 +51,7 @@ The driver runs as a single binary (`cmd/main.go`) in two roles, auto-detected b
 
 ### Custom Resources (cluster-scoped)
 
-- `MeshStorVolume` (`msvol`) - tracks volume spec (capacity, numberOfCopies, drivesPerCopy) and status (partitions per node, MD state, sync percentage)
+- `MeshStorVolume` (`msvol`) - tracks volume spec (capacity, replicaCount, stripeWidth) and status (partitions per node, MD state, sync percentage)
 - `MeshStorNodeDevice` (`msnd`) - tracks per-node block devices (model, serial, size, free space)
 
 ### Volume Lifecycle Flow

@@ -3,13 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: repeated create/delete cycles with numberOfCopies=1.
+# Test: repeated create/delete cycles with replicaCount=1.
 #
 # WHY THIS TEST EXISTS:
 # A single create/delete test proves the happy path works once. But
 # resource leaks only surface after multiple cycles: stale MD superblocks
 # on reused partitions, GPT partition table entries not fully cleared,
-# or NVMe-oF namespace IDs not freed for reuse. The numberOfCopies=1
+# or NVMe-oF namespace IDs not freed for reuse. The replicaCount=1
 # path is especially vulnerable because the placeholder "missing" RAID
 # slot could leave metadata artifacts that confuse subsequent mdadm
 # operations on the same drive.

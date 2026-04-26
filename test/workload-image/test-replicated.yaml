@@ -7,8 +7,8 @@ kind: StorageClass
 metadata:
   name: mesh-tcp-replicated
 parameters:
-  numberOfCopies: "2"
-  drivesPerCopy: "1"
+  replicaCount: "2"
+  stripeWidth: "1"
 provisioner: io.meshstor.csi.mesh
 reclaimPolicy: Delete
 allowVolumeExpansion: true

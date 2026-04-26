@@ -7,7 +7,7 @@
 #       the second partition (one local RAID member, one remote import).
 #
 # WHY THIS TEST EXISTS:
-# When a pod moves to the node that holds the other copy of the volume,
+# When a pod moves to the node that holds the other replica of the volume,
 # RAID is assembled with one LOCAL partition and one REMOTE import. This is a
 # different code path from the "all-remote" case (test-2c1d-data-persistence-
 # across-nodes.sh). The local partition was previously exported via NVMe-oF

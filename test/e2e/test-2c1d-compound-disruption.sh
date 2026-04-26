@@ -92,7 +92,7 @@ cleanup_compound2() {
 	delete_storageclass "${sc2_name}" 2>/dev/null || true
 }
 
-create_storageclass "${sc2_name}" "${NUMBER_OF_COPIES}" "${DRIVES_PER_COPY}"
+create_storageclass "${sc2_name}" "${REPLICA_COUNT}" "${STRIPE_WIDTH}"
 
 # Start creating a workload.
 create_workload "${wl2_name}" "${sc2_name}"

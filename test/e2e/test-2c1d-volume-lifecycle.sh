@@ -65,13 +65,13 @@ kubectl get msvol "${vol_name}" >/dev/null 2>&1 \
 
 # Verify CR spec matches what we requested.
 capacity=$(get_msvol_field "${vol_name}" '{.spec.capacityBytes}')
-copies=$(get_msvol_field "${vol_name}" '{.spec.numberOfCopies}')
-drives=$(get_msvol_field "${vol_name}" '{.spec.drivesPerCopy}')
+replica_count=$(get_msvol_field "${vol_name}" '{.spec.replicaCount}')
+drives=$(get_msvol_field "${vol_name}" '{.spec.stripeWidth}')
 
 [ -z "${capacity}" ] || [ "${capacity}" = "0" ] && die "capacityBytes is missing or zero"
-[ "${copies}" = "${NUMBER_OF_COPIES}" ] || die "numberOfCopies=${copies}, expected ${NUMBER_OF_COPIES}"
-[ "${drives}" = "${DRIVES_PER_COPY}" ] || die "drivesPerCopy=${drives}, expected ${DRIVES_PER_COPY}"
-log "CR spec OK: capacity=${capacity}, copies=${copies}, drives=${drives}"
+[ "${replica_count}" = "${REPLICA_COUNT}" ] || die "replicaCount=${replica_count}, expected ${REPLICA_COUNT}"
+[ "${drives}" = "${STRIPE_WIDTH}" ] || die "stripeWidth=${drives}, expected ${STRIPE_WIDTH}"
+log "CR spec OK: capacity=${capacity}, replica_count=${replica_count}, drives=${drives}"
 
 # Deploy a workload so the volume gets staged (RAID assembled, XFS formatted).
 create_workload "${wl_name}"
@@ -93,7 +93,7 @@ verify_checksum_data "${wl_pod}" "lifecycle-integrity" \
 
 # Verify NVMe-oF connections match expectations.
 staging_node=$(get_msvol_field "${vol_name}" '{.status.nodeName}')
-assert_nvmeof_connections "${staging_node}" "${vol_name}" "$((NUMBER_OF_COPIES - 1))" \
+assert_nvmeof_connections "${staging_node}" "${vol_name}" "$((REPLICA_COUNT - 1))" \
 	|| fail "${TEST_NAME}: NVMe-oF connection count"
 
 # ==========================================================================
@@ -107,8 +107,8 @@ formatted=$(get_msvol_field "${vol_name}" '{.spec.formattedAt}')
 nsids=$(get_msvol_field "${vol_name}" '{.spec.nvmeofNamespaceIDs}')
 
 check "spec.capacityBytes" "${capacity}" '[ -n "${capacity}" ] && [ "${capacity}" -gt 0 ] 2>/dev/null'
-check "spec.numberOfCopies" "${copies}" '[ "${copies}" = "${NUMBER_OF_COPIES}" ]'
-check "spec.drivesPerCopy" "${drives}" '[ "${drives}" = "${DRIVES_PER_COPY}" ]'
+check "spec.replicaCount" "${replica_count}" '[ "${replica_count}" = "${REPLICA_COUNT}" ]'
+check "spec.stripeWidth" "${drives}" '[ "${drives}" = "${STRIPE_WIDTH}" ]'
 check "spec.formattedAt" "${formatted}" '[ -n "${formatted}" ] && [ "${formatted}" != "null" ]'
 
 # nvmeofNamespaceIDs is a JSON array (e.g. [42]). Validate each element is in [1,8192].
@@ -141,7 +141,7 @@ partition_count=$(kubectl get msvol "${vol_name}" \
 	|| partition_count=$(kubectl get msvol "${vol_name}" \
 		-o jsonpath='{range .status.partitions[*]}{.nodeID}{"\n"}{end}' 2>/dev/null | grep -c . || echo 0)
 
-check "partitions count" "${partition_count}" '[ "${partition_count}" = "${NUMBER_OF_COPIES}" ]'
+check "partitions count" "${partition_count}" '[ "${partition_count}" = "${REPLICA_COUNT}" ]'
 
 idx=0
 while [ "${idx}" -lt "${partition_count}" ]; do

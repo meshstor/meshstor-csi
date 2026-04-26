@@ -5,16 +5,16 @@ storageClasses:
   - name: sc-a
     isDefault: true
     parameters:
-      numberOfCopies: "2"
-      drivesPerCopy: "1"
+      replicaCount: "2"
+      stripeWidth: "1"
   - name: sc-b
     isDefault: false
     reclaimPolicy: Retain
     parameters:
-      numberOfCopies: "3"
-      drivesPerCopy: "2"
+      replicaCount: "3"
+      stripeWidth: "2"
   - name: sc-c
     volumeBindingMode: WaitForFirstConsumer
     parameters:
-      numberOfCopies: "1"
-      drivesPerCopy: "1"
+      replicaCount: "1"
+      stripeWidth: "1"

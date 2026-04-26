@@ -3,15 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: full volume lifecycle for numberOfCopies=1 - create, CR validation,
+# Test: full volume lifecycle for replicaCount=1 - create, CR validation,
 #       RAID placeholder inspection, delete, physical cleanup.
 #
 # WHY THIS TEST EXISTS:
 # The general test-2c1d-volume-lifecycle.sh validates the full lifecycle with the
-# default numberOfCopies=2. But numberOfCopies=1 is a fundamentally different
+# default replicaCount=2. But replicaCount=1 is a fundamentally different
 # code path at every phase:
 #
-# 1. Create: RAID1 is created with effectiveCopies=2 (1 real + 1 "missing"
+# 1. Create: RAID1 is created with effectiveReplicaCount=2 (1 real + 1 "missing"
 #    placeholder slot for future volume relocation). All partitions are local
 #    - no NVMe-oF cross-node replication is needed.
 # 2. CR validation: corrected device counts must hide the placeholder
@@ -78,13 +78,13 @@ kubectl get msvol "${vol_name}" >/dev/null 2>&1 \
 
 # Verify CR spec.
 capacity=$(get_msvol_field "${vol_name}" '{.spec.capacityBytes}')
-copies=$(get_msvol_field "${vol_name}" '{.spec.numberOfCopies}')
-drives=$(get_msvol_field "${vol_name}" '{.spec.drivesPerCopy}')
+replica_count=$(get_msvol_field "${vol_name}" '{.spec.replicaCount}')
+drives=$(get_msvol_field "${vol_name}" '{.spec.stripeWidth}')
 
 [ -z "${capacity}" ] || [ "${capacity}" = "0" ] && die "capacityBytes is missing or zero"
-[ "${copies}" = "1" ] || die "numberOfCopies=${copies}, expected 1"
-[ "${drives}" = "1" ] || die "drivesPerCopy=${drives}, expected 1"
-log "CR spec OK: capacity=${capacity}, copies=${copies}, drives=${drives}"
+[ "${replica_count}" = "1" ] || die "replicaCount=${replica_count}, expected 1"
+[ "${drives}" = "1" ] || die "stripeWidth=${drives}, expected 1"
+log "CR spec OK: capacity=${capacity}, replica_count=${replica_count}, drives=${drives}"
 
 wait_msvol_sync "${vol_name}" "100" 300 \
 	|| die "Sync did not reach 100%"
@@ -110,8 +110,8 @@ formatted=$(get_msvol_field "${vol_name}" '{.spec.formattedAt}')
 nsids=$(get_msvol_field "${vol_name}" '{.spec.nvmeofNamespaceIDs}')
 
 check "spec.capacityBytes" "${capacity}" '[ -n "${capacity}" ] && [ "${capacity}" -gt 0 ] 2>/dev/null'
-check "spec.numberOfCopies" "${copies}" '[ "${copies}" = "1" ]'
-check "spec.drivesPerCopy" "${drives}" '[ "${drives}" = "1" ]'
+check "spec.replicaCount" "${replica_count}" '[ "${replica_count}" = "1" ]'
+check "spec.stripeWidth" "${drives}" '[ "${drives}" = "1" ]'
 check "spec.formattedAt" "${formatted}" '[ -n "${formatted}" ] && [ "${formatted}" != "null" ]'
 
 nsid_count=$(echo "${nsids}" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)

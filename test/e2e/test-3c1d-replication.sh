@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: three-way replication (numberOfCopies=3).
+# Test: three-way replication (replicaCount=3).
 #
 # WHY THIS TEST EXISTS:
-# The default e2e configuration uses numberOfCopies=2 for all tests. But
+# The default e2e configuration uses replicaCount=2 for all tests. But
 # production environments often use 3-way replication for critical data.
-# Three copies changes the RAID1 geometry (3 members), increases NVMe-oF
+# Three replicas changes the RAID1 geometry (3 members), increases NVMe-oF
 # connections per volume (2 remote imports instead of 1), and stresses
 # the partition placement algorithm (must find 3 distinct nodes with
-# sufficient space). If the driver only works with 2 copies, operators
+# sufficient space). If the driver only works with 2 replicas, operators
 # discover the bug when upgrading their production StorageClass.
 #
-# This test also validates that with 3 copies, the volume can survive a
+# This test also validates that with 3 replicas, the volume can survive a
 # single member disconnection - the core availability promise of 3-way
 # replication. This catches:
 # - RAID1 creation failing with 3 members (mdadm argument errors)
@@ -65,9 +65,9 @@ wait_msvol_phase "${vol_name}" "Synced" 300 \
 
 ok=true
 
-copies=$(get_msvol_field "${vol_name}" '{.spec.numberOfCopies}')
-if [ "${copies}" != "3" ]; then
-	log "  FAIL: numberOfCopies=${copies}, expected 3"
+replica_count=$(get_msvol_field "${vol_name}" '{.spec.replicaCount}')
+if [ "${replica_count}" != "3" ]; then
+	log "  FAIL: replicaCount=${replica_count}, expected 3"
 	ok=false
 fi
 
@@ -119,7 +119,7 @@ if [ -n "${nqn}" ]; then
 	log "Disconnecting 1 of 3 members to test degradation tolerance"
 	disconnect_nvmeof_subsystem "${node}" "${nqn}"
 
-	# With 3 copies, losing 1 should leave 2 active - still operational.
+	# With 3 replicas, losing 1 should leave 2 active - still operational.
 	sleep 15
 	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
 	log "Active devices after disconnect: ${active}/3"

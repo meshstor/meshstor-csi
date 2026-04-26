@@ -20,8 +20,8 @@
 # - Incorrect volume count in ListVolumes after concurrent creation
 #
 # The test runs two scenarios:
-# 1. numberOfCopies=2 (default): concurrent replicated volumes
-# 2. numberOfCopies=1: concurrent single-copy volumes with placeholder RAID,
+# 1. replicaCount=2 (default): concurrent replicated volumes
+# 2. replicaCount=1: concurrent single-copy volumes with placeholder RAID,
 #    all partitions local, unique MD device numbers
 
 . "$(dirname "$0")/lib.sh"
@@ -47,9 +47,9 @@ _TEST_CLEANUP_FN=cleanup_multi
 
 # verify_multi_volumes creates N volumes with a given prefix, waits for sync,
 # verifies each is healthy and writing, then cleans up.
-# Arguments: $1 = prefix, $2 = expected_active_devices, $3 = expected_copies, $4 = label
+# Arguments: $1 = prefix, $2 = expected_active_devices, $3 = expected_replica_count, $4 = label
 verify_multi_volumes() {
-	local prefix="$1" expected_active="$2" expected_copies="$3" label="$4"
+	local prefix="$1" expected_active="$2" expected_replica_count="$3" label="$4"
 	local ok=true
 
 	# Create all workloads.
@@ -95,12 +95,12 @@ verify_multi_volumes() {
 			continue
 		}
 
-		local active copies
+		local active replica_count
 		active=$(get_msvol_field "${vol}" '{.status.activeDevices}')
-		copies=$(get_msvol_field "${vol}" '{.spec.numberOfCopies}')
+		replica_count=$(get_msvol_field "${vol}" '{.spec.replicaCount}')
 
-		if [ "${copies}" != "${expected_copies}" ]; then
-			log "  FAIL: ${vol} numberOfCopies=${copies}, expected ${expected_copies}"
+		if [ "${replica_count}" != "${expected_replica_count}" ]; then
+			log "  FAIL: ${vol} replicaCount=${replica_count}, expected ${expected_replica_count}"
 			ok=false
 		fi
 
@@ -179,17 +179,17 @@ verify_multi_volumes() {
 }
 
 # ==========================================================================
-#  Scenario 1: numberOfCopies=2 (default)
+#  Scenario 1: replicaCount=2 (default)
 # ==========================================================================
 
-log "=== Scenario 1: numberOfCopies=2 ==="
-verify_multi_volumes "multi" "${EXPECTED_DEVICES}" "${NUMBER_OF_COPIES}" "2-copy"
+log "=== Scenario 1: replicaCount=2 ==="
+verify_multi_volumes "multi" "${EXPECTED_DEVICES}" "${REPLICA_COUNT}" "2-copy"
 
 # ==========================================================================
-#  Scenario 2: numberOfCopies=1
+#  Scenario 2: replicaCount=1
 # ==========================================================================
 
-log "=== Scenario 2: numberOfCopies=1 ==="
+log "=== Scenario 2: replicaCount=1 ==="
 create_storageclass "${SC_NAME_1C}" 1 1
 
 # Override STORAGE_CLASS for create_workload to use the single-copy SC.

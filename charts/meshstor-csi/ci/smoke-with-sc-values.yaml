@@ -10,5 +10,5 @@ storageClasses:
     allowVolumeExpansion: true
     volumeBindingMode: Immediate
     parameters:
-      numberOfCopies: "1"
-      drivesPerCopy: "1"
+      replicaCount: "1"
+      stripeWidth: "1"

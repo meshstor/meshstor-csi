@@ -116,7 +116,7 @@ verify_expand() {
 #  Phase 1: Create volume at 5Gi
 # ==========================================================================
 
-create_storageclass "${SC_NAME}" "${NUMBER_OF_COPIES}" "${DRIVES_PER_COPY}"
+create_storageclass "${SC_NAME}" "${REPLICA_COUNT}" "${STRIPE_WIDTH}"
 
 create_workload "${wl_name}" "${SC_NAME}"
 wait_workload_ready "${wl_name}"

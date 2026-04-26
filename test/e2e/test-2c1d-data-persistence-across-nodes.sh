@@ -132,8 +132,8 @@ else
 fi
 
 # Verify all RAID members are remote imports on the non-partition node.
-assert_nvmeof_connections "${new_node}" "${vol_name}" "${NUMBER_OF_COPIES}" \
-	|| fail "${TEST_NAME}: expected ${NUMBER_OF_COPIES} remote NVMe-oF connections"
+assert_nvmeof_connections "${new_node}" "${vol_name}" "${REPLICA_COUNT}" \
+	|| fail "${TEST_NAME}: expected ${REPLICA_COUNT} remote NVMe-oF connections"
 
 # Verify checksum data integrity.
 verify_checksum_data "${new_pod}" "cross-node" \

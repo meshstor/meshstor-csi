@@ -18,8 +18,8 @@
 # - NodeStageVolume failing to re-mount an existing formatted volume
 #
 # The test runs two scenarios:
-# 1. numberOfCopies=2 (default): RAID1 with 2 real members, remote re-import
-# 2. numberOfCopies=1: RAID1 with 1 real member + placeholder, different
+# 1. replicaCount=2 (default): RAID1 with 2 real members, remote re-import
+# 2. replicaCount=1: RAID1 with 1 real member + placeholder, different
 #    re-assembly path where mdadm must not treat the placeholder as degraded
 
 . "$(dirname "$0")/lib.sh"
@@ -108,10 +108,10 @@ verify_persistence() {
 }
 
 # ==========================================================================
-#  Scenario 1: numberOfCopies=2 (default)
+#  Scenario 1: replicaCount=2 (default)
 # ==========================================================================
 
-log "=== Scenario 1: numberOfCopies=2 ==="
+log "=== Scenario 1: replicaCount=2 ==="
 
 create_workload "data-persist"
 wait_workload_ready "data-persist"
@@ -122,10 +122,10 @@ delete_workload "data-persist"
 delete_pvc "e2e-pvc-data-persist"
 
 # ==========================================================================
-#  Scenario 2: numberOfCopies=1
+#  Scenario 2: replicaCount=1
 # ==========================================================================
 
-log "=== Scenario 2: numberOfCopies=1 ==="
+log "=== Scenario 2: replicaCount=1 ==="
 
 create_storageclass "${SC_NAME_1C}" 1 1
 create_workload "data-persist-1c" "${SC_NAME_1C}"

@@ -59,8 +59,8 @@ wait_msvol_phase "${vol_name}" "Synced" 300 \
 
 # ---------- wait for reconciler ----------
 # Each node's reconciler only updates its own device CRs. The owner node
-# creates DRIVES_PER_COPY local partitions, so we wait for at least that.
-expected_increase="${DRIVES_PER_COPY}"
+# creates STRIPE_WIDTH local partitions, so we wait for at least that.
+expected_increase="${STRIPE_WIDTH}"
 expected_total=$((baseline_volume_count + expected_increase))
 capacity_timeout=120
 log "Waiting up to ${capacity_timeout}s for volume count to reach ${expected_total}..."

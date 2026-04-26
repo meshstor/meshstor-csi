@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: I/O continuity during CSI node restart with numberOfCopies=1.
+# Test: I/O continuity during CSI node restart with replicaCount=1.
 #
 # WHY THIS TEST EXISTS:
 # The existing test-2c1d-csi-restart.sh validates CSI node restart with
-# numberOfCopies=2, where the RAID1 array has remote NVMe-oF members
-# that stay connected through the restart. But numberOfCopies=1 has no
+# replicaCount=2, where the RAID1 array has remote NVMe-oF members
+# that stay connected through the restart. But replicaCount=1 has no
 # remote members - the entire RAID is local with a placeholder slot.
 # When the CSI node pod restarts, the local MD device must remain active
 # because it is managed by the kernel, not the CSI pod process. However,

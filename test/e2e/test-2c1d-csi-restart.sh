@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: restart CSI components with numberOfCopies=2 (controller, all nodes, single node).
+# Test: restart CSI components with replicaCount=2 (controller, all nodes, single node).
 #
 # Verifies that restarting each CSI component does not interrupt workload I/O.
 

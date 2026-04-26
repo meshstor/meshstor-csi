@@ -36,7 +36,7 @@ tests:
     documentIndex: 0
     asserts:
       - equal:
-          path: parameters.numberOfCopies
+          path: parameters.replicaCount
           value: "2"
 
   - it: reclaimPolicy propagates, volumeBindingMode is always WaitForFirstConsumer
@@ -97,8 +97,8 @@ tests:
       storageClasses:
         - name: fast-timeout-sc
           parameters:
-            numberOfCopies: "2"
-            drivesPerCopy: "1"
+            replicaCount: "2"
+            stripeWidth: "1"
             memberMissingTimeout: "120"
     asserts:
       - equal:

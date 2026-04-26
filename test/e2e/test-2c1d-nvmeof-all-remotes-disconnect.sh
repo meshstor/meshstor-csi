@@ -6,7 +6,7 @@
 # Test: all remote NVMe-oF members disconnected, local partition survives.
 #
 # WHY THIS TEST EXISTS:
-# In a RAID1 array with numberOfCopies=2, one partition is local and one is
+# In a RAID1 array with replicaCount=2, one partition is local and one is
 # remote (imported via NVMe-oF). If the remote member is lost - due to
 # network partition, remote node crash, or NVMe-oF transport failure - the
 # array must continue serving I/O from the single local partition alone.

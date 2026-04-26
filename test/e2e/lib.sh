@@ -21,9 +21,9 @@ GAP_THRESHOLD="${GAP_THRESHOLD:-5}"
 DEGRADED_GAP_THRESHOLD="${DEGRADED_GAP_THRESHOLD:-15}"
 NVMEOF_PORT="${NVMEOF_PORT:-4420}"
 SKIP_CLEANUP="${SKIP_CLEANUP:-false}"
-NUMBER_OF_COPIES="${NUMBER_OF_COPIES:-2}"
-DRIVES_PER_COPY="${DRIVES_PER_COPY:-1}"
-EXPECTED_DEVICES=$(($NUMBER_OF_COPIES * $DRIVES_PER_COPY))
+REPLICA_COUNT="${REPLICA_COUNT:-2}"
+STRIPE_WIDTH="${STRIPE_WIDTH:-1}"
+EXPECTED_DEVICES=$(($REPLICA_COUNT * $STRIPE_WIDTH))
 PROVISIONER="io.meshstor.csi.mesh"
 DS_NAME="meshstor-csi-node"
 STS_NAME="meshstor-csi-controller"
@@ -370,8 +370,8 @@ reclaimPolicy: Delete
 volumeBindingMode: Immediate
 allowVolumeExpansion: true
 parameters:
-  numberOfCopies: "${NUMBER_OF_COPIES}"
-  drivesPerCopy: "${DRIVES_PER_COPY}"
+  replicaCount: "${REPLICA_COUNT}"
+  stripeWidth: "${STRIPE_WIDTH}"
 EOF
 }
 
@@ -1387,8 +1387,8 @@ delete_pvc() {
 
 # create_storageclass creates a StorageClass with custom parameters.
 create_storageclass() {
-	local name="$1" copies="$2" drives="${3:-1}"
-	log "Creating StorageClass ${name} (copies=${copies}, drives=${drives})"
+	local name="$1" replica_count="$2" stripe_width="${3:-1}"
+	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width})"
 	cat <<EOF | kubectl apply -f -
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
@@ -1401,8 +1401,8 @@ reclaimPolicy: Delete
 volumeBindingMode: Immediate
 allowVolumeExpansion: true
 parameters:
-  numberOfCopies: "${copies}"
-  drivesPerCopy: "${drives}"
+  replicaCount: "${replica_count}"
+  stripeWidth: "${stripe_width}"
 EOF
 }
 
