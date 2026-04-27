@@ -62,6 +62,7 @@ if [ -z "${remote_node}" ]; then
 	log "SKIP: no remote partition node"
 else
 	before=$(capture_state "${wl_name}")
+	pre_snap_s1=$(snapshot_msvol_partitions "${vol_name}")
 
 	# Find and remove a meshstor NVMe-oF target subsystem on the remote node.
 	target_subsys=$(exec_on_csi_pod "${remote_node}" \
@@ -99,6 +100,8 @@ else
 		else
 			fail "${TEST_NAME}: data corrupted after export removal recovery"
 		fi
+
+		assert_msvol_partitions_unchanged "${TEST_NAME}-scenario1" "${vol_name}" "${pre_snap_s1}"
 	else
 		log "SKIP: no meshstor NVMe-oF target found on ${remote_node}"
 	fi
@@ -112,6 +115,7 @@ log "=== Scenario 2: wipe partition superblock on remote ==="
 
 # Wait for full sync from previous scenario.
 wait_msvol_phase "${vol_name}" "Synced" 300 || true
+pre_snap_s2=$(snapshot_msvol_partitions "${vol_name}")
 
 if [ -n "${remote_node}" ]; then
 	# Find the partition UUID on the remote node.
@@ -172,6 +176,15 @@ if [ -n "${remote_node}" ]; then
 			else
 				pass "${TEST_NAME}: CSI pod stable after superblock wipe"
 			fi
+		fi
+
+		# A wipe must force the driver to replace the wiped partition.
+		assert_msvol_partition_set_consistent "${TEST_NAME}-scenario2" "${vol_name}"
+		post_snap_s2=$(snapshot_msvol_partitions "${vol_name}")
+		if [ "${pre_snap_s2}" = "${post_snap_s2}" ]; then
+			fail "${TEST_NAME}: scenario2: wiped partition was not replaced (snapshot unchanged)"
+		else
+			pass "${TEST_NAME}: scenario2: wiped partition replaced"
 		fi
 	else
 		log "SKIP: no remote partition UUID found"
