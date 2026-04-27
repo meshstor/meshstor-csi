@@ -80,16 +80,25 @@ func IsUnsyncedReplacementMember(memberState string) bool {
 		!HasMemberStateFlag(memberState, MemberStateInSync)
 }
 
-// HasActiveMembers checks if an MD device has at least one non-faulty member.
+// HasActiveMembers checks if an MD device has at least one member carrying the
+// in_sync flag — i.e. a member that holds usable data and can serve I/O.
+//
+// "Non-faulty" is not enough: a spare member is not faulty but has no data,
+// and the kernel cannot promote it to in_sync without an existing in_sync
+// source to copy from. When the last in_sync member fails before a re-added
+// spare finishes recovery, the array can get stuck as {spare, missing} —
+// mdadm --remove on the missing slot fails because the kernel still treats
+// it as the only data source. Treating that state as "active" strands
+// consumer pods on a broken array indefinitely, so we require an actual
+// in_sync member here.
 func HasActiveMembers(mdDevice blkid.DeviceInfo) bool {
-	faultyCount := 0
 	for _, memberState := range mdDevice.MDMembers {
-		if IsMemberFaulty(memberState) {
-			faultyCount++
+		if HasMemberStateFlag(memberState, MemberStateInSync) {
+			return true
 		}
 	}
 
-	return faultyCount < len(mdDevice.MDMembers)
+	return false
 }
 
 // ExpectedMissingMembers returns the number of "missing" placeholder slots

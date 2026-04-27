@@ -118,50 +118,75 @@ func TestHasActiveMembers(t *testing.T) {
 		want     bool
 	}{
 		{
-			name: "all_active",
+			name: "all_in_sync",
 			mdDevice: blkid.DeviceInfo{
 				MDMembers: map[string]string{
-					"/dev/nvme0n1p1": "active",
-					"/dev/nvme1n1p1": "active",
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
 				},
 			},
 			want: true,
 		},
 		{
-			name: "one_faulty_one_active",
+			name: "one_faulty_one_in_sync",
 			mdDevice: blkid.DeviceInfo{
 				MDMembers: map[string]string{
-					"/dev/nvme0n1p1": "active",
-					"/dev/nvme1n1p1": "faulty",
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "faulty",
 				},
 			},
 			want: true,
 		},
 		{
-			name: "one_missing_one_active",
+			name: "one_missing_one_in_sync",
 			mdDevice: blkid.DeviceInfo{
 				MDMembers: map[string]string{
-					"/dev/nvme0n1p1": "active",
-					"/dev/nvme1n1p1": "missing",
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "missing",
 				},
 			},
 			want: true,
 		},
 		{
-			name: "all_faulty",
+			name: "in_sync_with_replacement_flags",
 			mdDevice: blkid.DeviceInfo{
 				MDMembers: map[string]string{
-					"/dev/nvme0n1p1": "faulty",
-					"/dev/nvme1n1p1": "missing",
+					"nvme0n1p1": "in_sync,want_replacement",
+					"nvme1n1p1": "spare,replacement",
+				},
+			},
+			want: true,
+		},
+		{
+			// {spare, missing} stuck state — the cycle-2 broken array. The
+			// spare cannot be promoted (no in_sync source) and the missing
+			// slot cannot be removed (kernel still treats it as the data
+			// source). Must report not-active so the lifecycle path tears
+			// down and reassembles instead of stranding consumers.
+			name: "spare_plus_missing_stuck_state",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{
+					"nvme0n1p1": "spare",
+					"nvme1n1p1": "missing",
 				},
 			},
 			want: false,
 		},
 		{
-			name: "single_active_member",
+			name: "all_faulty",
 			mdDevice: blkid.DeviceInfo{
 				MDMembers: map[string]string{
-					"/dev/nvme0n1p1": "active",
+					"nvme0n1p1": "faulty",
+					"nvme1n1p1": "missing",
+				},
+			},
+			want: false,
+		},
+		{
+			name: "single_in_sync_member",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
 				},
 			},
 			want: true,
@@ -170,7 +195,16 @@ func TestHasActiveMembers(t *testing.T) {
 			name: "single_faulty_member",
 			mdDevice: blkid.DeviceInfo{
 				MDMembers: map[string]string{
-					"/dev/nvme0n1p1": "faulty",
+					"nvme0n1p1": "faulty",
+				},
+			},
+			want: false,
+		},
+		{
+			name: "single_spare_member",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{
+					"nvme0n1p1": "spare",
 				},
 			},
 			want: false,

@@ -145,7 +145,10 @@ func recoverMissedCRUpdate(
 	for memberName, memberState := range mdDevice.MDMembers {
 		partition, found := deviceByName[memberName]
 		if !found {
-			csilog.LogErrorS(ctx, nil, "member not found in device cache", "memberName", memberName)
+			// Underlying block device is gone (NVMe-oF disconnect leaves the
+			// MD slot in sysfs but removes the namespace). Neither recovery
+			// branch below can apply to a slot with no live device, so skip
+			// silently — the broken-MD path in ProcessMDDevice cleans this up.
 			continue
 		}
 
@@ -435,6 +438,16 @@ func initiateReplaceMember(
 	}
 	if candidate == nil {
 		return nil // no candidate to replace
+	}
+	if candidate.Name == spare {
+		// FindFaultyOrSlowestPartition iterates the device cache and so cannot
+		// see MD slots whose underlying block device has disappeared (e.g.
+		// after an NVMe-oF disconnect). When that happens it falls back to the
+		// slowest remote partition, which can be the spare itself — at which
+		// point mdadm --replace X --with X errors. The broken-MD recovery path
+		// in ProcessMDDevice (evict + stop + reassemble) handles the stuck
+		// state instead.
+		return nil
 	}
 
 	err = mdraid.ReplaceMember(ctx, mdDevice.Name, candidate.Name, spare)

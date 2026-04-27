@@ -29,6 +29,8 @@ const (
 	testNodeZ = "node-z"
 )
 
+const testRemoteNQN = "nqn.2025-12.io.meshstor:tcp:remote-node:local-node"
+
 //nolint:funlen // table-driven test
 func TestFindReplacingPartition(t *testing.T) {
 	t.Parallel()
@@ -361,6 +363,67 @@ func TestInitiateReplaceMemberNoSpare(t *testing.T) {
 	}
 }
 
+// TestInitiateReplaceMember_CandidateEqualsSpare reproduces the post-disconnect
+// stuck state where the only faulty member's underlying block device has gone
+// (kernel slot persists, devicecache no longer lists it). FindFaultyOrSlowestPartition
+// then falls back to "slowest remote partition" and returns the spare itself.
+// initiateReplaceMember must skip the no-op mdadm --replace X --with X and let
+// the broken-MD recovery path (ProcessMDDevice) handle the stuck state instead.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_CandidateEqualsSpare(t *testing.T) {
+	ctx := context.Background()
+	remoteNQN := testRemoteNQN
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
+
+	// MD has the spare slot for the new partition and a "missing" slot for
+	// the disconnected member. The missing slot has no entry in the device
+	// cache because the underlying namespace is gone.
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "idle-spare",
+			"nvme1n1p1": "missing",
+		},
+	}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		// Only the spare device is live; the missing one is absent from the cache.
+		return []blkid.DeviceInfo{
+			{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "idle-spare", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-spare"},
+		}, nil
+	})
+	patches.ApplyFunc(volumeid.IsMeshstorRemotePartition, func(d blkid.DeviceInfo) bool {
+		return d.NVMEoFQualifiedName != ""
+	})
+	patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, _ string) (time.Duration, error) {
+		return 100 * time.Millisecond, nil
+	})
+
+	replaceCalled := false
+	patches.ApplyFunc(mdraid.ReplaceMember, func(_ context.Context, _ string, _ string, _ string) error {
+		replaceCalled = true
+		return nil
+	})
+	t.Cleanup(patches.Reset)
+
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-spare"},
+	}
+	nodes := map[string]nodeinfo.NodeInfo{"remote-node": {}}
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if replaceCalled {
+		t.Fatal("expected mdraid.ReplaceMember NOT to be called when candidate equals spare")
+	}
+}
+
 func TestInitiateFailRemoveNoExcessMembers(t *testing.T) {
 	t.Parallel()
 
@@ -406,7 +469,7 @@ func TestInitiateFailRemoveWaitsForSync(t *testing.T) {
 //nolint:funlen,paralleltest // integration test with full setup; gomonkey patches global functions
 func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 	ctx := context.Background()
-	remoteNQN := "nqn.2025-12.io.meshstor:tcp:remote-node:local-node"
+	remoteNQN := testRemoteNQN
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Spec.ReplicaCount = 2
@@ -818,6 +881,46 @@ func TestRecoverMissedCRUpdateNoRecoveryOnGenuineFailure(t *testing.T) {
 	}
 	if volumeCR.Status.Phase == k8s.PhaseReplacing {
 		t.Error("Phase should NOT be set to Replacing for genuine failure")
+	}
+}
+
+// TestRecoverMissedCRUpdateSkipsMissingDevice asserts that an MD slot whose
+// underlying block device has disappeared (kernel slot persists in sysfs but
+// the namespace is gone after an NVMe-oF disconnect) is skipped silently
+// instead of triggering recovery. The slot has neither want_replacement nor
+// the faulty+excess+synced shape that recovery handles, so any action would
+// be a no-op at best — and the prior code logged it as an error every Probe.
+func TestRecoverMissedCRUpdateSkipsMissingDevice(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
+
+	// One in_sync member and one slot whose backing device is gone — the
+	// missing slot is in MDMembers but absent from deviceByName.
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0",
+		MDMembers: map[string]string{
+			"nvme0n1p1": "in_sync",
+			"nvme1n1p1": "missing",
+		},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-healthy"},
+	}
+
+	recovered, err := recoverMissedCRUpdate(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node")
+	if err != nil {
+		t.Fatalf("expected nil for missing slot, got: %v", err)
+	}
+	if recovered {
+		t.Error("expected no recovery action for missing slot")
+	}
+	if volumeCR.Status.Phase == k8s.PhaseReplacing {
+		t.Error("Phase should NOT be set to Replacing when the only candidate is a missing slot")
 	}
 }
 

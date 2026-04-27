@@ -167,13 +167,18 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 	}
 	crAssociated := volumeFound && volumeCR.Status.NodeName == nodeID
 
-	faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
-		return mdraid.IsMemberFaulty(memberState)
-	})
-	hasActiveMembers := len(faultyMembersToRemove) < len(device.MDMembers)
-	// remove faulty members only if there are healthy members left
+	// HasActiveMembers requires an in_sync member, so a spare-only or
+	// all-faulty array (e.g. {spare, missing} after a partial NVMe-oF
+	// reconnect) returns false here and falls through to the evict + stop
+	// + reassemble path. Skipping the --remove loop in that state is also
+	// intentional: mdadm refuses to drop the last "in_sync" slot even after
+	// its backing device disappears, so issuing --remove is a slow no-op.
+	hasActiveMembers := mdraid.HasActiveMembers(device)
 	//nolint:nestif // it is readable code
 	if hasActiveMembers {
+		faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
+			return mdraid.IsMemberFaulty(memberState)
+		})
 		// Build a set of partition UUIDs in ReplacedPartitionStates so we can
 		// skip members that the reconciler's RemoveFaultyMembers should handle
 		// (it also transitions the CR state to StateDeleting).
@@ -200,7 +205,7 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 	}
 
 	// stop MD device only if any of the following conditions is true:
-	// - MD device have all members in "faulty" or "missing" state
+	// - MD device has no in_sync member (all-faulty or spare-only stuck state)
 	// - Volume CR is not associated with this node anymore
 	if hasActiveMembers && crAssociated {
 		return
