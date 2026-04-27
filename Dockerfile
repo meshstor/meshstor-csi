@@ -21,7 +21,7 @@ RUN apk add --no-cache musl-dev gcc util-linux-dev util-linux-static
 RUN apk add --no-cache git make linux-headers eudev-dev coreutils
 
 # Copy the go source
-COPY cmd/main.go cmd/main.go
+COPY cmd/ cmd/
 COPY api/ api/
 COPY pkg/ pkg/
 COPY internal/ internal/
@@ -37,6 +37,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a \
               -X github.com/meshstor/meshstor-csi/internal/csidriver.buildDate=${BUILD_DATE}" \
     -o manager cmd/main.go
 
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a \
+    -o meshstor-cleanup ./cmd/meshstor-cleanup/
+
 # Build mdadm
 RUN git clone --depth 1 https://github.com/meshstor/mdadm /workspace/mdadm
 RUN cd /workspace/mdadm && git log -n 1 && make CXFLAGS="-D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64"
@@ -50,6 +53,7 @@ WORKDIR /
 
 RUN apk add --no-cache nvme-cli parted partx xfsprogs xfsprogs-extra eudev eudev-libs blkid wipefs iproute2-rdma iptables
 COPY --from=builder /workspace/manager .
+COPY --from=builder /workspace/meshstor-cleanup /usr/local/bin/meshstor-cleanup
 COPY --from=builder /workspace/mdadm/mdadm /sbin/mdadm
 USER 65532:65532
 
