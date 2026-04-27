@@ -154,3 +154,117 @@ func TestIsMountedDeviceAndPath_StrictEquality(t *testing.T) {
 		})
 	}
 }
+
+//nolint:funlen,paralleltest // table-driven test with shared package-level mount-table seam
+func TestMountPathsForDevice(t *testing.T) {
+	tests := []struct {
+		name         string
+		mountPoints  []mountutils.MountPoint
+		mdDeviceName string
+		want         []string
+	}{
+		{
+			name: "single staging mount",
+			mountPoints: []mountutils.MountPoint{
+				{Device: "/dev/md777", Path: "/var/lib/kubelet/plugins/kubernetes.io/csi/csi.meshstor/pvc-1/globalmount"},
+			},
+			mdDeviceName: "md777",
+			want:         []string{"/var/lib/kubelet/plugins/kubernetes.io/csi/csi.meshstor/pvc-1/globalmount"},
+		},
+		{
+			name: "staging plus per-pod bind-mounts",
+			mountPoints: []mountutils.MountPoint{
+				{Device: "/dev/md777", Path: "/staging/pvc-1"},
+				{Device: "/dev/md777", Path: "/var/lib/kubelet/pods/UID-A/volumes/kubernetes.io~csi/pvc-1/mount"},
+				{Device: "/dev/md777", Path: "/var/lib/kubelet/pods/UID-B/volumes/kubernetes.io~csi/pvc-1/mount"},
+			},
+			mdDeviceName: "md777",
+			want: []string{
+				"/staging/pvc-1",
+				"/var/lib/kubelet/pods/UID-A/volumes/kubernetes.io~csi/pvc-1/mount",
+				"/var/lib/kubelet/pods/UID-B/volumes/kubernetes.io~csi/pvc-1/mount",
+			},
+		},
+		{
+			name: "ignores other devices",
+			mountPoints: []mountutils.MountPoint{
+				{Device: "/dev/md777", Path: "/staging/pvc-1"},
+				{Device: "/dev/md999", Path: "/staging/pvc-2"},
+				{Device: "/dev/sda1", Path: "/"},
+			},
+			mdDeviceName: "md777",
+			want:         []string{"/staging/pvc-1"},
+		},
+		{
+			name:         "no mounts returns nil",
+			mountPoints:  nil,
+			mdDeviceName: "md777",
+			want:         nil,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			withFakeMountPoints(t, testCase.mountPoints)
+
+			got, err := MountPathsForDevice(testCase.mdDeviceName)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !slicesEqual(got, testCase.want) {
+				t.Fatalf("MountPathsForDevice = %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // shares package-level listMountPoints seam
+func TestPodMountPaths_FiltersToPodPathsOnly(t *testing.T) {
+	withFakeMountPoints(t, []mountutils.MountPoint{
+		{Device: "/dev/md777", Path: "/var/lib/kubelet/plugins/kubernetes.io/csi/csi.meshstor/pvc-1/globalmount"},
+		{Device: "/dev/md777", Path: "/var/lib/kubelet/pods/UID-A/volumes/kubernetes.io~csi/pvc-1/mount"},
+		{Device: "/dev/md777", Path: "/var/lib/kubelet/pods/UID-B/volumes/kubernetes.io~csi/pvc-1/mount"},
+		{Device: "/dev/md999", Path: "/var/lib/kubelet/pods/UID-X/volumes/kubernetes.io~csi/pvc-other/mount"},
+	})
+
+	got, err := PodMountPaths("md777")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	want := []string{
+		"/var/lib/kubelet/pods/UID-A/volumes/kubernetes.io~csi/pvc-1/mount",
+		"/var/lib/kubelet/pods/UID-B/volumes/kubernetes.io~csi/pvc-1/mount",
+	}
+	if !slicesEqual(got, want) {
+		t.Fatalf("PodMountPaths = %v, want %v", got, want)
+	}
+}
+
+//nolint:paralleltest // shares package-level listMountPoints seam
+func TestPodMountPaths_StagingOnlyReturnsEmpty(t *testing.T) {
+	withFakeMountPoints(t, []mountutils.MountPoint{
+		{Device: "/dev/md777", Path: "/var/lib/kubelet/plugins/kubernetes.io/csi/csi.meshstor/pvc-1/globalmount"},
+	})
+
+	got, err := PodMountPaths("md777")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected no pod paths when only staging mount exists, got %v", got)
+	}
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+
+	return true
+}

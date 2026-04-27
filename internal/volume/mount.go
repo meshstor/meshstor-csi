@@ -45,6 +45,31 @@ func IsMountedDevice(mdDeviceName string) (string, error) {
 	return "", nil
 }
 
+// MountPathsForDevice returns every mount point whose underlying device is
+// /dev/<mdDeviceName>. On Linux, bind-mounts inherit the source device name in
+// /proc/mounts (mount-utils MountPoint.Device), so this enumerates BOTH the
+// original mount (e.g., the staging-target-path) and any per-pod bind-mounts
+// derived from it. Slice order matches the mount table — typically chronological,
+// with the original mount first and bind-mounts following.
+//
+// Used to drive a complete unmount/reset of an MD device (UnmountMDDevice) and
+// to discover per-pod bind-mount targets for pod eviction.
+func MountPathsForDevice(mdDeviceName string) ([]string, error) {
+	mdDevicePath := filepath.Join("/dev", mdDeviceName)
+	mountPoints, err := listMountPoints()
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, mp := range mountPoints {
+		if mp.Device == mdDevicePath {
+			paths = append(paths, mp.Path)
+		}
+	}
+
+	return paths, nil
+}
+
 func IsMountedTargetPath(targetPath string) (string, error) {
 	cleanTargetPath := filepath.Clean(targetPath)
 	mountPoints, mountPointsErr := listMountPoints()
@@ -249,12 +274,19 @@ func UnmountPath(ctx context.Context, targetPath string) error {
 	return nil
 }
 
+// UnmountMDDevice force-unmounts every mount point backed by /dev/<mdDeviceName>,
+// in LIFO order. After the stage/publish split, an MD device can carry both an
+// original mount at the staging-target-path AND multiple per-pod bind-mounts.
+// Linux bind-mounts hold an extra reference on the underlying filesystem, so a
+// subsequent mdraid.Stop returns EBUSY unless every mount is gone. Unmounting
+// the bind-mounts first (later entries) and the original mount last drops all
+// references cleanly. Idempotent: returns nil when nothing is mounted.
 func UnmountMDDevice(ctx context.Context, mdDeviceName string) error {
-	mountPath, err := IsMountedDevice(mdDeviceName)
+	paths, err := MountPathsForDevice(mdDeviceName)
 	if err != nil {
 		return err
 	}
-	if mountPath == "" {
+	if len(paths) == 0 {
 		return nil // not mounted, nothing to do
 	}
 
@@ -264,12 +296,15 @@ func UnmountMDDevice(ctx context.Context, mdDeviceName string) error {
 		return ErrForceUnmountNotSupported
 	}
 
-	err = forceUnmounter.UnmountWithForce(mountPath, unmountForceTimeout)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mountPath", mountPath)
-		return fmt.Errorf("%w: %w", ErrUnmountMDDeviceFailed, err)
+	for index := len(paths) - 1; index >= 0; index-- {
+		path := paths[index]
+		err = forceUnmounter.UnmountWithForce(path, unmountForceTimeout)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mountPath", path)
+			return fmt.Errorf("%w: %s: %w", ErrUnmountMDDeviceFailed, path, err)
+		}
+		csilog.LogInfoS(ctx, "unmounted MD device", "mountPath", path)
 	}
-	csilog.LogInfoS(ctx, "unmounted MD device")
 
 	return nil
 }

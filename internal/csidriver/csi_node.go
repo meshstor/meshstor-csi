@@ -10,13 +10,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	mountutils "k8s.io/mount-utils"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -32,8 +30,6 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
-
-const unmountForceTimeout = 10 * time.Second
 
 type nodeServer struct {
 	csi.UnimplementedNodeServer
@@ -407,8 +403,20 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	// Step 2: stop MD device for this volume if assembled. Stopping MD before
 	// any partition removal is required: while members are in use, GPT
 	// partition deletion on the underlying device fails (or worse, corrupts).
+	//
+	// Defensive against CO ordering violations: if NodePublishVolume left
+	// per-pod bind-mounts in place (e.g., a NodeUnpublishVolume failed and the
+	// CO retried Unstage out of order), the bind-mounts hold an extra reference
+	// on the XFS and mdraid.Stop returns EBUSY. UnmountMDDevice force-unmounts
+	// every path backed by /dev/<mdName> in LIFO order — bind-mounts before the
+	// (already-unmounted) staging path — so Stop sees no holders.
 	mdDevice, findErr := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
 	if findErr == nil && mdDevice != nil {
+		unmountErr := volume.UnmountMDDevice(ctx, mdDevice.Name)
+		if unmountErr != nil {
+			csilog.LogErrorS(ctx, unmountErr, "failed to clear residual mounts before stop", "mdDeviceName", mdDevice.Name)
+			return nil, status.Errorf(codes.Internal, "Failed to clear residual mounts before stop: %v", unmountErr)
+		}
 		stopErr := mdraid.Stop(ctx, mdDevice.Name)
 		if stopErr != nil {
 			csilog.LogErrorS(ctx, stopErr, "failed to stop MD device", "mdDeviceName", mdDevice.Name)
@@ -523,7 +531,11 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	return &csi.NodePublishVolumeResponse{}, nil
 }
 
-// NodeUnpublishVolume unmount the volume from the target path.
+// NodeUnpublishVolume removes a single pod's bind-mount of the volume.
+// Device-layer teardown (MD stop, NVMe-oF disconnect) belongs to
+// NodeUnstageVolume, which the CO calls once the last consumer leaves the
+// node. Stopping the device here would tear down the array out from under
+// co-tenant pods that still publish the volume on this node.
 func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
 		csilog.LogErrorS(ctx, nil, "volume id not provided")
@@ -542,36 +554,16 @@ func (n *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 	}
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
-	// Unmount the volume if needed.
-	mounter := mountutils.New("")
-	forceUnmounter, isForceUnmountSupported := mounter.(mountutils.MounterForceUnmounter)
-	if !isForceUnmountSupported {
-		csilog.LogErrorS(ctx, nil, "force unmount is not supported")
-		return nil, status.Error(codes.Unavailable, "Force unmount is not supported")
-	}
-
-	mountedDevicePath, err := volume.IsMountedTargetPath(req.GetTargetPath())
+	err := volume.UnmountPath(ctx, req.GetTargetPath())
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to check if target path is mounted")
-	}
-	if mountedDevicePath != "" || err != nil {
-		err = forceUnmounter.UnmountWithForce(req.GetTargetPath(), unmountForceTimeout)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to unmount device")
-			return nil, status.Errorf(codes.Unavailable, "Failed to unmount device %s: %v", req.GetTargetPath(), err)
-		}
+		csilog.LogErrorS(ctx, err, "failed to unmount target path")
+		return nil, status.Errorf(codes.Internal, "Failed to unmount target path: %v", err)
 	}
 
-	err = os.Remove(req.GetTargetPath())
-	if err != nil && !os.IsNotExist(err) {
-		csilog.LogErrorS(ctx, err, "failed to remove empty directory")
-		return nil, status.Errorf(codes.Unavailable, "Failed to remove empty directory: %v", err)
-	}
-
-	err = volume.StopBrokenUnmountedMDDeviceByVolumeID(ctx, &n.volumeLock, req.GetVolumeId())
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to stop broken unmounted MD device")
-		return nil, status.Errorf(codes.Unavailable, "Failed to stop broken unmounted MD device: %v", err)
+	rmErr := os.Remove(req.GetTargetPath())
+	if rmErr != nil && !os.IsNotExist(rmErr) {
+		csilog.LogErrorS(ctx, rmErr, "failed to remove empty directory")
+		return nil, status.Errorf(codes.Internal, "Failed to remove empty directory: %v", rmErr)
 	}
 
 	return &csi.NodeUnpublishVolumeResponse{}, nil

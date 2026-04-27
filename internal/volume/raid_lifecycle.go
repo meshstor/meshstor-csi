@@ -207,11 +207,7 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 	}
 
 	if mountPath != "" {
-		WriteFakeFile(ctx, mountPath)
-		podNameNamespace, err := k8sClient.EvictPodByTargetPath(ctx, mountPath, nodeID)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to evict pod", "pod", podNameNamespace)
-		}
+		evictPodsForDevice(ctx, k8sClient, device.Name, mountPath, nodeID)
 
 		return
 	}
@@ -347,4 +343,54 @@ func getReplacedPartitionUUIDs(volumeCR meshstorv1.MeshStorVolume, crAssociated 
 	}
 
 	return result
+}
+
+// PodMountPaths returns the paths where /dev/<mdDeviceName> is bind-mounted at
+// per-pod CSI publish targets — i.e., paths that k8s.GetPodUIDFromTargetPath
+// can resolve to a pod UID. Excludes the original (e.g., staging-target-path)
+// mount, whose path does not carry a pod UID.
+//
+// Used by ProcessMDDevice to drive eviction: each entry carries a /pods/<UID>/
+// segment that EvictPodByTargetPath needs to look up the pod via the API server.
+func PodMountPaths(mdDeviceName string) ([]string, error) {
+	paths, err := MountPathsForDevice(mdDeviceName)
+	if err != nil {
+		return nil, err
+	}
+	var podPaths []string
+	for _, path := range paths {
+		_, podErr := k8s.GetPodUIDFromTargetPath(path)
+		if podErr != nil {
+			continue
+		}
+		podPaths = append(podPaths, path)
+	}
+
+	return podPaths, nil
+}
+
+// evictPodsForDevice asks Kubernetes to evict every pod that has the given MD
+// device bind-mounted at its CSI publish target. After the NodeStage/Publish
+// split, the MD device is mounted at the staging-target-path and consumer pods
+// have a bind-mount of that staging path; only the bind-mount paths carry the
+// /pods/<UID>/ segment that EvictPodByTargetPath needs. When no consumer pod
+// is attached yet (e.g., staged but not published), keep the FS warm via the
+// staging mountPath and let NodeUnstageVolume handle final cleanup.
+func evictPodsForDevice(ctx context.Context, k8sClient *k8s.Client, mdDeviceName string, mountPath string, nodeID string) {
+	podPaths, err := PodMountPaths(mdDeviceName)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to enumerate per-pod mount paths", "mdDeviceName", mdDeviceName)
+		return
+	}
+	if len(podPaths) == 0 {
+		WriteFakeFile(ctx, mountPath)
+		return
+	}
+	for _, podPath := range podPaths {
+		WriteFakeFile(ctx, podPath)
+		podNameNamespace, evictErr := k8sClient.EvictPodByTargetPath(ctx, podPath, nodeID)
+		if evictErr != nil {
+			csilog.LogErrorS(ctx, evictErr, "failed to evict pod", "pod", podNameNamespace, "mountPath", podPath)
+		}
+	}
 }
