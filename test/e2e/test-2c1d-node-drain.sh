@@ -54,6 +54,10 @@ wait_msvol_phase "${vol_name}" "Synced" 300 \
 pod=$(get_workload_pod "${wl_name}")
 write_checksum_data "${pod}" "pre-drain" 1
 
+pre_snap_s1=$(snapshot_msvol_partitions "${vol_name}")
+log "Pre-drain partition snapshot:"
+echo "${pre_snap_s1}" | while IFS= read -r line; do log "  ${line}"; done
+
 pre_writes=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 	sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || pre_writes=0
 log "Writes before drain: ${pre_writes}"
@@ -101,6 +105,16 @@ fi
 # Undrain for next scenario.
 undrain_node "${original_node}"
 
+wait_msvol_active_devices "${vol_name}" 300 \
+	|| die "${TEST_NAME}: RAID did not reach full active after undrain"
+
+# Default invariant: driver preserved the partition across drain+undrain.
+# If observed driver behavior is "replace instead of preserve", swap this
+# block for:
+#   assert_msvol_partition_nodes_excludes "${TEST_NAME}-scenario1" "${vol_name}" "${original_node}"
+#   assert_msvol_partition_set_consistent "${TEST_NAME}-scenario1" "${vol_name}"
+assert_msvol_partitions_unchanged "${TEST_NAME}-scenario1" "${vol_name}" "${pre_snap_s1}"
+
 # ==========================================================================
 #  Scenario 2: Drain a remote partition holder
 # ==========================================================================
@@ -123,6 +137,7 @@ done
 if [ -z "${remote_part_node}" ]; then
 	log "SKIP: no remote partition node to drain"
 else
+	pre_snap_s2=$(snapshot_msvol_partitions "${vol_name}")
 	before=$(capture_state "${wl_name}")
 	log "Pre-drain: ${before}"
 
@@ -149,6 +164,7 @@ else
 		|| fail "${TEST_NAME}: data corrupted after partition holder drain"
 
 	assert_no_interruption "${TEST_NAME}-partition-drain" "${before}" "${after}" "${vol_name}"
+	assert_msvol_partitions_unchanged "${TEST_NAME}-scenario2" "${vol_name}" "${pre_snap_s2}"
 fi
 
 # ---------- cleanup ----------
