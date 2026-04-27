@@ -133,7 +133,7 @@ func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vo
 // or evicts pods as needed. Extracted from the loop in StopMDDevices so that
 // defer correctly scopes the volume lock to one device iteration.
 //
-//nolint:funlen // it is just long, not complex
+//nolint:funlen,gocognit // it is just long, not complex
 func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *volumelock.Map, nodeID string, device blkid.DeviceInfo, mdVolumeCR map[string]meshstorv1.MeshStorVolume) {
 	mountPath, err := IsMountedDevice(device.Name)
 	if err != nil {
@@ -206,10 +206,38 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 		return
 	}
 
-	if mountPath != "" {
+	// Per-pod bind-mounts are the real "consumers" of the volume after the
+	// stage/publish split. Pre-split the MD's mountPath was the per-pod
+	// target_path (a single mount per pod), so mountPath != "" was a
+	// reliable proxy for "a pod is using this MD". Post-split the MD is
+	// always mounted at staging_target_path while staged, so mountPath != ""
+	// no longer distinguishes "pod attached" from "staged but pod-less" —
+	// it conflates the two.
+	//
+	// Walk per-pod paths via PodMountPaths (which filters MountPathsForDevice
+	// to entries containing /pods/<UID>/) to detect actual consumers. When
+	// pods are attached we evict and let kubelet's NodeUnpublish remove
+	// their bind-mounts; when none remain we tear down the staging mount
+	// and stop the MD so the next NodePublish (post-eviction) is forced to
+	// re-stage from the freshly-reconnected partitions instead of inheriting
+	// a dead MD.
+	podPaths, podPathsErr := PodMountPaths(device.Name)
+	if podPathsErr != nil {
+		csilog.LogErrorS(ctx, podPathsErr, "failed to enumerate per-pod mount paths", "mdDeviceName", device.Name)
+		return
+	}
+	if len(podPaths) > 0 {
 		evictPodsForDevice(ctx, k8sClient, device.Name, mountPath, nodeID)
 
 		return
+	}
+
+	if mountPath != "" {
+		err = UnmountMDDevice(ctx, device.Name)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to unmount MD device staging path", "mdDeviceName", device.Name)
+			return
+		}
 	}
 
 	err = mdraid.Stop(ctx, device.Name)
