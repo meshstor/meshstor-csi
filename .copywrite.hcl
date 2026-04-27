@@ -9,6 +9,7 @@ project {
     ".claude/worktrees/**",
     "bin/**",
     "spec/**",
+    "docs/**",
     ".git/**",
     "go.mod",
     "go.sum",
