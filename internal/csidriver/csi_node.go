@@ -89,12 +89,23 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
 	// Idempotent early-exit (CSI v1.x §5.1.6): if the MD device for this
-	// volume is already assembled and mounted at staging_target_path, return
-	// OK without re-running the pipeline. FindMDDeviceByVolumeID errors are
-	// expected when the device is not yet assembled — treat them as a signal
-	// to fall through to the assembly pipeline, not as a hard failure.
+	// volume is already assembled, has at least one active member, and is
+	// mounted at staging_target_path, return OK without re-running the
+	// pipeline.
+	//
+	// The HasActiveMembers check is load-bearing: under all-remotes-disconnect
+	// scenarios the MD can still be assembled and mounted at staging while
+	// every member is faulty. Without this check, a kubelet-driven Stage retry
+	// (or a probe-eviction-induced pod cycle) would short-circuit here and
+	// hand the new pod a fundamentally-broken FS. Falling through to the
+	// pipeline lets AssembleMDDevice teardown+rebuild the array via the
+	// reconnected remote partitions.
+	//
+	// FindMDDeviceByVolumeID errors are expected when the device is not yet
+	// assembled — treat them as a signal to fall through, not as a hard
+	// failure.
 	mdDevice, findErr := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
-	if findErr == nil && mdDevice != nil {
+	if findErr == nil && mdDevice != nil && mdraid.HasActiveMembers(*mdDevice) {
 		alreadyStaged, mountErr := volume.IsMountedDeviceAndPath(mdDevice.Name, req.GetStagingTargetPath())
 		if mountErr != nil {
 			csilog.LogErrorS(ctx, mountErr, "failed to check staging target path mount state")
