@@ -63,10 +63,27 @@ pre_writes=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 log "Writes before drain: ${pre_writes}"
 
 # ==========================================================================
-#  Scenario 1: Drain the staging node
+#  Scenario 1: Drain staging node — pod relocates to a no-partition node
 # ==========================================================================
+#
+# Expected driver behavior: a fresh local partition is created on the new
+# staging node, and the partition that lived on the drained node is retired,
+# so the partition set converges to EXPECTED_DEVICES partitions on
+# EXPECTED_DEVICES distinct nodes excluding the drained node.
 
-log "=== Scenario 1: drain staging node ==="
+log "=== Scenario 1: drain staging node, pod must relocate to a no-partition node ==="
+
+# Force the rescheduled pod onto a node that does not yet host a partition for
+# this volume. Cordon every other partition holder so the scheduler has only
+# no-partition nodes available.
+extra_partition_holders=""
+for pn in $(get_msvol_partition_nodes "${vol_name}"); do
+	if [ "${pn}" != "${original_node}" ]; then
+		cordon_node "${pn}"
+		extra_partition_holders="${extra_partition_holders} ${pn}"
+	fi
+done
+
 drain_node "${original_node}"
 
 wait_pod_on_different_node "${wl_name}" "${original_node}" 300
@@ -74,6 +91,13 @@ wait_workload_ready "${wl_name}" 300
 
 new_node=$(get_workload_node "${wl_name}")
 log "Workload rescheduled to ${new_node}"
+
+# Pod must have landed on a node that did NOT previously host a partition.
+case " $(echo "${pre_snap_s1}" | awk '{print $1}' | tr '\n' ' ')" in
+*" ${new_node} "*)
+	fail "${TEST_NAME}-scenario1: pod relocated to existing partition holder ${new_node}; cannot exercise replace path"
+	;;
+esac
 
 new_pod=$(get_workload_pod "${wl_name}")
 [ -z "${new_pod}" ] && die "No running pod after drain"
@@ -94,78 +118,88 @@ else
 	fail "${TEST_NAME}: writes lost after drain"
 fi
 
-# Verify CR is clean.
-phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
-if [ "${phase}" = "Synced" ]; then
-	log "  OK: volume phase=Synced after drain"
-else
-	log "  INFO: volume phase=${phase} after drain (may still be rebuilding)"
-fi
-
-# Undrain for next scenario.
+# Undrain and restore scheduling on the cordoned partition holders before
+# asserting the steady-state partition set.
 undrain_node "${original_node}"
-
-wait_msvol_active_devices "${vol_name}" 300 \
-	|| die "${TEST_NAME}: RAID did not reach full active after undrain"
-
-# Default invariant: driver preserved the partition across drain+undrain.
-# If observed driver behavior is "replace instead of preserve", swap this
-# block for:
-#   assert_msvol_partition_nodes_excludes "${TEST_NAME}-scenario1" "${vol_name}" "${original_node}"
-#   assert_msvol_partition_set_consistent "${TEST_NAME}-scenario1" "${vol_name}"
-assert_msvol_partitions_unchanged "${TEST_NAME}-scenario1" "${vol_name}" "${pre_snap_s1}"
-
-# ==========================================================================
-#  Scenario 2: Drain a remote partition holder
-# ==========================================================================
-
-log "=== Scenario 2: drain partition holder ==="
-
-# Wait for full sync after undrain.
-wait_msvol_active_devices "${vol_name}" 300 || true
-
-partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
-staging_node=$(get_workload_node "${wl_name}")
-remote_part_node=""
-for pn in ${partition_nodes}; do
-	if [ "${pn}" != "${staging_node}" ]; then
-		remote_part_node="${pn}"
-		break
-	fi
+for n in ${extra_partition_holders}; do
+	uncordon_node "${n}"
 done
 
-if [ -z "${remote_part_node}" ]; then
-	log "SKIP: no remote partition node to drain"
-else
-	pre_snap_s2=$(snapshot_msvol_partitions "${vol_name}")
-	before=$(capture_state "${wl_name}")
-	log "Pre-drain: ${before}"
+# Wait for full convergence: phase=Synced, EXPECTED_DEVICES kernel members,
+# AND EXPECTED_DEVICES CR partitions. wait_msvol_active_devices alone is not
+# enough — kernel members hit the target before the orphan CR entry on the
+# drained node is retired.
+wait_msvol_heal "${vol_name}" 300 \
+	|| die "${TEST_NAME}-scenario1: volume did not heal after staging node drain"
 
-	drain_node "${remote_part_node}"
+assert_msvol_partition_nodes_excludes "${TEST_NAME}-scenario1" "${vol_name}" "${original_node}"
+assert_msvol_partition_nodes_includes "${TEST_NAME}-scenario1" "${vol_name}" "${new_node}"
+assert_msvol_partition_set_consistent "${TEST_NAME}-scenario1" "${vol_name}"
 
-	# Volume should remain operational — RAID degrades but I/O continues.
-	sleep 10
-	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
-	log "Active devices after partition holder drain: ${active}"
+# ==========================================================================
+#  Scenario 2: Drain new staging node — pod relocates to existing holder
+# ==========================================================================
+#
+# Expected driver behavior: pod lands on a node that already hosts a partition
+# for this volume, no new partition is created, and the briefly-drained
+# partition is preserved (undrain happens well within MemberMissingTimeout),
+# so the partition set is unchanged.
 
-	wait_writes_resume "${wl_name}" "$(write_count "${before}")"
+log "=== Scenario 2: drain new staging node, pod must relocate to existing partition holder ==="
 
-	undrain_node "${remote_part_node}"
+scenario1_staging="${new_node}"
+partition_nodes_pre_s2=$(get_msvol_partition_nodes "${vol_name}")
+pre_snap_s2=$(snapshot_msvol_partitions "${vol_name}")
+log "Pre-drain partition snapshot:"
+echo "${pre_snap_s2}" | while IFS= read -r line; do log "  ${line}"; done
 
-	# Wait for RAID rebuild.
-	wait_msvol_active_devices "${vol_name}" 300 || true
+# Force the rescheduled pod onto a node that already hosts a partition.
+# Cordon every node that is neither the staging node (about to be drained)
+# nor a partition holder, so only existing holders remain schedulable.
+no_partition_nodes=""
+all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}')
+for n in ${all_nodes}; do
+	if [ "${n}" = "${scenario1_staging}" ]; then
+		continue
+	fi
+	case " ${partition_nodes_pre_s2} " in
+	*" ${n} "*)
+		;;
+	*)
+		cordon_node "${n}"
+		no_partition_nodes="${no_partition_nodes} ${n}"
+		;;
+	esac
+done
 
-	after=$(capture_state "${wl_name}")
-	log "Post-drain: ${after}"
+drain_node "${scenario1_staging}"
 
-	# Verify data.
-	drain_pod=$(get_workload_pod "${wl_name}")
-	verify_checksum_data "${drain_pod}" "pre-drain" \
-		|| fail "${TEST_NAME}: data corrupted after partition holder drain"
+wait_pod_on_different_node "${wl_name}" "${scenario1_staging}" 300
+wait_workload_ready "${wl_name}" 300
 
-	assert_no_interruption "${TEST_NAME}-partition-drain" "${before}" "${after}" "${vol_name}"
-	assert_msvol_partitions_unchanged "${TEST_NAME}-scenario2" "${vol_name}" "${pre_snap_s2}"
-fi
+post_node=$(get_workload_node "${wl_name}")
+log "Workload rescheduled to ${post_node}"
+
+# Pod must have landed on an existing partition holder.
+assert_msvol_partition_nodes_includes "${TEST_NAME}-scenario2" "${vol_name}" "${post_node}"
+
+post_pod=$(get_workload_pod "${wl_name}")
+[ -z "${post_pod}" ] && die "No running pod after second drain"
+
+verify_checksum_data "${post_pod}" "pre-drain" \
+	|| fail "${TEST_NAME}-scenario2: data corrupted after second drain"
+
+# Undrain quickly (well within MemberMissingTimeout) so the drained partition
+# is preserved instead of being retired.
+undrain_node "${scenario1_staging}"
+for n in ${no_partition_nodes}; do
+	uncordon_node "${n}"
+done
+
+wait_msvol_heal "${vol_name}" 300 \
+	|| die "${TEST_NAME}-scenario2: volume did not heal after second drain"
+
+assert_msvol_partitions_unchanged "${TEST_NAME}-scenario2" "${vol_name}" "${pre_snap_s2}"
 
 # ---------- cleanup ----------
 cleanup_drain
