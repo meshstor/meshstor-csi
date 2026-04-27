@@ -24,6 +24,13 @@ run_disruption() {
 	node=$(get_workload_node "${wl}")
 	[ -z "${node}" ] && die "Cannot determine workload node"
 
+	local pvc_local="e2e-pvc-${wl}"
+	local vol_local
+	vol_local=$(get_pv_from_pvc "${pvc_local}")
+	[ -z "${vol_local}" ] && die "${scenario}: cannot resolve PV"
+	local pre_snap
+	pre_snap=$(snapshot_msvol_partitions "${vol_local}")
+
 	local before
 	before=$(capture_state "${wl}")
 	log "Pre-disruption (${scenario}): ${before}"
@@ -41,6 +48,7 @@ run_disruption() {
 	after=$(capture_state "${wl}")
 	log "Post-disruption (${scenario}): ${after}"
 
+	assert_msvol_partitions_unchanged "${scenario}" "${vol_local}" "${pre_snap}"
 	assert_no_interruption "${scenario}" "${before}" "${after}"
 
 	# Verify CR state is consistent after restart.
@@ -74,6 +82,13 @@ run_disruption_combined() {
 	local wl
 	wl=$(ensure_workload "combined")
 
+	local pvc_local="e2e-pvc-${wl}"
+	local vol_local
+	vol_local=$(get_pv_from_pvc "${pvc_local}")
+	[ -z "${vol_local}" ] && die "combined: cannot resolve PV"
+	local pre_snap
+	pre_snap=$(snapshot_msvol_partitions "${vol_local}")
+
 	local before
 	before=$(capture_state "${wl}")
 	log "Pre-disruption (combined): ${before}"
@@ -88,6 +103,7 @@ run_disruption_combined() {
 	after=$(capture_state "${wl}")
 	log "Post-disruption (combined): ${after}"
 
+	assert_msvol_partitions_unchanged "combined" "${vol_local}" "${pre_snap}"
 	assert_no_interruption "combined" "${before}" "${after}"
 }
 run_disruption_combined

@@ -61,6 +61,7 @@ vol_name=$(get_pv_from_pvc "${pvc}")
 wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
 
+pre_snap=$(snapshot_msvol_partitions "${vol_name}")
 before=$(capture_state "${wl_name}")
 log "Pre-disruption: ${before}"
 
@@ -73,6 +74,7 @@ wait_writes_resume "${wl_name}" "$(write_count "${before}")"
 after=$(capture_state "${wl_name}")
 log "Post-disruption: ${after}"
 
+assert_msvol_partitions_unchanged "${TEST_NAME}" "${vol_name}" "${pre_snap}"
 assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"
 
 # ---------- cleanup ----------

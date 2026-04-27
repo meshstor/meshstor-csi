@@ -42,6 +42,7 @@ wait_msvol_active_devices "${vol1}" 180 \
 
 pod=$(get_workload_pod "${wl1}")
 write_checksum_data "${pod}" "compound-1" 1
+pre_snap_s1=$(snapshot_msvol_partitions "${vol1}")
 before=$(capture_state "${wl1}")
 
 # Disconnect a remote member.
@@ -75,6 +76,7 @@ verify_checksum_data "${pod}" "compound-1" \
 	|| fail "${TEST_NAME}: scenario 1 data corrupted"
 
 after=$(capture_state "${wl1}")
+assert_msvol_partitions_unchanged "${TEST_NAME}-scenario1" "${vol1}" "${pre_snap_s1}"
 assert_no_interruption "${TEST_NAME}-rebuild-restart" "${before}" "${after}" "${vol1}"
 
 # ==========================================================================
@@ -156,6 +158,7 @@ _TEST_CLEANUP_FN=cleanup_compound3
 
 pod3=$(get_workload_pod "${wl3}")
 write_checksum_data "${pod3}" "compound-3" 1
+pre_snap_s3=$(snapshot_msvol_partitions "${vol3}")
 before3=$(capture_state "${wl3}")
 
 # Simultaneous disruptions.
@@ -175,4 +178,5 @@ verify_checksum_data "${pod3}" "compound-3" \
 	|| fail "${TEST_NAME}: scenario 3 data corrupted"
 
 after3=$(capture_state "${wl3}")
+assert_msvol_partitions_unchanged "${TEST_NAME}-scenario3" "${vol3}" "${pre_snap_s3}"
 assert_no_interruption "${TEST_NAME}-net-part-restart" "${before3}" "${after3}" "${vol3}"
