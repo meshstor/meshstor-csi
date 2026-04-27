@@ -92,6 +92,24 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
+	// Idempotent early-exit (CSI v1.x §5.1.6): if the MD device for this
+	// volume is already assembled and mounted at staging_target_path, return
+	// OK without re-running the pipeline. FindMDDeviceByVolumeID errors are
+	// expected when the device is not yet assembled — treat them as a signal
+	// to fall through to the assembly pipeline, not as a hard failure.
+	mdDevice, findErr := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
+	if findErr == nil && mdDevice != nil {
+		alreadyStaged, mountErr := volume.IsMountedDeviceAndPath(mdDevice.Name, req.GetStagingTargetPath())
+		if mountErr != nil {
+			csilog.LogErrorS(ctx, mountErr, "failed to check staging target path mount state")
+			return nil, mountErr
+		}
+		if alreadyStaged {
+			csilog.LogInfoS(ctx, "volume already staged at staging target path", "mdDeviceName", mdDevice.Name)
+			return &csi.NodeStageVolumeResponse{}, nil
+		}
+	}
+
 	volumeCR, wrappedErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
@@ -298,6 +316,24 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR formatted at: %v", err)
 		}
 		csilog.LogInfoS(ctx, "updated CR with formatted at")
+	}
+
+	// Mount the assembled MD's filesystem at staging_target_path. This is
+	// the canonical CSI Stage step — once-per-volume-per-node FS readiness.
+	// NodePublishVolume bind-mounts from here to the per-pod target_path, so
+	// readonly stays false at Stage (per-pod readonly is applied at Publish).
+	err = os.MkdirAll(req.GetStagingTargetPath(), 0o750) //nolint:mnd // expected directory permission
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to create staging target path")
+		return nil, status.Errorf(codes.Internal, "Failed to create staging target path: %v", err)
+	}
+
+	mountFlags := req.GetVolumeCapability().GetMount().GetMountFlags()
+	fsType := req.GetVolumeCapability().GetMount().GetFsType()
+	err = volume.MountMDDevice(ctx, mdDeviceName, req.GetStagingTargetPath(), fsType, false, mountFlags)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to mount MD device at staging target path")
+		return nil, err
 	}
 
 	return &csi.NodeStageVolumeResponse{}, nil
