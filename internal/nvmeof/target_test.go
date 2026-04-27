@@ -462,3 +462,63 @@ func TestReenablePartitionExport(t *testing.T) {
 		assert.ErrorIs(t, err, nvmeof.ErrWriteConfigValue)
 	})
 }
+
+//nolint:paralleltest // tests modify TargetRootPath global
+func TestRemoveNamespaceByPartitionUUID(t *testing.T) {
+	t.Run("removes_matching_namespace", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		setTargetRootPath(t, tmpDir)
+
+		const seedUUID = "77777770-aaaa-bbbb-cccc-deadbeef0000"
+		nsPath := filepath.Join(tmpDir, "subsystems", "test-subsys", "namespaces", "1")
+		require.NoError(t, os.MkdirAll(nsPath, 0o750))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(nsPath, "device_path"),
+			[]byte("/dev/disk/by-partuuid/"+seedUUID+"\n"),
+			0o600,
+		))
+
+		removed, err := nvmeof.RemoveNamespaceByPartitionUUID(seedUUID)
+		require.NoError(t, err)
+		assert.True(t, removed, "expected matching namespace to be removed")
+
+		_, statErr := os.Stat(nsPath)
+		assert.True(t, os.IsNotExist(statErr), "namespace dir should be gone, statErr=%v", statErr)
+	})
+
+	t.Run("noop_for_unknown_uuid", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		setTargetRootPath(t, tmpDir)
+
+		const seedUUID = "77777770-aaaa-bbbb-cccc-deadbeef0000"
+		nsPath := filepath.Join(tmpDir, "subsystems", "test-subsys", "namespaces", "1")
+		require.NoError(t, os.MkdirAll(nsPath, 0o750))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(nsPath, "device_path"),
+			[]byte("/dev/disk/by-partuuid/"+seedUUID+"\n"),
+			0o600,
+		))
+
+		removed, err := nvmeof.RemoveNamespaceByPartitionUUID("00000000-0000-0000-0000-000000000000")
+		require.NoError(t, err)
+		assert.False(t, removed, "no namespace should be removed for unknown UUID")
+
+		_, statErr := os.Stat(nsPath)
+		assert.NoError(t, statErr, "untouched namespace dir must still exist")
+	})
+
+	t.Run("missing_subsystems_dir_is_noop", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		setTargetRootPath(t, filepath.Join(tmpDir, "does-not-exist"))
+
+		removed, err := nvmeof.RemoveNamespaceByPartitionUUID("77777770-aaaa-bbbb-cccc-deadbeef0000")
+		require.NoError(t, err)
+		assert.False(t, removed)
+	})
+
+	t.Run("empty_uuid_is_error", func(t *testing.T) {
+		removed, err := nvmeof.RemoveNamespaceByPartitionUUID("")
+		assert.False(t, removed)
+		assert.ErrorIs(t, err, nvmeof.ErrPartitionUUIDEmpty)
+	})
+}

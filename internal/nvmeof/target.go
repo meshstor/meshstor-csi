@@ -283,6 +283,49 @@ func ConfigurePartitionExport(partition Partition, portIDs []string, localNodeID
 	return namespacePath, changed, nil
 }
 
+// RemoveNamespaceByPartitionUUID removes the nvmet namespace whose
+// device_path references the given partition UUID. Returns true if a
+// matching namespace was found and removed. The subsystem directory is
+// left in place; the periodic reconciler pass cleans up empty subsystems.
+//
+// A missing subsystems directory (no nvmet kernel module loaded, e.g.
+// during unit tests) is treated as "nothing to do" and returns
+// (false, nil).
+func RemoveNamespaceByPartitionUUID(partitionUUID string) (bool, error) {
+	if partitionUUID == "" {
+		return false, ErrPartitionUUIDEmpty
+	}
+
+	pattern := filepath.Join(TargetRootPath, "subsystems", "*", "namespaces", "*")
+	candidates, err := filepath.Glob(pattern)
+	if err != nil {
+		return false, err
+	}
+
+	removed := false
+	for _, namespacePath := range candidates {
+		devicePath, err := ReadConfigValue(filepath.Join(namespacePath, "device_path"))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+
+			return removed, err
+		}
+		if filepath.Base(devicePath) != partitionUUID {
+			continue
+		}
+
+		err = os.RemoveAll(namespacePath)
+		if err != nil {
+			return removed, err
+		}
+		removed = true
+	}
+
+	return removed, nil
+}
+
 // ReenablePartitionExport disables and re-enables an NVMe-oF namespace to
 // force the target to re-read the backing device size. This is needed after
 // growing a partition — nvmet caches device geometry at enable time.
