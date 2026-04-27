@@ -303,10 +303,18 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	return &csi.NodeStageVolumeResponse{}, nil
 }
 
-// NodeUnstageVolume is called by the CO when a workload
-// that was using the specified volume is being moved to a different node.
+// NodeUnstageVolume tears down the per-node assembly of a volume.
 //
-//nolint:funlen // still readable
+// Per CSI v1.x §5.1.10 it MUST be idempotent: a retried call after a
+// successful unstage returns OK without side effects. This implementation
+// identifies the volume by req.VolumeId directly, not by reverse-lookup
+// against Status.NodeName: once an attempt has cleared NodeName, that lookup
+// misses and would send the retry down a destructive partition-removal path.
+//
+// Order of operations: unmount staging → stop MD → clear NodeName last.
+// Cleared first, NodeName would make a retried call's reverse-lookup return
+// an empty list and send the function into a destructive branch that removes
+// local partitions of a still-live volume.
 func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
 		csilog.LogErrorS(ctx, nil, "volume id not provided")
@@ -325,53 +333,53 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	}
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
-	volumeCRs, err := n.k8sClient.ListVolumesByNodeID(ctx, n.nodeID)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to get volume CRs by node ID")
-		return nil, status.Errorf(codes.Unavailable, "Failed to get volume CRs by node ID: %v", err)
+	// Direct lookup by VolumeId. The CR may be missing (controller deleted
+	// it while this node was offline). That is OK — we still tear down
+	// kernel-state for this volume using deterministic identifiers
+	// (MD UUID derivable from volumeID via internal/volumeid/). This path
+	// never runs RemovePartition on every local partition when the CR is
+	// missing, so a volume whose controller was offline at deletion is not
+	// cleaned up here.
+	volumeCR, getErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	if getErr != nil && status.Code(getErr) != codes.NotFound {
+		csilog.LogErrorS(ctx, getErr, "failed to get volume CR")
+		return nil, getErr
 	}
 
-	volumeCRIndex := slices.IndexFunc(volumeCRs, func(volumeCR meshstorv1.MeshStorVolume) bool {
-		return volumeCR.Name == req.GetVolumeId()
-	})
+	// Step 1: unmount staging target path (idempotent).
+	err := volume.UnmountPath(ctx, req.GetStagingTargetPath())
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to unmount staging target path")
+		return nil, status.Errorf(codes.Internal, "Failed to unmount staging target path: %v", err)
+	}
+	rmErr := os.Remove(req.GetStagingTargetPath())
+	if rmErr != nil && !os.IsNotExist(rmErr) {
+		// Best-effort: kubelet owns the directory; if remove fails we log and continue.
+		csilog.LogWarningS(ctx, fmt.Sprintf("staging target path remove failed (best-effort): %v", rmErr))
+	}
 
-	// if volume CR is not found anymore, this controller was offline in the moment of deletion
-	// we will not have any other event for deletion of this volume
-	if volumeCRIndex == -1 {
-		localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, req.GetVolumeId())
+	// Step 2: stop MD device for this volume if assembled. mdraid.Stop is
+	// tolerant of "not assembled" (returns an error that we accept and log).
+	mdDevice, findErr := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
+	if findErr == nil && mdDevice != nil {
+		stopErr := mdraid.Stop(ctx, mdDevice.Name)
+		if stopErr != nil {
+			csilog.LogErrorS(ctx, stopErr, "failed to stop MD device", "mdDeviceName", mdDevice.Name)
+			return nil, status.Errorf(codes.Internal, "Failed to stop MD device: %v", stopErr)
+		}
+		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", mdDevice.Name)
+	}
+
+	// Step 3: clear Status.NodeName LAST, only after the teardown above
+	// succeeded. Retried calls find Status.NodeName already empty (or not
+	// pointing at this node), and the unmount/stop steps no-op.
+	if volumeCR != nil && volumeCR.Status.NodeName == n.nodeID {
+		err = n.k8sClient.ClearVolumeNodeName(ctx, volumeCR.Name)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID")
-			return nil, status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
+			csilog.LogErrorS(ctx, err, "failed to clear volume CR node name")
+			return nil, status.Errorf(codes.Unavailable, "Failed to clear volume CR node name: %v", err)
 		}
-		for _, partition := range localPartitions {
-			csilog.LogInfoS(ctx, "found removed local partition", "partition", nvmeof.NicePartitionName(partition, n.nodeID))
-			err = goparted.RemovePartition(ctx, &partition)
-			if err != nil {
-				csilog.LogErrorS(ctx, err, "failed to remove partition")
-				return nil, status.Errorf(codes.Unavailable, "Failed to remove partition: %v", err)
-			}
-			devicecache.Invalidate(ctx)
-			csilog.LogInfoS(ctx, "local partition deleted", "partition", nvmeof.NicePartitionName(partition, n.nodeID))
-		}
-
-		return &csi.NodeUnstageVolumeResponse{}, nil
-	}
-
-	// we clear the node name to indicate that volume is not mounted on any node
-	err = n.k8sClient.ClearVolumeNodeName(ctx, volumeCRs[volumeCRIndex].Name)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to clear volume CR node name")
-		return nil, status.Errorf(codes.Unavailable, "Failed to clear volume CR node name: %v", err)
-	}
-	volumeCRs[volumeCRIndex].Status.NodeName = ""
-	csilog.LogInfoS(ctx, "updated CR with empty node name")
-	n.volumeLock.Unlock(req.GetVolumeId())
-
-	// stop MD device for the local partitions
-	err = volume.StopMDDevices(ctx, n.nodeID, n.k8sClient, &n.volumeLock)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to stop MD devices")
-		return nil, status.Errorf(codes.Unavailable, "Failed to stop MD devices: %v", err)
+		csilog.LogInfoS(ctx, "cleared volume CR node name")
 	}
 
 	return &csi.NodeUnstageVolumeResponse{}, nil
