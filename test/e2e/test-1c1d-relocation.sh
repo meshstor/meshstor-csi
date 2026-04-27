@@ -171,11 +171,13 @@ wait_msvol_phase "${vol_name}" "Synced" 60 \
 wait_msvol_sync "${vol_name}" "100" 60 \
 	|| die "${TEST_NAME}: post-relocation sync did not reach 100%"
 
-# status.activeDevices is derived from sysfs and may lag a few seconds
-# behind the partition-list update after the imported remote member is
-# retired. Settle briefly before fine-grained CR assertions.
+# status.activeDevices is derived from sysfs but only refreshed in the CR
+# when kubelet polls NodeGetVolumeStats — its default --volume-stats-agg-period
+# is 60s, so a 60s settle wait was on the edge of flakiness on busy clusters.
+# Bump to 120s to allow at least one (often two) kubelet poll cycles after
+# the imported remote member is retired and MD shows degraded=1.
 elapsed=0
-while [ "${elapsed}" -lt 60 ]; do
+while [ "${elapsed}" -lt 120 ]; do
 	a=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
 	[ "${a}" = "1" ] && break
 	sleep 3
