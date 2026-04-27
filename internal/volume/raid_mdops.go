@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
@@ -154,21 +155,41 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	return nil
 }
 
+//nolint:funlen // unhealthy-MD teardown is documented inline; splitting hurts readability
 func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, localPartitions []blkid.DeviceInfo, nonEmptyPartitions []blkid.DeviceInfo) (string, error) {
-	// stop MD device
-	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeID)
-	if err == nil && mdDevice != nil {
-		err = UnmountMDDevice(ctx, mdDevice.Name)
+	// stop ANY MD device with this volume's MDUUID — including unhealthy ones
+	// (all-faulty / inactive). FindMDDeviceByVolumeID intentionally filters out
+	// devices without active members (it returns the "currently usable" MD),
+	// but the tear-down path here needs the raw match: if all members went
+	// faulty after an NVMe-oF disconnect, the assembled /dev/mdN still exists
+	// and still claims the underlying partitions, so the next mdadm --assemble
+	// at a fresh /dev/mdM will fail with "Found some drive for an array that
+	// is already active" unless we stop the unhealthy MD first.
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
+	if mdDeviceUUID == "" {
+		return "", ErrGetMDUUIDFailed
+	}
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, device := range devices {
+		if !device.IsMDDevice() {
+			continue
+		}
+		if device.MDUUID != mdDeviceUUID {
+			continue
+		}
+		err = UnmountMDDevice(ctx, device.Name)
 		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to unmount MD device")
+			csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", device.Name)
 			return "", err
 		}
-
-		err = mdraid.Stop(ctx, mdDevice.Name)
+		err = mdraid.Stop(ctx, device.Name)
 		if err != nil {
 			return "", err
 		}
-		csilog.LogInfoS(ctx, "stopped MD device")
+		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
 	}
 
 	// add non-empty local partitions to assemble previously formatted MD device
@@ -186,7 +207,6 @@ func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 	}
 
 	// add remote partitions to assemble
-	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	for _, partition := range nonEmptyPartitions {
 		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
