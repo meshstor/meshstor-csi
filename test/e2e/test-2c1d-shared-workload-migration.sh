@@ -2,15 +2,32 @@
 # Copyright 2026 Mykola Marzhan
 # SPDX-License-Identifier: Apache-2.0
 #
-# Test: shared-workload pod migration retires the previous owner's partition.
+# Test: shared-workload pod migration to a non-partition node retires the
+#       resulting excess remote member.
 #
 # WHY THIS TEST EXISTS:
-# When a shared-workload pod migrates to a different node, the driver must
-# not leak the previous owner's local partition in status.partitions. The
-# driver flips the previous owner's entry to StateReplacing, which is then
-# driven to StateDeleting and torn down by the owner-node reconciler.
-# Regressions here contaminate the baseline of the next test's leak
-# detector (FATAL preconditions fail).
+# When a 2c1d shared-workload pod migrates to a node that holds NO partition
+# for this volume, the driver must (a) create a new local partition on the
+# new owner (required so unmanaged-pod eviction works after a network loss)
+# and (b) retire one of the now-excess remote members so status.partitions
+# returns to replicaCount=2. This is the only path in the e2e suite that
+# exercises initiateReplaceMember in internal/volume/replacement.go -- the
+# replicaCount>=2 "mdadm --replace" flow triggered by an excess member.
+# Other 2c1d tests either avoid creating a new local (data-persistence-
+# across-nodes asserts partitions unchanged), trigger replacement via wipefs
+# (stale-state-recovery), or use replicaCount=1 and run the fail+remove
+# path (1c1d/1c2d relocation).
+#
+# WHICH excess remote gets retired is chosen by FindFaultyOrSlowestPartition
+# in internal/volume/raid_lifecycle.go: PreferredDrainSource (cordoned/
+# unhealthy) wins, then highest NVMe-oF latency. Once the cordons are lifted
+# both surviving holders are equally eligible, so the dropped node is non-
+# deterministic; the relocation tests cover the cordoned-source preference.
+# This test therefore asserts only the count invariant and that a new local
+# materialised on the new owner -- not which prior holder was dropped.
+#
+# Regressions here (count > replicaCount) contaminate the baseline of the
+# next test's leak detector (FATAL preconditions fail).
 
 . "$(dirname "$0")/lib.sh"
 init_test
@@ -107,39 +124,18 @@ for n in ${nodes_to_cordon}; do
 done
 
 # ---------- assert heal: phase Synced, activeDevices full, AND partition set is correct ----------
-log "Waiting for shared volume to heal with no surplus partitions"
-elapsed=0
-timeout=300
-phase=""
-active=0
-healed=false
-current_count=0
-while [ "${elapsed}" -lt "${timeout}" ]; do
-	sleep 10
-	elapsed=$((elapsed + 10))
-	phase=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
-	active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
-	active="${active:-0}"
-	current_nodes=$(snapshot_msvol_partition_nodes "${vol_name}" | tr '\n' ' ')
-	current_count=$(echo "${current_nodes}" | wc -w | tr -d ' ')
-	if [ "${phase}" = "Synced" ] \
-		&& [ "${active}" = "${EXPECTED_DEVICES}" ] \
-		&& [ "${current_count}" = "${EXPECTED_DEVICES}" ]; then
-		healed=true
-		break
-	fi
-done
-
-if [ "${healed}" != true ]; then
-	fail "${TEST_NAME}: did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${current_count}/${EXPECTED_DEVICES})"
-	exit 1
-fi
-log "Healed in ${elapsed}s; verifying partition relocation..."
+wait_msvol_heal "${vol_name}" 300 \
+	|| {
+		fail "${TEST_NAME}: did not heal within 300s"
+		exit 1
+	}
 
 assert_msvol_partition_set_consistent "${TEST_NAME}" "${vol_name}" \
 	|| exit 1
-assert_msvol_partition_nodes_excludes "${TEST_NAME}" "${vol_name}" "${original_node}" \
-	|| exit 1
+# new_node had no partition before migration; its presence in the set proves
+# a fresh local was created (the precondition for initiateReplaceMember to
+# fire). Whether original_node retained its partition or was dropped is
+# latency-driven and intentionally not asserted -- see header comment.
 assert_msvol_partition_nodes_includes "${TEST_NAME}" "${vol_name}" "${new_node}" \
 	|| exit 1
 
@@ -148,4 +144,4 @@ if [ "${pre_snap}" = "${post_snap}" ]; then
 	fail "${TEST_NAME}: expected partition relocation, snapshot unchanged"
 	exit 1
 fi
-pass "${TEST_NAME}: partitions relocated correctly after migration"
+pass "${TEST_NAME}: excess remote retired after migration to non-partition node"

@@ -1180,6 +1180,40 @@ wait_msvol_active_devices_below() {
 	return 1
 }
 
+# wait_msvol_heal polls until the volume is fully healed: phase=Synced,
+# status.activeDevices=EXPECTED_DEVICES, and the CR partition count
+# (status.partitions length) also equals EXPECTED_DEVICES. Use after any
+# disruption that may transiently leave excess CR entries -- migration
+# triggering an initiateRetireOrphan, mdadm --replace in flight, etc.
+# wait_msvol_active_devices is not enough on its own: activeDevices
+# tracks kernel members, so it can hit EXPECTED_DEVICES while a
+# CR-only orphan still inflates status.partitions.
+# Returns 0 when healed (logs the elapsed time), 1 on timeout (logs
+# the last observed phase/active/partition counts).
+wait_msvol_heal() {
+	local vol_name="$1" timeout="${2:-300}"
+	log "Waiting up to ${timeout}s for ${vol_name} to heal (phase=Synced, active=${EXPECTED_DEVICES}, partitions=${EXPECTED_DEVICES})..."
+
+	local elapsed=0
+	local phase="" active=0 current_count=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		sleep 10
+		elapsed=$((elapsed + 10))
+		phase=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
+		active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
+		active="${active:-0}"
+		current_count=$(snapshot_msvol_partition_nodes "${vol_name}" | grep -c . || true)
+		if [ "${phase}" = "Synced" ] \
+			&& [ "${active}" = "${EXPECTED_DEVICES}" ] \
+			&& [ "${current_count}" = "${EXPECTED_DEVICES}" ]; then
+			log "Volume ${vol_name} healed in ${elapsed}s"
+			return 0
+		fi
+	done
+	log "Timed out: ${vol_name} did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${current_count}/${EXPECTED_DEVICES})"
+	return 1
+}
+
 # ---------- replacement helpers ----------
 
 # get_msvol_partition_nodes returns all partition node IDs for a volume.
@@ -1197,6 +1231,19 @@ snapshot_msvol_partition_nodes() {
 	kubectl get msvol "${vol_name}" \
 		-o jsonpath='{range .status.partitions[*]}{.nodeID}{"\n"}{end}' 2>/dev/null \
 		| sort
+}
+
+# msvol_partition_states prints the .state of every partition in
+# status.partitions[*] as a single sorted, space-separated string.
+# Sorting + joining gives a canonical multiset representation that the
+# caller can compare directly against an expected shape -- e.g. for
+# 2c1d during a cross-node migration the expected transient string is
+# "Synced Synced Syncing" (Synced sorts before Syncing alphabetically).
+msvol_partition_states() {
+	local vol_name="$1"
+	kubectl get msvol "${vol_name}" \
+		-o jsonpath='{range .status.partitions[*]}{.state}{"\n"}{end}' 2>/dev/null \
+		| sort | paste -sd' ' -
 }
 
 # snapshot_msvol_partitions prints sorted, newline-separated

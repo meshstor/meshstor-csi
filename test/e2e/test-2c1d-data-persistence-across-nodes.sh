@@ -3,20 +3,44 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: data persists when a workload is rescheduled to a node that holds
-#       NO partitions for this volume (all RAID members are remote imports).
+# Test: data persists across two back-to-back migrations and the partition
+#       set stays consistent (count == replicaCount, no duplicates) after
+#       both legs.
 #
 # WHY THIS TEST EXISTS:
-# MeshStor volumes are network-attached via NVMe-oF - they are not tied to
-# a single node. When a pod moves to a node that has no local partition for
-# the volume, all RAID members must be imported remotely. This is the hardest
-# cross-node path because the new node has no prior state for this volume.
+# When a 2c1d pod moves to a node with no prior state for this volume,
+# NodeStageVolume on the new node imports both prior holders via NVMe-oF
+# and creates a fresh local partition (csi_node.go calls
+# CreateLocalPartitions whenever HasAllLocalPartitions is false -- this
+# happens unconditionally for managed pods, the manage-check at L192-223
+# only WARNs, it does not gate creation). The new local is added to the
+# array as an idle spare; the next Probe sees an excess member and runs
+# initiateReplaceMember (internal/volume/replacement.go) which issues
+# mdadm --replace against the slowest remote, marking that candidate
+# StateReplacing while the new local rebuilds into its slot as
+# StateSyncing.
+#
+# Test design (two-phase):
+#  1. Cross-node migration A -> C. Verify the canonical mid-rebuild
+#     CR shape "Replacing Synced Syncing" appears, proving the
+#     replacement state machine fired. Do NOT wait for sync to finish.
+#  2. Round-trip migration C -> A. Wait for the array to fully heal.
+#     The exact post-migration UUIDs depend on which remote was picked
+#     by FindFaultyOrSlowestPartition (latency-based, non-deterministic),
+#     so we assert only the count invariant: ${EXPECTED_DEVICES}
+#     partitions on ${EXPECTED_DEVICES} distinct nodes.
+#
 # This test catches:
-# - NodeUnstageVolume not properly stopping MD array (blocks restage)
-# - NVMe-oF connections not transferred to new node
-# - RAID assembly failure on a node that never held this volume before
-# - XFS mount failing due to unclean journal from previous node
-# - Volume CR nodeName not updated after reschedule
+# - NodeUnstageVolume not properly stopping the MD array (blocks restage).
+# - NVMe-oF imports from one or both prior holders failing on a node that
+#   never held this volume before.
+# - RAID assembly failure on a node that never held this volume before.
+# - XFS mount failing due to unclean journal from the previous node.
+# - Data corruption / loss across the cross-node hop or the round-trip.
+# - initiateReplaceMember not firing for the excess-member-after-migration
+#   case (no "Replacing Synced Syncing" transient observed).
+# - Replacement leaking past replicaCount, contaminating downstream
+#   leak detectors that rely on partition counts being correct.
 
 . "$(dirname "$0")/lib.sh"
 init_test
@@ -38,7 +62,12 @@ cleanup_cross_node() {
 _TEST_CLEANUP_FN=cleanup_cross_node
 
 # ---------- create workload and write marker ----------
-create_workload "${wl_name}"
+# Use a larger-than-default volume so the new local partition created on
+# the cross-node migration takes long enough to rebuild that the
+# transient "Synced Synced Syncing" shape is observable from the CR
+# status (the default 5Gi can finish rebuilding faster than the Probe
+# loop propagates state through the CR on a fast NVMe-RDMA cluster).
+create_workload "${wl_name}" "${STORAGE_CLASS}" "16Gi"
 wait_workload_ready "${wl_name}"
 
 original_node=$(get_workload_node "${wl_name}")
@@ -53,9 +82,15 @@ log "Volume: ${vol_name}"
 wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
 
-pre_snap=$(snapshot_msvol_partitions "${vol_name}")
 partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
 log "Partition nodes: ${partition_nodes}"
+
+# Snapshot the pre-migration partition set. Logged for forensic value
+# only -- the post-migration UUIDs are non-deterministic (the remote
+# replacement candidate is latency-selected), so we cannot assert
+# pre==post. The round-trip phase asserts only the count invariant.
+pre_snap=$(snapshot_msvol_partitions "${vol_name}")
+log "Pre-migration partition snapshot: $(echo "${pre_snap}" | tr '\n' ';')"
 
 pod=$(get_workload_pod "${wl_name}")
 marker="CROSS_NODE_NO_PART_$(date +%s)"
@@ -149,7 +184,48 @@ else
 	fail "${TEST_NAME}: writes.log lost - ${pre_writes} before, ${post_writes} after"
 fi
 
-assert_msvol_partitions_unchanged "${TEST_NAME}-cross-node" "${vol_name}" "${pre_snap}"
+# Verify the transient mid-migration shape before we trigger the round-
+# trip. After the new local on ${new_node} is added to the MD array as
+# an idle spare (raid_disks already at replicaCount=2), the next Probe
+# detects the excess member and runs initiateReplaceMember in
+# internal/volume/replacement.go: it issues mdadm --replace against the
+# slowest remote and sets that candidate's CR state to Replacing while
+# the kernel rebuilds the new local into the candidate's slot. So the
+# canonical observable shape during the rebuild is:
+#   1 x Replacing     (the candidate being replaced)
+#   N x Synced        (where N = EXPECTED_DEVICES - 1, the surviving
+#                      original holders)
+#   1 x Syncing       (the new local, kernel "spare with slot")
+# Sorted (Replacing < Synced < Syncing): "Replacing Synced... Syncing".
+# We deliberately do NOT wait_msvol_heal here -- leaving the rebuild in
+# flight is the whole point: the round-trip phase below runs against
+# the mid-replacement state.
+expected_transient="Replacing"
+i=1
+while [ "${i}" -lt "${EXPECTED_DEVICES}" ]; do
+	expected_transient="${expected_transient} Synced"
+	i=$((i + 1))
+done
+expected_transient="${expected_transient} Syncing"
+
+log "Verifying transient cross-node state (expect '${expected_transient}')..."
+elapsed=0
+saw_transient=false
+states=""
+while [ "${elapsed}" -lt 60 ]; do
+	states=$(msvol_partition_states "${vol_name}")
+	if [ "${states}" = "${expected_transient}" ]; then
+		saw_transient=true
+		break
+	fi
+	sleep 2
+	elapsed=$((elapsed + 2))
+done
+if [ "${saw_transient}" = "true" ]; then
+	pass "${TEST_NAME}-cross-node: observed expected transient state '${states}'"
+else
+	fail "${TEST_NAME}-cross-node: expected '${expected_transient}' within 60s (last: '${states}')"
+fi
 
 # ---------- round-trip: migrate back to original node ----------
 log "Testing round-trip migration back to original node"
@@ -174,7 +250,24 @@ log "Round-trip: workload back on ${rt_node}"
 rt_pod=$(get_workload_pod "${wl_name}")
 verify_checksum_data "${rt_pod}" "cross-node" \
 	|| fail "${TEST_NAME}: checksum data corrupted after round-trip"
-assert_msvol_partitions_unchanged "${TEST_NAME}-roundtrip" "${vol_name}" "${pre_snap}"
+
+# Workload is back on ${original_node}. The cross-node phase's
+# initiateReplaceMember runs to completion under the new staging node:
+# rebuild finishes, the candidate remote is removed via mdadm --remove
+# and reaches StateDeleting, and the reconciler tears down its NVMe-oF
+# target + on-disk partition. The final partition set has count ==
+# EXPECTED_DEVICES on EXPECTED_DEVICES distinct nodes, but WHICH remote
+# was retired (and therefore the exact UUID set) depends on
+# FindFaultyOrSlowestPartition's latency ranking and is not
+# deterministic. Timeout is 600s because a full 50Gi rebuild can run
+# right up against 300s plus the post-rebuild cleanup.
+wait_msvol_heal "${vol_name}" 600 \
+	|| {
+		fail "${TEST_NAME}-roundtrip: partition set did not stabilise within 600s"
+		exit 1
+	}
+assert_msvol_partition_set_consistent "${TEST_NAME}-roundtrip" "${vol_name}"
+
 pass "${TEST_NAME}: round-trip migration data intact"
 
 # Uncordon for cleanup.
