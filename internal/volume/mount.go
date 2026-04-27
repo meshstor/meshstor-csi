@@ -179,6 +179,76 @@ func MountMDDevice(ctx context.Context, mdDeviceName string, targetPath string, 
 	return nil
 }
 
+// IsBindMountedFromSource reports whether targetPath is bind-mounted such that
+// it shares its underlying device with sourcePath. /proc/mounts shows the
+// underlying block device for both the original mount and any bind-mounts of
+// it, so equal non-empty Devices at both paths is the bind-mount signature.
+func IsBindMountedFromSource(sourcePath string, targetPath string) (bool, error) {
+	sourceDevice, err := IsMountedTargetPath(sourcePath)
+	if err != nil {
+		return false, err
+	}
+	if sourceDevice == "" {
+		return false, nil
+	}
+	targetDevice, err := IsMountedTargetPath(targetPath)
+	if err != nil {
+		return false, err
+	}
+
+	return targetDevice == sourceDevice, nil
+}
+
+// BindMount creates a bind-mount from sourcePath to targetPath. When readonly
+// is true, the bind-mount is then remounted with bind,remount,ro so the
+// per-pod read-only constraint is applied without affecting the staged mount.
+//
+//nolint:revive // readonly is not a control flag
+func BindMount(ctx context.Context, sourcePath string, targetPath string, readonly bool) error {
+	mounter := mountutils.New("")
+	err := mounter.Mount(sourcePath, targetPath, "", []string{"bind"})
+	if err != nil {
+		return status.Errorf(codes.Internal, "Failed to bind-mount %s to %s: %v", sourcePath, targetPath, err)
+	}
+	if readonly {
+		err = mounter.Mount(sourcePath, targetPath, "", []string{"bind", "remount", "ro"})
+		if err != nil {
+			return status.Errorf(codes.Internal, "Failed to remount %s readonly: %v", targetPath, err)
+		}
+	}
+	csilog.LogInfoS(ctx, "bind-mounted", "source", sourcePath, "target", targetPath, "readonly", readonly)
+
+	return nil
+}
+
+// UnmountPath idempotently unmounts whatever is at targetPath. Returns nil if
+// nothing is mounted there. Use this for path-based unmount (Publish/Unstage);
+// UnmountMDDevice is the device-name-keyed counterpart used by sweep/cleanup
+// flows that don't know the path.
+func UnmountPath(ctx context.Context, targetPath string) error {
+	device, err := IsMountedTargetPath(targetPath)
+	if err != nil {
+		return err
+	}
+	if device == "" {
+		return nil
+	}
+
+	mounter := mountutils.New("")
+	forceUnmounter, ok := mounter.(mountutils.MounterForceUnmounter)
+	if !ok {
+		return ErrForceUnmountNotSupported
+	}
+	err = forceUnmounter.UnmountWithForce(targetPath, unmountForceTimeout)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to unmount path", "targetPath", targetPath)
+		return fmt.Errorf("%w: %w", ErrUnmountMDDeviceFailed, err)
+	}
+	csilog.LogInfoS(ctx, "unmounted path", "targetPath", targetPath, "device", device)
+
+	return nil
+}
+
 func UnmountMDDevice(ctx context.Context, mdDeviceName string) error {
 	mountPath, err := IsMountedDevice(mdDeviceName)
 	if err != nil {
