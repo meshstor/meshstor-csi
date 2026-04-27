@@ -31,6 +31,7 @@ vol_name=$(get_pv_from_pvc "${pvc}")
 wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
 
+pre_snap=$(snapshot_msvol_partitions "${vol_name}")
 ok=true
 
 # ==========================================================================
@@ -120,6 +121,8 @@ else
 	fail "${TEST_NAME}: corruption detected after rebuild"
 fi
 
+assert_msvol_partitions_unchanged "${TEST_NAME}-rebuild" "${vol_name}" "${pre_snap}"
+
 # ==========================================================================
 #  Phase 4: Verify after pod restart (restage path)
 # ==========================================================================
@@ -143,6 +146,8 @@ while [ "${i}" -le 5 ]; do
 	fi
 	i=$((i + 1))
 done
+
+assert_msvol_partitions_unchanged "${TEST_NAME}-restage" "${vol_name}" "${pre_snap}"
 
 # ==========================================================================
 #  Phase 5: Double-read consistency check

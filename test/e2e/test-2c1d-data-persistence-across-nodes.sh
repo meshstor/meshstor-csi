@@ -53,6 +53,7 @@ log "Volume: ${vol_name}"
 wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
 
+pre_snap=$(snapshot_msvol_partitions "${vol_name}")
 partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
 log "Partition nodes: ${partition_nodes}"
 
@@ -148,6 +149,8 @@ else
 	fail "${TEST_NAME}: writes.log lost - ${pre_writes} before, ${post_writes} after"
 fi
 
+assert_msvol_partitions_unchanged "${TEST_NAME}-cross-node" "${vol_name}" "${pre_snap}"
+
 # ---------- round-trip: migrate back to original node ----------
 log "Testing round-trip migration back to original node"
 for n in ${nodes_to_cordon}; do
@@ -171,6 +174,7 @@ log "Round-trip: workload back on ${rt_node}"
 rt_pod=$(get_workload_pod "${wl_name}")
 verify_checksum_data "${rt_pod}" "cross-node" \
 	|| fail "${TEST_NAME}: checksum data corrupted after round-trip"
+assert_msvol_partitions_unchanged "${TEST_NAME}-roundtrip" "${vol_name}" "${pre_snap}"
 pass "${TEST_NAME}: round-trip migration data intact"
 
 # Uncordon for cleanup.

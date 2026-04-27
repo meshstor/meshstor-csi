@@ -53,6 +53,7 @@ log "Volume: ${vol_name}"
 wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
 
+pre_snap=$(snapshot_msvol_partitions "${vol_name}")
 partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
 log "Partition nodes: ${partition_nodes}"
 
@@ -146,6 +147,8 @@ if [ "${post_writes}" -ge "${pre_writes}" ]; then
 else
 	fail "${TEST_NAME}: writes.log lost - ${pre_writes} before, ${post_writes} after"
 fi
+
+assert_msvol_partitions_unchanged "${TEST_NAME}" "${vol_name}" "${pre_snap}"
 
 # ---------- cleanup ----------
 for n in ${nodes_to_cordon}; do
