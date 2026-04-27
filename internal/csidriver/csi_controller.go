@@ -13,15 +13,13 @@ import (
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/volume"
-	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 type controllerServer struct {
 	csi.UnimplementedControllerServer
 
-	k8sClient  *k8s.Client
-	volumeLock *volumelock.Map
+	k8sClient *k8s.Client
 }
 
 var _ csi.ControllerServer = &controllerServer{}

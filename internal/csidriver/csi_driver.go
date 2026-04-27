@@ -81,8 +81,7 @@ func NewDriverForTest(k8sClient *k8s.Client) *Driver {
 	}
 	driver.node = nodeServer{k8sClient: k8sClient, nodeID: "test-node"}
 	driver.controller = controllerServer{
-		k8sClient:  k8sClient,
-		volumeLock: &driver.node.volumeLock,
+		k8sClient: k8sClient,
 	}
 
 	return driver
@@ -106,8 +105,7 @@ func (d *Driver) Run() error {
 		nodeID:    d.nodeID,
 	}
 	d.controller = controllerServer{
-		k8sClient:  d.k8sClient,
-		volumeLock: &d.node.volumeLock,
+		k8sClient: d.k8sClient,
 	}
 
 	scheme, addr, err := parseEndpoint(d.endpoint)
