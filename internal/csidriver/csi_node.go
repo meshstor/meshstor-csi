@@ -368,7 +368,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	n.volumeLock.Unlock(req.GetVolumeId())
 
 	// stop MD device for the local partitions
-	err = volume.StopMDDevices(ctx, n.nodeID, n.k8sClient, &n.volumeLock, volumeCRs)
+	err = volume.StopMDDevices(ctx, n.nodeID, n.k8sClient, &n.volumeLock)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to stop MD devices")
 		return nil, status.Errorf(codes.Unavailable, "Failed to stop MD devices: %v", err)

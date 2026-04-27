@@ -37,7 +37,7 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 		return
 	}
 
-	err = volume.StopMDDevices(ctx, nodeID, k8sClient, volumeLock, volumeCRs)
+	err = volume.StopMDDevices(ctx, nodeID, k8sClient, volumeLock)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to stop MD devices")
 	}

@@ -89,13 +89,26 @@ func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDev
 	return slowestPartition, nil
 }
 
-func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) error {
-	mdVolumeCR := make(map[string]meshstorv1.MeshStorVolume, 0)
-	for _, volumeCR := range volumeCRs {
-		if volumeCR.Status.NodeName != nodeID {
-			continue
-		}
-		mdVolumeCR[volumeid.GetMDDeviceUUID(volumeCR.GetName())] = volumeCR
+// StopMDDevices walks the local node's MD devices and runs ProcessMDDevice
+// against each one whose UUID is the meshstor signature. The volume index
+// is built from ALL meshstor volumes (not just the per-node label-filtered
+// set) so ProcessMDDevice can locate the volume name -- and thus the
+// volumeLock key -- even for an in-flight assembly that has not yet
+// reached RequestVolumePartitions / UpdateVolumeNodeLabels. Filtering by
+// the per-node label is unsafe here: csi_node.go's NodeStageVolume calls
+// AssembleMDDevice (which materialises /dev/mdN with our MDUUID) several
+// hundred milliseconds before it calls RequestVolumePartitions (which
+// writes the per-node label). A Probe firing in that window would
+// otherwise see crAssociated=false, skip the volumeLock acquisition, and
+// race-stop the freshly-assembled MD out from under NodeStageVolume.
+func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, volumeLock *volumelock.Map) error {
+	allVolumeCRs, err := k8sClient.ListVolumes(ctx)
+	if err != nil {
+		return err
+	}
+	mdVolumeCR := make(map[string]meshstorv1.MeshStorVolume, len(allVolumeCRs))
+	for _, vCR := range allVolumeCRs {
+		mdVolumeCR[volumeid.GetMDDeviceUUID(vCR.GetName())] = vCR
 	}
 
 	devices, err := devicecache.GetDevices(ctx)
@@ -128,8 +141,23 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 		return
 	}
 
-	volumeCR, crAssociated := mdVolumeCR[device.MDUUID]
-	if crAssociated {
+	// Always take the volume lock when we know the volume name, even when
+	// the volume is not staged on this node. This serialises Probe-driven
+	// cleanup with NodeStageVolume on the same node: if NodeStageVolume
+	// just called AssembleMDDevice and is mid-flight (e.g., creating
+	// local partitions before RequestVolumePartitions writes the per-node
+	// label), the lock is held and we must skip. mdVolumeCR is now
+	// indexed over ALL meshstor volumes, so volumeFound is true even
+	// before the per-node label is written.
+	//
+	// crAssociated keeps its original semantic of "the CR says this
+	// volume is staged on the local node" -- it gates the keep-MD-running
+	// decision below. For volumes we know about but that aren't ours we
+	// still take the lock (to avoid racing a foreign-node migration that
+	// happens to have just imported partitions here), but the cleanup
+	// path proceeds with crAssociated=false.
+	volumeCR, volumeFound := mdVolumeCR[device.MDUUID]
+	if volumeFound {
 		ctx = csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 		err = volumeLock.Lock(volumeCR.Name)
 		if err != nil {
@@ -137,6 +165,7 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 		}
 		defer volumeLock.Unlock(volumeCR.Name)
 	}
+	crAssociated := volumeFound && volumeCR.Status.NodeName == nodeID
 
 	faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
 		return mdraid.IsMemberFaulty(memberState)
