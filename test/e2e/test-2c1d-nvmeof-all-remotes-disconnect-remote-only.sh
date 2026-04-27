@@ -104,6 +104,9 @@ for N in ${ALL_NODES}; do
 	assert_nvmeof_connections "${N}" "${vol_name}" "${EXPECTED_DEVICES}" \
 		|| die "${TEST_NAME}: expected ${EXPECTED_DEVICES} remote NVMe-oF connections on ${N}"
 
+	pre_snap_N=$(snapshot_msvol_partitions "${vol_name}")
+	log "Pre-disruption partition snapshot for ${N}: $(echo "${pre_snap_N}" | tr '\n' ';')"
+
 	# --- 4. Pre-marker: write a checksum blob; it must survive all cycles.
 	pod_pre=$(get_workload_pod "${wl}")
 	[ -z "${pod_pre}" ] && die "${TEST_NAME}: no running pod after initial sync"
@@ -164,6 +167,8 @@ for N in ${ALL_NODES}; do
 		write_checksum_data "${pod_post}" "remote-only-${N}-${i}" 1
 		verify_checksum_data "${pod_post}" "remote-only-${N}-${i}" \
 			|| fail "${cycle_tag}: cycle-${i} marker readback failed"
+
+		assert_msvol_partitions_unchanged "${cycle_tag}" "${vol_name}" "${pre_snap_N}"
 
 		log "Cycle ${i} recovered: pod=${pod_post} node=${post_node}"
 	done

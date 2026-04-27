@@ -29,6 +29,7 @@ log "Volume: ${vol_name}"
 wait_msvol_active_devices "${vol_name}" 180 \
 	|| die "Volume did not reach ${EXPECTED_DEVICES} active devices"
 
+pre_snap=$(snapshot_msvol_partitions "${vol_name}")
 before=$(capture_state "${wl}")
 log "Pre-disruption: ${before}"
 
@@ -73,4 +74,5 @@ pod=$(get_workload_pod "${wl}")
 verify_checksum_data "${pod}" "member-reconnect" \
 	|| fail "${TEST_NAME}: checksum data corrupted after rebuild"
 
+assert_msvol_partitions_unchanged "${TEST_NAME}" "${vol_name}" "${pre_snap}"
 assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"

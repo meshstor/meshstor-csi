@@ -48,6 +48,7 @@ kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 log "Marker written: ${marker}"
 write_checksum_data "${pod}" "degraded-io" 1
 
+pre_snap=$(snapshot_msvol_partitions "${vol_name}")
 before=$(capture_state "${wl}")
 log "Pre-disruption: ${before}"
 
@@ -143,4 +144,5 @@ pod=$(get_workload_pod "${wl}")
 verify_checksum_data "${pod}" "degraded-io" \
 	|| fail "${TEST_NAME}: checksum data corrupted after degraded + rebuild"
 
+assert_msvol_partitions_unchanged "${TEST_NAME}" "${vol_name}" "${pre_snap}"
 assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"

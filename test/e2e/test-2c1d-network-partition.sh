@@ -58,6 +58,7 @@ _TEST_CLEANUP_FN=cleanup_net_part
 pod=$(get_workload_pod "${wl}")
 write_checksum_data "${pod}" "net-part" 1
 
+pre_snap=$(snapshot_msvol_partitions "${vol_name}")
 before=$(capture_state "${wl}")
 log "Pre-disruption: ${before}"
 
@@ -114,4 +115,5 @@ verify_checksum_data "${pod}" "net-part" \
 after=$(capture_state "${wl}")
 log "Post-rebuild: ${after}"
 
+assert_msvol_partitions_unchanged "${TEST_NAME}" "${vol_name}" "${pre_snap}"
 assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"

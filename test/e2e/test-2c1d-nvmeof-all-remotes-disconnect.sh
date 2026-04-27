@@ -60,6 +60,7 @@ case " ${partition_nodes} " in
 	;;
 esac
 
+pre_snap=$(snapshot_msvol_partitions "${vol_name}")
 before=$(capture_state "${wl}")
 log "Pre-disruption: ${before}"
 
@@ -150,4 +151,5 @@ pod_post=$(get_workload_pod "${wl}")
 verify_checksum_data "${pod_post}" "all-remotes-dc" \
 	|| fail "${TEST_NAME}: checksum data corrupted after all-remote disconnect + rebuild"
 
+assert_msvol_partitions_unchanged "${TEST_NAME}" "${vol_name}" "${pre_snap}"
 assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"
