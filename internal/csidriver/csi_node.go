@@ -457,12 +457,23 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	return &csi.NodeUnstageVolumeResponse{}, nil
 }
 
-// NodePublishVolume mounts the volume on the node.
+// NodePublishVolume bind-mounts staging_target_path to the per-pod target_path.
+//
+// Per CSI v1.x §5.1.7, multiple target_paths for one volume on the same node
+// are permitted under MULTI_NODE_* and SINGLE_NODE_MULTI_WRITER access modes.
+// The driver trusts the CO and bind-mounts the staged path to whatever
+// target_path it provides. Per-pod readonly is applied here (a remount,bind,ro
+// layered on top of the bind), not at Stage.
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
 	wrappedErr := n.validateNodePublishVolumeRequest(req)
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to validate node publish volume request")
 		return nil, wrappedErr
+	}
+
+	if req.GetStagingTargetPath() == "" {
+		csilog.LogErrorS(ctx, nil, "staging target path not provided")
+		return nil, status.Error(codes.InvalidArgument, "Staging target path not provided")
 	}
 
 	wrappedErr = n.volumeLock.Lock(req.GetVolumeId())
@@ -472,39 +483,41 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	}
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
-	err := os.MkdirAll(req.GetTargetPath(), 0o750) //nolint:mnd // expected directory permission
+	// Idempotency check: if target_path is already bind-mounted from
+	// staging_target_path (same underlying device), return OK.
+	alreadyPublished, err := volume.IsBindMountedFromSource(req.GetStagingTargetPath(), req.GetTargetPath())
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to check publish idempotency")
+		return nil, status.Errorf(codes.Internal, "Failed to check publish state: %v", err)
+	}
+	if alreadyPublished {
+		csilog.LogInfoS(ctx, "volume already published at target path")
+		return &csi.NodePublishVolumeResponse{}, nil
+	}
+
+	// Verify Stage actually mounted the staging path. If staging is empty,
+	// the CO is calling Publish without a successful Stage — return
+	// FailedPrecondition so the CO retries Stage first.
+	stagingDevice, err := volume.IsMountedTargetPath(req.GetStagingTargetPath())
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to inspect staging target path")
+		return nil, status.Errorf(codes.Internal, "Failed to inspect staging target path: %v", err)
+	}
+	if stagingDevice == "" {
+		csilog.LogErrorS(ctx, nil, "staging target path is not mounted; NodeStageVolume must succeed first")
+		return nil, status.Error(codes.FailedPrecondition, "Staging target path is not mounted; NodeStageVolume must succeed first")
+	}
+
+	err = os.MkdirAll(req.GetTargetPath(), 0o750) //nolint:mnd // expected directory permission
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to create target path")
-		return nil, status.Errorf(codes.Unavailable, "Failed to create target path: %v", err)
+		return nil, status.Errorf(codes.Internal, "Failed to create target path: %v", err)
 	}
 
-	mdDevice, err := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
+	err = volume.BindMount(ctx, req.GetStagingTargetPath(), req.GetTargetPath(), req.GetReadonly())
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "Failed to get device by volume ID: %v", err)
-	}
-
-	var mdDeviceName string
-	if mdDevice == nil {
-		var err error
-		mdDeviceName, err = volume.FindOrAssembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId())
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		mdDeviceName = mdDevice.Name
-	}
-
-	wrappedErr = volume.MountMDDevice(
-		ctx,
-		mdDeviceName,
-		req.GetTargetPath(),
-		req.GetVolumeCapability().GetMount().GetFsType(),
-		req.GetReadonly(),
-		req.GetVolumeCapability().GetMount().GetMountFlags(),
-	)
-	if wrappedErr != nil {
-		csilog.LogErrorS(ctx, wrappedErr, "failed to mount MD device")
-		return nil, wrappedErr
+		csilog.LogErrorS(ctx, err, "failed to bind-mount target path")
+		return nil, err
 	}
 
 	return &csi.NodePublishVolumeResponse{}, nil
