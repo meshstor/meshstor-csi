@@ -113,10 +113,23 @@ for i in $(seq 1 "${RECYCLE_COUNT}"); do
 done
 pass "${TEST_NAME}: cumulative integrity across all cycles"
 
+# Capture PV name BEFORE cleanup so we can wait for it to be fully deleted —
+# PVC deletion triggers async controller-side DeleteVolume + reconciler
+# partition removal, which takes longer than 'kubectl delete pvc' returns.
+# Without the wait, the after-snapshot samples mid-cleanup state and the
+# numberOfVolumes counter still includes our partition.
+pv_to_wait="${vol_name}"
+
 cleanup_recycle
 
-snapshot_resources "after-${TEST_NAME}"
-assert_no_resource_leaks "before-${TEST_NAME}" "after-${TEST_NAME}" \
-	|| fail "${TEST_NAME}: resource leaks detected"
+if [ -n "${pv_to_wait}" ]; then
+	wait_pv_deleted "${pv_to_wait}" 120 \
+		|| die "${TEST_NAME}: PV ${pv_to_wait} not deleted within 120s"
+fi
 
-pass "${TEST_NAME}: no resource leaks"
+snapshot_resources "after-${TEST_NAME}"
+if assert_no_resource_leaks "before-${TEST_NAME}" "after-${TEST_NAME}"; then
+	pass "${TEST_NAME}: no resource leaks"
+else
+	fail "${TEST_NAME}: resource leaks detected"
+fi

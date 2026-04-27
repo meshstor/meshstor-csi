@@ -39,6 +39,9 @@ create_storageclass "${SC_NAME}" 1 1
 create_pvc "${pvc}" 1Gi "${SC_NAME}"
 wait_pvc_bound "${pvc}"
 
+# Capture PV name for the post-cleanup wait.
+pv_to_wait=$(get_pv_from_pvc "${pvc}")
+
 # Pod 1: rw, seeds the volume with a known file.
 log "Creating rw pod to seed the volume"
 cat <<EOF | kubectl apply -n "${TEST_NAMESPACE}" -f -
@@ -151,8 +154,14 @@ esac
 
 cleanup_readonly
 
-snapshot_resources "after-${TEST_NAME}"
-assert_no_resource_leaks "before-${TEST_NAME}" "after-${TEST_NAME}" \
-	|| fail "${TEST_NAME}: resource leaks detected"
+if [ -n "${pv_to_wait}" ]; then
+	wait_pv_deleted "${pv_to_wait}" 120 \
+		|| die "${TEST_NAME}: PV ${pv_to_wait} not deleted within 120s"
+fi
 
-pass "${TEST_NAME}: no resource leaks"
+snapshot_resources "after-${TEST_NAME}"
+if assert_no_resource_leaks "before-${TEST_NAME}" "after-${TEST_NAME}"; then
+	pass "${TEST_NAME}: no resource leaks"
+else
+	fail "${TEST_NAME}: resource leaks detected"
+fi

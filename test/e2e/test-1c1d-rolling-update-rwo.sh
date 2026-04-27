@@ -54,6 +54,11 @@ create_workload "${wl_name}" "${SC_NAME}" "" "${target_node}"
 wait_pvc_bound "${pvc}"
 wait_workload_ready "${wl_name}"
 
+# Capture PV name early so we can wait for full cleanup before the
+# after-snapshot. PVC delete returns immediately but controller-side
+# DeleteVolume + partition reconciliation is async (~10-30s).
+pv_to_wait=$(get_pv_from_pvc "${pvc}")
+
 old_pod=$(get_workload_pod "${wl_name}")
 [ -z "${old_pod}" ] && die "no initial pod"
 log "Initial pod ${old_pod} on ${target_node}"
@@ -119,9 +124,14 @@ done
 
 cleanup_rolling
 
-# Verify no resources leaked.
-snapshot_resources "after-${TEST_NAME}"
-assert_no_resource_leaks "before-${TEST_NAME}" "after-${TEST_NAME}" \
-	|| fail "${TEST_NAME}: resource leaks detected"
+if [ -n "${pv_to_wait}" ]; then
+	wait_pv_deleted "${pv_to_wait}" 120 \
+		|| die "${TEST_NAME}: PV ${pv_to_wait} not deleted within 120s"
+fi
 
-pass "${TEST_NAME}: no resource leaks"
+snapshot_resources "after-${TEST_NAME}"
+if assert_no_resource_leaks "before-${TEST_NAME}" "after-${TEST_NAME}"; then
+	pass "${TEST_NAME}: no resource leaks"
+else
+	fail "${TEST_NAME}: resource leaks detected"
+fi
