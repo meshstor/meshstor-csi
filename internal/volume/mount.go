@@ -21,9 +21,19 @@ const (
 	unmountForceTimeout = 10 * time.Second
 )
 
+// listMountPoints is the indirection used by every mount-table inspector in
+// this file. It is var (not const) so unit tests can replace the source of
+// mount-point data without monkey-patching k8s.io/mount-utils, which has
+// unreliable patching behavior under inlining.
+//
+//nolint:gochecknoglobals // test seam for mount-table inspection
+var listMountPoints = func() ([]mountutils.MountPoint, error) {
+	return mountutils.New("").List()
+}
+
 func IsMountedDevice(mdDeviceName string) (string, error) {
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
-	mountPoints, mountPointsErr := mountutils.New("").List()
+	mountPoints, mountPointsErr := listMountPoints()
 	if mountPointsErr != nil {
 		return "", mountPointsErr
 	}
@@ -38,7 +48,7 @@ func IsMountedDevice(mdDeviceName string) (string, error) {
 
 func IsMountedTargetPath(targetPath string) (string, error) {
 	cleanTargetPath := filepath.Clean(targetPath)
-	mountPoints, mountPointsErr := mountutils.New("").List()
+	mountPoints, mountPointsErr := listMountPoints()
 	if mountPointsErr != nil {
 		return "", mountPointsErr
 	}
@@ -52,20 +62,21 @@ func IsMountedTargetPath(targetPath string) (string, error) {
 	return "", nil
 }
 
+// IsMountedDeviceAndPath reports whether the given MD device is mounted at the
+// given path with strict equality on both. A partial match (path XOR device)
+// returns false with no error: an error there would block legal multi-pod
+// publish, where the device is already mounted at another pod's path.
 func IsMountedDeviceAndPath(mdDeviceName string, targetPath string) (bool, error) {
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
 	cleanTargetPath := filepath.Clean(targetPath)
-	mountPoints, err := mountutils.New("").List()
+	mountPoints, err := listMountPoints()
 	if err != nil {
 		return false, status.Errorf(codes.Unavailable, "Failed to list mount points: %v", err)
 	}
 
-	for _, mountPoint := range mountPoints { // short-circuit if already mounted
+	for _, mountPoint := range mountPoints {
 		if filepath.Clean(mountPoint.Path) == cleanTargetPath && mountPoint.Device == mdDevicePath {
 			return true, nil
-		}
-		if filepath.Clean(mountPoint.Path) == cleanTargetPath || mountPoint.Device == mdDevicePath {
-			return false, status.Errorf(codes.NotFound, "Target path %s already mounted by %s", targetPath, mountPoint.Device)
 		}
 	}
 
