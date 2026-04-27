@@ -171,6 +171,17 @@ wait_msvol_phase "${vol_name}" "Synced" 60 \
 wait_msvol_sync "${vol_name}" "100" 60 \
 	|| die "${TEST_NAME}: post-relocation sync did not reach 100%"
 
+# status.activeDevices is derived from sysfs and may lag a few seconds
+# behind the partition-list update after the imported remote member is
+# retired. Settle briefly before fine-grained CR assertions.
+elapsed=0
+while [ "${elapsed}" -lt 60 ]; do
+	a=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
+	[ "${a}" = "1" ] && break
+	sleep 3
+	elapsed=$((elapsed + 3))
+done
+
 assert_msvol_partition_nodes_excludes "${TEST_NAME}" "${vol_name}" "${original_node}"
 assert_msvol_partition_nodes_includes "${TEST_NAME}" "${vol_name}" "${new_node}"
 
