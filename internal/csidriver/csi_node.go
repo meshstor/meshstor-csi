@@ -483,6 +483,8 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 // The driver trusts the CO and bind-mounts the staged path to whatever
 // target_path it provides. Per-pod readonly is applied here (a remount,bind,ro
 // layered on top of the bind), not at Stage.
+//
+//nolint:funlen // self-heal block is documented; splitting hurts readability
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
 	wrappedErr := n.validateNodePublishVolumeRequest(req)
 	if wrappedErr != nil {
@@ -514,17 +516,41 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return &csi.NodePublishVolumeResponse{}, nil
 	}
 
-	// Verify Stage actually mounted the staging path. If staging is empty,
-	// the CO is calling Publish without a successful Stage — return
-	// FailedPrecondition so the CO retries Stage first.
+	// Self-heal: if the staging path isn't mounted, the MD was torn down
+	// (probe-driven cleanup after a disruption — see ProcessMDDevice). Pre-
+	// stage/publish-split, the old NodePublishVolume rebuilt the MD itself
+	// via FindOrAssembleMDDevice + MountMDDevice and the volume recovered
+	// without kubelet involvement. Kubelet does NOT re-call NodeStageVolume
+	// between pods unless NodeUnstageVolume fires first (which it doesn't
+	// under default RollingUpdate maxSurge=1), so returning FailedPrecondition
+	// here would livelock the recovery flow. Restore the pre-split self-
+	// healing semantic: if staging is gone, re-import the partitions, re-
+	// assemble the MD, re-mount staging, and proceed with the bind-mount.
 	stagingDevice, err := volume.IsMountedTargetPath(req.GetStagingTargetPath())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to inspect staging target path")
 		return nil, status.Errorf(codes.Internal, "Failed to inspect staging target path: %v", err)
 	}
 	if stagingDevice == "" {
-		csilog.LogErrorS(ctx, nil, "staging target path is not mounted; NodeStageVolume must succeed first")
-		return nil, status.Error(codes.FailedPrecondition, "Staging target path is not mounted; NodeStageVolume must succeed first")
+		csilog.LogInfoS(ctx, "staging target path not mounted, self-healing")
+		mdDeviceName, healErr := volume.FindOrAssembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId())
+		if healErr != nil {
+			csilog.LogErrorS(ctx, healErr, "failed to re-assemble MD device for self-heal")
+			return nil, healErr
+		}
+		mkErr := os.MkdirAll(req.GetStagingTargetPath(), 0o750) //nolint:mnd // expected directory permission
+		if mkErr != nil {
+			csilog.LogErrorS(ctx, mkErr, "failed to create staging target path during self-heal")
+			return nil, status.Errorf(codes.Internal, "Failed to create staging target path: %v", mkErr)
+		}
+		mountFlags := req.GetVolumeCapability().GetMount().GetMountFlags()
+		fsType := req.GetVolumeCapability().GetMount().GetFsType()
+		mountErr := volume.MountMDDevice(ctx, mdDeviceName, req.GetStagingTargetPath(), fsType, false, mountFlags)
+		if mountErr != nil {
+			csilog.LogErrorS(ctx, mountErr, "failed to remount staging target path during self-heal")
+			return nil, mountErr
+		}
+		csilog.LogInfoS(ctx, "self-healed staging target path", "mdDeviceName", mdDeviceName)
 	}
 
 	err = os.MkdirAll(req.GetTargetPath(), 0o750) //nolint:mnd // expected directory permission
