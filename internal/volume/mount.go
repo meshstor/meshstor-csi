@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	mountutils "k8s.io/mount-utils"
@@ -153,26 +152,29 @@ func BuildMountOptions(readonly bool, mountFlags []string) []string {
 	return options
 }
 
-func MountMDDevice(ctx context.Context, req *csi.NodePublishVolumeRequest, mdDeviceName string) error {
-	targetPath := req.GetTargetPath()
-	fsType := req.GetVolumeCapability().GetMount().GetFsType()
-	readonly := req.GetReadonly()
-	mountFlags := req.GetVolumeCapability().GetMount().GetMountFlags()
-
+// MountMDDevice mounts /dev/<mdDeviceName> at targetPath with the XFS options
+// produced by BuildMountOptions. It is idempotent: if the exact (device, path)
+// pair is already mounted, it returns nil without taking action.
+//
+// NodeStageVolume passes staging_target_path; the previous signature took a
+// *csi.NodePublishVolumeRequest, which Stage does not have.
+func MountMDDevice(ctx context.Context, mdDeviceName string, targetPath string, fsType string, readonly bool, mountFlags []string) error {
 	mounted, wrappedErr := IsMountedDeviceAndPath(mdDeviceName, targetPath)
 	if wrappedErr != nil {
 		return wrappedErr
 	}
-	if !mounted {
-		mdDevicePath := filepath.Join("/dev", mdDeviceName)
-		options := BuildMountOptions(readonly, mountFlags)
-
-		err := mountutils.New("").Mount(mdDevicePath, targetPath, fsType, options)
-		if err != nil {
-			return status.Errorf(codes.Internal, "Failed to mount device %s: %v", mdDeviceName, err)
-		}
-		csilog.LogInfoS(ctx, "mounted MD device")
+	if mounted {
+		return nil
 	}
+
+	mdDevicePath := filepath.Join("/dev", mdDeviceName)
+	options := BuildMountOptions(readonly, mountFlags)
+
+	err := mountutils.New("").Mount(mdDevicePath, targetPath, fsType, options)
+	if err != nil {
+		return status.Errorf(codes.Internal, "Failed to mount device %s: %v", mdDeviceName, err)
+	}
+	csilog.LogInfoS(ctx, "mounted MD device", "device", mdDeviceName, "targetPath", targetPath)
 
 	return nil
 }

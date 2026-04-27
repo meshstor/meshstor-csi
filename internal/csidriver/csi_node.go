@@ -414,7 +414,14 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		mdDeviceName = mdDevice.Name
 	}
 
-	wrappedErr = volume.MountMDDevice(ctx, req, mdDeviceName)
+	wrappedErr = volume.MountMDDevice(
+		ctx,
+		mdDeviceName,
+		req.GetTargetPath(),
+		req.GetVolumeCapability().GetMount().GetFsType(),
+		req.GetReadonly(),
+		req.GetVolumeCapability().GetMount().GetMountFlags(),
+	)
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to mount MD device")
 		return nil, wrappedErr
