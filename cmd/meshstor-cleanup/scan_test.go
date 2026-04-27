@@ -49,7 +49,7 @@ func TestBuildClaims(t *testing.T) {
 	}
 
 	if _, ok := claims[claimKey{nodeID: "node-2", partitionUUID: ""}]; ok {
-		t.Errorf("claims should skip entries with empty partitionUUID")
+		t.Error("claims should skip entries with empty partitionUUID")
 	}
 
 	if len(claims) != 3 {
@@ -75,7 +75,7 @@ func TestBuildVolumePrefixes(t *testing.T) {
 		}
 	}
 	if _, ok := prefixes["short-name"]; ok {
-		t.Errorf("short-name should not produce a prefix")
+		t.Error("short-name should not produce a prefix")
 	}
 	if len(prefixes) != 2 {
 		t.Errorf("prefixes size=%d, want 2", len(prefixes))

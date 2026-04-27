@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -14,6 +15,10 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
+
+// ErrLingeringHolders is returned when a partition still has kernel
+// holders after the tool's tear-down sequence finished.
+var ErrLingeringHolders = errors.New("partition still has holders after tear-down")
 
 // teardownAndRetire releases kernel state for a partition (nvmet
 // namespace, MD array) and then deletes its GPT entry. Order:
@@ -53,7 +58,7 @@ func teardownAndRetire(ctx context.Context, partition blkid.DeviceInfo) error {
 
 	lingering := blkid.GetDeviceHolders(partition.Name, true)
 	if len(lingering) > 0 {
-		return fmt.Errorf("partition %s still has holders after tear-down: %v", partition.Name, lingering)
+		return fmt.Errorf("%w: %s holders=%v", ErrLingeringHolders, partition.Name, lingering)
 	}
 
 	err = goparted.RemovePartition(ctx, &partition)

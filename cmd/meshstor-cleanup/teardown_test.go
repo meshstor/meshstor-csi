@@ -17,6 +17,12 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
+var (
+	errFakeNvmet  = errors.New("nvmet rm failed")
+	errFakeMDStop = errors.New("mdstop boom")
+)
+
+//nolint:paralleltest // gomonkey patches package globals
 func TestTeardownAndRetire_CleanSequence(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
@@ -62,6 +68,7 @@ func TestTeardownAndRetire_CleanSequence(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // gomonkey patches package globals
 func TestTeardownAndRetire_AbortsOnLingeringHolder(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
@@ -93,12 +100,13 @@ func TestTeardownAndRetire_AbortsOnLingeringHolder(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // gomonkey patches package globals
 func TestTeardownAndRetire_NvmetFailureAborts(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
 
 	patches.ApplyFunc(nvmeof.RemoveNamespaceByPartitionUUID, func(string) (bool, error) {
-		return false, errors.New("nvmet rm failed")
+		return false, errFakeNvmet
 	})
 	mdCalled := false
 	patches.ApplyFunc(mdraid.Stop, func(context.Context, string) error {
@@ -118,13 +126,14 @@ func TestTeardownAndRetire_NvmetFailureAborts(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // gomonkey patches package globals
 func TestTeardownAndRetire_MDStopFailureAborts(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
 
 	patches.ApplyFunc(nvmeof.RemoveNamespaceByPartitionUUID, func(string) (bool, error) { return false, nil })
 	patches.ApplyFunc(mdraid.Stop, func(context.Context, string) error {
-		return errors.New("mdstop boom")
+		return errFakeMDStop
 	})
 	rmCalled := false
 	patches.ApplyFunc(goparted.RemovePartition, func(context.Context, *blkid.DeviceInfo) error {
