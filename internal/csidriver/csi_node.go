@@ -516,23 +516,35 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return &csi.NodePublishVolumeResponse{}, nil
 	}
 
-	// Self-heal: if the staging path isn't mounted, the MD was torn down
-	// (probe-driven cleanup after a disruption — see ProcessMDDevice). Pre-
-	// stage/publish-split, the old NodePublishVolume rebuilt the MD itself
-	// via FindOrAssembleMDDevice + MountMDDevice and the volume recovered
-	// without kubelet involvement. Kubelet does NOT re-call NodeStageVolume
-	// between pods unless NodeUnstageVolume fires first (which it doesn't
-	// under default RollingUpdate maxSurge=1), so returning FailedPrecondition
-	// here would livelock the recovery flow. Restore the pre-split self-
-	// healing semantic: if staging is gone, re-import the partitions, re-
-	// assemble the MD, re-mount staging, and proceed with the bind-mount.
+	// Self-heal: pre-stage/publish-split, the old NodePublishVolume rebuilt
+	// the MD itself via FindOrAssembleMDDevice + MountMDDevice and the volume
+	// recovered without kubelet involvement. Kubelet does NOT re-call
+	// NodeStageVolume between pods unless NodeUnstageVolume fires first
+	// (which it doesn't under default RollingUpdate maxSurge=1), so the new
+	// thin-bind-mount Publish would otherwise livelock the recovery flow:
+	// every freshly-scheduled pod would inherit a dead MD via the bind-mount.
+	//
+	// Two trigger conditions, both restoring pre-split semantics:
+	//   1. staging is not mounted — probe-driven cleanup tore it down.
+	//   2. MD has no active members — staging is mounted but the underlying
+	//      array is dead (e.g. all-NVMe-oF-disconnect). Bind-mounting a dead
+	//      MD is the regression: the pod can't read or write, so kubelet
+	//      thinks Publish succeeded but the workload fails immediately.
+	//
+	// FindOrAssembleMDDevice's nested AssembleMDDevice tears down any pre-
+	// existing MD (UnmountMDDevice walks every mount of the device including
+	// per-pod bind targets) before re-creating from the reconnected
+	// partitions, so the previously-attached pods see EIO, kubelet fails
+	// them, and only the new pod's bind-mount targets the healthy MD.
 	stagingDevice, err := volume.IsMountedTargetPath(req.GetStagingTargetPath())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to inspect staging target path")
 		return nil, status.Errorf(codes.Internal, "Failed to inspect staging target path: %v", err)
 	}
-	if stagingDevice == "" {
-		csilog.LogInfoS(ctx, "staging target path not mounted, self-healing")
+	mdDevice, _ := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
+	mdHealthy := mdDevice != nil && mdraid.HasActiveMembers(*mdDevice)
+	if stagingDevice == "" || !mdHealthy {
+		csilog.LogInfoS(ctx, "self-healing volume staging", "stagingMounted", stagingDevice != "", "mdHealthy", mdHealthy)
 		mdDeviceName, healErr := volume.FindOrAssembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId())
 		if healErr != nil {
 			csilog.LogErrorS(ctx, healErr, "failed to re-assemble MD device for self-heal")
