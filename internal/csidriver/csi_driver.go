@@ -73,6 +73,28 @@ func NewDriver(endpoint string, nodeID string, role string) *Driver {
 	return driver
 }
 
+// NewDriverForTest constructs a Driver with a pre-built k8s client and no
+// gRPC listener — exclusively for unit tests of controller/node servers.
+func NewDriverForTest(k8sClient *k8s.Client) *Driver {
+	driver := &Driver{
+		k8sClient: k8sClient,
+	}
+	driver.node = nodeServer{k8sClient: k8sClient, nodeID: "test-node"}
+	driver.controller = controllerServer{
+		k8sClient:  k8sClient,
+		volumeLock: &driver.node.volumeLock,
+	}
+
+	return driver
+}
+
+// Controller exposes the internal controllerServer for unit tests.
+//
+//nolint:revive // unexported return is intentional for tests
+func (d *Driver) Controller() *controllerServer {
+	return &d.controller
+}
+
 func (d *Driver) Run() error {
 	err := d.initKubeClient()
 	if err != nil {

@@ -5,7 +5,6 @@ package csidriver
 
 import (
 	"context"
-	"os"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -14,9 +13,7 @@ import (
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/volume"
-	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
-	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -135,94 +132,36 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	}}, nil
 }
 
-// DeleteVolume deletes a volume.
-//
-//nolint:funlen // it is long, but still readable
+// DeleteVolume marks every partition as Deleting and returns Unavailable
+// until per-node reconcilers remove the partitions and the CR. The next call
+// observes NotFound and returns success. Idempotent for already-missing CRs.
 func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
 		csilog.LogErrorS(ctx, nil, "Volume id not provided")
 		return nil, status.Error(codes.InvalidArgument, "Volume id not provided")
 	}
 
-	// get volume CR
 	volumeCR, wrappedErr := d.k8sClient.GetVolume(ctx, req.GetVolumeId())
-	if wrappedErr != nil && status.Code(wrappedErr) != codes.NotFound {
+	if status.Code(wrappedErr) == codes.NotFound {
+		return &csi.DeleteVolumeResponse{}, nil
+	}
+	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
 	}
-	crFound := status.Code(wrappedErr) != codes.NotFound
-	if !crFound {
-		csilog.LogErrorS(ctx, nil, "MeshStorVolume CR is not found")
+
+	cascadeErr := d.k8sClient.RequestVolumeAllPartitionsDeletion(ctx, volumeCR)
+	if cascadeErr != nil {
+		csilog.LogErrorS(ctx, cascadeErr, "failed to mark all partitions as deleting")
+		return nil, status.Errorf(codes.Unavailable, "Failed to mark partitions as deleting: %v", cascadeErr)
 	}
 
-	// get node ID
-	nodeID := os.Getenv("NODE_NAME")
-	if nodeID == "" {
-		// if NODE_NAME is not set, we most likely are in sanity test environment
-		// and we should remove local partition
-		csilog.LogErrorS(ctx, nil, "NODE_NAME environment variable not set")
+	_, getErr := d.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	if status.Code(getErr) == codes.NotFound {
+		return &csi.DeleteVolumeResponse{}, nil
 	}
 
-	// find local partitions
-	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, req.GetVolumeId())
-	if err != nil {
-		return nil, err
-	}
-
-	// Only remove local partitions when CR is missing or in sanity test (no node ID),
-	// otherwise the reconciler handles removal after remote disconnect.
-	cleanupNodeID := nodeID
-	var removedPartitions []blkid.DeviceInfo
-	shouldRemoveLocally := !crFound || nodeID == ""
-	if len(localPartitions) > 0 && shouldRemoveLocally {
-		wrappedErr = d.volumeLock.Lock(req.GetVolumeId())
-		if wrappedErr != nil {
-			csilog.LogErrorS(ctx, wrappedErr, "failed to lock volume")
-			return nil, wrappedErr
-		}
-
-		for _, localPartition := range localPartitions {
-			err := volume.RemoveLocalPartition(ctx, &localPartition, nodeID, volumeCR)
-			if err != nil {
-				d.volumeLock.Unlock(req.GetVolumeId())
-				csilog.LogErrorS(ctx, err, "failed to remove local partition")
-
-				return nil, status.Errorf(codes.Unavailable, "Failed to remove local partition: %v", err)
-			}
-			removedPartitions = append(removedPartitions, localPartition)
-		}
-		d.volumeLock.Unlock(req.GetVolumeId())
-	} else if len(localPartitions) > 0 {
-		// partitions exist but reconciler will handle them; don't clean up CR entries
-		cleanupNodeID = ""
-	}
-
-	// cleanup volume CR
-	deleted, err := volume.CleanupLocalVolumeCR(ctx, d.k8sClient, req.GetVolumeId(), cleanupNodeID, volumeCR, removedPartitions)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to cleanup local volume CR")
-		return nil, status.Errorf(codes.Unavailable, "Failed to cleanup local volume CR: %v", err)
-	}
-	if !deleted {
-		// Mark all remaining partitions as Deleting so remote nodes' reconcilers
-		// pick them up for cleanup. Re-fetch the CR since CleanupLocalVolumeCR
-		// may have modified it.
-		volumeCR, wrappedErr = d.k8sClient.GetVolume(ctx, req.GetVolumeId())
-		if wrappedErr != nil {
-			csilog.LogErrorS(ctx, wrappedErr, "failed to re-fetch volume CR for deletion cascade")
-			return nil, wrappedErr
-		}
-		cascadeErr := d.k8sClient.RequestVolumeAllPartitionsDeletion(ctx, volumeCR)
-		if cascadeErr != nil {
-			csilog.LogErrorS(ctx, cascadeErr, "failed to mark all partitions as deleting")
-			return nil, status.Errorf(codes.Unavailable, "Failed to mark partitions as deleting: %v", cascadeErr)
-		}
-		csilog.LogErrorS(ctx, nil, "Not all partitions were deleted for volume")
-
-		return nil, status.Errorf(codes.Unavailable, "Not all partitions were deleted for volume %s", req.GetVolumeId())
-	}
-
-	return &csi.DeleteVolumeResponse{}, nil
+	return nil, status.Errorf(codes.Unavailable, "Not all partitions were deleted for volume %s", req.GetVolumeId())
 }
 
 // ControllerPublishVolume publish a volume.

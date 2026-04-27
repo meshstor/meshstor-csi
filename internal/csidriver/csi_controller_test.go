@@ -1,0 +1,86 @@
+// Copyright 2025, 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package csidriver_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/container-storage-interface/spec/lib/go/csi"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/csidriver"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
+)
+
+func newTestK8sClient(t *testing.T, objects ...runtime.Object) *k8s.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	err := meshstorv1.AddToScheme(scheme)
+	if err != nil {
+		t.Fatalf("add scheme: %v", err)
+	}
+	builder := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&meshstorv1.MeshStorVolume{})
+	for _, obj := range objects {
+		builder = builder.WithRuntimeObjects(obj)
+	}
+
+	return k8s.NewClient(builder.Build())
+}
+
+func TestDeleteVolume_NotFound_IsIdempotent(t *testing.T) {
+	t.Parallel()
+
+	driver := csidriver.NewDriverForTest(newTestK8sClient(t))
+	resp, err := driver.Controller().DeleteVolume(context.Background(), &csi.DeleteVolumeRequest{VolumeId: "pvc-missing"})
+	if err != nil {
+		t.Fatalf("expected nil err, got %v", err)
+	}
+	if resp == nil {
+		t.Fatal("expected non-nil response")
+	}
+}
+
+func TestDeleteVolume_WithPartitions_ReturnsUnavailableAndMarksDeleting(t *testing.T) {
+	t.Parallel()
+
+	vol := &meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-1"},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			CapacityBytes: 1 << 30,
+			ReplicaCount:  2,
+			StripeWidth:   1,
+		},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			Partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced},
+				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced},
+			},
+		},
+	}
+	cli := newTestK8sClient(t, vol)
+	driver := csidriver.NewDriverForTest(cli)
+
+	_, err := driver.Controller().DeleteVolume(context.Background(), &csi.DeleteVolumeRequest{VolumeId: "pvc-1"})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("expected Unavailable, got %v", status.Code(err))
+	}
+
+	got, err := cli.GetVolume(context.Background(), "pvc-1")
+	if err != nil {
+		t.Fatalf("get after delete: %v", err)
+	}
+	for _, p := range got.Status.Partitions {
+		if p.State != k8s.StateDeleting {
+			t.Fatalf("partition %s state=%q, want %q", p.PartitionUUID, p.State, k8s.StateDeleting)
+		}
+	}
+}
