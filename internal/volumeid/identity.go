@@ -119,6 +119,39 @@ func parsePartitionLabelNumber(label string, volumeSuffix string) int {
 	return num
 }
 
+// ParseLabelVolumePrefix extracts the 17-byte volume-ID prefix
+// (e.g. "pvc-00b37c01-6223") from a partition label produced by
+// GetPartitionLabel. Returns ok=false if the label does not match the
+// "meshstor-NNNN-<17-byte prefix starting with pvc->" shape.
+func ParseLabelVolumePrefix(label string) (string, bool) {
+	prefix := "meshstor-"
+	if !strings.HasPrefix(label, prefix) {
+		return "", false
+	}
+
+	rest := label[len(prefix):]
+	// rest should be "NNNN-<17-byte prefix>"
+	if len(rest) < 5 || rest[4] != '-' { //nolint:mnd // "NNNN-" is 5 chars
+		return "", false
+	}
+
+	numStr := rest[:4] //nolint:mnd // 4-digit sequence
+	num, err := strconv.Atoi(numStr)
+	if err != nil || num <= 0 {
+		return "", false
+	}
+
+	volumePrefix := rest[5:]
+	if len(volumePrefix) != 17 { //nolint:mnd // 17-byte volume prefix
+		return "", false
+	}
+	if !strings.HasPrefix(volumePrefix, "pvc-") {
+		return "", false
+	}
+
+	return volumePrefix, true
+}
+
 // GetMDDeviceUUID returns the MD UUID for the software RAID device.
 // Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777771-622344a49b2a07d927c803a7.
 func GetMDDeviceUUID(volumeID string) string {

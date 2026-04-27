@@ -323,3 +323,77 @@ func TestIsMDUUIDMismatch(t *testing.T) {
 		})
 	}
 }
+
+//nolint:funlen // it is just long, not complex
+func TestParseLabelVolumePrefix(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		in       string
+		wantPref string
+		wantOK   bool
+	}{
+		{
+			name:     "valid_seq_1",
+			in:       "meshstor-0001-pvc-00b37c01-6223",
+			wantPref: "pvc-00b37c01-6223",
+			wantOK:   true,
+		},
+		{
+			name:     "valid_seq_42",
+			in:       "meshstor-0042-pvc-deadbeef-0000",
+			wantPref: "pvc-deadbeef-0000",
+			wantOK:   true,
+		},
+		{
+			name:     "missing_meshstor_prefix",
+			in:       "other-0001-pvc-00b37c01-6223",
+			wantPref: "",
+			wantOK:   false,
+		},
+		{
+			name:     "missing_seq_dash",
+			in:       "meshstor-0001pvc-00b37c01-6223",
+			wantPref: "",
+			wantOK:   false,
+		},
+		{
+			name:     "non_numeric_seq",
+			in:       "meshstor-abcd-pvc-00b37c01-6223",
+			wantPref: "",
+			wantOK:   false,
+		},
+		{
+			name:     "wrong_prefix_length",
+			in:       "meshstor-0001-pvc-short",
+			wantPref: "",
+			wantOK:   false,
+		},
+		{
+			name:     "no_pvc_prefix_in_suffix",
+			in:       "meshstor-0001-xxx-00b37c01-6223",
+			wantPref: "",
+			wantOK:   false,
+		},
+		{
+			name:     "empty",
+			in:       "",
+			wantPref: "",
+			wantOK:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			gotPref, gotOK := volumeid.ParseLabelVolumePrefix(tt.in)
+			if gotOK != tt.wantOK {
+				t.Fatalf("ParseLabelVolumePrefix(%q) ok=%v, want %v", tt.in, gotOK, tt.wantOK)
+			}
+			if gotPref != tt.wantPref {
+				t.Fatalf("ParseLabelVolumePrefix(%q) prefix=%q, want %q", tt.in, gotPref, tt.wantPref)
+			}
+		})
+	}
+}
