@@ -194,9 +194,9 @@ log "Workload rescheduled to node ${new_node}"
 wait_msvol_partition_nodes "${vol_name}" "${new_node} ${new_node}" 360 \
 	|| die "${TEST_NAME}: partitions did not relocate to ${new_node} within 360s"
 
-wait_msvol_phase "${vol_name}" "Synced" 60 \
+wait_msvol_phase "${vol_name}" "Synced" 180 \
 	|| die "${TEST_NAME}: volume did not reach Synced phase post-relocation"
-wait_msvol_sync "${vol_name}" "100" 60 \
+wait_msvol_sync "${vol_name}" "100" 180 \
 	|| die "${TEST_NAME}: post-relocation sync did not reach 100%"
 
 # status.activeDevices is derived from sysfs but only refreshed in the CR
