@@ -14,6 +14,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/meshstor/meshstor-csi/internal/csidriver"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 )
 
 func main() {
@@ -21,8 +22,23 @@ func main() {
 	version := flag.Bool("version", false, "Print the version and exit.")
 	nodeID := flag.String("nodeid", "", "Node ID")
 	role := flag.String("role", "", "Role: controller or node")
+	const defaultRelocationReserve uint = 10
+	defaultRelocationReservePercent := flag.Uint(
+		"default-relocation-reserve-percent",
+		defaultRelocationReserve,
+		"Default minimum free-space percent reserved for relocation. Per-node label "+
+			"meshstor.io/relocation-reserve-percent overrides this. 0 disables the gate.",
+	)
 
 	flag.Parse()
+
+	clampedReserve := *defaultRelocationReservePercent
+	if clampedReserve > uint(nodeinfo.MaxRelocationReservePercent) {
+		klog.Warningf("--default-relocation-reserve-percent=%d clamped to %d",
+			clampedReserve, nodeinfo.MaxRelocationReservePercent)
+		clampedReserve = uint(nodeinfo.MaxRelocationReservePercent)
+	}
+	nodeinfo.SetDefaultRelocationReservePercent(uint8(clampedReserve)) //nolint:gosec // clamped to MaxRelocationReservePercent above
 
 	if *role == "" {
 		fileInfo, err := os.Stat("/sys/kernel/config/nvmet")
