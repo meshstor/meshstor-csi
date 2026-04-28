@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/samber/lo"
@@ -47,6 +48,19 @@ func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshst
 	return false, nil
 }
 
+// sortDevicesByFreeSpace sorts the slice in place by Status.BiggestUsableFreeSpace
+// descending. Stable sort means equal-free drives keep their input order, which
+// makes selection deterministic given the same MSND snapshot. Drives with an
+// unparseable free-space value sort last (treated as 0 free).
+func sortDevicesByFreeSpace(devices []meshstorv1.MeshStorNodeDevice) {
+	sort.SliceStable(devices, func(i, j int) bool {
+		freeI, _ := k8s.ParseHumanReadableSize(devices[i].Status.BiggestUsableFreeSpace)
+		freeJ, _ := k8s.ParseHumanReadableSize(devices[j].Status.BiggestUsableFreeSpace)
+
+		return freeI > freeJ
+	})
+}
+
 // selectAvailableDevices returns block devices suitable for partition creation.
 // When excludeOccupied is true, drives that already hold a partition listed in
 // existingPartitions are filtered out.
@@ -65,6 +79,8 @@ func selectAvailableDevices(
 	}
 
 	if !excludeOccupied {
+		sortDevicesByFreeSpace(selectedBlockDevices)
+
 		return selectedBlockDevices, nil
 	}
 
@@ -73,9 +89,12 @@ func selectAvailableDevices(
 		occupiedDrives[p.ParentName] = true
 	}
 
-	return lo.Filter(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) bool {
+	available := lo.Filter(selectedBlockDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) bool {
 		return !occupiedDrives[device.Spec.Device]
-	}), nil
+	})
+	sortDevicesByFreeSpace(available)
+
+	return available, nil
 }
 
 // createPartitionsOnDevices creates up to maxCount partitions of the given size
