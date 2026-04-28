@@ -57,14 +57,19 @@ snapshot matches:
                   name: healthz
                   protocol: TCP
               securityContext:
-                privileged: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                privileged: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                runAsUser: 65532
+                seccompProfile:
+                  type: RuntimeDefault
               volumeMounts:
                 - mountPath: /var/lib/csi/sockets/pluginproxy/
                   name: socket-dir
-                - mountPath: /run/udev
-                  name: udev
-                - mountPath: /dev
-                  name: dev
             - args:
                 - --csi-address=$(ADDRESS)
                 - --timeout=60s
@@ -148,6 +153,10 @@ snapshot matches:
             kubernetes.io/os: linux
           priorityClassName: system-cluster-critical
           securityContext:
+            fsGroup: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
             seccompProfile:
               type: RuntimeDefault
           serviceAccountName: meshstor-csi-controller
@@ -158,13 +167,5 @@ snapshot matches:
           volumes:
             - emptyDir: {}
               name: socket-dir
-            - hostPath:
-                path: /run/udev
-                type: Directory
-              name: udev
-            - hostPath:
-                path: /dev
-                type: Directory
-              name: dev
       updateStrategy:
         type: RollingUpdate

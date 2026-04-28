@@ -79,26 +79,43 @@ tests:
           path: spec.template.spec.securityContext.seccompProfile.type
           value: RuntimeDefault
 
-  - it: main container runs privileged by default
+  - it: pod-level securityContext sets runAsNonRoot
     asserts:
       - equal:
-          path: spec.template.spec.containers[0].securityContext.privileged
+          path: spec.template.spec.securityContext.runAsNonRoot
           value: true
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 65532
 
-  - it: capabilities.add is still configurable when user opts in (e.g. privileged=false)
-    set:
-      controller:
-        containerSecurityContext:
-          privileged: false
-          capabilities:
-            add: [SYS_ADMIN]
+  - it: main container does NOT run privileged by default
     asserts:
       - equal:
           path: spec.template.spec.containers[0].securityContext.privileged
           value: false
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+          value: 65532
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
       - contains:
-          path: spec.template.spec.containers[0].securityContext.capabilities.add
-          content: SYS_ADMIN
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          content: ALL
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.seccompProfile.type
+          value: RuntimeDefault
+
+  - it: controller pod has no hostPath volumes
+    asserts:
+      - notExists:
+          path: spec.template.spec.volumes[?(@.hostPath)]
 
   - it: sidecars are locked down (non-privileged, caps dropped, RO root)
     asserts:
@@ -192,13 +209,13 @@ tests:
           path: spec.template.spec.terminationGracePeriodSeconds
           value: 120
 
-  - it: csi-plugin container has no default capabilities.add (privileged=true already grants all caps)
+  - it: csi-plugin container has no default capabilities.add
     asserts:
       - equal:
           path: spec.template.spec.containers[0].name
           value: csi-plugin
       - notExists:
-          path: spec.template.spec.containers[0].securityContext.capabilities
+          path: spec.template.spec.containers[0].securityContext.capabilities.add
 
   - it: sidecars.provisioner.resources propagates to csi-provisioner container
     set:
