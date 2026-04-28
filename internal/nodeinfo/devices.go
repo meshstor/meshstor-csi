@@ -95,16 +95,26 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volumeC
 		if err != nil {
 			return nil, err
 		}
-		knownCount, unknownCount := countCSIPartitions(ctx, deviceCR.Spec.Device, volumeCRs)
+		local, remote, unknown := countCSIPartitionsByLocality(ctx, deviceCR.Spec.Device, n.NodeID, volumeCRs)
 		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{
 			BiggestUsableFreeSpace: k8s.GetHumanReadableSize(biggestUsableFreeSpace),
-			NumberOfVolumes:        knownCount,
-			NumberOfUnknownVolumes: unknownCount,
+			LocalPartitions:        local,
+			RemotePartitions:       remote,
+			UnknownPartitions:      unknown,
 			UpdatedAt:              &metav1.Time{Time: time.Now()},
 		}
 	}
 
 	return selectedDevices, nil
+}
+
+// usedPartitions returns the count of MeshStor-owned partitions on the device
+// that are claimed by some volume CR — both locally consumed (volume's MD on
+// this node) and exported via NVMe-oF for a remote node's MD. Orphan
+// (unknown) partitions are excluded since they do not reflect active CSI
+// I/O contention.
+func usedPartitions(d meshstorv1.MeshStorNodeDevice) uint16 {
+	return d.Status.LocalPartitions + d.Status.RemotePartitions
 }
 
 func (n NodeInfo) GetMultiQueueRatio(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, capacityBytes uint64) (float64, error) {
@@ -116,14 +126,16 @@ func (n NodeInfo) GetMultiQueueRatio(ctx context.Context, volumeCRs []meshstorv1
 		return math.MaxFloat64, nil
 	}
 	minMultiQueueRatio := slices.MinFunc(selectedDevices, func(a, b meshstorv1.MeshStorNodeDevice) int {
-		if a.Status.NumberOfVolumes == 0 {
+		aUsed := usedPartitions(a)
+		if aUsed == 0 {
 			return 1
 		}
-		aMultiQueueRatio := float64(a.Spec.MultiQueue) / float64(a.Status.NumberOfVolumes)
-		if b.Status.NumberOfVolumes == 0 {
+		aMultiQueueRatio := float64(a.Spec.MultiQueue) / float64(aUsed)
+		bUsed := usedPartitions(b)
+		if bUsed == 0 {
 			return -1
 		}
-		bMultiQueueRatio := float64(b.Spec.MultiQueue) / float64(b.Status.NumberOfVolumes)
+		bMultiQueueRatio := float64(b.Spec.MultiQueue) / float64(bUsed)
 		if aMultiQueueRatio > bMultiQueueRatio {
 			return 1
 		}
@@ -133,11 +145,12 @@ func (n NodeInfo) GetMultiQueueRatio(ctx context.Context, volumeCRs []meshstorv1
 
 		return 0
 	})
-	if minMultiQueueRatio.Status.NumberOfVolumes == 0 {
+	minUsed := usedPartitions(minMultiQueueRatio)
+	if minUsed == 0 {
 		return math.MaxFloat64, nil
 	}
 
-	return float64(minMultiQueueRatio.Spec.MultiQueue) / float64(minMultiQueueRatio.Status.NumberOfVolumes), nil
+	return float64(minMultiQueueRatio.Spec.MultiQueue) / float64(minUsed), nil
 }
 
 // getSelectedBlockDevices gets the selected block devices for the node.
@@ -226,18 +239,6 @@ func findVolumeByPartitionUUID(partitionUUID string, volumeCRs []meshstorv1.Mesh
 	return nil
 }
 
-func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.MeshStorVolume) bool {
-	for _, volumeCR := range volumeCRs {
-		for _, crPartition := range volumeCR.Status.Partitions {
-			if crPartition.PartitionUUID == localPartition.PartitionUUID {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
 // countCSIPartitionsByLocality scans MeshStor-owned partitions on deviceName
 // and classifies each as local (its owning volume's MD is on nodeID), remote
 // (owned by a volume whose MD is on a different node, or pre-assembly with
@@ -276,29 +277,6 @@ func countCSIPartitionsByLocality(
 	return local, remote, unknown
 }
 
-func countCSIPartitions(ctx context.Context, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {
-	devices, err := devicecache.GetDevices(ctx)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to get devices for partition count")
-		return 0, 0
-	}
-
-	knownCount := uint16(0)
-	unknownCount := uint16(0)
-	for _, partition := range devices {
-		if partition.ParentName != deviceName || !volumeid.IsMeshstorPartition(partition) {
-			continue
-		}
-		if isPartitionKnown(partition, volumeCRs) {
-			knownCount++
-			continue
-		}
-		unknownCount++
-	}
-
-	return knownCount, unknownCount
-}
-
 // LogOrphanPartitions logs each MeshStor-owned partition on deviceName that has no corresponding MeshStorVolume CR.
 func LogOrphanPartitions(ctx context.Context, localNodeID string, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) {
 	devices, err := devicecache.GetDevices(ctx)
@@ -311,7 +289,7 @@ func LogOrphanPartitions(ctx context.Context, localNodeID string, deviceName str
 		if partition.ParentName != deviceName || !volumeid.IsMeshstorPartition(partition) {
 			continue
 		}
-		if isPartitionKnown(partition, volumeCRs) {
+		if findVolumeByPartitionUUID(partition.PartitionUUID, volumeCRs) != nil {
 			continue
 		}
 		csilog.LogInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))

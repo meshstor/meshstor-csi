@@ -31,7 +31,7 @@ func newFakeClientWithDevice(t *testing.T, dev *meshstorv1.MeshStorNodeDevice) *
 	return k8s.NewClient(builder.Build())
 }
 
-func makeDevice(numberOfVolumes uint16) *meshstorv1.MeshStorNodeDevice {
+func makeDevice(localPartitions uint16) *meshstorv1.MeshStorNodeDevice {
 	nodeLabel, err := k8s.GetNodeLabelFromName(testNodeA)
 	if err != nil {
 		panic(err)
@@ -47,7 +47,7 @@ func makeDevice(numberOfVolumes uint16) *meshstorv1.MeshStorNodeDevice {
 			Device: "nvme0n1",
 		},
 		Status: meshstorv1.MeshStorNodeDeviceStatus{
-			NumberOfVolumes: numberOfVolumes,
+			LocalPartitions: localPartitions,
 			UpdatedAt:       &metav1.Time{Time: metav1.Now().Time},
 		},
 	}
@@ -63,16 +63,17 @@ func getDevice(t *testing.T, cli *k8s.Client) *meshstorv1.MeshStorNodeDevice {
 	return &dev
 }
 
-func TestUpdateDeviceStats_ClearsVolumeCountOnZero(t *testing.T) {
+func TestUpdateDeviceStats_ClearsPartitionCountsOnZero(t *testing.T) {
 	t.Parallel()
 
 	seeded := makeDevice(2)
 	cli := newFakeClientWithDevice(t, seeded)
 
 	// Simulate a reconcile tick after the last volume on this device was
-	// deleted: computed status has NumberOfVolumes == 0. Prior to the
-	// RawPatch fix, encoding/json would drop the zero value via omitempty
-	// and the field on the CR would remain at 2.
+	// deleted: computed status has all three partition counters at 0.
+	// Prior to the RawPatch fix, encoding/json would drop the zero values
+	// via omitempty and the fields on the CR would stay at their seeded
+	// values.
 	fresh := &meshstorv1.MeshStorNodeDevice{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   testDeviceName,
@@ -80,8 +81,9 @@ func TestUpdateDeviceStats_ClearsVolumeCountOnZero(t *testing.T) {
 		},
 		Spec: seeded.Spec,
 		Status: meshstorv1.MeshStorNodeDeviceStatus{
-			NumberOfVolumes:        0,
-			NumberOfUnknownVolumes: 0,
+			LocalPartitions:        0,
+			RemotePartitions:       0,
+			UnknownPartitions:      0,
 			BiggestUsableFreeSpace: "100Gi",
 			UpdatedAt:              &metav1.Time{Time: metav1.Now().Time},
 		},
@@ -90,7 +92,11 @@ func TestUpdateDeviceStats_ClearsVolumeCountOnZero(t *testing.T) {
 	require.NoError(t, err)
 
 	got := getDevice(t, cli)
-	assert.Equal(t, uint16(0), got.Status.NumberOfVolumes,
-		"numberOfVolumes must be reset to 0 after all volumes deleted")
+	assert.Equal(t, uint16(0), got.Status.LocalPartitions,
+		"localPartitions must be reset to 0 after all volumes deleted")
+	assert.Equal(t, uint16(0), got.Status.RemotePartitions,
+		"remotePartitions must be reset to 0 after all volumes deleted")
+	assert.Equal(t, uint16(0), got.Status.UnknownPartitions,
+		"unknownPartitions must be reset to 0 after all volumes deleted")
 	assert.Equal(t, "100Gi", got.Status.BiggestUsableFreeSpace)
 }

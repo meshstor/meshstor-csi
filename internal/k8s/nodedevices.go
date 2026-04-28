@@ -179,8 +179,9 @@ func (c *Client) UpdateDeviceStats(ctx context.Context, nodeID string, selectedD
 		// RawPatch bypasses the tag and writes every field verbatim.
 		body := map[string]any{
 			"biggestUsableFreeSpace": computedStatus.BiggestUsableFreeSpace,
-			"numberOfVolumes":        computedStatus.NumberOfVolumes,
-			"numberOfUnknownVolumes": computedStatus.NumberOfUnknownVolumes,
+			"localPartitions":        computedStatus.LocalPartitions,
+			"remotePartitions":       computedStatus.RemotePartitions,
+			"unknownPartitions":      computedStatus.UnknownPartitions,
 			"updatedAt":              computedStatus.UpdatedAt,
 		}
 		raw, err := json.Marshal(map[string]any{"status": body})

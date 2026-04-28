@@ -30,11 +30,14 @@ spec:
     - jsonPath: .spec.serial
       name: Serial
       type: string
-    - jsonPath: .status.numberOfVolumes
-      name: NumberOfVolumes
+    - jsonPath: .status.localPartitions
+      name: LocalPartitions
       type: number
-    - jsonPath: .status.numberOfUnknownVolumes
-      name: NumberOfUnknownVolumes
+    - jsonPath: .status.remotePartitions
+      name: RemotePartitions
+      type: number
+    - jsonPath: .status.unknownPartitions
+      name: UnknownPartitions
       type: number
     - jsonPath: .spec.multiQueue
       name: MultiQueue
@@ -99,9 +102,11 @@ spec:
             properties:
               biggestUsableFreeSpace:
                 type: string
-              numberOfUnknownVolumes:
+              localPartitions:
                 type: integer
-              numberOfVolumes:
+              remotePartitions:
+                type: integer
+              unknownPartitions:
                 type: integer
               updatedAt:
                 format: date-time
