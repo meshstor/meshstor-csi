@@ -110,9 +110,25 @@ spec:
             - --csi-address=$(ADDRESS)
             - --timeout=60s
             - --v=5
+            - --leader-election
+            - --http-endpoint=:8081
           env:
             - name: ADDRESS
               value: /var/lib/csi/sockets/pluginproxy/csi.sock
+          ports:
+            - containerPort: 8081
+              name: provisioner-hp
+              protocol: TCP
+          livenessProbe:
+            failureThreshold: 1
+            httpGet:
+              path: /healthz/leader-election
+              port: provisioner-hp
+              scheme: HTTP
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            successThreshold: 1
+            timeoutSeconds: 10
           {{- with .Values.sidecars.provisioner.resources }}
           resources:
             {{- toYaml . | nindent 12 }}

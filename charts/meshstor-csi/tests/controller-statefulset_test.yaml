@@ -280,6 +280,51 @@ tests:
           path: spec.template.spec.containers[3].resources.requests.memory
           value: 10Mi
 
+  - it: csi-provisioner has --leader-election arg
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: csi-provisioner
+      - contains:
+          path: spec.template.spec.containers[1].args
+          content: --leader-election
+      - contains:
+          path: spec.template.spec.containers[1].args
+          content: --http-endpoint=:8081
+
+  - it: csi-provisioner exposes provisioner-hp port 8081
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: csi-provisioner
+      - equal:
+          path: spec.template.spec.containers[1].ports[0].name
+          value: provisioner-hp
+      - equal:
+          path: spec.template.spec.containers[1].ports[0].containerPort
+          value: 8081
+
+  - it: csi-provisioner has /healthz/leader-election liveness probe
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: csi-provisioner
+      - equal:
+          path: spec.template.spec.containers[1].livenessProbe.httpGet.path
+          value: /healthz/leader-election
+      - equal:
+          path: spec.template.spec.containers[1].livenessProbe.httpGet.port
+          value: provisioner-hp
+      - equal:
+          path: spec.template.spec.containers[1].livenessProbe.failureThreshold
+          value: 1
+      - equal:
+          path: spec.template.spec.containers[1].livenessProbe.periodSeconds
+          value: 20
+      - equal:
+          path: spec.template.spec.containers[1].livenessProbe.timeoutSeconds
+          value: 10
+
   - it: snapshot matches
     asserts:
       - matchSnapshot: {}
