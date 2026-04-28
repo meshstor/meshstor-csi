@@ -5,6 +5,7 @@ package nodeinfo_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -241,5 +242,216 @@ func TestRankedNodeIDs(t *testing.T) {
 		if nodeID != expected[i] {
 			t.Fatalf("ranked[%d]=%q, want %q", i, nodeID, expected[i])
 		}
+	}
+}
+
+//nolint:funlen // table-driven tests
+func TestHasRelocationReserve(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	makeDrive := func(name, size, free string) meshstorv1.MeshStorNodeDevice {
+		return meshstorv1.MeshStorNodeDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: name, Size: size},
+			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: free},
+		}
+	}
+
+	tests := []struct {
+		name    string
+		node    nodeinfo.NodeInfo
+		wantOK  bool
+		comment string
+	}{
+		{
+			name:    "P0_disabled_passes_even_with_full_drives",
+			node:    nodeinfo.NodeInfo{RelocationReservePercent: 0, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "1Ti", "1Mi")}},
+			wantOK:  true,
+			comment: "P=0 means gate disabled; helper short-circuits to true",
+		},
+		{
+			name:    "no_drives_passes_helper",
+			node:    nodeinfo.NodeInfo{RelocationReservePercent: 10, PreSelectedDevices: nil},
+			wantOK:  true,
+			comment: "N=0: helper defers to next filter (countDrivesWithCapacity will exclude this node)",
+		},
+		{
+			name: "uniform_drives_all_above_trigger_pass",
+			node: nodeinfo.NodeInfo{
+				RelocationReservePercent: 20,
+				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+					makeDrive("a", "1Ti", "300Gi"),
+					makeDrive("b", "1Ti", "300Gi"),
+					makeDrive("c", "1Ti", "300Gi"),
+					makeDrive("d", "1Ti", "300Gi"),
+				},
+			},
+			wantOK: true,
+		},
+		{
+			name: "uniform_drives_one_below_trigger_fails",
+			node: nodeinfo.NodeInfo{
+				NodeID:                   "uniform-fail",
+				RelocationReservePercent: 20,
+				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+					makeDrive("a", "1Ti", "300Gi"),
+					makeDrive("b", "1Ti", "300Gi"),
+					makeDrive("c", "1Ti", "300Gi"),
+					makeDrive("d", "1Ti", "100Gi"),
+				},
+			},
+			wantOK: false,
+		},
+		{
+			name: "non_uniform_3x1Ti_plus_1x4Ti_all_above",
+			node: nodeinfo.NodeInfo{
+				RelocationReservePercent: 20,
+				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+					makeDrive("a", "1Ti", "400Gi"),
+					makeDrive("b", "1Ti", "400Gi"),
+					makeDrive("c", "1Ti", "400Gi"),
+					makeDrive("d", "4Ti", "400Gi"),
+				},
+			},
+			wantOK: true,
+		},
+		{
+			name: "non_uniform_small_drive_below_trigger_fails",
+			node: nodeinfo.NodeInfo{
+				NodeID:                   "non-uniform-small-fail",
+				RelocationReservePercent: 20,
+				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+					makeDrive("a", "1Ti", "300Gi"),
+					makeDrive("b", "1Ti", "400Gi"),
+					makeDrive("c", "1Ti", "400Gi"),
+					makeDrive("d", "4Ti", "400Gi"),
+				},
+			},
+			wantOK: false,
+		},
+		{
+			name: "non_uniform_large_drive_below_trigger_fails",
+			node: nodeinfo.NodeInfo{
+				NodeID:                   "non-uniform-large-fail",
+				RelocationReservePercent: 20,
+				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+					makeDrive("a", "1Ti", "400Gi"),
+					makeDrive("b", "1Ti", "400Gi"),
+					makeDrive("c", "1Ti", "400Gi"),
+					makeDrive("d", "4Ti", "300Gi"),
+				},
+			},
+			wantOK: false,
+		},
+		{
+			name: "unparseable_free_fails_gate",
+			node: nodeinfo.NodeInfo{
+				NodeID:                   "bad-free",
+				RelocationReservePercent: 10,
+				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+					makeDrive("a", "1Ti", "garbage"),
+				},
+			},
+			wantOK: false,
+		},
+		{
+			name: "unparseable_size_fails_gate",
+			node: nodeinfo.NodeInfo{
+				NodeID:                   "bad-size",
+				RelocationReservePercent: 10,
+				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+					makeDrive("a", "garbage", "100Gi"),
+				},
+			},
+			wantOK: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := nodeinfo.HasRelocationReserve(ctx, tt.node)
+			if got != tt.wantOK {
+				t.Fatalf("HasRelocationReserve = %v, want %v (%s)", got, tt.wantOK, tt.comment)
+			}
+		})
+	}
+}
+
+//nolint:funlen // table fixtures expand the function length
+func TestScoreNodesRespectsRelocationReserve(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	nodes := map[string]nodeinfo.NodeInfo{
+		"local-node": {
+			NodeID:          "local-node",
+			IsLocal:         true,
+			IsTCPReachable:  true,
+			IsRDMAReachable: true,
+		},
+		// Has reserve, well above trigger — should be picked.
+		"good-node": {
+			NodeID:                   "good-node",
+			Ready:                    true,
+			IsTCPReachable:           true,
+			RelocationReservePercent: 20,
+			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "good-node-nvme0n1"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Size: "1Ti"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "500Gi"},
+				},
+			},
+		},
+		// Has reserve, but the single drive is below the trigger — should be excluded.
+		// P=20, N=1, S=1Ti → T=204.8Gi. Free=100Gi < T.
+		"low-reserve-node": {
+			NodeID:                   "low-reserve-node",
+			Ready:                    true,
+			IsTCPReachable:           true,
+			RelocationReservePercent: 20,
+			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "low-reserve-node-nvme0n1"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Size: "1Ti"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "100Gi"},
+				},
+			},
+		},
+		// P=0 → gate disabled even with very low free space (relative to drive size).
+		"reserve-disabled-node": {
+			NodeID:                   "reserve-disabled-node",
+			Ready:                    true,
+			IsTCPReachable:           true,
+			RelocationReservePercent: 0,
+			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "reserve-disabled-node-nvme0n1"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Size: "1Ti"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "50Gi"},
+				},
+			},
+		},
+	}
+
+	capacityBytes := uint64(10 * 1024 * 1024 * 1024) // 10Gi — well below 50Gi free
+	scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+	ranked := nodeinfo.RankedNodeIDs(scores)
+
+	contains := func(id string) bool {
+		return slices.Contains(ranked, id)
+	}
+
+	if !contains("good-node") {
+		t.Errorf("good-node should be in ranked nodes; got %v", ranked)
+	}
+	if !contains("reserve-disabled-node") {
+		t.Errorf("reserve-disabled-node (P=0) should be in ranked nodes; got %v", ranked)
+	}
+	if contains("low-reserve-node") {
+		t.Errorf("low-reserve-node should be filtered out by reserve gate; got %v", ranked)
 	}
 }

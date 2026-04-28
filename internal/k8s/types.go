@@ -16,10 +16,11 @@ import (
 const TickInterval = 10 * time.Second
 
 const (
-	SelectedBlockDevicesLabelKey = "meshstor.io/selected-block-devices"
-	NodeLabelPrefix              = "meshstor.io/node-"
-	AddressTCPLabelKey           = "meshstor.io/nvme-over-tcp-address"
-	AddressRDMALabelKey          = "meshstor.io/nvme-over-rdma-address"
+	SelectedBlockDevicesLabelKey     = "meshstor.io/selected-block-devices"
+	NodeLabelPrefix                  = "meshstor.io/node-"
+	AddressTCPLabelKey               = "meshstor.io/nvme-over-tcp-address"
+	AddressRDMALabelKey              = "meshstor.io/nvme-over-rdma-address"
+	RelocationReservePercentLabelKey = "meshstor.io/relocation-reserve-percent"
 )
 
 const (

@@ -4,6 +4,7 @@
 package nodeinfo //nolint:testpackage // tests unexported helpers
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -122,5 +123,96 @@ func TestNodeInfo_ShouldLogImportErrors(t *testing.T) {
 	}
 	if (NodeInfo{Ready: false}).ShouldLogImportErrors() {
 		t.Fatal("Ready=false should suppress")
+	}
+}
+
+//nolint:funlen // table-driven tests
+func TestResolveRelocationReservePercent(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		labels         map[string]string
+		clusterDefault uint8
+		want           uint8
+	}{
+		{name: "label_absent_falls_back_to_default", labels: nil, clusterDefault: 10, want: 10},
+		{name: "empty_labels_falls_back_to_default", labels: map[string]string{}, clusterDefault: 25, want: 25},
+		{
+			name:           "label_overrides_default",
+			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "30"},
+			clusterDefault: 10,
+			want:           30,
+		},
+		{
+			name:           "label_zero_disables_for_this_node",
+			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "0"},
+			clusterDefault: 10,
+			want:           0,
+		},
+		{
+			name:           "label_at_max_accepted",
+			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "100"},
+			clusterDefault: 10,
+			want:           100,
+		},
+		{
+			name:           "label_above_max_falls_back_to_default",
+			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "150"},
+			clusterDefault: 10,
+			want:           10,
+		},
+		{
+			name:           "label_negative_falls_back_to_default",
+			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "-5"},
+			clusterDefault: 10,
+			want:           10,
+		},
+		{
+			name:           "label_garbage_falls_back_to_default",
+			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "abc"},
+			clusterDefault: 10,
+			want:           10,
+		},
+		{
+			name:           "label_empty_string_falls_back_to_default",
+			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": ""},
+			clusterDefault: 10,
+			want:           10,
+		},
+	}
+
+	ctx := context.Background()
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := resolveRelocationReservePercent(ctx, tt.labels, tt.clusterDefault, "test-node")
+			if got != tt.want {
+				t.Fatalf("resolveRelocationReservePercent = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // mutates package-level state, must run sequentially
+func TestSetDefaultRelocationReservePercent(t *testing.T) {
+	original := defaultRelocationReservePercent
+	t.Cleanup(func() { defaultRelocationReservePercent = original })
+
+	SetDefaultRelocationReservePercent(0)
+	if defaultRelocationReservePercent != 0 {
+		t.Fatalf("after SetDefaultRelocationReservePercent(0): got %d, want 0", defaultRelocationReservePercent)
+	}
+
+	SetDefaultRelocationReservePercent(50)
+	if defaultRelocationReservePercent != 50 {
+		t.Fatalf("after SetDefaultRelocationReservePercent(50): got %d, want 50", defaultRelocationReservePercent)
+	}
+
+	SetDefaultRelocationReservePercent(200)
+	if defaultRelocationReservePercent != MaxRelocationReservePercent {
+		t.Fatalf("after SetDefaultRelocationReservePercent(200): got %d, want clamp to %d",
+			defaultRelocationReservePercent, MaxRelocationReservePercent)
 	}
 }

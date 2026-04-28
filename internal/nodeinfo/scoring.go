@@ -64,6 +64,10 @@ func ScoreNodes(
 			continue
 		}
 
+		if !HasRelocationReserve(ctx, node) {
+			continue
+		}
+
 		// Count drives with sufficient free space.
 		// For remote nodes we use PreSelectedDevices and their BiggestUsableFreeSpace
 		// from the MeshStorNodeDevice status to avoid probing remote disks.
@@ -177,4 +181,79 @@ func estimateLatency(node NodeInfo) time.Duration {
 	}
 
 	return network.EstimatedTCPLatency
+}
+
+// HasRelocationReserve reports whether the node still satisfies its
+// relocation-reserve threshold. The check is per-drive: a drive fails the
+// gate if its BiggestUsableFreeSpace falls below
+//
+//	T = (P * sum(Spec.Size)) / (100 * N)
+//
+// where P is RelocationReservePercent and N is the number of selected
+// drives. Unparseable Spec.Size or BiggestUsableFreeSpace fails the gate
+// (we err on the strict side: an unreadable status is not a license to
+// silently bypass the reserve). P == 0 disables the gate; N == 0 returns
+// true and lets the next filter (countDrivesWithCapacity) exclude the node.
+//
+// On a real reserve breach the function emits a structured warning log
+// naming the first failing drive and its free bytes — additional drives
+// below trigger surface on subsequent reconcile cycles.
+func HasRelocationReserve(ctx context.Context, node NodeInfo) bool {
+	if node.RelocationReservePercent == 0 {
+		return true
+	}
+
+	driveCount := len(node.PreSelectedDevices)
+	if driveCount == 0 {
+		return true
+	}
+
+	var totalSize int64
+	for _, drive := range node.PreSelectedDevices {
+		size, err := k8s.ParseHumanReadableSize(drive.Spec.Size)
+		if err != nil || size <= 0 {
+			csilog.LogWarningS(ctx, "node lacks relocation reserve, skipping",
+				"nodeID", node.NodeID,
+				"reservePercent", node.RelocationReservePercent,
+				"reason", "unparseable drive size",
+				"failingDrive", drive.Spec.Device,
+				"driveSize", drive.Spec.Size,
+			)
+
+			return false
+		}
+		totalSize += size
+	}
+
+	// T = (P * S) / (100 * N) — multiply before dividing for integer precision.
+	trigger := (int64(node.RelocationReservePercent) * totalSize) / (100 * int64(driveCount)) //nolint:mnd // 100 is the percent denominator
+
+	for _, drive := range node.PreSelectedDevices {
+		freeSpace, err := k8s.ParseHumanReadableSize(drive.Status.BiggestUsableFreeSpace)
+		if err != nil {
+			csilog.LogWarningS(ctx, "node lacks relocation reserve, skipping",
+				"nodeID", node.NodeID,
+				"reservePercent", node.RelocationReservePercent,
+				"trigger", trigger,
+				"reason", "unparseable free space",
+				"failingDrive", drive.Spec.Device,
+				"freeSpaceRaw", drive.Status.BiggestUsableFreeSpace,
+			)
+
+			return false
+		}
+		if freeSpace < trigger {
+			csilog.LogWarningS(ctx, "node lacks relocation reserve, skipping",
+				"nodeID", node.NodeID,
+				"reservePercent", node.RelocationReservePercent,
+				"trigger", trigger,
+				"failingDrive", drive.Spec.Device,
+				"freeBytes", freeSpace,
+			)
+
+			return false
+		}
+	}
+
+	return true
 }

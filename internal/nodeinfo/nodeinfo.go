@@ -5,6 +5,7 @@ package nodeinfo
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -13,18 +14,76 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 type NodeInfo struct {
-	NodeID             string
-	RDMAAddresses      string
-	TCPAddresses       string
-	IsRDMAReachable    bool
-	IsTCPReachable     bool
-	IsLocal            bool
-	Unschedulable      bool
-	Ready              bool
-	PreSelectedDevices []meshstorv1.MeshStorNodeDevice
+	NodeID                   string
+	RDMAAddresses            string
+	TCPAddresses             string
+	IsRDMAReachable          bool
+	IsTCPReachable           bool
+	IsLocal                  bool
+	Unschedulable            bool
+	Ready                    bool
+	RelocationReservePercent uint8
+	PreSelectedDevices       []meshstorv1.MeshStorNodeDevice
+}
+
+// MaxRelocationReservePercent caps the reserve at 100%. Values above the cap
+// (label or CLI flag) are clamped — the gate is a soft policy knob, not a
+// reason to refuse to start.
+const MaxRelocationReservePercent uint8 = 100
+
+//nolint:gochecknoglobals // package-level default is set once at startup from cmd/main.go
+var defaultRelocationReservePercent uint8
+
+// SetDefaultRelocationReservePercent stores the cluster-wide default reserve
+// percent used by ListNodes/GetLocalNode when a node has no
+// meshstor.io/relocation-reserve-percent label. Values above the cap are
+// clamped. Call once at startup after CLI flags are parsed.
+func SetDefaultRelocationReservePercent(p uint8) {
+	if p > MaxRelocationReservePercent {
+		p = MaxRelocationReservePercent
+	}
+	defaultRelocationReservePercent = p
+}
+
+// resolveRelocationReservePercent returns the effective reserve percent for a
+// node. If the meshstor.io/relocation-reserve-percent label is present and
+// parses to an integer in [0, 100], it wins; otherwise the cluster default is
+// used. Garbage or out-of-range values log a warning so operators can spot
+// the typo without the gate silently misbehaving.
+func resolveRelocationReservePercent(ctx context.Context, labels map[string]string, clusterDefault uint8, nodeName string) uint8 {
+	raw, ok := labels[k8s.RelocationReservePercentLabelKey]
+	if !ok || raw == "" {
+		return clusterDefault
+	}
+
+	parsed, err := strconv.Atoi(raw)
+	if err != nil {
+		csilog.LogWarningS(ctx, "unparseable relocation-reserve-percent label, using cluster default",
+			"nodeID", nodeName,
+			"labelKey", k8s.RelocationReservePercentLabelKey,
+			"labelValue", raw,
+			"clusterDefault", clusterDefault,
+		)
+
+		return clusterDefault
+	}
+
+	if parsed < 0 || parsed > int(MaxRelocationReservePercent) {
+		csilog.LogWarningS(ctx, "out-of-range relocation-reserve-percent label, using cluster default",
+			"nodeID", nodeName,
+			"labelKey", k8s.RelocationReservePercentLabelKey,
+			"labelValue", parsed,
+			"clusterDefault", clusterDefault,
+		)
+
+		return clusterDefault
+	}
+
+	return uint8(parsed)
 }
 
 // DriverAliveThreshold bounds how recent an MSND.Status.UpdatedAt must
@@ -117,6 +176,8 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 	for _, node := range nodes {
 		nodeInfo := NodeInfo{NodeID: node.GetName()}
 		nodeInfo.Unschedulable = node.Spec.Unschedulable
+		nodeInfo.RelocationReservePercent = resolveRelocationReservePercent(
+			ctx, node.GetLabels(), defaultRelocationReservePercent, node.GetName())
 
 		// add pre-selected block devices
 		preSelectedBlockDevices := k8s.ParseSelectedBlockDevicesLabelValue(node.GetLabels())
@@ -183,6 +244,8 @@ func GetLocalNode(ctx context.Context, k8sClient *k8s.Client, localNodeID string
 
 	nodeInfo := NodeInfo{NodeID: node.GetName(), IsLocal: true}
 	nodeInfo.Unschedulable = node.Spec.Unschedulable
+	nodeInfo.RelocationReservePercent = resolveRelocationReservePercent(
+		ctx, node.GetLabels(), defaultRelocationReservePercent, node.GetName())
 	// Local: the driver that would populate MSND.Status is this process.
 	// Ignore driverAlive and trust k8s Ready alone.
 	nodeInfo.Ready = k8s.IsNodeReady(node)
