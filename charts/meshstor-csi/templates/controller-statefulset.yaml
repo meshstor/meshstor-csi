@@ -98,10 +98,6 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/csi/sockets/pluginproxy/
               name: socket-dir
-            - mountPath: /run/udev
-              name: udev
-            - mountPath: /dev
-              name: dev
             {{- with .Values.controller.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -187,14 +183,6 @@ spec:
       volumes:
         - name: socket-dir
           emptyDir: {}
-        - name: udev
-          hostPath:
-            path: /run/udev
-            type: Directory
-        - name: dev
-          hostPath:
-            path: /dev
-            type: Directory
         {{- with .Values.controller.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
