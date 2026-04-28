@@ -20,6 +20,12 @@ tests:
           path: spec.template.spec.containers[0].securityContext.privileged
           value: true
 
+  - it: csi-plugin args set --role=node explicitly
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --role=node
+
   - it: host /dev volume is mounted
     asserts:
       - contains:

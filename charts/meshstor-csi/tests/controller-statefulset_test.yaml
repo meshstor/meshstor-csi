@@ -88,6 +88,15 @@ tests:
           path: spec.template.spec.securityContext.runAsUser
           value: 65532
 
+  - it: csi-plugin args set --role=controller explicitly
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: csi-plugin
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --role=controller
+
   - it: main container does NOT run privileged by default
     asserts:
       - equal:

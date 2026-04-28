@@ -62,6 +62,7 @@ spec:
           args:
             - --endpoint=$(CSI_ENDPOINT)
             - --nodeid=$(NODE_NAME)
+            - --role=node
           env:
             - name: CSI_ENDPOINT
               value: unix:///csi/csi.sock
