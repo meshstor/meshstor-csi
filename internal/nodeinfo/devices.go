@@ -211,6 +211,21 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 	return selectedBlockDevices, nil
 }
 
+// findVolumeByPartitionUUID returns the MeshStorVolume CR that owns the given
+// partition UUID, or nil if no volume in volumeCRs claims it. Returns a pointer
+// into the slice; callers must not mutate the result.
+func findVolumeByPartitionUUID(partitionUUID string, volumeCRs []meshstorv1.MeshStorVolume) *meshstorv1.MeshStorVolume {
+	for index := range volumeCRs {
+		for _, crPartition := range volumeCRs[index].Status.Partitions {
+			if crPartition.PartitionUUID == partitionUUID {
+				return &volumeCRs[index]
+			}
+		}
+	}
+
+	return nil
+}
+
 func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.MeshStorVolume) bool {
 	for _, volumeCR := range volumeCRs {
 		for _, crPartition := range volumeCR.Status.Partitions {
@@ -221,6 +236,44 @@ func isPartitionKnown(localPartition blkid.DeviceInfo, volumeCRs []meshstorv1.Me
 	}
 
 	return false
+}
+
+// countCSIPartitionsByLocality scans MeshStor-owned partitions on deviceName
+// and classifies each as local (its owning volume's MD is on nodeID), remote
+// (owned by a volume whose MD is on a different node, or pre-assembly with
+// empty NodeName), or unknown (no matching volume CR).
+func countCSIPartitionsByLocality(
+	ctx context.Context,
+	deviceName string,
+	nodeID string,
+	volumeCRs []meshstorv1.MeshStorVolume,
+) (uint16, uint16, uint16) {
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to get devices for partition count")
+		return 0, 0, 0
+	}
+
+	local := uint16(0)
+	remote := uint16(0)
+	unknown := uint16(0)
+	for _, partition := range devices {
+		if partition.ParentName != deviceName || !volumeid.IsMeshstorPartition(partition) {
+			continue
+		}
+		owningVolume := findVolumeByPartitionUUID(partition.PartitionUUID, volumeCRs)
+		if owningVolume == nil {
+			unknown++
+			continue
+		}
+		if owningVolume.Status.NodeName == nodeID {
+			local++
+			continue
+		}
+		remote++
+	}
+
+	return local, remote, unknown
 }
 
 func countCSIPartitions(ctx context.Context, deviceName string, volumeCRs []meshstorv1.MeshStorVolume) (uint16, uint16) {

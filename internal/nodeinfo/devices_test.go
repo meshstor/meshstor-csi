@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
@@ -215,5 +217,114 @@ func TestCountCSIPartitions(t *testing.T) {
 	actualCounts := []uint16{knownCount, unknownCount}
 	if !reflect.DeepEqual(actualCounts, expectedCounts) {
 		t.Fatalf("knownCount=%d unknownCount=%d, want %v", knownCount, unknownCount, expectedCounts)
+	}
+}
+
+func TestFindVolumeByPartitionUUID(t *testing.T) {
+	t.Parallel()
+
+	matchingVolume := meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "vol-match"},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			NodeName: "node-a",
+			Partitions: []meshstorv1.MeshStorVolumePartition{
+				{PartitionUUID: "uuid-one"},
+			},
+		},
+	}
+	otherVolume := meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "vol-other"},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			NodeName: "node-b",
+			Partitions: []meshstorv1.MeshStorVolumePartition{
+				{PartitionUUID: "uuid-two"},
+			},
+		},
+	}
+	vols := []meshstorv1.MeshStorVolume{matchingVolume, otherVolume}
+
+	got := findVolumeByPartitionUUID("uuid-one", vols)
+	if got == nil || got.Name != "vol-match" {
+		t.Fatalf("findVolumeByPartitionUUID(uuid-one) = %v, want vol-match", got)
+	}
+
+	got = findVolumeByPartitionUUID("uuid-missing", vols)
+	if got != nil {
+		t.Fatalf("findVolumeByPartitionUUID(uuid-missing) = %v, want nil", got)
+	}
+}
+
+//nolint:funlen // table-driven test, length comes from data
+func TestCountCSIPartitionsByLocality(t *testing.T) {
+	t.Parallel()
+
+	const (
+		thisNode      = "node-a"
+		otherNode     = "node-b"
+		uuidNotMSPart = "non-matching-prefix"
+	)
+	var (
+		uuidLocal     = volumeid.PartitionPrefix + "local-partition"
+		uuidRemote    = volumeid.PartitionPrefix + "remote-partition"
+		uuidTransient = volumeid.PartitionPrefix + "transient-partition"
+		uuidOrphan    = volumeid.PartitionPrefix + "orphan-partition"
+		uuidWrongDev  = volumeid.PartitionPrefix + "wrong-device"
+	)
+
+	volumeResources := []meshstorv1.MeshStorVolume{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "vol-local"},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				NodeName: thisNode,
+				Partitions: []meshstorv1.MeshStorVolumePartition{
+					{PartitionUUID: uuidLocal},
+				},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "vol-remote"},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				NodeName: otherNode,
+				Partitions: []meshstorv1.MeshStorVolumePartition{
+					{PartitionUUID: uuidRemote},
+				},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "vol-transient"},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				NodeName: "", // pre-assembly window
+				Partitions: []meshstorv1.MeshStorVolumePartition{
+					{PartitionUUID: uuidTransient},
+				},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "vol-wrong-device"},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				NodeName: thisNode,
+				Partitions: []meshstorv1.MeshStorVolumePartition{
+					{PartitionUUID: uuidWrongDev},
+				},
+			},
+		},
+	}
+
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "device1p1", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidLocal},
+		{Name: "device1p2", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidRemote},
+		{Name: "device1p3", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidTransient},
+		{Name: "device1p4", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidOrphan},
+		{Name: "device1p5", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidNotMSPart},
+		{Name: "device2p1", ParentName: "device2", DeviceType: blkid.TypePartition, PartitionUUID: uuidWrongDev},
+		{Name: "device1", ParentName: "", DeviceType: blkid.TypeDisk, PartitionUUID: volumeid.PartitionPrefix + "not-a-partition"},
+	})
+
+	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources)
+
+	if local != 1 || remote != 2 || unknown != 1 {
+		t.Fatalf("countCSIPartitionsByLocality = (local=%d remote=%d unknown=%d), want (1, 2, 1)",
+			local, remote, unknown)
 	}
 }
