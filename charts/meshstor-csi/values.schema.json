@@ -171,6 +171,10 @@
         }
       }
     },
+    "defaultRelocationReservePercent": {
+      "description": "Cluster-wide default for the relocation reserve. Each node keeps roughly this percent of its raw capacity free so a failed node's RAID-10 replicas can be relocated to survivors. Set to 0 to disable the gate. Per-node overrides via the `meshstor.io/relocation-reserve-percent` label.",
+      "type": "integer"
+    },
     "extraObjects": {
       "description": "Escape hatch for arbitrary user-supplied resources. Each entry is rendered through `tpl` against the release context, so template expressions in the entry body work as expected. Useful for NetworkPolicies, ConfigMaps, extra StorageClasses, alert rules, etc., without forking the chart.",
       "type": "array"
