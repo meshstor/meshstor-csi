@@ -12,12 +12,18 @@ import (
 	"syscall"
 
 	"k8s.io/klog/v2"
+	crlog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/meshstor/meshstor-csi/internal/csidriver"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 )
 
 func main() {
+	// Bridge controller-runtime's global logger to klog so K8s API warning
+	// headers (and anything else that logs via controller-runtime) are emitted
+	// instead of producing a one-shot "log.SetLogger(...) was never called" stack trace.
+	crlog.SetLogger(klog.NewKlogr())
+
 	endpoint := flag.String("endpoint", "unix://tmp/csi.sock", "CSI Endpoint")
 	version := flag.Bool("version", false, "Print the version and exit.")
 	nodeID := flag.String("nodeid", "", "Node ID")
