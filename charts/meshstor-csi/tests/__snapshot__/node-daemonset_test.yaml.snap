@@ -32,6 +32,7 @@ snapshot matches:
                 - --endpoint=$(CSI_ENDPOINT)
                 - --nodeid=$(NODE_NAME)
                 - --role=node
+                - --default-relocation-reserve-percent=10
               env:
                 - name: CSI_ENDPOINT
                   value: unix:///csi/csi.sock
