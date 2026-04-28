@@ -21,6 +21,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/test/testenv"
@@ -131,6 +132,27 @@ func TestSanity(t *testing.T) {
 	// Boot envtest so sanity exercises real apiserver semantics
 	// (SSA field managers, list-map merges, CRD validation).
 	cli := testenv.Start(t)
+
+	// Production DeleteVolume marks partitions Deleting and waits for the
+	// per-node reconciler to remove them. Sanity runs only the controller
+	// role with no reconciler, so we patch the cascade to do the local
+	// cleanup + CR deletion synchronously. The driver's DeleteVolume then
+	// observes NotFound on its re-Get and returns success in one call.
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumeAllPartitionsDeletion", func(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error {
+		localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+		if err != nil {
+			return err
+		}
+		for index := range localPartitions {
+			err := volume.RemoveLocalPartition(ctx, &localPartitions[index], "", volumeCR)
+			if err != nil {
+				return err
+			}
+		}
+
+		return cli.Delete(ctx, volumeCR)
+	})
+
 	err = cli.Create(context.Background(), nodeCR)
 	if err != nil {
 		t.Fatalf("create node CR: %v", err)
