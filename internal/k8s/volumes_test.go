@@ -199,6 +199,8 @@ func TestUpdateVolumeMDStats_PatchesStatsAndPhase(t *testing.T) {
 	assert.Equal(t, int64(3), got.Status.ActiveDevices)
 	assert.Equal(t, "42%", got.Status.SyncPercentage)
 	assert.Equal(t, k8s.PhaseSyncing, got.Status.Phase)
+	assert.Equal(t, "3/4", got.Status.Ready)
+	assert.Equal(t, int64(1), got.Status.Degraded)
 }
 
 func TestUpdateVolumeMDStats_ClearsCountersOnRecovery(t *testing.T) {
@@ -210,6 +212,8 @@ func TestUpdateVolumeMDStats_ClearsCountersOnRecovery(t *testing.T) {
 	vol.Status.TotalDevices = 2
 	vol.Status.MDState = "active"
 	vol.Status.SyncPercentage = "50%"
+	vol.Status.Ready = "1/2"
+	vol.Status.Degraded = 2
 	cli := newFakeClientWithVolume(t, vol)
 
 	healthy := &procfs.MDStat{
@@ -230,6 +234,8 @@ func TestUpdateVolumeMDStats_ClearsCountersOnRecovery(t *testing.T) {
 	assert.Equal(t, int64(2), got.Status.TotalDevices)
 	assert.Equal(t, "100%", got.Status.SyncPercentage)
 	assert.Equal(t, k8s.PhaseSynced, got.Status.Phase)
+	assert.Equal(t, "2/2", got.Status.Ready)
+	assert.Equal(t, int64(0), got.Status.Degraded)
 }
 
 func TestUpdateVolumeMDStats_NilStatIsNoop(t *testing.T) {
@@ -239,6 +245,27 @@ func TestUpdateVolumeMDStats_NilStatIsNoop(t *testing.T) {
 
 	err := cli.UpdateVolumeMDStats(context.Background(), testVolumeName, nil, "")
 	require.NoError(t, err)
+}
+
+func TestUpdateVolumeMDStats_PatchesReadyAndDegraded(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	cli := newFakeClientWithVolume(t, vol)
+
+	mdStat := &procfs.MDStat{
+		ActivityState:   "active",
+		DisksTotal:      2,
+		DisksActive:     1,
+		DisksFailed:     0,
+		DisksDown:       1,
+		BlocksSyncedPct: 0.0,
+	}
+	err := cli.UpdateVolumeMDStats(context.Background(), testVolumeName, mdStat, k8s.PhaseSyncing)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, "1/2", got.Status.Ready)
+	assert.Equal(t, int64(1), got.Status.Degraded)
 }
 
 func TestUpdateVolumeCapacity_PatchesSpecAndPhase(t *testing.T) {

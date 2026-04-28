@@ -206,6 +206,8 @@ func (c *Client) UpdateVolumeMDStats(
 	// member recovers. RawPatch bypasses the tag and writes every field.
 	body := map[string]any{
 		"mdState":        mdStat.ActivityState,
+		"ready":          fmt.Sprintf("%d/%d", mdStat.DisksActive, mdStat.DisksTotal),
+		"degraded":       mdStat.DisksFailed + mdStat.DisksDown,
 		"totalDevices":   mdStat.DisksTotal,
 		"activeDevices":  mdStat.DisksActive,
 		"failedDevices":  mdStat.DisksFailed,

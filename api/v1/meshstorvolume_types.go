@@ -24,6 +24,8 @@ type MeshStorVolumeStatus struct {
 	Phase          string `json:"phase,omitempty"`
 	NodeName       string `json:"nodeName,omitempty"`
 	MDState        string `json:"mdState,omitempty"`
+	Ready          string `json:"ready,omitempty"`
+	Degraded       int64  `json:"degraded,omitempty"`
 	TotalDevices   int64  `json:"totalDevices,omitempty"`
 	ActiveDevices  int64  `json:"activeDevices,omitempty"`
 	FailedDevices  int64  `json:"failedDevices,omitempty"`
