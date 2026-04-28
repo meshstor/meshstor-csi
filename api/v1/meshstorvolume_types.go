@@ -50,13 +50,15 @@ type MeshStorVolumePartition struct {
 // +kubebuilder:resource:scope=Cluster,shortName=msvol
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="MDState",type=string,JSONPath=".status.mdState"
-// +kubebuilder:printcolumn:name="TotalDevices",type=integer,JSONPath=".status.totalDevices"
-// +kubebuilder:printcolumn:name="ActiveDevices",type=integer,JSONPath=".status.activeDevices"
-// +kubebuilder:printcolumn:name="FailedDevices",type=integer,JSONPath=".status.failedDevices"
-// +kubebuilder:printcolumn:name="DownDevices",type=integer,JSONPath=".status.downDevices"
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.ready"
+// +kubebuilder:printcolumn:name="Degraded",type=integer,JSONPath=".status.degraded"
 // +kubebuilder:printcolumn:name="Sync",type=string,JSONPath=".status.syncPercentage"
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=".status.nodeName"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
+// +kubebuilder:printcolumn:name="Total",type=integer,JSONPath=".status.totalDevices",priority=1
+// +kubebuilder:printcolumn:name="Active",type=integer,JSONPath=".status.activeDevices",priority=1
+// +kubebuilder:printcolumn:name="Failed",type=integer,JSONPath=".status.failedDevices",priority=1
+// +kubebuilder:printcolumn:name="Missing",type=integer,JSONPath=".status.downDevices",priority=1
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 

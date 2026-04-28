@@ -30,17 +30,11 @@ spec:
     - jsonPath: .status.mdState
       name: MDState
       type: string
-    - jsonPath: .status.totalDevices
-      name: TotalDevices
-      type: integer
-    - jsonPath: .status.activeDevices
-      name: ActiveDevices
-      type: integer
-    - jsonPath: .status.failedDevices
-      name: FailedDevices
-      type: integer
-    - jsonPath: .status.downDevices
-      name: DownDevices
+    - jsonPath: .status.ready
+      name: Ready
+      type: string
+    - jsonPath: .status.degraded
+      name: Degraded
       type: integer
     - jsonPath: .status.syncPercentage
       name: Sync
@@ -51,6 +45,22 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - jsonPath: .status.totalDevices
+      name: Total
+      priority: 1
+      type: integer
+    - jsonPath: .status.activeDevices
+      name: Active
+      priority: 1
+      type: integer
+    - jsonPath: .status.failedDevices
+      name: Failed
+      priority: 1
+      type: integer
+    - jsonPath: .status.downDevices
+      name: Missing
+      priority: 1
+      type: integer
     name: v1
     schema:
       openAPIV3Schema:
@@ -106,6 +116,9 @@ spec:
               activeDevices:
                 format: int64
                 type: integer
+              degraded:
+                format: int64
+                type: integer
               downDevices:
                 format: int64
                 type: integer
@@ -146,6 +159,8 @@ spec:
                 - nvmeofNamespaceID
                 x-kubernetes-list-type: map
               phase:
+                type: string
+              ready:
                 type: string
               syncPercentage:
                 type: string
