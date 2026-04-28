@@ -1,0 +1,26 @@
+{{- if and (gt (int .Values.controller.replicaCount) 1) .Values.controller.podDisruptionBudget.enabled }}
+{{- $maxU := .Values.controller.podDisruptionBudget.maxUnavailable }}
+{{- $minA := .Values.controller.podDisruptionBudget.minAvailable }}
+{{- if and (ne (toString $maxU) "<nil>") (ne (toString $minA) "<nil>") }}
+{{- fail "controller.podDisruptionBudget: set exactly one of maxUnavailable or minAvailable, not both" }}
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "meshstor.controller.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "meshstor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  selector:
+    matchLabels:
+      {{- include "meshstor.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: controller
+  {{- if ne (toString $maxU) "<nil>" }}
+  maxUnavailable: {{ $maxU }}
+  {{- end }}
+  {{- if ne (toString $minA) "<nil>" }}
+  minAvailable: {{ $minA }}
+  {{- end }}
+{{- end }}

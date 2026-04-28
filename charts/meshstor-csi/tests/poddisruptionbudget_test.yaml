@@ -1,0 +1,79 @@
+# Copyright Mykola Marzhan 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+suite: controller PodDisruptionBudget
+templates:
+  - poddisruptionbudget.yaml
+tests:
+  - it: not rendered when replicaCount=1
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: rendered with maxUnavailable=1 when replicaCount=2
+    set:
+      controller:
+        replicaCount: 2
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: apiVersion
+          value: policy/v1
+      - equal:
+          path: kind
+          value: PodDisruptionBudget
+      - equal:
+          path: spec.maxUnavailable
+          value: 1
+      - notExists:
+          path: spec.minAvailable
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/component"]
+          value: controller
+
+  - it: respects minAvailable override when both maxUnavailable is unset
+    set:
+      controller:
+        replicaCount: 3
+        podDisruptionBudget:
+          enabled: true
+          maxUnavailable: ~
+          minAvailable: 2
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.minAvailable
+          value: 2
+      - notExists:
+          path: spec.maxUnavailable
+
+  - it: rejects setting both maxUnavailable and minAvailable
+    set:
+      controller:
+        replicaCount: 2
+        podDisruptionBudget:
+          enabled: true
+          maxUnavailable: 1
+          minAvailable: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: "podDisruptionBudget: set exactly one of maxUnavailable or minAvailable"
+
+  - it: not rendered when enabled=false
+    set:
+      controller:
+        replicaCount: 2
+        podDisruptionBudget:
+          enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: snapshot matches when rendered
+    set:
+      controller:
+        replicaCount: 2
+    asserts:
+      - matchSnapshot: {}
