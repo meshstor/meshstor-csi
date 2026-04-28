@@ -163,8 +163,7 @@ for n in ${all_nodes}; do
 		continue
 	fi
 	case " ${partition_nodes_pre_s2} " in
-	*" ${n} "*)
-		;;
+	*" ${n} "*) ;;
 	*)
 		cordon_node "${n}"
 		no_partition_nodes="${no_partition_nodes} ${n}"
