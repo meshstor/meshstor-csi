@@ -91,11 +91,18 @@ serviceAccount:
     name: ""
     annotations: {}
 
-# -- Controller StatefulSet. Single replica — no leader election in the
-# driver binary or csi-provisioner sidecar, so >1 would cause duplicate
-# provision calls.
+# -- Controller StatefulSet. Defaults to a single replica. Set
+# `controller.replicaCount` to 2+ for HA: csi-provisioner runs with
+# `--leader-election` so only one replica issues `CreateVolume` calls
+# at any moment, with ~15s failover when the leader's lease expires.
 controller:
   priorityClassName: system-cluster-critical
+  # @schema minimum: 1
+  # -- Number of controller pods. Defaults to 1. Set to 2+ for HA — relies on
+  # csi-provisioner / csi-resizer leader election to keep a single active
+  # provisioner. When >1, the chart renders a PodDisruptionBudget and (unless
+  # disabled) a hard pod anti-affinity rule by hostname.
+  replicaCount: 1
   podAnnotations: {}
   podLabels: {}
   # -- Pod-level security context. RuntimeDefault seccomp + non-root UID
@@ -136,6 +143,11 @@ controller:
     - key: CriticalAddonsOnly
       operator: Exists
   affinity: {}
+  # -- When `replicaCount` > 1 and `affinity` is empty, render a hard pod
+  # anti-affinity rule that prevents two controller pods from landing on the
+  # same node (`topologyKey: kubernetes.io/hostname`). Set false on
+  # single-node clusters or when supplying a custom `affinity:` value.
+  defaultAntiAffinity: true
   resources: {}
   extraEnv: []
   extraVolumes: []
@@ -155,6 +167,16 @@ controller:
   # NodeStageVolume (mdadm --create + mkfs.xfs + NVMe-oF connect retries)
   # so a rolling upgrade doesn't SIGKILL mid-orchestration.
   terminationGracePeriodSeconds: 300
+  # -- PodDisruptionBudget for controller pods. Renders only when
+  # `replicaCount` > 1 AND `enabled: true`. Set exactly one of
+  # `maxUnavailable` / `minAvailable`; setting both is rejected at template
+  # time. Both accept an integer or a percent string (e.g. "50%").
+  podDisruptionBudget:
+    enabled: true
+    # @schema type: [integer, string]
+    maxUnavailable: 1
+    # @schema type: [integer, string, "null"]
+    minAvailable: ~
 
 # -- Node DaemonSet. Scheduled on every Linux node by default.
 node:

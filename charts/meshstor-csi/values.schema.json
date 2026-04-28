@@ -11,20 +11,55 @@
       "type": "object"
     },
     "controller": {
-      "description": "Controller StatefulSet. Single replica — no leader election in the driver binary or csi-provisioner sidecar, so \u003e1 would cause duplicate provision calls.",
+      "description": "Controller StatefulSet. Defaults to a single replica. Set `controller.replicaCount` to 2+ for HA: csi-provisioner runs with at any moment, with ~15s failover when the leader's lease expires.",
       "type": "object",
       "properties": {
         "affinity": {
           "type": "object"
         },
         "containerSecurityContext": {
-          "description": "Security context for the main csi-plugin container. The driver runs mdadm, nvme-cli, mount(2), and bind-mounts /dev and /sys/kernel/config, so `privileged: true` is required. `privileged: true` already grants all Linux capabilities, so `capabilities.add` is left empty by default. Users who set `privileged: false` will need to add SYS_ADMIN and anything else the driver depends on.",
+          "description": "Security context for the main csi-plugin container. The controller only talks to the Kubernetes API; it does not need device access. The block below satisfies Pod Security Admission `restricted`.",
           "type": "object",
           "properties": {
+            "allowPrivilegeEscalation": {
+              "type": "boolean"
+            },
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "drop": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
             "privileged": {
               "type": "boolean"
+            },
+            "readOnlyRootFilesystem": {
+              "type": "boolean"
+            },
+            "runAsNonRoot": {
+              "type": "boolean"
+            },
+            "runAsUser": {
+              "type": "integer"
+            },
+            "seccompProfile": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                }
+              }
             }
           }
+        },
+        "defaultAntiAffinity": {
+          "description": "When `replicaCount` \u003e 1 and `affinity` is empty, render a hard pod anti-affinity rule that prevents two controller pods from landing on the same node (`topologyKey: kubernetes.io/hostname`). Set false on single-node clusters or when supplying a custom `affinity:` value.",
+          "type": "boolean"
         },
         "extraEnv": {
           "type": "array"
@@ -76,13 +111,47 @@
         "podAnnotations": {
           "type": "object"
         },
+        "podDisruptionBudget": {
+          "description": "PodDisruptionBudget for controller pods. Renders only when `replicaCount` \u003e 1 AND `enabled: true`. Set exactly one of `maxUnavailable` / `minAvailable`; setting both is rejected at template time. Both accept an integer or a percent string (e.g. \"50%\").",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxUnavailable": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "minAvailable": {
+              "type": [
+                "integer",
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
         "podLabels": {
           "type": "object"
         },
         "podSecurityContext": {
-          "description": "Pod-level security context. RuntimeDefault seccomp is safe for privileged containers and required by Pod Security Admission baseline.",
+          "description": "Pod-level security context. RuntimeDefault seccomp + non-root UID satisfy Pod Security Admission `restricted`.",
           "type": "object",
           "properties": {
+            "fsGroup": {
+              "type": "integer"
+            },
+            "runAsGroup": {
+              "type": "integer"
+            },
+            "runAsNonRoot": {
+              "type": "boolean"
+            },
+            "runAsUser": {
+              "type": "integer"
+            },
             "seccompProfile": {
               "type": "object",
               "properties": {
@@ -98,6 +167,11 @@
         },
         "readinessProbe": {
           "type": "object"
+        },
+        "replicaCount": {
+          "description": "Number of controller pods. Defaults to 1. Set to 2+ for HA — relies on csi-provisioner / csi-resizer leader election to keep a single active provisioner. When \u003e1, the chart renders a PodDisruptionBudget and (unless disabled) a hard pod anti-affinity rule by hostname.",
+          "type": "integer",
+          "minimum": 1
         },
         "resources": {
           "type": "object"
