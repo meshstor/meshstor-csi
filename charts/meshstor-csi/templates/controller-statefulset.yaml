@@ -11,7 +11,7 @@ metadata:
     {{- . | nindent 4 }}
   {{- end }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.controller.replicaCount }}
   serviceName: {{ include "meshstor.controller.fullname" . }}
   podManagementPolicy: OrderedReady
   updateStrategy:
@@ -45,9 +45,18 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.controller.affinity }}
+      {{- if and (gt (int .Values.controller.replicaCount) 1) (not .Values.controller.affinity) .Values.controller.defaultAntiAffinity }}
       affinity:
-        {{- toYaml . | nindent 8 }}
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "meshstor.selectorLabels" . | nindent 18 }}
+                  app.kubernetes.io/component: controller
+      {{- else if .Values.controller.affinity }}
+      affinity:
+        {{- toYaml .Values.controller.affinity | nindent 8 }}
       {{- end }}
       {{- include "meshstor.imagePullSecrets" . | nindent 6 }}
       {{- with .Values.controller.tolerations }}

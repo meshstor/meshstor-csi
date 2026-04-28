@@ -11,6 +11,15 @@ tests:
           path: spec.replicas
           value: 1
 
+  - it: replicaCount value propagates
+    set:
+      controller:
+        replicaCount: 3
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+
   - it: serviceAccountName defaults to {fullname}-controller
     release:
       name: prod
@@ -47,9 +56,10 @@ tests:
           path: spec.template.spec.tolerations[0].key
           value: foo
 
-  - it: affinity propagates
+  - it: user-supplied affinity wins over default anti-affinity
     set:
       controller:
+        replicaCount: 2
         affinity:
           podAntiAffinity:
             requiredDuringSchedulingIgnoredDuringExecution:
@@ -60,6 +70,35 @@ tests:
     asserts:
       - exists:
           path: spec.template.spec.affinity.podAntiAffinity
+      - equal:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].labelSelector.matchLabels.app
+          value: meshstor
+
+  - it: replicaCount=1 renders no affinity block
+    asserts:
+      - notExists:
+          path: spec.template.spec.affinity
+
+  - it: replicaCount>1 with defaults renders hard hostname anti-affinity
+    set:
+      controller:
+        replicaCount: 2
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].topologyKey
+          value: kubernetes.io/hostname
+      - equal:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].labelSelector.matchLabels["app.kubernetes.io/component"]
+          value: controller
+
+  - it: replicaCount>1 with defaultAntiAffinity=false renders no affinity
+    set:
+      controller:
+        replicaCount: 2
+        defaultAntiAffinity: false
+    asserts:
+      - notExists:
+          path: spec.template.spec.affinity
 
   - it: controller pod has 4 containers (manager + 3 sidecars)
     asserts:
