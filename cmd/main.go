@@ -18,6 +18,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 )
 
+//nolint:funlen // it is just long, not complex
 func main() {
 	// Bridge controller-runtime's global logger to klog so K8s API warning
 	// headers (and anything else that logs via controller-runtime) are emitted

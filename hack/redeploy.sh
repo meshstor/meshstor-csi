@@ -10,6 +10,7 @@ kubectl delete ns meshstor-e2e || :
 make
 make lint || :
 sudo make test
+make helm-docs-check
 make helm-test
 # echo "$GHCR_PASSWORD" | buildah login --password-stdin --username meshkola ghcr.io
 make docker-push
@@ -24,7 +25,7 @@ kubectl create ns meshstor --dry-run=client -o yaml | kubectl apply -f -
 kubectl create ns meshstor-e2e --dry-run=client -o yaml | kubectl apply -f -
 kubectl create secret -n meshstor docker-registry ghcr.io --docker-server=ghcr.io --docker-email=mykola@meshstor.io --docker-username=meshkola --docker-password=$GHCR_PASSWORD
 kubectl create secret -n meshstor-e2e docker-registry ghcr.io --docker-server=ghcr.io --docker-email=mykola@meshstor.io --docker-username=meshkola --docker-password=$GHCR_PASSWORD
-helm install meshstor ./charts/meshstor-csi  --namespace meshstor --set image.tag=edge --set crds.keep=false --set imagePullSecrets=ghcr.io
+helm install meshstor ./charts/meshstor-csi  --namespace meshstor --set image.tag=edge --set crds.keep=false --set imagePullSecrets=ghcr.io --set controller.replicaCount=3
 
 expected_sha=$(git rev-parse HEAD)
 kubectl wait --for=condition=ready pod/meshstor-csi-controller-0 -n meshstor --timeout=5m
