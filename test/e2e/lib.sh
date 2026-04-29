@@ -257,15 +257,14 @@ snapshot_csi_restart_baseline() {
 }
 
 # assert_no_csi_restarts diffs the current CSI pod state against the baseline
-# captured by snapshot_csi_restart_baseline. Returns 0 if no restarts (or if
-# E2E_ALLOW_RESTARTS=true), 1 if any restart, pod-replacement, or pod-vanish
-# is detected. Logs a structured failure report per offending container so
-# the test output points at the exact pod, exit code, and previous-log path.
+# captured by snapshot_csi_restart_baseline. Returns 0 if no disallowed
+# restart/recreate/vanish events were observed, 1 otherwise. Each baseline
+# entry is classified as a controller pod (name matches STS_NAME) or a node
+# pod (everything else); entries whose role is permitted via
+# E2E_ALLOW_CONTROLLER_RESTARTS=true or E2E_ALLOW_NODE_RESTARTS=true are
+# skipped. Logs a structured failure report per offending container so the
+# test output points at the exact pod, exit code, and previous-log path.
 assert_no_csi_restarts() {
-	if [ "${E2E_ALLOW_RESTARTS:-false}" = "true" ]; then
-		log "Restart detection skipped (E2E_ALLOW_RESTARTS=true)"
-		return 0
-	fi
 	if [ -z "${_RESTART_BASELINE_FILE}" ] || [ ! -f "${_RESTART_BASELINE_FILE}" ]; then
 		log "WARNING: no restart baseline; skipping restart check"
 		return 0
@@ -287,6 +286,18 @@ assert_no_csi_restarts() {
 	local failed=0
 	while IFS=' ' read -r pod container baseline_uid baseline_rc; do
 		[ -z "${pod}" ] && continue
+
+		local role="node"
+		case "${pod}" in
+		*"${STS_NAME}"*) role="controller" ;;
+		esac
+		if [ "${role}" = "controller" ] && [ "${E2E_ALLOW_CONTROLLER_RESTARTS:-false}" = "true" ]; then
+			continue
+		fi
+		if [ "${role}" = "node" ] && [ "${E2E_ALLOW_NODE_RESTARTS:-false}" = "true" ]; then
+			continue
+		fi
+
 		local current_line
 		current_line=$(awk -v p="${pod}" -v c="${container}" '$1 == p && $2 == c { print; exit }' "${current_file}")
 		if [ -z "${current_line}" ]; then

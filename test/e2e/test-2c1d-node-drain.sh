@@ -17,6 +17,14 @@
 # - RAID degradation when a partition holder is drained
 
 . "$(dirname "$0")/lib.sh"
+
+# This test drains worker nodes, which evicts the controller StatefulSet pod
+# scheduled there (the PDB allows one disruption at a time). The StatefulSet
+# recreates the pod with the same name but a new UID. Opt out of controller
+# restart-detection. The node DaemonSet is skipped by --ignore-daemonsets, so
+# node restart-detection stays on.
+export E2E_ALLOW_CONTROLLER_RESTARTS=true
+
 init_test
 
 TEST_NAME="2c1d-node-drain"

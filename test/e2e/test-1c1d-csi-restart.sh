@@ -25,9 +25,10 @@
 
 . "$(dirname "$0")/lib.sh"
 
-# This test deliberately restarts CSI pods; opt out of the harness
-# restart-detection assertion (see assert_no_csi_restarts in lib.sh).
-export E2E_ALLOW_RESTARTS=true
+# This test deliberately restarts the CSI node pod; opt out of the harness
+# restart-detection assertion for node pods only (see assert_no_csi_restarts
+# in lib.sh). An unexpected controller restart still fails the test.
+export E2E_ALLOW_NODE_RESTARTS=true
 
 init_test
 
