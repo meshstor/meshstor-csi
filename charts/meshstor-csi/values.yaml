@@ -143,11 +143,13 @@ controller:
     - key: CriticalAddonsOnly
       operator: Exists
   affinity: {}
-  # -- When `replicaCount` > 1 and `affinity` is empty, render a hard pod
-  # anti-affinity rule that prevents two controller pods from landing on the
-  # same node (`topologyKey: kubernetes.io/hostname`). Set false on
-  # single-node clusters or when supplying a custom `affinity:` value.
-  defaultAntiAffinity: true
+  # -- Topology key for the synthesized hard pod anti-affinity rule.
+  # Renders only when `replicaCount` > 1 AND `affinity` is empty. Default
+  # `kubernetes.io/hostname` prevents two controller pods on the same node.
+  # Use `topology.kubernetes.io/zone` for per-zone spread (requires zone
+  # labels on nodes). Set to `""` to disable synthesis on single-node
+  # clusters or when supplying a custom `affinity:` value.
+  defaultAntiAffinityTopologyKey: kubernetes.io/hostname
   resources: {}
   extraEnv: []
   extraVolumes: []

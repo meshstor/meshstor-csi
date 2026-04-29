@@ -91,14 +91,24 @@ tests:
           path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].labelSelector.matchLabels["app.kubernetes.io/component"]
           value: controller
 
-  - it: replicaCount>1 with defaultAntiAffinity=false renders no affinity
+  - it: replicaCount>1 with defaultAntiAffinityTopologyKey="" renders no affinity
     set:
       controller:
         replicaCount: 2
-        defaultAntiAffinity: false
+        defaultAntiAffinityTopologyKey: ""
     asserts:
       - notExists:
           path: spec.template.spec.affinity
+
+  - it: defaultAntiAffinityTopologyKey overrides the synthesized topologyKey
+    set:
+      controller:
+        replicaCount: 2
+        defaultAntiAffinityTopologyKey: topology.kubernetes.io/zone
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].topologyKey
+          value: topology.kubernetes.io/zone
 
   - it: controller pod has 4 containers (manager + 3 sidecars)
     asserts:

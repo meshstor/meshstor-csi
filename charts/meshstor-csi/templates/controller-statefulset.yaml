@@ -45,11 +45,11 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if and (gt (int .Values.controller.replicaCount) 1) (not .Values.controller.affinity) .Values.controller.defaultAntiAffinity }}
+      {{- if and (gt (int .Values.controller.replicaCount) 1) (not .Values.controller.affinity) .Values.controller.defaultAntiAffinityTopologyKey }}
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
-            - topologyKey: kubernetes.io/hostname
+            - topologyKey: {{ .Values.controller.defaultAntiAffinityTopologyKey }}
               labelSelector:
                 matchLabels:
                   {{- include "meshstor.selectorLabels" . | nindent 18 }}
