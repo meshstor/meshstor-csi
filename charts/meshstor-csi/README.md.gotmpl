@@ -1,0 +1,21 @@
+{{ template "chart.header" . }}
+
+{{ template "chart.deprecationWarning" . }}
+
+{{ template "chart.badgesSection" . }}
+
+{{ template "chart.description" . }}
+
+{{ template "chart.homepageLine" . }}
+
+{{ define "chart.valuesTable" }}
+| Key | Description | Type | Default |
+|-----|-------------|------|---------|
+{{- range .Values }}
+{{- if or .Description .AutoDescription }}
+| {{ .Key }} | {{ if .Description }}{{ .Description }}{{ else }}{{ .AutoDescription }}{{ end }} | {{ .Type }} | {{ if .Default }}{{ .Default }}{{ else }}{{ .AutoDefault }}{{ end }} |
+{{- end }}
+{{- end }}
+{{ end }}
+
+{{ template "chart.valuesSection" . }}
