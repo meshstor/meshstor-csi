@@ -172,15 +172,6 @@ func WaitForRequestedPartitions(
 			continue
 		}
 
-		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, localNodeID) })
-		if len(emptyPartitionNames) > 0 {
-			csilog.LogInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
-		}
-		nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, localNodeID) })
-		if len(nonEmptyPartitionNames) > 0 {
-			csilog.LogInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyPartitionNames)
-		}
-
 		return emptyPartitions, nonEmptyPartitions, volumeCR
 	}
 
@@ -199,6 +190,21 @@ func WaitForRequestedPartitions(
 	}
 
 	return emptyPartitions, nonEmptyPartitions, volumeCR
+}
+
+// LogConnectedPartitions emits the empty/non-empty partition log lines for
+// the connected-partition slices returned by ConnectRemotePartitions.
+// Centralized so every call site (WaitForPartitionsConnected and
+// AddImportedPartitions) produces identical output.
+func LogConnectedPartitions(ctx context.Context, emptyPartitions, nonEmptyPartitions []blkid.DeviceInfo, localNodeID string) {
+	emptyNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, localNodeID) })
+	if len(emptyNames) > 0 {
+		csilog.LogInfoS(ctx, "empty remote partitions", "partitions", emptyNames)
+	}
+	nonEmptyNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, localNodeID) })
+	if len(nonEmptyNames) > 0 {
+		csilog.LogInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyNames)
+	}
 }
 
 //nolint:funlen,gocognit // it is long, but still readable

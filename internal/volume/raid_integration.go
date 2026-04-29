@@ -7,8 +7,6 @@ import (
 	"context"
 	"slices"
 
-	"github.com/samber/lo"
-
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -30,14 +28,7 @@ func AddImportedPartitions(
 	if err != nil {
 		return err
 	}
-	emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, localNodeID) })
-	if len(emptyPartitionNames) > 0 {
-		csilog.LogInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
-	}
-	nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, localNodeID) })
-	if len(nonEmptyPartitionNames) > 0 {
-		csilog.LogInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyPartitionNames)
-	}
+	LogConnectedPartitions(ctx, emptyPartitions, nonEmptyPartitions, localNodeID)
 
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {

@@ -161,14 +161,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			}
 		}
 
-		emptyPartitionNames := lo.Map(emptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, n.nodeID) })
-		if len(emptyPartitionNames) > 0 {
-			csilog.LogInfoS(ctx, "empty remote partitions", "partitions", emptyPartitionNames)
-		}
-		nonEmptyPartitionNames := lo.Map(nonEmptyPartitions, func(p blkid.DeviceInfo, _ int) string { return nvmeof.NicePartitionName(p, n.nodeID) })
-		if len(nonEmptyPartitionNames) > 0 {
-			csilog.LogInfoS(ctx, "non-empty remote partitions", "partitions", nonEmptyPartitionNames)
-		}
+		volume.LogConnectedPartitions(ctx, emptyPartitions, nonEmptyPartitions, n.nodeID)
 	}
 
 	// if PV was formatted, but no ex-raid-members found, we are in trouble
@@ -285,6 +278,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			csilog.LogErrorS(ctx, nil, "failed to get volume CR after waiting for requested partitions")
 			return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR after waiting for requested partitions")
 		}
+
+		volume.LogConnectedPartitions(ctx, emptyPartitions, nonEmptyPartitions, n.nodeID)
 	}
 
 	// add empty partitions to MD device
