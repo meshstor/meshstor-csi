@@ -11,10 +11,10 @@
       "type": "object"
     },
     "controller": {
-      "description": "Controller StatefulSet. Defaults to a single replica. Set `controller.replicaCount` to 2+ for HA: csi-provisioner runs with at any moment, with ~15s failover when the leader's lease expires.",
       "type": "object",
       "properties": {
         "affinity": {
+          "description": "Pod affinity / anti-affinity. When empty AND `replicaCount` \u003e 1 AND `defaultAntiAffinityTopologyKey` is non-empty, the chart synthesizes a hard anti-affinity rule using that topology key. Setting any value here disables that synthesis.",
           "type": "object"
         },
         "containerSecurityContext": {
@@ -62,16 +62,19 @@
           "type": "string"
         },
         "extraEnv": {
+          "description": "Extra env vars merged into the csi-plugin container.",
           "type": "array"
         },
         "extraVolumeMounts": {
+          "description": "Extra volume mounts on the csi-plugin container. Pair with `extraVolumes`.",
           "type": "array"
         },
         "extraVolumes": {
+          "description": "Extra pod volumes (e.g. projected tokens, ConfigMaps). Pair with `extraVolumeMounts`.",
           "type": "array"
         },
         "livenessProbe": {
-          "description": "Probes for the main csi-plugin container. Replace the entire map to override.",
+          "description": "Liveness probe for the csi-plugin container. Replace the entire map to override.",
           "type": "object",
           "properties": {
             "failureThreshold": {
@@ -109,22 +112,25 @@
           }
         },
         "podAnnotations": {
+          "description": "Annotations applied to controller pod metadata only. Use `commonAnnotations` for workload (StatefulSet) metadata.",
           "type": "object"
         },
         "podDisruptionBudget": {
-          "description": "PodDisruptionBudget for controller pods. Renders only when `replicaCount` \u003e 1 AND `enabled: true`. Set exactly one of `maxUnavailable` / `minAvailable`; setting both is rejected at template time. Both accept an integer or a percent string (e.g. \"50%\").",
           "type": "object",
           "properties": {
             "enabled": {
+              "description": "Render the PodDisruptionBudget. Takes effect only when `replicaCount` \u003e 1.",
               "type": "boolean"
             },
             "maxUnavailable": {
+              "description": "Maximum number of controller pods that can be unavailable during voluntary disruptions. Integer or percent string (e.g. `\"50%\"`).",
               "type": [
                 "integer",
                 "string"
               ]
             },
             "minAvailable": {
+              "description": "Minimum number of controller pods that must remain available. Integer or percent string. Mutually exclusive with `maxUnavailable`.",
               "type": [
                 "integer",
                 "string",
@@ -134,6 +140,7 @@
           }
         },
         "podLabels": {
+          "description": "Labels applied to controller pod metadata only. Use `commonLabels` for workload (StatefulSet) metadata.",
           "type": "object"
         },
         "podSecurityContext": {
@@ -163,9 +170,11 @@
           }
         },
         "priorityClassName": {
+          "description": "Scheduling priority for the controller pod. `system-cluster-critical` lets the kubelet preempt non-critical workloads if the cluster is full.",
           "type": "string"
         },
         "readinessProbe": {
+          "description": "Readiness probe for the csi-plugin container. Empty by default; liveness alone is sufficient for the controller. Replace the entire map to override.",
           "type": "object"
         },
         "replicaCount": {
@@ -174,6 +183,7 @@
           "minimum": 1
         },
         "resources": {
+          "description": "Resource requests/limits for the csi-plugin container. Empty by default (cluster decides).",
           "type": "object"
         },
         "sidecarSecurityContext": {
@@ -208,6 +218,7 @@
           }
         },
         "startupProbe": {
+          "description": "Startup probe for the csi-plugin container. Empty by default. Replace the entire map to override.",
           "type": "object"
         },
         "terminationGracePeriodSeconds": {
@@ -215,6 +226,7 @@
           "type": "integer"
         },
         "tolerations": {
+          "description": "Tolerations for the controller pod. Defaults tolerate the `CriticalAddonsOnly` taint so the controller can land on dedicated critical-addon nodes.",
           "type": "array",
           "items": {
             "type": "object",
@@ -231,16 +243,18 @@
       }
     },
     "crds": {
-      "description": "CRD lifecycle. `crds.enabled=false` lets GitOps users manage CRDs out of band. `crds.keep=true` adds `helm.sh/resource-policy: keep` so `helm uninstall` does NOT delete CRDs. Setting `keep=false` allows uninstall to delete the CRDs — which cascades to delete every MeshStorVolume and destroys data.",
       "type": "object",
       "properties": {
         "annotations": {
+          "description": "Extra annotations applied to each rendered CRD.",
           "type": "object"
         },
         "enabled": {
+          "description": "Render the chart's CustomResourceDefinitions. Set to `false` when CRDs are managed out of band (Argo CD, sealed-secrets, vault, etc.).",
           "type": "boolean"
         },
         "keep": {
+          "description": "Add `helm.sh/resource-policy: keep` so `helm uninstall` does NOT delete CRDs. Setting to `false` allows uninstall to delete the CRDs — which cascades to delete every MeshStorVolume and destroys data.",
           "type": "boolean"
         }
       }
@@ -266,10 +280,10 @@
       ]
     },
     "image": {
-      "description": "Manager binary image. `tag` defaults to the chart's `appVersion`.",
       "type": "object",
       "properties": {
         "pullPolicy": {
+          "description": "Image pull policy. One of `Always`, `IfNotPresent`, `Never`.",
           "type": "string",
           "enum": [
             "Always",
@@ -278,12 +292,15 @@
           ]
         },
         "registry": {
+          "description": "Container registry hosting the manager image.",
           "type": "string"
         },
         "repository": {
+          "description": "Image repository within the registry.",
           "type": "string"
         },
         "tag": {
+          "description": "Image tag. Empty string falls back to the chart's `appVersion`.",
           "type": "string"
         }
       }
@@ -300,10 +317,10 @@
       "type": "string"
     },
     "node": {
-      "description": "Node DaemonSet. Scheduled on every Linux node by default.",
       "type": "object",
       "properties": {
         "affinity": {
+          "description": "Pod affinity / anti-affinity for node pods. Empty by default — the DaemonSet already runs at most one pod per node.",
           "type": "object"
         },
         "containerSecurityContext": {
@@ -316,19 +333,23 @@
           }
         },
         "extraEnv": {
+          "description": "Extra env vars merged into the csi-plugin container.",
           "type": "array"
         },
         "extraVolumeMounts": {
+          "description": "Extra volume mounts on the csi-plugin container. Pair with `extraVolumes`.",
           "type": "array"
         },
         "extraVolumes": {
+          "description": "Extra pod volumes (e.g. host paths, ConfigMaps). Pair with `extraVolumeMounts`.",
           "type": "array"
         },
         "kubeletDir": {
+          "description": "Kubelet root directory. The CSI socket and bind-mount targets live",
           "type": "string"
         },
         "livenessProbe": {
-          "description": "Probes for the main csi-plugin container. Replace the entire map to override.",
+          "description": "Liveness probe for the csi-plugin container. Replace the entire map to override.",
           "type": "object",
           "properties": {
             "failureThreshold": {
@@ -366,9 +387,11 @@
           }
         },
         "podAnnotations": {
+          "description": "Annotations applied to node pod metadata only. Use `commonAnnotations` for workload (DaemonSet) metadata.",
           "type": "object"
         },
         "podLabels": {
+          "description": "Labels applied to node pod metadata only. Use `commonLabels` for workload (DaemonSet) metadata.",
           "type": "object"
         },
         "podSecurityContext": {
@@ -386,12 +409,15 @@
           }
         },
         "priorityClassName": {
+          "description": "Scheduling priority for node pods. `system-node-critical` keeps the CSI node plugin running even under heavy node pressure.",
           "type": "string"
         },
         "readinessProbe": {
+          "description": "Readiness probe for the csi-plugin container. Empty by default. Replace the entire map to override.",
           "type": "object"
         },
         "resources": {
+          "description": "Resource requests/limits for the csi-plugin container. Empty by default (cluster decides).",
           "type": "object"
         },
         "sidecarSecurityContext": {
@@ -426,6 +452,7 @@
           }
         },
         "startupProbe": {
+          "description": "Startup probe for the csi-plugin container. Empty by default. Replace the entire map to override.",
           "type": "object"
         },
         "terminationGracePeriodSeconds": {
@@ -464,25 +491,26 @@
       }
     },
     "rbac": {
-      "description": "RBAC creation toggle. Set to `false` if cluster admins manage RBAC out of band (Argo, sealed-secrets, vault, etc.).",
       "type": "object",
       "properties": {
         "create": {
+          "description": "Render the chart's ClusterRole / ClusterRoleBinding / Role / RoleBinding resources. Set to `false` when RBAC is managed out of band (Argo CD, sealed-secrets, vault, etc.).",
           "type": "boolean"
         }
       }
     },
     "serviceAccount": {
-      "description": "ServiceAccount creation. Split per role so users can attach IRSA / Workload Identity annotations to only the controller SA, for example.",
       "type": "object",
       "properties": {
         "controller": {
           "type": "object",
           "properties": {
             "annotations": {
+              "description": "Annotations applied to the controller ServiceAccount only. Useful for IRSA / Workload Identity / GKE Workload Identity bindings.",
               "type": "object"
             },
             "create": {
+              "description": "Create the controller ServiceAccount. Set to `false` to attach the controller pod to a pre-existing SA via `name`.",
               "type": "boolean"
             },
             "name": {
@@ -495,9 +523,11 @@
           "type": "object",
           "properties": {
             "annotations": {
+              "description": "Annotations applied to the node ServiceAccount only.",
               "type": "object"
             },
             "create": {
+              "description": "Create the node ServiceAccount. Set to `false` to attach the node pod to a pre-existing SA via `name`.",
               "type": "boolean"
             },
             "name": {
@@ -509,7 +539,6 @@
       }
     },
     "sidecars": {
-      "description": "CSI sidecar images. Versions are pinned here so a sidecar bump is one focused change.",
       "type": "object",
       "properties": {
         "livenessprobe": {
@@ -519,6 +548,7 @@
               "type": "object",
               "properties": {
                 "pullPolicy": {
+                  "description": "Image pull policy. One of `Always`, `IfNotPresent`, `Never`.",
                   "type": "string",
                   "enum": [
                     "Always",
@@ -527,17 +557,21 @@
                   ]
                 },
                 "registry": {
+                  "description": "Container registry hosting the livenessprobe image.",
                   "type": "string"
                 },
                 "repository": {
+                  "description": "Image repository within the registry.",
                   "type": "string"
                 },
                 "tag": {
+                  "description": "Image tag.",
                   "type": "string"
                 }
               }
             },
             "resources": {
+              "description": "Resource requests/limits for the livenessprobe sidecar.",
               "type": "object"
             }
           }
@@ -549,6 +583,7 @@
               "type": "object",
               "properties": {
                 "pullPolicy": {
+                  "description": "Image pull policy. One of `Always`, `IfNotPresent`, `Never`.",
                   "type": "string",
                   "enum": [
                     "Always",
@@ -557,17 +592,21 @@
                   ]
                 },
                 "registry": {
+                  "description": "Container registry hosting the node-driver-registrar image.",
                   "type": "string"
                 },
                 "repository": {
+                  "description": "Image repository within the registry.",
                   "type": "string"
                 },
                 "tag": {
+                  "description": "Image tag.",
                   "type": "string"
                 }
               }
             },
             "resources": {
+              "description": "Resource requests/limits for the node-driver-registrar sidecar.",
               "type": "object"
             }
           }
@@ -579,6 +618,7 @@
               "type": "object",
               "properties": {
                 "pullPolicy": {
+                  "description": "Image pull policy. One of `Always`, `IfNotPresent`, `Never`.",
                   "type": "string",
                   "enum": [
                     "Always",
@@ -587,17 +627,21 @@
                   ]
                 },
                 "registry": {
+                  "description": "Container registry hosting the csi-provisioner image.",
                   "type": "string"
                 },
                 "repository": {
+                  "description": "Image repository within the registry.",
                   "type": "string"
                 },
                 "tag": {
+                  "description": "Image tag.",
                   "type": "string"
                 }
               }
             },
             "resources": {
+              "description": "Resource requests/limits for the csi-provisioner sidecar.",
               "type": "object"
             }
           }
@@ -609,6 +653,7 @@
               "type": "object",
               "properties": {
                 "pullPolicy": {
+                  "description": "Image pull policy. One of `Always`, `IfNotPresent`, `Never`.",
                   "type": "string",
                   "enum": [
                     "Always",
@@ -617,17 +662,21 @@
                   ]
                 },
                 "registry": {
+                  "description": "Container registry hosting the csi-resizer image.",
                   "type": "string"
                 },
                 "repository": {
+                  "description": "Image repository within the registry.",
                   "type": "string"
                 },
                 "tag": {
+                  "description": "Image tag.",
                   "type": "string"
                 }
               }
             },
             "resources": {
+              "description": "Resource requests/limits for the csi-resizer sidecar.",
               "type": "object"
             }
           }
@@ -635,63 +684,78 @@
       }
     },
     "storageClasses": {
-      "description": "StorageClasses created by the chart. Each entry becomes one StorageClass. Set to `[]` to skip StorageClass creation entirely.  volumeBindingMode is not configurable per SC: the driver does not consume CSI topology hints today, but WaitForFirstConsumer still defers CreateVolume until a pod is scheduled — avoiding zombie PVs from PVCs that are never claimed. Hardcoded to WaitForFirstConsumer.  allowedTopologies passes through to the StorageClass but is not honored by the driver: node placement is done by internal/nodeinfo independent of Kubernetes topology. Setting it will not constrain where MeshStor replicas land.",
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
           "allowVolumeExpansion": {
+            "description": "Allow PVC expansion (`spec.resources.requests.storage` increase).",
             "type": "boolean"
           },
           "allowedTopologies": {
+            "description": "Pass-through to `allowedTopologies` on the StorageClass. NOT honored by the driver — node placement is done by internal/nodeinfo independent of Kubernetes topology. Setting this will not constrain where MeshStor replicas land.",
             "type": "array"
           },
           "annotations": {
+            "description": "Extra annotations applied to the rendered StorageClass.",
             "type": "object"
           },
           "isDefault": {
+            "description": "Mark this StorageClass as the cluster default via the `storageclass.kubernetes.io/is-default-class: \"true\"` annotation. At most one StorageClass cluster-wide should be the default.",
             "type": "boolean"
           },
           "labels": {
+            "description": "Extra labels applied to the rendered StorageClass.",
             "type": "object"
           },
           "mountOptions": {
+            "description": "Default mount options for PVs provisioned by this StorageClass.",
             "type": "array"
           },
           "name": {
+            "description": "StorageClass name. Must be unique within the cluster.",
             "type": "string"
           },
           "parameters": {
             "type": "object",
             "properties": {
               "memberMissingTimeout": {
+                "description": "Seconds before a missing MD member triggers reconciliation (re-add or re-export). Tune higher for flaky links to avoid spurious rebuilds.",
                 "type": "string"
               },
               "replicaCount": {
+                "description": "Number of MD RAID members. `\"1\"` = local-only (no replication), `\"2\"` = mirrored (one local + one remote partition).",
                 "type": "string"
               },
               "stripeWidth": {
+                "description": "Stripe width across remote partitions. `\"1\"` disables striping; higher values stripe each replica across multiple remote drives.",
                 "type": "string"
               }
             }
           },
           "reclaimPolicy": {
-            "type": "string"
+            "description": "Reclaim policy applied to dynamically provisioned PVs.",
+            "type": "string",
+            "enum": [
+              "Delete",
+              "Retain"
+            ]
           }
         }
       }
     },
     "tests": {
-      "description": "`helm test` resources. Disabled by default — `helm test` will provision a PVC on the target cluster and attempt to mount it, which requires working node hardware (NVMe drives, kernel nvmet). Enable when running against a real cluster to smoke-test the driver end-to-end.",
       "type": "object",
       "properties": {
         "enabled": {
+          "description": "Render `helm test` resources. Disabled by default — `helm test` will provision a PVC on the target cluster and attempt to mount it, which requires working node hardware (NVMe drives, kernel nvmet). Enable when running against a real cluster.",
           "type": "boolean"
         },
         "image": {
           "type": "object",
           "properties": {
             "pullPolicy": {
+              "description": "Image pull policy. One of `Always`, `IfNotPresent`, `Never`.",
               "type": "string",
               "enum": [
                 "Always",
@@ -700,20 +764,25 @@
               ]
             },
             "registry": {
+              "description": "Container registry hosting the meshstor-test image.",
               "type": "string"
             },
             "repository": {
+              "description": "Image repository within the registry.",
               "type": "string"
             },
             "tag": {
+              "description": "Image tag.",
               "type": "string"
             }
           }
         },
         "size": {
+          "description": "Test PVC size.",
           "type": "string"
         },
         "storageClassName": {
+          "description": "StorageClass the test PVC binds against. Defaults to the chart's replicated SC.",
           "type": "string"
         }
       }

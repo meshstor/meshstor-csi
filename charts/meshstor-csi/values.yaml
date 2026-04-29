@@ -22,12 +22,16 @@ commonAnnotations: {}
 # overrides via the `meshstor.io/relocation-reserve-percent` label.
 defaultRelocationReservePercent: 10
 
-# -- Manager binary image. `tag` defaults to the chart's `appVersion`.
+# Manager binary image (CSI controller and node).
 image:
+  # -- Container registry hosting the manager image.
   registry: ghcr.io
+  # -- Image repository within the registry.
   repository: meshstor/meshstor-csi
+  # -- Image tag. Empty string falls back to the chart's `appVersion`.
   tag: ""
   # @schema enum: [Always, IfNotPresent, Never]
+  # -- Image pull policy. One of `Always`, `IfNotPresent`, `Never`.
   pullPolicy: IfNotPresent
 
 # @schema type: [string, array]
@@ -36,66 +40,105 @@ image:
 # does NOT create them from username/password.
 imagePullSecrets: []
 
-# -- CSI sidecar images. Versions are pinned here so a sidecar bump is
-# one focused change.
+# CSI sidecar images. Versions are pinned here so a sidecar bump is one
+# focused change.
 sidecars:
+  # csi-provisioner sidecar (controller). Calls CreateVolume / DeleteVolume
+  # on the driver.
   provisioner:
     image:
+      # -- Container registry hosting the csi-provisioner image.
       registry: registry.k8s.io
+      # -- Image repository within the registry.
       repository: sig-storage/csi-provisioner
+      # -- Image tag.
       tag: v6.2.0
       # @schema enum: [Always, IfNotPresent, Never]
+      # -- Image pull policy. One of `Always`, `IfNotPresent`, `Never`.
       pullPolicy: IfNotPresent
+    # -- Resource requests/limits for the csi-provisioner sidecar.
     resources: {}
+  # csi-resizer sidecar (controller). Issues ControllerExpandVolume when a
+  # PVC is resized.
   resizer:
     image:
+      # -- Container registry hosting the csi-resizer image.
       registry: registry.k8s.io
+      # -- Image repository within the registry.
       repository: sig-storage/csi-resizer
+      # -- Image tag.
       tag: v2.1.0
       # @schema enum: [Always, IfNotPresent, Never]
+      # -- Image pull policy. One of `Always`, `IfNotPresent`, `Never`.
       pullPolicy: IfNotPresent
+    # -- Resource requests/limits for the csi-resizer sidecar.
     resources: {}
+  # node-driver-registrar sidecar (node DaemonSet). Registers the CSI driver
+  # socket with the kubelet so the kubelet can call NodeStageVolume /
+  # NodePublishVolume.
   nodeDriverRegistrar:
     image:
+      # -- Container registry hosting the node-driver-registrar image.
       registry: registry.k8s.io
+      # -- Image repository within the registry.
       repository: sig-storage/csi-node-driver-registrar
+      # -- Image tag.
       tag: v2.16.0
       # @schema enum: [Always, IfNotPresent, Never]
+      # -- Image pull policy. One of `Always`, `IfNotPresent`, `Never`.
       pullPolicy: IfNotPresent
+    # -- Resource requests/limits for the node-driver-registrar sidecar.
     resources: {}
+  # livenessprobe sidecar (controller and node). Translates the kubelet's
+  # HTTP livenessProbe into a CSI Probe RPC against the driver socket.
   livenessprobe:
     image:
+      # -- Container registry hosting the livenessprobe image.
       registry: registry.k8s.io
+      # -- Image repository within the registry.
       repository: sig-storage/livenessprobe
+      # -- Image tag.
       tag: v2.18.0
       # @schema enum: [Always, IfNotPresent, Never]
+      # -- Image pull policy. One of `Always`, `IfNotPresent`, `Never`.
       pullPolicy: IfNotPresent
+    # -- Resource requests/limits for the livenessprobe sidecar.
     resources: {}
 
-# -- RBAC creation toggle. Set to `false` if cluster admins manage RBAC
-# out of band (Argo, sealed-secrets, vault, etc.).
+# RBAC.
 rbac:
+  # -- Render the chart's ClusterRole / ClusterRoleBinding / Role /
+  # RoleBinding resources. Set to `false` when RBAC is managed out of band
+  # (Argo CD, sealed-secrets, vault, etc.).
   create: true
 
-# -- ServiceAccount creation. Split per role so users can attach IRSA /
+# ServiceAccount creation. Split per role so users can attach IRSA /
 # Workload Identity annotations to only the controller SA, for example.
 serviceAccount:
   controller:
+    # -- Create the controller ServiceAccount. Set to `false` to attach
+    # the controller pod to a pre-existing SA via `name`.
     create: true
     # -- Explicit controller SA name. Defaults to `{fullname}-controller`.
     name: ""
+    # -- Annotations applied to the controller ServiceAccount only.
+    # Useful for IRSA / Workload Identity / GKE Workload Identity bindings.
     annotations: {}
   node:
+    # -- Create the node ServiceAccount. Set to `false` to attach the node
+    # pod to a pre-existing SA via `name`.
     create: true
     # -- Explicit node SA name. Defaults to `{fullname}-node`.
     name: ""
+    # -- Annotations applied to the node ServiceAccount only.
     annotations: {}
 
-# -- Controller StatefulSet. Defaults to a single replica. Set
-# `controller.replicaCount` to 2+ for HA: csi-provisioner runs with
-# `--leader-election` so only one replica issues `CreateVolume` calls
-# at any moment, with ~15s failover when the leader's lease expires.
+# Controller StatefulSet. Defaults to a single replica; set
+# `controller.replicaCount` to 2+ for HA (csi-provisioner runs with
+# `--leader-election`, ~15s failover).
 controller:
+  # -- Scheduling priority for the controller pod. `system-cluster-critical`
+  # lets the kubelet preempt non-critical workloads if the cluster is full.
   priorityClassName: system-cluster-critical
   # @schema minimum: 1
   # -- Number of controller pods. Defaults to 1. Set to 2+ for HA — relies on
@@ -103,7 +146,11 @@ controller:
   # provisioner. When >1, the chart renders a PodDisruptionBudget and (unless
   # disabled) a hard pod anti-affinity rule by hostname.
   replicaCount: 1
+  # -- Annotations applied to controller pod metadata only. Use
+  # `commonAnnotations` for workload (StatefulSet) metadata.
   podAnnotations: {}
+  # -- Labels applied to controller pod metadata only. Use `commonLabels` for
+  # workload (StatefulSet) metadata.
   podLabels: {}
   # -- Pod-level security context. RuntimeDefault seccomp + non-root UID
   # satisfy Pod Security Admission `restricted`.
@@ -139,9 +186,16 @@ controller:
   # -- Default to Linux nodes only; prevents scheduling to Windows nodes.
   nodeSelector:
     kubernetes.io/os: linux
+  # -- Tolerations for the controller pod. Defaults tolerate the
+  # `CriticalAddonsOnly` taint so the controller can land on dedicated
+  # critical-addon nodes.
   tolerations:
     - key: CriticalAddonsOnly
       operator: Exists
+  # -- Pod affinity / anti-affinity. When empty AND `replicaCount` > 1 AND
+  # `defaultAntiAffinityTopologyKey` is non-empty, the chart synthesizes a
+  # hard anti-affinity rule using that topology key. Setting any value here
+  # disables that synthesis.
   affinity: {}
   # -- Topology key for the synthesized hard pod anti-affinity rule.
   # Renders only when `replicaCount` > 1 AND `affinity` is empty. Default
@@ -150,11 +204,19 @@ controller:
   # labels on nodes). Set to `""` to disable synthesis on single-node
   # clusters or when supplying a custom `affinity:` value.
   defaultAntiAffinityTopologyKey: kubernetes.io/hostname
+  # -- Resource requests/limits for the csi-plugin container. Empty by
+  # default (cluster decides).
   resources: {}
+  # -- Extra env vars merged into the csi-plugin container.
   extraEnv: []
+  # -- Extra pod volumes (e.g. projected tokens, ConfigMaps). Pair with
+  # `extraVolumeMounts`.
   extraVolumes: []
+  # -- Extra volume mounts on the csi-plugin container. Pair with
+  # `extraVolumes`.
   extraVolumeMounts: []
-  # -- Probes for the main csi-plugin container. Replace the entire map to override.
+  # -- Liveness probe for the csi-plugin container. Replace the entire map
+  # to override.
   livenessProbe:
     failureThreshold: 5
     httpGet:
@@ -163,27 +225,44 @@ controller:
     initialDelaySeconds: 10
     periodSeconds: 10
     timeoutSeconds: 3
+  # -- Readiness probe for the csi-plugin container. Empty by default;
+  # liveness alone is sufficient for the controller. Replace the entire map
+  # to override.
   readinessProbe: {}
+  # -- Startup probe for the csi-plugin container. Empty by default. Replace
+  # the entire map to override.
   startupProbe: {}
   # -- Pod termination grace period. Must exceed worst-case in-flight
   # NodeStageVolume (mdadm --create + mkfs.xfs + NVMe-oF connect retries)
   # so a rolling upgrade doesn't SIGKILL mid-orchestration.
   terminationGracePeriodSeconds: 300
-  # -- PodDisruptionBudget for controller pods. Renders only when
+  # PodDisruptionBudget for controller pods. Renders only when
   # `replicaCount` > 1 AND `enabled: true`. Set exactly one of
   # `maxUnavailable` / `minAvailable`; setting both is rejected at template
-  # time. Both accept an integer or a percent string (e.g. "50%").
+  # time.
   podDisruptionBudget:
+    # -- Render the PodDisruptionBudget. Takes effect only when
+    # `replicaCount` > 1.
     enabled: true
     # @schema type: [integer, string]
+    # -- Maximum number of controller pods that can be unavailable during
+    # voluntary disruptions. Integer or percent string (e.g. `"50%"`).
     maxUnavailable: 1
     # @schema type: [integer, string, "null"]
+    # -- Minimum number of controller pods that must remain available.
+    # Integer or percent string. Mutually exclusive with `maxUnavailable`.
     minAvailable: ~
 
-# -- Node DaemonSet. Scheduled on every Linux node by default.
+# Node DaemonSet. Scheduled on every Linux node by default.
 node:
+  # -- Scheduling priority for node pods. `system-node-critical` keeps the
+  # CSI node plugin running even under heavy node pressure.
   priorityClassName: system-node-critical
+  # -- Annotations applied to node pod metadata only. Use `commonAnnotations`
+  # for workload (DaemonSet) metadata.
   podAnnotations: {}
+  # -- Labels applied to node pod metadata only. Use `commonLabels` for
+  # workload (DaemonSet) metadata.
   podLabels: {}
   # -- Pod-level security context. RuntimeDefault seccomp is safe for
   # privileged containers and required by Pod Security Admission baseline.
@@ -210,12 +289,22 @@ node:
   # -- Land on every node, including tainted ones.
   tolerations:
     - operator: Exists
+  # -- Pod affinity / anti-affinity for node pods. Empty by default — the
+  # DaemonSet already runs at most one pod per node.
   affinity: {}
+  # -- Resource requests/limits for the csi-plugin container. Empty by
+  # default (cluster decides).
   resources: {}
+  # -- Extra env vars merged into the csi-plugin container.
   extraEnv: []
+  # -- Extra pod volumes (e.g. host paths, ConfigMaps). Pair with
+  # `extraVolumeMounts`.
   extraVolumes: []
+  # -- Extra volume mounts on the csi-plugin container. Pair with
+  # `extraVolumes`.
   extraVolumeMounts: []
-  # -- Probes for the main csi-plugin container. Replace the entire map to override.
+  # -- Liveness probe for the csi-plugin container. Replace the entire map
+  # to override.
   livenessProbe:
     failureThreshold: 5
     httpGet:
@@ -224,12 +313,18 @@ node:
     initialDelaySeconds: 10
     periodSeconds: 10
     timeoutSeconds: 3
+  # -- Readiness probe for the csi-plugin container. Empty by default.
+  # Replace the entire map to override.
   readinessProbe: {}
+  # -- Startup probe for the csi-plugin container. Empty by default. Replace
+  # the entire map to override.
   startupProbe: {}
   # -- Pod termination grace period. Must exceed worst-case in-flight
   # NodeStageVolume (mdadm --create + mkfs.xfs + NVMe-oF connect retries)
   # so a rolling upgrade doesn't SIGKILL mid-orchestration.
   terminationGracePeriodSeconds: 300
+  # -- Kubelet root directory. The CSI socket and bind-mount targets live
+  # under this path; must match the kubelet's `--root-dir` flag.
   kubeletDir: /var/lib/kubelet
   # -- DaemonSet rolling-update strategy. `maxUnavailable` controls how
   # many node pods can be unavailable during upgrade. Integer or percent
@@ -239,40 +334,62 @@ node:
       # @schema type: [integer, string]
       maxUnavailable: 1
 
-# -- CRD lifecycle. `crds.enabled=false` lets GitOps users manage CRDs
-# out of band. `crds.keep=true` adds `helm.sh/resource-policy: keep` so
-# `helm uninstall` does NOT delete CRDs. Setting `keep=false` allows
-# uninstall to delete the CRDs — which cascades to delete every
-# MeshStorVolume and destroys data.
+# CRD lifecycle.
 crds:
+  # -- Render the chart's CustomResourceDefinitions. Set to `false` when
+  # CRDs are managed out of band (Argo CD, sealed-secrets, vault, etc.).
   enabled: true
+  # -- Add `helm.sh/resource-policy: keep` so `helm uninstall` does NOT
+  # delete CRDs. Setting to `false` allows uninstall to delete the CRDs —
+  # which cascades to delete every MeshStorVolume and destroys data.
   keep: true
+  # -- Extra annotations applied to each rendered CRD.
   annotations: {}
 
-# -- StorageClasses created by the chart. Each entry becomes one
-# StorageClass. Set to `[]` to skip StorageClass creation entirely.
+# StorageClasses created by the chart. Each entry becomes one StorageClass.
+# Set to `[]` to skip StorageClass creation entirely. Each item supports the
+# fields documented below; the rendered keys (`storageClasses[0].xxx`) apply
+# to every entry, not just the first.
 #
-# volumeBindingMode is not configurable per SC: the driver does not
-# consume CSI topology hints today, but WaitForFirstConsumer still
-# defers CreateVolume until a pod is scheduled — avoiding zombie PVs
-# from PVCs that are never claimed. Hardcoded to WaitForFirstConsumer.
-#
-# allowedTopologies passes through to the StorageClass but is not
-# honored by the driver: node placement is done by internal/nodeinfo
-# independent of Kubernetes topology. Setting it will not constrain
-# where MeshStor replicas land.
+# volumeBindingMode is not configurable per SC: the driver does not consume
+# CSI topology hints today, but WaitForFirstConsumer still defers
+# CreateVolume until a pod is scheduled — avoiding zombie PVs from PVCs that
+# are never claimed. Hardcoded to WaitForFirstConsumer.
 storageClasses:
-  - name: meshstor-replicated
+  - # -- StorageClass name. Must be unique within the cluster.
+    name: meshstor-replicated
+    # -- Mark this StorageClass as the cluster default via the
+    # `storageclass.kubernetes.io/is-default-class: "true"` annotation. At
+    # most one StorageClass cluster-wide should be the default.
     isDefault: true
+    # @schema enum: [Delete, Retain]
+    # -- Reclaim policy applied to dynamically provisioned PVs.
     reclaimPolicy: Delete
+    # -- Allow PVC expansion (`spec.resources.requests.storage` increase).
     allowVolumeExpansion: true
+    # -- Extra annotations applied to the rendered StorageClass.
     annotations: {}
+    # -- Extra labels applied to the rendered StorageClass.
     labels: {}
+    # -- Default mount options for PVs provisioned by this StorageClass.
     mountOptions: []
+    # -- Pass-through to `allowedTopologies` on the StorageClass. NOT honored
+    # by the driver — node placement is done by internal/nodeinfo
+    # independent of Kubernetes topology. Setting this will not constrain
+    # where MeshStor replicas land.
     allowedTopologies: []
+    # StorageClass `parameters` consumed by the driver. All values must be
+    # strings (Kubernetes StorageClass parameters are typed as map[string]string).
     parameters:
+      # -- Number of MD RAID members. `"1"` = local-only (no replication),
+      # `"2"` = mirrored (one local + one remote partition).
       replicaCount: "2"
+      # -- Stripe width across remote partitions. `"1"` disables striping;
+      # higher values stripe each replica across multiple remote drives.
       stripeWidth: "1"
+      # -- Seconds before a missing MD member triggers reconciliation
+      # (re-add or re-export). Tune higher for flaky links to avoid
+      # spurious rebuilds.
       memberMissingTimeout: "900"
   - name: meshstor-local-storage
     isDefault: false
@@ -287,19 +404,28 @@ storageClasses:
       stripeWidth: "1"
       memberMissingTimeout: "900"
 
-# -- `helm test` resources. Disabled by default — `helm test` will
-# provision a PVC on the target cluster and attempt to mount it, which
-# requires working node hardware (NVMe drives, kernel nvmet). Enable
-# when running against a real cluster to smoke-test the driver end-to-end.
+# `helm test` resources for end-to-end smoke testing.
 tests:
+  # -- Render `helm test` resources. Disabled by default — `helm test` will
+  # provision a PVC on the target cluster and attempt to mount it, which
+  # requires working node hardware (NVMe drives, kernel nvmet). Enable when
+  # running against a real cluster.
   enabled: false
+  # meshstor-test image used by the `helm test` Job.
   image:
+    # -- Container registry hosting the meshstor-test image.
     registry: ghcr.io
+    # -- Image repository within the registry.
     repository: meshstor/meshstor-test
+    # -- Image tag.
     tag: edge
     # @schema enum: [Always, IfNotPresent, Never]
+    # -- Image pull policy. One of `Always`, `IfNotPresent`, `Never`.
     pullPolicy: IfNotPresent
+  # -- StorageClass the test PVC binds against. Defaults to the chart's
+  # replicated SC.
   storageClassName: meshstor-replicated
+  # -- Test PVC size.
   size: 1Gi
 
 # -- Escape hatch for arbitrary user-supplied resources. Each entry is
