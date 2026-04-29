@@ -29,6 +29,7 @@ cleanup_drain() {
 	all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
 	for n in ${all_nodes}; do
 		kubectl uncordon "${n}" 2>/dev/null || true
+		untaint_node "${n}" 2>/dev/null || true
 	done
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
@@ -74,12 +75,13 @@ log "Writes before drain: ${pre_writes}"
 log "=== Scenario 1: drain staging node, pod must relocate to a no-partition node ==="
 
 # Force the rescheduled pod onto a node that does not yet host a partition for
-# this volume. Cordon every other partition holder so the scheduler has only
-# no-partition nodes available.
+# this volume. Taint every other partition holder so the scheduler has only
+# no-partition nodes available. Taint (not cordon) keeps Spec.Unschedulable
+# false on these nodes, so the driver does not mark them PreferredDrainSource.
 extra_partition_holders=""
 for pn in $(get_msvol_partition_nodes "${vol_name}"); do
 	if [ "${pn}" != "${original_node}" ]; then
-		cordon_node "${pn}"
+		taint_node "${pn}"
 		extra_partition_holders="${extra_partition_holders} ${pn}"
 	fi
 done
@@ -118,11 +120,11 @@ else
 	fail "${TEST_NAME}: writes lost after drain"
 fi
 
-# Undrain and restore scheduling on the cordoned partition holders before
+# Undrain and restore scheduling on the tainted partition holders before
 # asserting the steady-state partition set.
 undrain_node "${original_node}"
 for n in ${extra_partition_holders}; do
-	uncordon_node "${n}"
+	untaint_node "${n}"
 done
 
 # Wait for full convergence: phase=Synced, EXPECTED_DEVICES kernel members,
@@ -154,8 +156,10 @@ log "Pre-drain partition snapshot:"
 echo "${pre_snap_s2}" | while IFS= read -r line; do log "  ${line}"; done
 
 # Force the rescheduled pod onto a node that already hosts a partition.
-# Cordon every node that is neither the staging node (about to be drained)
+# Taint every node that is neither the staging node (about to be drained)
 # nor a partition holder, so only existing holders remain schedulable.
+# Taint (not cordon) keeps Spec.Unschedulable false on these nodes, so
+# the driver does not mark them PreferredDrainSource.
 no_partition_nodes=""
 all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}')
 for n in ${all_nodes}; do
@@ -165,7 +169,7 @@ for n in ${all_nodes}; do
 	case " ${partition_nodes_pre_s2} " in
 	*" ${n} "*) ;;
 	*)
-		cordon_node "${n}"
+		taint_node "${n}"
 		no_partition_nodes="${no_partition_nodes} ${n}"
 		;;
 	esac
@@ -192,7 +196,7 @@ verify_checksum_data "${post_pod}" "pre-drain" \
 # is preserved instead of being retired.
 undrain_node "${scenario1_staging}"
 for n in ${no_partition_nodes}; do
-	uncordon_node "${n}"
+	untaint_node "${n}"
 done
 
 wait_msvol_heal "${vol_name}" 300 \

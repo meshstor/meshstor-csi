@@ -1644,6 +1644,25 @@ uncordon_node() {
 	kubectl uncordon "${node}"
 }
 
+# taint_node applies a NoSchedule taint that blocks the test workload pod
+# without setting Spec.Unschedulable. The driver inspects Unschedulable
+# (treats it as PreferredDrainSource) but never inspects taints, so this
+# steers the kube-scheduler without triggering driver-side partition migration.
+taint_node() {
+	local node="$1"
+	log "Tainting node ${node} with meshstor.io/e2e-no-schedule=true:NoSchedule"
+	kubectl taint node "${node}" meshstor.io/e2e-no-schedule=true:NoSchedule --overwrite
+}
+
+# untaint_node removes the e2e NoSchedule taint. Idempotent: the trailing
+# `-` form succeeds whether the taint is present or not, so this is safe
+# to call from cleanup paths on every node unconditionally.
+untaint_node() {
+	local node="$1"
+	log "Untainting node ${node}"
+	kubectl taint node "${node}" meshstor.io/e2e-no-schedule- 2>/dev/null || true
+}
+
 # ---------- node label helpers ----------
 
 # strip_selected_block_devices_label removes the meshstor.io/selected-block-devices
