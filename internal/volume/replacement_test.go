@@ -31,6 +31,16 @@ const (
 
 const testRemoteNQN = "nqn.2025-12.io.meshstor:tcp:remote-node:local-node"
 
+// Shared test fixture device names used by table-driven and integration
+// tests in this file. Defined here to satisfy goconst.
+const (
+	testMDName       = "md0"
+	testPartition0n1 = "nvme0n1p1"
+	testPartition1n1 = "nvme1n1p1"
+	testPartition2n1 = "nvme2n1p1"
+	testPartition3n1 = "nvme3n1p1"
+)
+
 //nolint:funlen // table-driven test
 func TestFindReplacingPartition(t *testing.T) {
 	t.Parallel()
@@ -1766,5 +1776,195 @@ func TestInitiateRetireOrphan_RetiresFaultyOrphan(t *testing.T) {
 	if !acted || updatedUUID != "uuid-b-faulty" || updatedState != k8s.StateDeleting {
 		t.Fatalf("expected uuid-b-faulty retired to StateDeleting, got acted=%v uuid=%q state=%q",
 			acted, updatedUUID, updatedState)
+	}
+}
+
+//nolint:funlen,paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_PrefersWantReplacementOverLatency(t *testing.T) {
+	ctx := context.Background()
+
+	// Arrange: replicaCount=2, three remote-ish members + one idle spare.
+	// uuid-want is StateWantReplacement; uuid-slow would otherwise win on
+	// latency. Expect mdadm --replace to target uuid-want (nvme1n1p1).
+	mdDevice := blkid.DeviceInfo{
+		Name: testMDName,
+		MDMembers: map[string]string{
+			testPartition0n1: "in_sync",
+			testPartition1n1: "in_sync",
+			testPartition2n1: "in_sync",
+			testPartition3n1: "idle-spare",
+		},
+	}
+
+	devices := []blkid.DeviceInfo{
+		{Name: testPartition0n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-local"},
+		{Name: testPartition1n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-want", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-want:local-node"},
+		{Name: testPartition2n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-slow", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-slow:local-node"},
+		{Name: testPartition3n1, Holders: []string{testMDName}, MDState: "idle-spare", PartitionUUID: "uuid-spare", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-spare:local-node"},
+	}
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Status.Phase = k8s.PhaseSynced
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "local-node", PartitionUUID: "uuid-local", State: k8s.StateSynced},
+		{NodeID: "node-want", PartitionUUID: "uuid-want", State: k8s.StateWantReplacement},
+		{NodeID: "node-slow", PartitionUUID: "uuid-slow", State: k8s.StateSynced},
+		{NodeID: "node-spare", PartitionUUID: "uuid-spare", State: k8s.StateIdleSpare},
+	}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return devices, nil
+	})
+	patches.ApplyFunc(volumeid.IsMeshstorRemotePartition, func(d blkid.DeviceInfo) bool {
+		return d.NVMEoFQualifiedName != ""
+	})
+	patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, deviceName string) (time.Duration, error) {
+		switch deviceName {
+		case testPartition1n1:
+			return 10 * time.Millisecond, nil
+		case testPartition2n1:
+			return 500 * time.Millisecond, nil
+		}
+
+		return 0, nil
+	})
+
+	var capturedOld, capturedNew string
+	patches.ApplyFunc(mdraid.ReplaceMember, func(_ context.Context, _ string, oldMember string, newMember string) error {
+		capturedOld = oldMember
+		capturedNew = newMember
+
+		return nil
+	})
+
+	var capturedUpdateUUID, capturedUpdateState string
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, newState string) error {
+			capturedUpdateUUID = partitionUUID
+			capturedUpdateState = newState
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	deviceByName := map[string]blkid.DeviceInfo{
+		testPartition0n1: devices[0],
+		testPartition1n1: devices[1],
+		testPartition2n1: devices[2],
+		testPartition3n1: devices[3],
+	}
+	nodes := map[string]nodeinfo.NodeInfo{
+		"node-want":  {Ready: true},
+		"node-slow":  {Ready: true},
+		"node-spare": {Ready: true},
+	}
+
+	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if capturedOld != testPartition1n1 {
+		t.Fatalf("expected --replace candidate %s (uuid-want), got %q", testPartition1n1, capturedOld)
+	}
+	if capturedNew != testPartition3n1 {
+		t.Fatalf("expected --with spare %s, got %q", testPartition3n1, capturedNew)
+	}
+	if capturedUpdateUUID != "uuid-want" {
+		t.Fatalf("expected CR update for uuid-want, got %q", capturedUpdateUUID)
+	}
+	if capturedUpdateState != k8s.StateReplacing {
+		t.Fatalf("expected CR transition to Replacing, got %q", capturedUpdateState)
+	}
+	if volumeCR.Status.Phase != k8s.PhaseReplacing {
+		t.Fatalf("expected volume Phase=Replacing, got %q", volumeCR.Status.Phase)
+	}
+}
+
+//nolint:funlen,paralleltest // gomonkey patches global functions
+func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
+	ctx := context.Background()
+
+	// Arrange: replicaCount=1, three members (1 local + 2 remote in_sync).
+	// HasExcessMembers and AreDeviceMembersSynced are stubbed true. uuid-want
+	// is StateWantReplacement; uuid-slow would otherwise win on latency.
+	mdDevice := blkid.DeviceInfo{
+		Name: testMDName,
+		MDMembers: map[string]string{
+			testPartition0n1: "in_sync",
+			testPartition1n1: "in_sync",
+			testPartition2n1: "in_sync",
+		},
+	}
+
+	devices := []blkid.DeviceInfo{
+		{Name: testPartition0n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-local"},
+		{Name: testPartition1n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-want", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-want:local-node"},
+		{Name: testPartition2n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-slow", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-slow:local-node"},
+	}
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.ReplicaCount = 1
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Status.Phase = k8s.PhaseSynced
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "local-node", PartitionUUID: "uuid-local", State: k8s.StateSynced},
+		{NodeID: "node-want", PartitionUUID: "uuid-want", State: k8s.StateWantReplacement},
+		{NodeID: "node-slow", PartitionUUID: "uuid-slow", State: k8s.StateSynced},
+	}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return devices, nil
+	})
+	patches.ApplyFunc(volumeid.IsMeshstorRemotePartition, func(d blkid.DeviceInfo) bool {
+		return d.NVMEoFQualifiedName != ""
+	})
+	patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, deviceName string) (time.Duration, error) {
+		switch deviceName {
+		case testPartition1n1:
+			return 10 * time.Millisecond, nil
+		case testPartition2n1:
+			return 500 * time.Millisecond, nil
+		}
+
+		return 0, nil
+	})
+	patches.ApplyFunc(mdraid.HasExcessMembers, func(_ blkid.DeviceInfo, _ int, _ int) bool {
+		return true
+	})
+	patches.ApplyFunc(mdraid.AreDeviceMembersSynced, func(_ blkid.DeviceInfo, _ int, _ int) bool {
+		return true
+	})
+
+	var capturedUpdateUUID, capturedUpdateState string
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, newState string) error {
+			capturedUpdateUUID = partitionUUID
+			capturedUpdateState = newState
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	nodes := map[string]nodeinfo.NodeInfo{
+		"node-want": {Ready: true},
+		"node-slow": {Ready: true},
+	}
+
+	err := initiateFailRemove(ctx, nil, volumeCR, mdDevice, "local-node", nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if capturedUpdateUUID != "uuid-want" {
+		t.Fatalf("expected CR update for uuid-want, got %q", capturedUpdateUUID)
+	}
+	if capturedUpdateState != k8s.StateReplacing {
+		t.Fatalf("expected CR transition to Replacing, got %q", capturedUpdateState)
+	}
+	if volumeCR.Status.Phase != k8s.PhaseReplacing {
+		t.Fatalf("expected volume Phase=Replacing, got %q", volumeCR.Status.Phase)
 	}
 }
