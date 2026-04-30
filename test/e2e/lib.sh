@@ -208,6 +208,15 @@ stop_log_collection() {
 		exit_code=1
 	fi
 
+	# Unknown-partition assertion: run after restart check so a test with
+	# both problems gets reports for both. Status is OR'd into exit_code
+	# the same way.
+	local unknown_status=0
+	assert_no_new_unknown_partitions || unknown_status=1
+	if [ "${unknown_status}" -ne 0 ] && [ "${exit_code}" -eq 0 ]; then
+		exit_code=1
+	fi
+
 	# Remove empty log files to reduce noise.
 	find "${_TEST_LOG_DIR}" -maxdepth 1 -type f -empty -delete 2>/dev/null || true
 
@@ -635,6 +644,7 @@ init_test() {
 	fi
 	start_log_collection "${test_name}"
 	snapshot_csi_restart_baseline
+	snapshot_unknown_partitions_baseline
 	# shellcheck disable=SC2154
 	trap '_e=$?; on_test_exit "$_e"' EXIT
 }
