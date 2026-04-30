@@ -86,6 +86,7 @@ func GetInterfaceAddresses(ifaceName string) ([]string, error) {
 			ip = v.IP
 		case *net.IPAddr:
 			ip = v.IP
+		default:
 		}
 
 		if ip != nil && ip.To4() != nil {
@@ -125,6 +126,7 @@ func GetInterfaceAddressesWithMask(ctx context.Context, addresses string) (strin
 				ip = v.IP
 			case *net.IPAddr:
 				ip = v.IP
+			default:
 			}
 			if ip != nil {
 				allInterfaceAddrs[ip.String()] = addr.String()

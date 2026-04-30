@@ -4,10 +4,10 @@
 package volume
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/samber/lo"
@@ -53,11 +53,11 @@ func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshst
 // makes selection deterministic given the same MSND snapshot. Drives with an
 // unparseable free-space value sort last (treated as 0 free).
 func sortDevicesByFreeSpace(devices []meshstorv1.MeshStorNodeDevice) {
-	sort.SliceStable(devices, func(i, j int) bool {
-		freeI, _ := k8s.ParseHumanReadableSize(devices[i].Status.BiggestUsableFreeSpace)
-		freeJ, _ := k8s.ParseHumanReadableSize(devices[j].Status.BiggestUsableFreeSpace)
+	slices.SortStableFunc(devices, func(a, b meshstorv1.MeshStorNodeDevice) int {
+		freeA, _ := k8s.ParseHumanReadableSize(a.Status.BiggestUsableFreeSpace)
+		freeB, _ := k8s.ParseHumanReadableSize(b.Status.BiggestUsableFreeSpace)
 
-		return freeI > freeJ
+		return cmp.Compare(freeB, freeA)
 	})
 }
 

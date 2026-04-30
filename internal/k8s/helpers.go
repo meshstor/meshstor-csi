@@ -9,7 +9,6 @@ import (
 	"hash/fnv"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -179,8 +178,8 @@ func AnnotationMatchesRDMAAddresses(current string, discovered []string) bool {
 		return false
 	}
 
-	sort.Strings(currentList)
-	sort.Strings(discoveredList)
+	slices.Sort(currentList)
+	slices.Sort(discoveredList)
 
 	return slices.Equal(currentList, discoveredList)
 }

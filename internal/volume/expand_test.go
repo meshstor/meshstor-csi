@@ -312,7 +312,7 @@ func TestTryGrowPartition_GrowSucceeds(t *testing.T) { //nolint:paralleltest,fun
 			if deviceName != "nvme0n1" {
 				t.Fatalf("expected deviceName nvme0n1, got %s", deviceName)
 			}
-			if partitionUUID != "uuid-old" {
+			if partitionUUID != "uuid-old" { //nolint:goconst // test fixture string
 				t.Fatalf("expected partitionUUID uuid-old, got %s", partitionUUID)
 			}
 

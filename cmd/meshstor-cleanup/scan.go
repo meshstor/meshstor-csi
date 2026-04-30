@@ -5,7 +5,7 @@ package main
 
 import (
 	"context"
-	"sort"
+	"slices"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
@@ -56,7 +56,7 @@ func localDriveNames(devices map[string]meshstorv1.MeshStorNodeDevice, localNode
 		}
 		names = append(names, d.Spec.Device)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 
 	return names
 }
