@@ -31,6 +31,24 @@ func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions 
 	return len(localPartitions) >= max(volumeCR.Spec.StripeWidth, 1)
 }
 
+// plannedPartitionCount returns how many local partitions CreateLocalPartitions should create for
+// localNodeID, capped at gap (= stripeWidth - len(localPartitions)). Zero means "skip": a
+// consumer/exporter without StateRequested-with-empty-UUID slots in the CR has no business creating
+// anything. See CreateLocalPartitions for the full owner-vs-consumer rationale.
+func plannedPartitionCount(volumeCR *meshstorv1.MeshStorVolume, localNodeID string, gap int) int {
+	if volumeCR.Status.NodeName == "" || volumeCR.Status.NodeName == localNodeID {
+		return gap
+	}
+	pendingRequests := 0
+	for _, p := range volumeCR.Status.Partitions {
+		if p.NodeID == localNodeID && p.State == k8s.StateRequested && p.PartitionUUID == "" {
+			pendingRequests++
+		}
+	}
+
+	return min(gap, pendingRequests)
+}
+
 func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localPartitions []blkid.DeviceInfo) (bool, error) {
 	if !HasAllLocalPartitions(volumeCR, localPartitions) {
 		return true, nil
@@ -152,11 +170,27 @@ func createPartitionsOnDevices(
 	return created, nil
 }
 
-// CreateLocalPartitions creates partitions for the volume on local drives that don't already have one.
-// It skips drives that already hold a partition from localPartitions, creating only the remaining
-// partitions needed to reach stripeWidth. Returns all local partitions (existing + newly created).
-// Returns nil slice when no drives with sufficient capacity are available (the volume will use remote-only storage).
-func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNode nodeinfo.NodeInfo, localPartitions []blkid.DeviceInfo) ([]blkid.DeviceInfo, error) {
+// CreateLocalPartitions creates new partitions of the volume's per-partition size on local drives that
+// don't already host a partition for this volume. Returns all local partitions (existing + newly
+// created), capped at stripeWidth. Returns nil slice when no drives with sufficient capacity are
+// available (the volume will use remote-only storage).
+//
+// How many partitions to create is decided from the volume CR alone, indexed off Status.NodeName:
+//   - Owner path (Status.NodeName == localNode.NodeID, or unset on a brand-new CR): gap-fill to
+//     stripeWidth. The owner inserts its own StateCreated entries via UpdateVolumeLocalPartition,
+//     so its needs are not visible as StateRequested slots in the CR.
+//   - Consumer/exporter path (Status.NodeName != localNode.NodeID): create exactly one partition per
+//     StateRequested-with-empty-UUID slot for this node. That count, written by the owner via
+//     RequestVolumePartitions, is the only authoritative signal that an exporter partition is wanted
+//     here. Without this gate, a consumer racing teardown — a partition still in StateReplacing keeps
+//     this function reachable from the reconciler — would backfill freshly removed exporter slots and
+//     leak orphan partitions on disk once Replacing → Deleting completes.
+func CreateLocalPartitions(
+	ctx context.Context,
+	volumeCR *meshstorv1.MeshStorVolume,
+	localNode nodeinfo.NodeInfo,
+	localPartitions []blkid.DeviceInfo,
+) ([]blkid.DeviceInfo, error) {
 	if localNode.NodeID == "" {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidNode, localNode.NodeID)
 	}
@@ -164,6 +198,11 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 
 	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
 	if len(localPartitions) >= stripeWidth {
+		return localPartitions, nil
+	}
+
+	remainingCount := plannedPartitionCount(volumeCR, localNode.NodeID, stripeWidth-len(localPartitions))
+	if remainingCount <= 0 {
 		return localPartitions, nil
 	}
 
@@ -185,9 +224,8 @@ func CreateLocalPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 	deviceNames := lo.Map(availableDevices, func(device meshstorv1.MeshStorNodeDevice, _ int) string { return device.Spec.Device })
 	csilog.LogInfoS(volCtx, "selected block devices", "devices", deviceNames)
 
-	remainingCount := stripeWidth - len(localPartitions)
 	if remainingCount > len(availableDevices) {
-		csilog.LogWarningS(volCtx, "not enough local drives for stripeWidth",
+		csilog.LogWarningS(volCtx, "not enough local drives for requested partition count",
 			"stripeWidth", stripeWidth, "existingPartitions", len(localPartitions),
 			"remainingCount", remainingCount, "availableDrives", len(availableDevices))
 
