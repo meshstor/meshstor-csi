@@ -22,8 +22,9 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
-const (
-	partitionConnectionTimeout      = 60 * time.Second
+//nolint:gochecknoglobals // tunable from tests; see transport_test.go
+var (
+	partitionConnectionTimeout      = 30 * time.Second
 	partitionConnectionPollInterval = 1 * time.Second
 	staleDisconnectSettleTime       = 1 * time.Second
 )
@@ -110,11 +111,11 @@ func ConnectRemotePartitions(
 	return emptyPartitions, nonEmptyPartitions, nil
 }
 
-// WaitForRequestedPartitions polls for up to 60 seconds waiting for all remote
-// partitions to transition from StateRequested to a mountable state and become
-// connected via NVMe-oF. It returns all connected remote partitions (empty and
-// non-empty) and the latest fetched volume CR. If the timeout expires, it returns
-// whatever partitions are connected.
+// WaitForRequestedPartitions polls for up to partitionConnectionTimeout (default
+// 30s) waiting for all remote partitions to transition from StateRequested to a
+// mountable state and become connected via NVMe-oF. It returns all connected
+// remote partitions (empty and non-empty) and the latest fetched volume CR. If
+// the timeout expires, it returns whatever partitions are connected.
 // The expected member count is derived from the volume CR spec (replicaCount * stripeWidth).
 //
 //nolint:funlen // it is long, but still readable
