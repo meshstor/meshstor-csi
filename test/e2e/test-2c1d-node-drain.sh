@@ -128,19 +128,25 @@ else
 	fail "${TEST_NAME}: writes lost after drain"
 fi
 
-# Undrain and restore scheduling on the tainted partition holders before
-# asserting the steady-state partition set.
-undrain_node "${original_node}"
-for n in ${extra_partition_holders}; do
-	untaint_node "${n}"
-done
-
 # Wait for full convergence: phase=Synced, EXPECTED_DEVICES kernel members,
 # AND EXPECTED_DEVICES CR partitions. wait_msvol_active_devices alone is not
 # enough — kernel members hit the target before the orphan CR entry on the
 # drained node is retired.
+#
+# Keep the drained node cordoned across the heal: the driver's
+# PreferredDrainSource signal is Spec.Unschedulable, so uncordoning before
+# the replacement Probe fires drops the priority-3 hit and falls through to
+# latency-based selection, which picks the cross-rack peer instead of the
+# drained node. Undrain only after the replacement has converged.
 wait_msvol_heal "${vol_name}" 300 \
 	|| die "${TEST_NAME}-scenario1: volume did not heal after staging node drain"
+
+# Undrain and restore scheduling on the tainted partition holders now that
+# the steady-state partition set has converged.
+undrain_node "${original_node}"
+for n in ${extra_partition_holders}; do
+	untaint_node "${n}"
+done
 
 assert_msvol_partition_nodes_excludes "${TEST_NAME}-scenario1" "${vol_name}" "${original_node}"
 assert_msvol_partition_nodes_includes "${TEST_NAME}-scenario1" "${vol_name}" "${new_node}"

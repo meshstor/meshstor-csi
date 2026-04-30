@@ -22,6 +22,22 @@ init_test
 TEST_NAME="2c1d-data-integrity-stress"
 wl=$(ensure_workload "integrity")
 
+# Phase 4 pins the deployment to the original node so the restage lands on the
+# same node. Without the pin, a restage onto a different node legitimately
+# relocates partitions (NodeStageVolume creates a local replica and the
+# replacement state machine evicts the slowest remote — see
+# internal/csidriver/csi_node.go and internal/volume/replacement.go), which
+# would make assert_msvol_partitions_unchanged fail. Remove the pin on exit so
+# subsequent shared-workload tests start unpinned; the resulting rolling
+# update is absorbed by the post-test auto-heal window in on_test_exit.
+cleanup_data_integrity_stress() {
+	[ -z "${wl:-}" ] && return 0
+	kubectl patch deploy -n "${TEST_NAMESPACE}" "e2e-workload-${wl}" --type=json \
+		-p='[{"op":"remove","path":"/spec/template/spec/nodeSelector"}]' \
+		>/dev/null 2>&1 || true
+}
+_TEST_CLEANUP_FN=cleanup_data_integrity_stress
+
 node=$(get_workload_node "${wl}")
 [ -z "${node}" ] && die "Cannot determine workload node"
 
@@ -127,11 +143,35 @@ assert_msvol_partitions_unchanged "${TEST_NAME}-rebuild" "${vol_name}" "${pre_sn
 #  Phase 4: Verify after pod restart (restage path)
 # ==========================================================================
 
-log "Killing pod to test restage"
-kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
-wait_workload_ready "${wl}" 300
+log "Triggering same-node restage by pinning deployment to ${node}"
+kubectl patch deploy -n "${TEST_NAMESPACE}" "e2e-workload-${wl}" --type=merge \
+	-p "{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"${node}\"}}}}}" \
+	>/dev/null || die "failed to pin deployment to ${node}"
+kubectl rollout status -n "${TEST_NAMESPACE}" "deploy/e2e-workload-${wl}" --timeout=300s \
+	|| die "rolling restage did not complete"
 
-new_pod=$(get_workload_pod "${wl}")
+# kubectl rollout status reports success once Deployment.status.replicas
+# drops, which happens as soon as the old pod's deletionTimestamp is set
+# (FilterActivePods in the RS controller excludes terminating pods). The old
+# pod can still sit in etcd as phase=Running through its
+# terminationGracePeriodSeconds. Poll until get_workload_pod returns the
+# replacement, not the terminating predecessor.
+log "Waiting for ${pod} to terminate"
+new_pod=""
+elapsed=0
+while [ "${elapsed}" -lt 60 ]; do
+	candidate=$(get_workload_pod "${wl}")
+	if [ -n "${candidate}" ] && [ "${candidate}" != "${pod}" ]; then
+		new_pod="${candidate}"
+		break
+	fi
+	sleep 1
+	elapsed=$((elapsed + 1))
+done
+[ -z "${new_pod}" ] && die "restage did not replace ${pod} within 60s"
+new_node=$(kubectl get pod -n "${TEST_NAMESPACE}" "${new_pod}" -o jsonpath='{.spec.nodeName}' 2>/dev/null)
+[ "${new_node}" = "${node}" ] || die "new pod on ${new_node:-?}, expected ${node}"
+log "Restage complete: pod=${new_pod} on ${new_node}"
 log "Verifying all 10 files after restage"
 
 i=1
