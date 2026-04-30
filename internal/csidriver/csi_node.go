@@ -151,16 +151,20 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.Unavailable, "Failed to check partition MD events counter: %v", err)
 	}
 
-	// connect remote partitions from expected partitions
+	// Connect remote partitions, polling for slow remote re-exports on the
+	// re-stage path. The wait returns whatever is connected at
+	// partitionConnectionTimeout (30s), so a genuinely stuck remote falls
+	// through to the existing degraded-assemble path rather than failing
+	// NodeStage outright.
 	_, remoteCRPartitions := k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, n.nodeID)
 	var emptyPartitions []blkid.DeviceInfo
 	var nonEmptyPartitions []blkid.DeviceInfo
-	//nolint:nestif // yes, it needs refactoring
+	//nolint:nestif // sequential happy-path: wait → nil-check → optional wipe
 	if len(remoteCRPartitions) > 0 {
-		emptyPartitions, nonEmptyPartitions, err = volume.ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, n.nodeID, nodes)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to connect remote partitions")
-			return nil, status.Errorf(codes.Unavailable, "Failed to connect remote partitions: %v", err)
+		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes)
+		if volumeCR == nil {
+			csilog.LogErrorS(ctx, nil, "failed to get volume CR after waiting for requested partitions")
+			return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR after waiting for requested partitions")
 		}
 
 		if volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) > 0 {
@@ -174,9 +178,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		volume.LogConnectedPartitions(ctx, emptyPartitions, nonEmptyPartitions, n.nodeID)
 	}
 
-	// if PV was formatted, but no ex-raid-members found, we are in trouble.
-	// Status.NodeName claim is now done eagerly above; this branch is a
-	// pure early-return guard.
+	// if PV was formatted, but no ex-raid-members found, we are in trouble
 	if !volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) == 0 && (!volume.HasAllLocalPartitions(volumeCR, localPartitions) || isLocalPartitionsMDEventsCounterEmpty) {
 		csilog.LogErrorS(ctx, nil, "no connected remote partitions or non-empty local partition found")
 
@@ -278,7 +280,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// Wait for newly requested remote partitions to be created and connected
 	if requestedPartitionCount > 0 {
 		//nolint:ineffassign,staticcheck,wastedassign // even though emptyPartitions is not used, we need to assign it to avoid losing nonEmptyPartitions during future refactoring
-		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForRequestedPartitions(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes)
+		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes)
 		if volumeCR == nil {
 			csilog.LogErrorS(ctx, nil, "failed to get volume CR after waiting for requested partitions")
 			return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR after waiting for requested partitions")

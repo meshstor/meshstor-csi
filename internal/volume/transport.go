@@ -29,7 +29,7 @@ var (
 	staleDisconnectSettleTime       = 1 * time.Second
 )
 
-// K8sVolumeGetter is the subset of k8s.Client needed by WaitForRequestedPartitions.
+// K8sVolumeGetter is the subset of k8s.Client needed by WaitForPartitionsConnected.
 type K8sVolumeGetter interface {
 	GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error)
 }
@@ -111,28 +111,21 @@ func ConnectRemotePartitions(
 	return emptyPartitions, nonEmptyPartitions, nil
 }
 
-// WaitForRequestedPartitions polls for up to partitionConnectionTimeout (default
-// 30s) waiting for all remote partitions to transition from StateRequested to a
-// mountable state and become connected via NVMe-oF. It returns all connected
-// remote partitions (empty and non-empty) and the latest fetched volume CR. If
-// the timeout expires, it returns whatever partitions are connected.
-// The expected member count is derived from the volume CR spec (replicaCount * stripeWidth).
+// WaitForPartitionsConnected polls until enough remote partitions are
+// connected via NVMe-oF and (optionally) until enough CR partitions are in
+// mountable states, or partitionConnectionTimeout (default 30s) elapses.
+// Returns whatever was last observed at timeout; only initial CR fetch /
+// Connect errors propagate.
 //
 //nolint:funlen // it is long, but still readable
-func WaitForRequestedPartitions(
+func WaitForPartitionsConnected(
 	ctx context.Context,
 	k8sClient K8sVolumeGetter,
 	volumeID string,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
-	volumeCR, err := k8sClient.GetVolume(ctx, volumeID)
-	if err != nil {
-		csilog.LogWarningS(ctx, "failed to get volume CR for partition connection wait", "error", err)
-		return nil, nil, nil
-	}
-	expectedMemberCount := volumeCR.Spec.ReplicaCount * volumeCR.Spec.StripeWidth
-	csilog.LogInfoS(ctx, "waiting for requested remote partitions to connect", "expectedMemberCount", expectedMemberCount)
+	csilog.LogInfoS(ctx, "waiting for remote partitions to connect")
 	deadline := time.Now().Add(partitionConnectionTimeout)
 
 	for time.Now().Before(deadline) {
@@ -148,10 +141,12 @@ func WaitForRequestedPartitions(
 			csilog.LogWarningS(ctx, "failed to re-fetch volume CR during partition connection wait", "error", err)
 			continue
 		}
+		expectedMemberCount := volumeCR.Spec.ReplicaCount * volumeCR.Spec.StripeWidth
 
 		mountableCount := 0
 		for _, partition := range volumeCR.Status.Partitions {
-			if slices.Contains(k8s.MountablePartitionStates, partition.State) && partition.State != k8s.StateReplacing {
+			if partition.State == k8s.StateRequested ||
+				(slices.Contains(k8s.MountablePartitionStates, partition.State) && partition.State != k8s.StateReplacing) {
 				mountableCount++
 			}
 		}
@@ -177,8 +172,8 @@ func WaitForRequestedPartitions(
 	}
 
 	// Timeout reached - attempt one final connection with whatever partitions are available
-	csilog.LogWarningS(ctx, "timed out waiting for remote partitions, proceeding with available partitions", "expectedMemberCount", expectedMemberCount)
-	volumeCR, err = k8sClient.GetVolume(ctx, volumeID)
+	csilog.LogWarningS(ctx, "timed out waiting for remote partitions, proceeding with available partitions")
+	volumeCR, err := k8sClient.GetVolume(ctx, volumeID)
 	if err != nil {
 		csilog.LogWarningS(ctx, "failed to re-fetch volume CR after timeout", "error", err)
 		return nil, nil, nil
