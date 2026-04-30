@@ -498,7 +498,7 @@ func (c *Client) UpdateVolumeLocalPartition(
 
 // RequestVolumePartitions assembles the target partition layout and applies
 // each partition entry via SSA under the intent field manager, then patches
-// Status.NodeName and Status.Phase via MergeFrom.
+// Status.Phase via MergeFrom.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 //
 //nolint:funlen // it is just long, not complex
@@ -564,11 +564,7 @@ func (c *Client) RequestVolumePartitions(
 		}
 	}
 
-	err := c.UpdateVolumeNodeName(ctx, volumeCR.Name, nodeID)
-	if err != nil {
-		return 0, err
-	}
-	err = c.UpdateVolumePhase(ctx, volumeCR.Name, PhaseRequested)
+	err := c.UpdateVolumePhase(ctx, volumeCR.Name, PhaseRequested)
 	if err != nil {
 		return 0, err
 	}

@@ -420,7 +420,6 @@ func TestRequestVolumePartitions_AppliesLocalAndRequested(t *testing.T) {
 	assert.Equal(t, 1, count, "one partition requested on node-b")
 
 	got := getVolume(t, cli)
-	assert.Equal(t, testNodeA, got.Status.NodeName)
 	assert.Equal(t, k8s.PhaseRequested, got.Status.Phase)
 }
 

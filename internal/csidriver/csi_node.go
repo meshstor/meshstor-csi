@@ -123,6 +123,16 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, wrappedErr
 	}
 
+	// Eagerly claim ownership so remote-node reconcilers re-export to this node's NQN on their next Probe tick.
+	if volumeCR.Status.NodeName != n.nodeID {
+		err := n.k8sClient.UpdateVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to claim volume node name")
+			return nil, status.Errorf(codes.Unavailable, "Failed to claim volume node name: %v", err)
+		}
+		volumeCR.Status.NodeName = n.nodeID
+	}
+
 	nodes, err := nodeinfo.ListNodes(ctx, n.k8sClient, n.nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get nodes info")
@@ -164,15 +174,10 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		volume.LogConnectedPartitions(ctx, emptyPartitions, nonEmptyPartitions, n.nodeID)
 	}
 
-	// if PV was formatted, but no ex-raid-members found, we are in trouble
+	// if PV was formatted, but no ex-raid-members found, we are in trouble.
+	// Status.NodeName claim is now done eagerly above; this branch is a
+	// pure early-return guard.
 	if !volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) == 0 && (!volume.HasAllLocalPartitions(volumeCR, localPartitions) || isLocalPartitionsMDEventsCounterEmpty) {
-		if volumeCR.Status.NodeName != n.nodeID {
-			err = n.k8sClient.UpdateVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
-			if err != nil {
-				return nil, status.Errorf(codes.Unavailable, "Failed to update volume CR with node name: %v", err)
-			}
-			volumeCR.Status.NodeName = n.nodeID
-		}
 		csilog.LogErrorS(ctx, nil, "no connected remote partitions or non-empty local partition found")
 
 		return nil, status.Errorf(codes.Unavailable, "No connected remote partitions or non-empty local partition found")
