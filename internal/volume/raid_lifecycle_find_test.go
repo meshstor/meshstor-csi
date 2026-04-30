@@ -11,14 +11,16 @@ import (
 
 	"github.com/agiledragon/gomonkey/v2"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-//nolint:funlen,gocognit,paralleltest // table-driven test; gomonkey patches global functions
+//nolint:funlen,gocognit,maintidx,paralleltest // table-driven test; gomonkey patches global functions
 func TestFindFaultyOrSlowestPartition(t *testing.T) {
 	localNodeID := "local-node"
 	mdDeviceName := "md0"
@@ -27,13 +29,14 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 	unhealthyNQN := "nqn.2025-12.io.meshstor:tcp:unhealthy-node:local-node"
 
 	tests := []struct {
-		name        string
-		devices     []blkid.DeviceInfo
-		nodes       map[string]nodeinfo.NodeInfo
-		latencies   map[string]time.Duration
-		latencyErrs map[string]error
-		wantName    string
-		wantNil     bool
+		name             string
+		devices          []blkid.DeviceInfo
+		nodes            map[string]nodeinfo.NodeInfo
+		latencies        map[string]time.Duration
+		latencyErrs      map[string]error
+		volumePartitions []meshstorv1.MeshStorVolumePartition
+		wantName         string
+		wantNil          bool
 	}{
 		{
 			name: "faulty_member_returned_first",
@@ -125,6 +128,96 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 			latencyErrs: map[string]error{"nvme0n1p1": errors.New("nvme timeout")}, //nolint:err113
 			wantName:    "nvme0n1p1",
 		},
+		{
+			name: "want_replacement_returned_over_slowness",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:other-node:local-node", PartitionUUID: "uuid-2"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true},
+				"other-node":  {Ready: true},
+			},
+			latencies: map[string]time.Duration{
+				"nvme0n1p1": 100 * time.Millisecond,
+				"nvme1n1p1": 500 * time.Millisecond,
+			},
+			volumePartitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "remote-node", PartitionUUID: "uuid-1", State: k8s.StateWantReplacement},
+				{NodeID: "other-node", PartitionUUID: "uuid-2", State: k8s.StateSynced},
+			},
+			wantName: "nvme0n1p1",
+		},
+		{
+			name: "want_replacement_loses_to_faulty",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "faulty", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:other-node:local-node", PartitionUUID: "uuid-2"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true},
+				"other-node":  {Ready: true},
+			},
+			volumePartitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "remote-node", PartitionUUID: "uuid-1", State: k8s.StateWantReplacement},
+				{NodeID: "other-node", PartitionUUID: "uuid-2", State: k8s.StateSynced},
+			},
+			wantName: "nvme1n1p1",
+		},
+		{
+			name: "want_replacement_no_matching_kernel_member_falls_through",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:other-node:local-node", PartitionUUID: "uuid-2"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true},
+				"other-node":  {Ready: true},
+			},
+			latencies: map[string]time.Duration{
+				"nvme0n1p1": 100 * time.Millisecond,
+				"nvme1n1p1": 300 * time.Millisecond,
+			},
+			volumePartitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "ghost-node", PartitionUUID: "uuid-ghost", State: k8s.StateWantReplacement},
+				{NodeID: "remote-node", PartitionUUID: "uuid-1", State: k8s.StateSynced},
+				{NodeID: "other-node", PartitionUUID: "uuid-2", State: k8s.StateSynced},
+			},
+			wantName: "nvme1n1p1",
+		},
+		{
+			name: "want_replacement_two_candidates_deterministic_tiebreak",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-bbb"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:other-node:local-node", PartitionUUID: "uuid-aaa"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true},
+				"other-node":  {Ready: true},
+			},
+			volumePartitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "remote-node", PartitionUUID: "uuid-bbb", State: k8s.StateWantReplacement},
+				{NodeID: "other-node", PartitionUUID: "uuid-aaa", State: k8s.StateWantReplacement},
+			},
+			// Tiebreak: NodeID asc → "other-node" < "remote-node" → uuid-aaa wins.
+			wantName: "nvme1n1p1",
+		},
+		{
+			name: "want_replacement_local_partition_ignored",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: "", PartitionUUID: "uuid-local"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{"remote-node": {Ready: true}},
+			latencies: map[string]time.Duration{
+				"nvme1n1p1": 100 * time.Millisecond,
+			},
+			volumePartitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: localNodeID, PartitionUUID: "uuid-local", State: k8s.StateWantReplacement},
+				{NodeID: "remote-node", PartitionUUID: "uuid-1", State: k8s.StateSynced},
+			},
+			wantName: "nvme1n1p1",
+		},
 	}
 
 	for _, tt := range tests {
@@ -154,7 +247,12 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 			})
 			t.Cleanup(patches.Reset)
 
-			got, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDeviceName, tt.nodes)
+			volumeCR := &meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{
+					Partitions: tt.volumePartitions,
+				},
+			}
+			got, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDeviceName, tt.nodes, volumeCR)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}

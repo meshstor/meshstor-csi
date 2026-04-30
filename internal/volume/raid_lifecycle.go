@@ -30,25 +30,49 @@ const keepAliveTimeout = 1 * time.Second
 
 // FindFaultyOrSlowestPartition measures NVMe controller latency for all remote
 // partitions in the MD device and returns the one with the highest latency.
-// Partitions on preferred-drain-source nodes (cordoned or unhealthy) are
-// prioritized over latency so members on those nodes get evicted first.
-func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDeviceName string, nodes map[string]nodeinfo.NodeInfo) (*blkid.DeviceInfo, error) {
+// Priority order:
+//  1. Faulty kernel member (any node).
+//  2. Remote member whose CR partition is in StateWantReplacement (operator
+//     intent). Deterministic tiebreak: NodeID asc, PartitionUUID asc.
+//  3. Partition on a preferred-drain-source node (cordoned or unhealthy).
+//  4. Highest measured controller latency.
+//
+//nolint:funlen // it is long, but still readable
+func FindFaultyOrSlowestPartition(
+	ctx context.Context,
+	localNodeID string,
+	mdDeviceName string,
+	nodes map[string]nodeinfo.NodeInfo,
+	volumeCR *meshstorv1.MeshStorVolume,
+) (*blkid.DeviceInfo, error) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	var drainingPartition *blkid.DeviceInfo
-	var slowestPartition *blkid.DeviceInfo
-	var maxLatency time.Duration
-
+	// Priority 1: faulty kernel member wins outright.
 	for _, device := range devices {
 		if !slices.Contains(device.Holders, mdDeviceName) {
 			continue
 		}
-
 		if mdraid.IsMemberFaulty(device.MDState) {
-			return &device, nil
+			d := device
+
+			return &d, nil
+		}
+	}
+
+	// Priority 2: WantReplacement pre-pass — match by partition UUID against
+	// MD members. Skip local partitions (move target is always remote).
+	wantCandidate := findWantReplacementCandidate(devices, mdDeviceName, volumeCR)
+	if wantCandidate != nil {
+		return wantCandidate, nil
+	}
+
+	// Priority 3: drain-source partitions
+	for _, device := range devices {
+		if !slices.Contains(device.Holders, mdDeviceName) {
+			continue
 		}
 
 		// Only consider remote NVMe-oF partitions
@@ -56,15 +80,25 @@ func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDev
 			continue
 		}
 
-		// Prioritize partitions on drain-source nodes (cordoned or unhealthy)
 		sourceNodeID := nvmeof.ParseRemoteNodeIDFromNQN(device.NVMEoFQualifiedName)
-		if drainingPartition == nil {
-			if node, found := nodes[sourceNodeID]; found && node.PreferredDrainSource() {
-				d := device
-				drainingPartition = &d
+		if node, found := nodes[sourceNodeID]; found && node.PreferredDrainSource() {
+			d := device
 
-				continue
-			}
+			return &d, nil
+		}
+	}
+
+	// Priority 4: highest latency
+	var slowestPartition *blkid.DeviceInfo
+	var maxLatency time.Duration
+	for _, device := range devices {
+		if !slices.Contains(device.Holders, mdDeviceName) {
+			continue
+		}
+
+		// Only consider remote NVMe-oF partitions
+		if !volumeid.IsMeshstorRemotePartition(device) {
+			continue
 		}
 
 		latency, err := nvmeof.MeasureControllerLatency(ctx, device.Name)
@@ -82,11 +116,69 @@ func FindFaultyOrSlowestPartition(ctx context.Context, localNodeID string, mdDev
 		}
 	}
 
-	if drainingPartition != nil {
-		return drainingPartition, nil
+	return slowestPartition, nil
+}
+
+// findWantReplacementCandidate scans the volume CR for partitions in
+// StateWantReplacement and returns the matching kernel member, or nil if
+// none match. Local partitions are excluded because moves only apply to
+// remote members. Tiebreak: NodeID asc, then PartitionUUID asc.
+func findWantReplacementCandidate(
+	devices []blkid.DeviceInfo,
+	mdDeviceName string,
+	volumeCR *meshstorv1.MeshStorVolume,
+) *blkid.DeviceInfo {
+	if volumeCR == nil {
+		return nil
 	}
 
-	return slowestPartition, nil
+	wantUUIDs := make(map[string]meshstorv1.MeshStorVolumePartition, len(volumeCR.Status.Partitions))
+	for _, partition := range volumeCR.Status.Partitions {
+		if partition.State != k8s.StateWantReplacement {
+			continue
+		}
+		if partition.PartitionUUID == "" {
+			continue
+		}
+		wantUUIDs[partition.PartitionUUID] = partition
+	}
+	if len(wantUUIDs) == 0 {
+		return nil
+	}
+
+	var best *blkid.DeviceInfo
+	var bestPartition meshstorv1.MeshStorVolumePartition
+	for _, device := range devices {
+		if !slices.Contains(device.Holders, mdDeviceName) {
+			continue
+		}
+		if !volumeid.IsMeshstorRemotePartition(device) {
+			continue
+		}
+		want, ok := wantUUIDs[device.PartitionUUID]
+		if !ok {
+			continue
+		}
+
+		if best == nil || isBetterWantCandidate(want, bestPartition) {
+			d := device
+			best = &d
+			bestPartition = want
+		}
+	}
+
+	return best
+}
+
+// isBetterWantCandidate orders WantReplacement candidates: lower NodeID
+// wins, then lower PartitionUUID. Pure ordering function — no kernel state
+// involved.
+func isBetterWantCandidate(candidate, current meshstorv1.MeshStorVolumePartition) bool {
+	if candidate.NodeID != current.NodeID {
+		return candidate.NodeID < current.NodeID
+	}
+
+	return candidate.PartitionUUID < current.PartitionUUID
 }
 
 // StopMDDevices walks the local node's MD devices and runs ProcessMDDevice

@@ -1550,7 +1550,7 @@ func TestProcessPartitionReplacement_ReplicaCount1OverReplicated(t *testing.T) {
 
 	// Stub the slowest-finder to deterministically pick uuid-a (the remote).
 	patches.ApplyFunc(FindFaultyOrSlowestPartition,
-		func(_ context.Context, _ string, _ string, _ map[string]nodeinfo.NodeInfo) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: "nvme0n1p1", PartitionUUID: "uuid-a"}, nil
 		})
 	t.Cleanup(patches.Reset)

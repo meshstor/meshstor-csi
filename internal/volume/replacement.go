@@ -431,7 +431,7 @@ func initiateReplaceMember(
 		return nil // non-fatal: retry on next Probe
 	}
 
-	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes)
+	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to find replacement candidate")
 		return nil // non-fatal: retry on next Probe
@@ -522,7 +522,7 @@ func initiateFailRemove(
 		return nil // rebuild still in progress, wait
 	}
 
-	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes)
+	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to find excess member to remove")
 		return nil // non-fatal: retry on next Probe
