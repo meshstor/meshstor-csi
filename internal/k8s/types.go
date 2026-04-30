@@ -32,16 +32,17 @@ const (
 	PhaseReplacing = "Replacing"
 	PhaseDeleting  = "Deleting"
 
-	StateRequested = "Requested" // partition doesn't exist yet, but is requested to be created
-	StateCreated   = "Created"   // partition exists and not mounted yet
-	StateSyncing   = "Syncing"   // partition is mounted and syncing
-	StateSynced    = "Synced"    // partition is mounted and synced
-	StateIdleSpare = "Spare"     // partition is an idle spare (slot=none), available for replacement
-	StateFaulty    = "Faulty"    // partition is mounted and faulty
-	StateMissing   = "Missing"   // partition exsists, was mounted but is not mounted anymore
-	StateReplacing = "Replacing" // partition is being replaced
-	StateDeleting  = "Deleting"  // partition is going to be deleted
-	StateUnknown   = "Unknown"   // partition state is unknown
+	StateRequested       = "Requested"       // partition doesn't exist yet, but is requested to be created
+	StateCreated         = "Created"         // partition exists and not mounted yet
+	StateSyncing         = "Syncing"         // partition is mounted and syncing
+	StateSynced          = "Synced"          // partition is mounted and synced
+	StateIdleSpare       = "Spare"           // partition is an idle spare (slot=none), available for replacement
+	StateFaulty          = "Faulty"          // partition is mounted and faulty
+	StateMissing         = "Missing"         // partition exsists, was mounted but is not mounted anymore
+	StateWantReplacement = "WantReplacement" // partition is healthy but operator wants it evicted next
+	StateReplacing       = "Replacing"       // partition is being replaced
+	StateDeleting        = "Deleting"        // partition is going to be deleted
+	StateUnknown         = "Unknown"         // partition state is unknown
 )
 
 const (
@@ -83,9 +84,9 @@ const (
 
 //nolint:gochecknoglobals // it is constant...
 var (
-	MountedPartitionStates   = []string{StateSyncing, StateSynced, StateIdleSpare, StateFaulty}
-	MountablePartitionStates = []string{StateCreated, StateMissing, StateSyncing, StateSynced, StateIdleSpare, StateFaulty, StateReplacing}
-	ReplacedPartitionStates  = []string{StateReplacing, StateDeleting}
+	MountedPartitionStates   = []string{StateSyncing, StateSynced, StateIdleSpare, StateFaulty, StateWantReplacement}
+	MountablePartitionStates = []string{StateCreated, StateMissing, StateSyncing, StateSynced, StateIdleSpare, StateFaulty, StateWantReplacement, StateReplacing}
+	ReplacedPartitionStates  = []string{StateWantReplacement, StateReplacing, StateDeleting}
 )
 
 // RemotePartition holds the minimal info for a remote partition extracted from

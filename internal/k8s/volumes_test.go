@@ -450,12 +450,16 @@ func TestFilterObservedPartitions_DropsReplacingAndDeleting(t *testing.T) {
 		{NodeID: "node-b", NVMEoFNamespaceID: 2, State: k8s.StateSynced},
 		{NodeID: "node-c", NVMEoFNamespaceID: 3, State: k8s.StateDeleting},
 		{NodeID: "node-d", NVMEoFNamespaceID: 4, State: k8s.StateSyncing},
+		{NodeID: "node-e", NVMEoFNamespaceID: 5, State: k8s.StateWantReplacement},
 	}
 	filtered := k8s.FilterObservedPartitions(observed)
 	require.Len(t, filtered, 2)
 	nodes := []string{filtered[0].NodeID, filtered[1].NodeID}
 	assert.Contains(t, nodes, "node-b")
 	assert.Contains(t, nodes, "node-d")
+	for _, p := range filtered {
+		assert.NotEqual(t, k8s.StateWantReplacement, p.State, "WantReplacement must be filtered out")
+	}
 }
 
 func TestRequestVolumeAllPartitionsDeletion_MarksAllPartitionsDeleting(t *testing.T) {
