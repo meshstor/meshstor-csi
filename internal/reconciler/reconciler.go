@@ -205,6 +205,13 @@ func collectExportableUUIDs(partitions []meshstorv1.MeshStorVolumePartition, nod
 
 // ensureLocalPartitions finds existing local partitions for a volume, creating
 // them if needed. Returns nil when partitions cannot be obtained.
+//
+// A short-of-stripeWidth result is NOT a failure: a consumer mid-teardown legitimately has
+// fewer partitions on disk while the replacement state machine drains the remaining members,
+// and CreateLocalPartitions (correctly) refuses to backfill when the CR has no
+// StateRequested-with-empty-UUID slot for this node. The caller filters by exportableUUIDs
+// and is happy to export a partial set; bailing here would unexport the survivor and break
+// the new owner's mdadm --fail (ENOENT on the just-disconnected device node).
 func ensureLocalPartitions(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -229,16 +236,20 @@ func ensureLocalPartitions(
 		return nil
 	}
 
-	localPartitions, createErr := volume.CreateLocalPartitions(volCtx, volumeCR, nodes[nodeID], localPartitions)
+	updated, createErr := volume.CreateLocalPartitions(volCtx, volumeCR, nodes[nodeID], localPartitions)
 	volumeLock.Unlock(volumeCR.Name)
-	if createErr != nil || !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
-		// TODO: need to increase failure count and retry
+	if createErr != nil {
 		csilog.LogErrorS(volCtx, createErr, "local partition creation failed")
 
 		return nil
 	}
+	// CreateLocalPartitions returns nil on soft-fail (no drives with capacity); fall back to
+	// whatever was on disk so an existing exporter member still gets exported.
+	if updated == nil {
+		return localPartitions
+	}
 
-	return localPartitions
+	return updated
 }
 
 // transitionRequestedToCreated updates partition states from Requested to Created.
