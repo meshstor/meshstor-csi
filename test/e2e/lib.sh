@@ -354,6 +354,121 @@ _report_csi_restart() {
 	log "  previous logs: ${_TEST_LOG_DIR}/${prefix}-${pod}-previous.log"
 }
 
+# ---------- unknown-partition detection ----------
+
+_UNKNOWN_PARTITIONS_BASELINE_FILE=""
+
+# snapshot_unknown_partitions_baseline writes one line per MeshStorNodeDevice
+# CR ("<msnd_name> <unknown_partition_count>") into
+# ${_TEST_LOG_DIR}/unknown-partitions-baseline.txt. Missing
+# status.unknownPartitions reads as 0. Called by init_test after
+# start_log_collection so assert_no_new_unknown_partitions can later detect any
+# MSND whose unknown-partition count grew during the test window.
+snapshot_unknown_partitions_baseline() {
+	if [ -z "${_TEST_LOG_DIR}" ]; then
+		log "WARNING: snapshot_unknown_partitions_baseline called before start_log_collection"
+		return 0
+	fi
+	_UNKNOWN_PARTITIONS_BASELINE_FILE="${_TEST_LOG_DIR}/unknown-partitions-baseline.txt"
+	: >"${_UNKNOWN_PARTITIONS_BASELINE_FILE}"
+
+	kubectl get msnd \
+		-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.unknownPartitions}{"\n"}{end}' \
+		2>/dev/null \
+		| awk -v out="${_UNKNOWN_PARTITIONS_BASELINE_FILE}" '
+			NF == 0 { next }
+			{ count = ($2 == "") ? 0 : $2; printf "%s %s\n", $1, count >> out }
+		' || true
+
+	local count
+	count=$(wc -l <"${_UNKNOWN_PARTITIONS_BASELINE_FILE}" 2>/dev/null || echo 0)
+	log "Unknown-partition baseline captured: ${count} MSND(s) tracked"
+}
+
+# _report_unknown_partitions prints a structured unknown-partition report via log().
+# Args: msnd baseline_count current_count node device
+_report_unknown_partitions() {
+	local msnd="$1" baseline="$2" current="$3" node="$4" device="$5"
+	log "UNKNOWN PARTITION DETECTED: msnd=${msnd} node=${node:-?} device=${device:-?}"
+	log "  unknownPartitions: ${baseline} -> ${current}"
+	log "  msnd: kubectl get msnd ${msnd} -o yaml"
+	log "  preserved logs: ${_TEST_LOG_DIR}"
+}
+
+# assert_no_new_unknown_partitions diffs the current MSND state against the
+# baseline captured by snapshot_unknown_partitions_baseline. Returns 0 if no
+# MSND has more unknown partitions now than at the baseline, 1 otherwise.
+# When E2E_ALLOW_UNKNOWN_PARTITIONS=true the check is skipped (logged and
+# returns 0). MSNDs that vanished between snapshots are skipped with a warning;
+# MSNDs that appeared between snapshots are treated as baseline=0 (so any
+# current>0 fails). A missing status.unknownPartitions field reads as 0 on
+# both sides.
+assert_no_new_unknown_partitions() {
+	if [ "${E2E_ALLOW_UNKNOWN_PARTITIONS:-false}" = "true" ]; then
+		log "OK: unknown-partition check skipped (E2E_ALLOW_UNKNOWN_PARTITIONS=true)"
+		return 0
+	fi
+	if [ -z "${_UNKNOWN_PARTITIONS_BASELINE_FILE}" ] || [ ! -f "${_UNKNOWN_PARTITIONS_BASELINE_FILE}" ]; then
+		log "WARNING: no unknown-partition baseline; skipping unknown-partition check"
+		return 0
+	fi
+
+	local current_file="${_TEST_LOG_DIR}/unknown-partitions-current.txt"
+	: >"${current_file}"
+	kubectl get msnd \
+		-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.unknownPartitions}{"\n"}{end}' \
+		2>/dev/null \
+		| awk -v out="${current_file}" '
+			NF == 0 { next }
+			{ count = ($2 == "") ? 0 : $2; printf "%s %s\n", $1, count >> out }
+		' || true
+
+	local failed=0
+	local msnd baseline_count
+	while IFS=' ' read -r msnd baseline_count; do
+		[ -z "${msnd}" ] && continue
+		local current_line current_count
+		current_line=$(awk -v m="${msnd}" '$1 == m { print; exit }' "${current_file}")
+		if [ -z "${current_line}" ]; then
+			log "WARNING: MSND ${msnd} present in baseline but missing in current snapshot; skipping"
+			continue
+		fi
+		current_count=$(echo "${current_line}" | awk '{print $2}')
+		current_count="${current_count:-0}"
+		baseline_count="${baseline_count:-0}"
+		if [ "${current_count}" -gt "${baseline_count}" ]; then
+			local node device
+			node=$(kubectl get msnd "${msnd}" -o jsonpath='{.spec.node}' 2>/dev/null) || node=""
+			device=$(kubectl get msnd "${msnd}" -o jsonpath='{.spec.device}' 2>/dev/null) || device=""
+			_report_unknown_partitions "${msnd}" "${baseline_count}" "${current_count}" "${node}" "${device}"
+			failed=1
+		fi
+	done <"${_UNKNOWN_PARTITIONS_BASELINE_FILE}"
+
+	local current_count_new
+	while IFS=' ' read -r msnd current_count_new; do
+		[ -z "${msnd}" ] && continue
+		if awk -v m="${msnd}" '$1 == m { found=1; exit } END { exit !found }' "${_UNKNOWN_PARTITIONS_BASELINE_FILE}"; then
+			continue
+		fi
+		current_count_new="${current_count_new:-0}"
+		if [ "${current_count_new}" -gt 0 ]; then
+			local node device
+			node=$(kubectl get msnd "${msnd}" -o jsonpath='{.spec.node}' 2>/dev/null) || node=""
+			device=$(kubectl get msnd "${msnd}" -o jsonpath='{.spec.device}' 2>/dev/null) || device=""
+			_report_unknown_partitions "${msnd}" "0" "${current_count_new}" "${node}" "${device}"
+			failed=1
+		fi
+	done <"${current_file}"
+
+	if [ "${failed}" -ne 0 ]; then
+		log "FAIL: new unknown partition(s) detected during test"
+		return 1
+	fi
+	log "OK: no new unknown partitions during test"
+	return 0
+}
+
 # ---------- cluster setup / teardown ----------
 
 setup_namespace() {
