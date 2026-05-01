@@ -66,6 +66,58 @@ func TestFindKeyValue(t *testing.T) {
 	}
 }
 
+func TestNormalizeMDUUID(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "mdadm_colon_format_real",
+			input:    "77777771:ddf34198:b1486db2:53f5016e",
+			expected: "77777771-ddf3-4198-b148-6db253f5016e",
+		},
+		{
+			name:     "mdadm_colon_format_generic",
+			input:    "aaaaaaaa:bbbbbbbb:cccccccc:dddddddd",
+			expected: "aaaaaaaa-bbbb-bbbb-cccc-ccccdddddddd",
+		},
+		{
+			name:     "already_dash_format_unchanged",
+			input:    "77777771-ddf3-4198-b148-6db253f5016e",
+			expected: "77777771-ddf3-4198-b148-6db253f5016e",
+		},
+		{
+			name:     "empty_string_unchanged",
+			input:    "",
+			expected: "",
+		},
+		{
+			name:     "wrong_group_count_unchanged",
+			input:    "77777771:ddf34198:b1486db2",
+			expected: "77777771:ddf34198:b1486db2",
+		},
+		{
+			name:     "wrong_group_length_unchanged",
+			input:    "77777771:ddf3:b1486db2:53f5016e",
+			expected: "77777771:ddf3:b1486db2:53f5016e",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := normalizeMDUUID(testCase.input)
+			if result != testCase.expected {
+				t.Fatalf("normalizeMDUUID(%q)=%q, want %q", testCase.input, result, testCase.expected)
+			}
+		})
+	}
+}
+
 func TestIsMDDevice(t *testing.T) {
 	t.Parallel()
 

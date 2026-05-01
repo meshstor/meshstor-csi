@@ -398,7 +398,7 @@ func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 		return "" // we intentionally ignore errors here
 	}
 
-	return findKeyValue(output, "MD_UUID")
+	return normalizeMDUUID(findKeyValue(output, "MD_UUID"))
 }
 
 // resolveIdleSpare checks if a "spare" member is truly idle (slot=none).

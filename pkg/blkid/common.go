@@ -90,6 +90,28 @@ func findKeyValue(output []byte, key string) string {
 	return ""
 }
 
+// normalizeMDUUID rewrites mdadm's colon-separated MD_UUID
+// ("77777771:ddf34198:b1486db2:53f5016e") into the dash-separated 8-4-4-4-12
+// form sysfs and volumeid use ("77777771-ddf3-4198-b148-6db253f5016e"), so
+// callers can compare a fallback-derived MDUUID against
+// volumeid.GetMDDeviceUUID(volumeName) without a format mismatch. Without
+// this, a transient empty md/uuid sysfs read after mdadm Create makes the
+// reconciler's mdVolumeCR map miss the volume, skip the volume lock, and
+// stop the freshly-assembled MD out from under NodeStageVolume.
+func normalizeMDUUID(mdUUID string) string {
+	parts := strings.Split(mdUUID, ":")
+	if len(parts) != 4 { //nolint:mnd // mdadm's MD_UUID is always four 8-hex groups
+		return mdUUID
+	}
+	for _, part := range parts {
+		if len(part) != 8 { //nolint:mnd // each colon-separated group is 8 hex chars
+			return mdUUID
+		}
+	}
+
+	return parts[0] + "-" + parts[1][:4] + "-" + parts[1][4:] + "-" + parts[2][:4] + "-" + parts[2][4:] + parts[3]
+}
+
 // IsMDDevice returns true if the device is an MD (software RAID) device of any level.
 func (di *DeviceInfo) IsMDDevice() bool {
 	return di.DeviceType == TypeMD || di.DeviceType == TypeMD0 || di.DeviceType == TypeMD1 || di.DeviceType == TypeMD10
