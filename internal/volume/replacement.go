@@ -534,7 +534,13 @@ func initiateFailRemove(
 	csilog.LogInfoS(ctx, "marking excess member for removal",
 		"partition", nvmeof.NicePartitionName(*candidate, localNodeID))
 
-	volumeCR.Status.Phase = k8s.PhaseReplacing
+	if volumeCR.Status.Phase != k8s.PhaseReplacing && volumeCR.Status.Phase != k8s.PhaseExpanding {
+		err = k8sClient.UpdateVolumePhase(ctx, volumeCR.Name, k8s.PhaseReplacing)
+		if err != nil {
+			return err
+		}
+		volumeCR.Status.Phase = k8s.PhaseReplacing
+	}
 
 	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, candidate.PartitionUUID, k8s.StateReplacing)
 }

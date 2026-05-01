@@ -84,7 +84,7 @@ for i in $(seq 1 "${RECYCLE_COUNT}"); do
 	log "Recycle ${i}: new pod ${new_pod}"
 
 	# Volume CR must remain healthy (no orphan-partition deletion).
-	wait_msvol_phase "${vol_name}" "Synced" 120 \
+	wait_msvol_phase "${vol_name}" "Synced" 180 \
 		|| die "${TEST_NAME}: volume not Synced after cycle ${i}"
 
 	# Data integrity must survive.

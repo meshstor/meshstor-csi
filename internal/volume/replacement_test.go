@@ -1557,6 +1557,8 @@ func TestProcessPartitionReplacement_ReplicaCount1OverReplicated(t *testing.T) {
 
 			return nil
 		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumePhase",
+		func(_ context.Context, _ string, _ string) error { return nil })
 
 	// Stub the slowest-finder to deterministically pick uuid-a (the remote).
 	patches.ApplyFunc(FindFaultyOrSlowestPartition,
@@ -1947,6 +1949,13 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 
 			return nil
 		})
+	var capturedPhase string
+	patches.ApplyMethodFunc(&k8s.Client{}, "UpdateVolumePhase",
+		func(_ context.Context, _ string, phase string) error {
+			capturedPhase = phase
+
+			return nil
+		})
 	t.Cleanup(patches.Reset)
 
 	nodes := map[string]nodeinfo.NodeInfo{
@@ -1963,6 +1972,9 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 	}
 	if capturedUpdateState != k8s.StateReplacing {
 		t.Fatalf("expected CR transition to Replacing, got %q", capturedUpdateState)
+	}
+	if capturedPhase != k8s.PhaseReplacing {
+		t.Fatalf("expected UpdateVolumePhase(%q), got %q", k8s.PhaseReplacing, capturedPhase)
 	}
 	if volumeCR.Status.Phase != k8s.PhaseReplacing {
 		t.Fatalf("expected volume Phase=Replacing, got %q", volumeCR.Status.Phase)
