@@ -1820,7 +1820,15 @@ strip_selected_block_devices_label() {
 }
 
 # restore_selected_block_devices_label writes value back to the
-# meshstor.io/selected-block-devices label on node. No-op if value is empty.
+# meshstor.io/selected-block-devices label on node, then waits for the node's
+# reconciler to repopulate MeshStorNodeDevice CRs. No-op if value is empty.
+#
+# The wait closes a baseline-capture race: while the label was stripped,
+# UpdateDeviceStats deleted every MSND for this node. If the next test
+# snapshots its unknown-partition baseline before the reconciler ticks again,
+# the baseline omits this node entirely, and any pre-existing orphan
+# partition surfaces as a freshly-appearing MSND with unknown>0 and trips
+# assert_no_new_unknown_partitions.
 restore_selected_block_devices_label() {
 	local node="$1" value="$2"
 	if [ -z "${value}" ]; then
@@ -1829,6 +1837,26 @@ restore_selected_block_devices_label() {
 	log "Restoring meshstor.io/selected-block-devices=${value} on ${node}"
 	kubectl label node "${node}" \
 		"meshstor.io/selected-block-devices=${value}" --overwrite >/dev/null 2>&1 || true
+
+	local elapsed=0 count=0 prev=-1 stable=0
+	while [ "${elapsed}" -lt 60 ]; do
+		count=$(kubectl get msnd \
+			-o jsonpath='{range .items[*]}{.spec.node}{"\n"}{end}' 2>/dev/null \
+			| grep -c "^${node}$" || true)
+		count="${count:-0}"
+		if [ "${count}" -ge 1 ] && [ "${count}" = "${prev}" ]; then
+			stable=$((stable + 1))
+			if [ "${stable}" -ge 2 ]; then
+				return 0
+			fi
+		else
+			stable=0
+		fi
+		prev="${count}"
+		sleep 1
+		elapsed=$((elapsed + 1))
+	done
+	log "WARNING: timed out waiting for ${node} MSNDs to repopulate after label restore (count=${count})"
 }
 
 # drain_node evicts pods from a node (standard Kubernetes maintenance).
