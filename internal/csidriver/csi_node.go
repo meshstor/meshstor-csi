@@ -547,7 +547,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	mdHealthy := mdDevice != nil && mdraid.HasActiveMembers(*mdDevice)
 	if stagingDevice == "" || !mdHealthy {
 		csilog.LogInfoS(ctx, "self-healing volume staging", "stagingMounted", stagingDevice != "", "mdHealthy", mdHealthy)
-		mdDeviceName, healErr := volume.FindOrAssembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId())
+		mdDeviceName, healErr := volume.ReassembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId())
 		if healErr != nil {
 			csilog.LogErrorS(ctx, healErr, "failed to re-assemble MD device for self-heal")
 			return nil, healErr
