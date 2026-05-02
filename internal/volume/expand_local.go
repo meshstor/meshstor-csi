@@ -20,9 +20,14 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-// AllMDMembersExpanded returns true when the MD array for this volume has at
-// least ReplicaCount*StripeWidth members that are both in_sync and at or
-// above targetSize. Reads devicecache (sysfs) — does not parse /proc/mdstat.
+// AllMDMembersExpanded returns true only when the MD array for this volume is
+// in a steady, fully-expanded state — exactly ReplicaCount*StripeWidth
+// members, each at or above targetSize, all in_sync, none faulty, none with
+// want_replacement. The strictness is load-bearing: mdadm --grow --size=max
+// saturates at the smallest in-array member, and a post-replace faulty (or
+// in_sync,want_replacement) slot still occupies one until the reconciler runs
+// RemoveMember on the next Probe. Returning true while such a slot remains
+// produces a silent no-op grow.
 func AllMDMembersExpanded(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, targetSize uint64) (bool, error) {
 	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeCR.Name)
 	if err != nil {
@@ -35,8 +40,26 @@ func AllMDMembersExpanded(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 
 	expected := volumeCR.Spec.ReplicaCount * max(volumeCR.Spec.StripeWidth, 1)
 	members := filterMDMembers(devices, mdDevice)
+	if len(members) != expected {
+		return false, nil
+	}
 
-	return countResizedInSyncMembers(members, targetSize) >= expected, nil
+	for _, m := range members {
+		if m.Size < targetSize {
+			return false, nil
+		}
+		if !mdraid.HasMemberStateFlag(m.MDState, mdraid.MemberStateInSync) {
+			return false, nil
+		}
+		if mdraid.IsMemberFaulty(m.MDState) {
+			return false, nil
+		}
+		if mdraid.IsMemberBeingReplaced(m.MDState) {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 // countResizedInSyncMembers returns how many MD members are both at target

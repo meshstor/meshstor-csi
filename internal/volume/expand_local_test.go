@@ -110,7 +110,65 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 				{Name: "nvme1n1", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
 			},
 			targetSize: 2 << 30,
-			wantReady:  true,
+			wantReady:  false,
+		},
+		{
+			name:         "excess_in_sync_at_target",
+			replicaCount: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p4": mdraid.MemberStateInSync,
+				"nvme0n1p5": mdraid.MemberStateInSync,
+				"nvme1n1":   mdraid.MemberStateInSync,
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p4", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme1n1", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+			},
+			targetSize: 2 << 30,
+			wantReady:  false,
+		},
+		{
+			name:         "want_replacement_in_array",
+			replicaCount: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p5": "in_sync,want_replacement",
+				"nvme1n1":   mdraid.MemberStateInSync,
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: "in_sync,want_replacement"},
+				{Name: "nvme1n1", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+			},
+			targetSize: 2 << 30,
+			wantReady:  false,
+		},
+		{
+			name:         "under_expected_count",
+			replicaCount: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p5": mdraid.MemberStateInSync,
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+			},
+			targetSize: 2 << 30,
+			wantReady:  false,
+		},
+		{
+			name:         "mixed_in_sync_and_replacement_at_target",
+			replicaCount: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p4": "in_sync,want_replacement",
+				"nvme0n1p5": mdraid.MemberStateInSync,
+				"nvme1n1":   mdraid.MemberStateInSync,
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p4", Size: 2 << 30, MDState: "in_sync,want_replacement"},
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme1n1", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+			},
+			targetSize: 2 << 30,
+			wantReady:  false,
 		},
 		{
 			name:         "find_md_device_error",
