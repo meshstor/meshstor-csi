@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package mdraid //nolint:testpackage // testing with unexported mdDeviceGlob
+package mdraid //nolint:testpackage // testing with unexported globs
 
 import (
 	"os"
@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-//nolint:paralleltest // tests modify mdDeviceGlob global
+//nolint:paralleltest // tests modify glob/path globals
 func TestCalculateNextDeviceName(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -47,7 +47,6 @@ func TestCalculateNextDeviceName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 
-			// Create fake device files
 			for _, name := range tt.files {
 				f, err := os.Create(filepath.Join(dir, name)) //nolint:gosec // test file creation
 				if err != nil {
@@ -56,9 +55,7 @@ func TestCalculateNextDeviceName(t *testing.T) {
 				_ = f.Close()
 			}
 
-			original := mdDeviceGlob
-			mdDeviceGlob = filepath.Join(dir, "md[0-9][0-9][0-9]*")
-			t.Cleanup(func() { mdDeviceGlob = original })
+			withGlobs(t, dir, dir, "")
 
 			got := CalculateNextDeviceName()
 			if got != tt.expected {
@@ -68,7 +65,7 @@ func TestCalculateNextDeviceName(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // tests modify mdDeviceGlob and sysBlockGlob globals
+//nolint:paralleltest // tests modify glob/path globals
 func TestCalculateNextDeviceName_SkipsSysfsReservedName(t *testing.T) {
 	devDir := t.TempDir()
 	sysDir := t.TempDir()
@@ -88,17 +85,62 @@ func TestCalculateNextDeviceName_SkipsSysfsReservedName(t *testing.T) {
 		}
 	}
 
-	origDev := mdDeviceGlob
-	origSys := sysBlockGlob
-	mdDeviceGlob = filepath.Join(devDir, "md[0-9][0-9][0-9]*")
-	sysBlockGlob = filepath.Join(sysDir, "md[0-9][0-9][0-9]*")
-	t.Cleanup(func() {
-		mdDeviceGlob = origDev
-		sysBlockGlob = origSys
-	})
+	withGlobs(t, devDir, sysDir, "")
 
 	got := CalculateNextDeviceName()
 	if got != "md103" {
 		t.Fatalf("CalculateNextDeviceName() = %q, want %q", got, "md103")
 	}
+}
+
+//nolint:paralleltest // tests modify glob/path globals
+func TestCalculateNextDeviceName_PrefersMSWhenMSStatExists(t *testing.T) {
+	devDir := t.TempDir()
+	sysDir := t.TempDir()
+	msStat := filepath.Join(t.TempDir(), "msstat")
+
+	err := os.WriteFile(msStat, []byte("Personalities : [raid1]\n"), 0o600) //nolint:gosec,mnd // test fixture
+	if err != nil {
+		t.Fatalf("write msstat: %v", err)
+	}
+
+	// Pre-existing ms102 in /dev/ → next allocation should be ms103.
+	f, err := os.Create(filepath.Join(devDir, "ms102")) //nolint:gosec // test file creation
+	if err != nil {
+		t.Fatalf("create ms102: %v", err)
+	}
+	_ = f.Close()
+
+	withGlobs(t, devDir, sysDir, msStat)
+
+	got := CalculateNextDeviceName()
+	if got != "ms103" {
+		t.Fatalf("CalculateNextDeviceName() = %q, want %q", got, "ms103")
+	}
+}
+
+// withGlobs points the md/ms device and sysfs globs at devDir/sysDir for
+// the duration of the test, and overrides msStatPath. Pass an empty
+// msStat to leave /proc/msstat absent (md preferred); pass a path to an
+// existing file to force ms preferred.
+func withGlobs(t *testing.T, devDir, sysDir, msStat string) {
+	t.Helper()
+
+	origDev := mdDeviceGlob
+	origSys := sysBlockGlob
+	origMSStat := msStatPath
+
+	mdDeviceGlob = filepath.Join(devDir, "m[ds][0-9][0-9][0-9]*")
+	sysBlockGlob = filepath.Join(sysDir, "m[ds][0-9][0-9][0-9]*")
+	if msStat == "" {
+		msStatPath = filepath.Join(t.TempDir(), "absent-msstat")
+	} else {
+		msStatPath = msStat
+	}
+
+	t.Cleanup(func() {
+		mdDeviceGlob = origDev
+		sysBlockGlob = origSys
+		msStatPath = origMSStat
+	})
 }

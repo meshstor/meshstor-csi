@@ -188,7 +188,7 @@ func isBetterWantCandidate(candidate, current meshstorv1.MeshStorVolumePartition
 // volumeLock key -- even for an in-flight assembly that has not yet
 // reached RequestVolumePartitions / UpdateVolumeNodeLabels. Filtering by
 // the per-node label is unsafe here: csi_node.go's NodeStageVolume calls
-// AssembleMDDevice (which materialises /dev/mdN with our MDUUID) several
+// AssembleMDDevice (which materialises /dev/{md,ms}N with our MDUUID) several
 // hundred milliseconds before it calls RequestVolumePartitions (which
 // writes the per-node label). A Probe firing in that window would
 // otherwise see crAssociated=false, skip the volumeLock acquisition, and

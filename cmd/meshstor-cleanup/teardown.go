@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
@@ -46,7 +45,7 @@ func teardownAndRetire(ctx context.Context, partition blkid.DeviceInfo) error {
 	}
 
 	for _, holder := range partition.Holders {
-		if !strings.HasPrefix(holder, "md") {
+		if !blkid.IsMDArrayName(holder) {
 			continue
 		}
 		err = mdraid.Stop(ctx, holder)

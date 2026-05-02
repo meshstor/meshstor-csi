@@ -5,27 +5,37 @@ package mdraid
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-// mdDeviceGlob is the glob pattern used to find existing md devices in /dev.
+// Glob patterns for finding existing MD/MS devices in /dev and /sys/block.
+// Exposed as vars so tests can point them at a t.TempDir.
 //
-//nolint:gochecknoglobals // make pattern configurable for testing
-var mdDeviceGlob = "/dev/md[0-9][0-9][0-9]*"
+//nolint:gochecknoglobals // make patterns configurable for testing
+var (
+	mdDeviceGlob = "/dev/m[ds][0-9][0-9][0-9]*"
+	sysBlockGlob = "/sys/block/m[ds][0-9][0-9][0-9]*"
+	msStatPath   = "/proc/msstat"
+)
 
-// sysBlockGlob is the glob pattern used to find existing md devices in sysfs.
-// Scanning sysfs catches stale MDs whose /dev node has been removed (e.g.
-// after NVMe-oF disconnect) but whose kernel state still reserves the name.
-//
-//nolint:gochecknoglobals // make pattern configurable for testing
-var sysBlockGlob = "/sys/block/md[0-9][0-9][0-9]*"
-
-// CalculateNextDeviceName finds the next available md device name by scanning
-// both /dev/md[0-9][0-9][0-9]* and /sys/block/md[0-9][0-9][0-9]* and returning
-// the next sequential number higher than any observed in either location.
+// CalculateNextDeviceName finds the next available md/ms device name. The
+// prefix is "ms" when /proc/msstat exists (the meshstor-md kernel module
+// is loaded), otherwise "md". The chosen namespace is scanned in both
+// /dev/<prefix>[0-9][0-9][0-9]* and /sys/block/<prefix>[0-9][0-9][0-9]*
+// (sysfs catches stale arrays whose /dev node has been removed but whose
+// kernel state still reserves the name) and the next sequential number is
+// returned. md and ms are independent kernel namespaces, so a number used
+// in one does not constrain the other.
 func CalculateNextDeviceName() string {
+	prefix := "md"
+	_, err := os.Stat(msStatPath)
+	if err == nil {
+		prefix = "ms"
+	}
+
 	devFiles, _ := filepath.Glob(mdDeviceGlob)
 	sysFiles, _ := filepath.Glob(sysBlockGlob)
 
@@ -39,7 +49,7 @@ func CalculateNextDeviceName() string {
 
 	highestNumber := 100
 	for name := range names {
-		number := strings.TrimPrefix(name, "md")
+		number := strings.TrimPrefix(name, prefix)
 		numberInt, err := strconv.Atoi(number)
 		if err != nil {
 			continue
@@ -49,5 +59,5 @@ func CalculateNextDeviceName() string {
 		}
 	}
 
-	return fmt.Sprintf("md%d", highestNumber+1)
+	return fmt.Sprintf("%s%d", prefix, highestNumber+1)
 }

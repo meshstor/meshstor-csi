@@ -309,7 +309,7 @@ func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUI
 
 		var stopErr error
 		for _, holder := range partition.Holders {
-			if strings.HasPrefix(holder, "md") {
+			if blkid.IsMDArrayName(holder) {
 				err = stopMDDevice(ctx, holder)
 				if err != nil {
 					stopErr = err

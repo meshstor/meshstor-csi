@@ -163,9 +163,9 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 // partitions still claimed by an unhealthy MD.
 //
 // Also kept as the tear-down step inside AssembleMDDevice: if all members
-// went faulty after an NVMe-oF disconnect, the assembled /dev/mdN still
+// went faulty after an NVMe-oF disconnect, the assembled /dev/{md,ms}N still
 // exists and still claims the underlying partitions, so the next
-// `mdadm --assemble` at a fresh /dev/mdM would fail with "Found some drive
+// `mdadm --assemble` at a fresh /dev/{md,ms}M would fail with "Found some drive
 // for an array that is already active" unless we stop the unhealthy MD
 // first.
 func StopMDDevicesForVolume(ctx context.Context, volumeID string) error {
@@ -202,7 +202,7 @@ func StopMDDevicesForVolume(ctx context.Context, volumeID string) error {
 
 func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, localPartitions []blkid.DeviceInfo, nonEmptyPartitions []blkid.DeviceInfo) (string, error) {
 	// Stop any pre-existing MD device claiming our partitions. Required
-	// because `mdadm --assemble` to a fresh /dev/mdM otherwise fails with
+	// because `mdadm --assemble` to a fresh /dev/{md,ms}M otherwise fails with
 	// "Found some drive for an array that is already active". Self-heal
 	// callers (FindOrAssembleMDDevice) have already invoked this; the call
 	// here is the safety net for the AddImportedPartitions path and any

@@ -4,6 +4,9 @@
 package mdraid
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/prometheus/procfs"
@@ -147,16 +150,60 @@ func FindIdleSpareMember(mdMembers map[string]string) string {
 	return ""
 }
 
-// GetMDStat reads /proc/mdstat and returns the stats for a specific MD device.
+// MDStatPath is the path to the kernel's /proc/mdstat file. Exported so
+// tests can override it with a t.TempDir-staged file.
+//
+//nolint:gochecknoglobals // overridable for tests
+var MDStatPath = "/proc/mdstat"
+
+// MSStatPath is the path to the meshstor-md kernel module's /proc/msstat
+// file. Exported so tests can override it.
+//
+//nolint:gochecknoglobals // overridable for tests
+var MSStatPath = "/proc/msstat"
+
+// GetMDStat reads /proc/{md,ms}stat (chosen by the device-name prefix)
+// and returns the stats for a specific MD/MS device. Returns nil, nil
+// when the proc file is absent or the device isn't listed.
+//
+// The upstream prometheus/procfs.MDStat() helper hardcodes the file name
+// "mdstat" under the FS root. To reuse that parser without copying it, the
+// chosen file's contents are staged into a per-call os.MkdirTemp directory
+// as "mdstat" and procfs.NewFS(tmpDir).MDStat() is invoked there.
 func GetMDStat(mdDeviceName string) (*procfs.MDStat, error) {
-	fs, err := procfs.NewFS("/proc")
+	procStatPath := MDStatPath
+	if strings.HasPrefix(mdDeviceName, "ms") {
+		procStatPath = MSStatPath
+	}
+
+	data, err := os.ReadFile(procStatPath) //nolint:gosec // path is a constant or test override
 	if err != nil {
-		return nil, err
+		if os.IsNotExist(err) {
+			return nil, nil //nolint:nilnil // matches "device not found" return
+		}
+
+		return nil, fmt.Errorf("read %s: %w", procStatPath, err)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "meshstor-mdstat-")
+	if err != nil {
+		return nil, fmt.Errorf("mkdtemp: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	err = os.WriteFile(filepath.Join(tmpDir, "mdstat"), data, 0o600) //nolint:gosec,mnd // tmpDir is from os.MkdirTemp, file name is a constant; 0o600 is rw for owner only
+	if err != nil {
+		return nil, fmt.Errorf("stage mdstat copy: %w", err)
+	}
+
+	fs, err := procfs.NewFS(tmpDir)
+	if err != nil {
+		return nil, fmt.Errorf("procfs.NewFS: %w", err)
 	}
 
 	mdStats, err := fs.MDStat()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse mdstat: %w", err)
 	}
 
 	for _, stat := range mdStats {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -234,7 +235,7 @@ func FailMember(ctx context.Context, deviceName string, memberName string) error
 
 // RemoveMember runs `mdadm --remove` to remove a member from an MD device.
 // The bare kernel name (e.g. "nvme2n1") is passed instead of "/dev/nvme2n1" so
-// that mdadm takes its sysfs path (/sys/block/mdN/md/dev-<name>/state) and
+// that mdadm takes its sysfs path (/sys/block/{md,ms}N/{md,ms}/dev-<name>/state) and
 // succeeds even when the underlying block device node has already disappeared
 // (e.g. after an NVMe-oF disconnect leaves a faulty member with no /dev node).
 func RemoveMember(ctx context.Context, deviceName string, memberName string) error {
@@ -304,11 +305,11 @@ func AddMember(ctx context.Context, deviceName string, partitionPath string, reA
 var errMemberDidNotAppear = errors.New("member did not appear in MD device within timeout")
 
 // WaitForMember blocks until the named partition appears as a member of the
-// given MD device by polling sysfs. Returns nil once the member directory
-// /sys/block/<mdDevice>/md/dev-<memberName> exists.
+// given MD/MS device by polling sysfs. Returns nil once the member directory
+// /sys/block/<mdDevice>/<md|ms>/dev-<memberName> exists.
 func WaitForMember(ctx context.Context, mdDeviceName string, memberName string) error {
 	deadline := time.Now().Add(30 * time.Second) //nolint:mnd // timeout for member addition
-	memberDir := filepath.Join("/sys/block", mdDeviceName, "md", "dev-"+memberName)
+	memberDir := filepath.Join("/sys/block", mdDeviceName, blkid.MDSysfsSubdir(mdDeviceName), "dev-"+memberName)
 
 	for {
 		_, err := os.Stat(memberDir)

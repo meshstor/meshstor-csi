@@ -4,6 +4,8 @@
 package mdraid_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/prometheus/procfs"
@@ -972,5 +974,90 @@ func TestFindIdleSpareMember(t *testing.T) {
 				t.Fatalf("FindIdleSpareMember() = %q, want empty", got)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest,funlen // tests modify mdraid.MDStatPath/MSStatPath globals; covers md and ms cases
+func TestGetMDStat_DispatchesByPrefix(t *testing.T) {
+	mdContent := `Personalities : [raid1]
+md101 : active raid1 nvme0n1p1[0] nvme1n1p1[1]
+      1048512 blocks super 1.2 [2/2] [UU]
+
+unused devices: <none>
+`
+	msContent := `Personalities : [raid1]
+ms5 : active raid1 nvme2n1p1[0] nvme3n1p1[1]
+      2097024 blocks super 1.2 [2/2] [UU]
+
+unused devices: <none>
+`
+
+	mdDir := t.TempDir()
+	msDir := t.TempDir()
+	mdPath := filepath.Join(mdDir, "mdstat")
+	msPath := filepath.Join(msDir, "msstat")
+
+	err := os.WriteFile(mdPath, []byte(mdContent), 0o600)
+	if err != nil {
+		t.Fatalf("write mdstat: %v", err)
+	}
+	err = os.WriteFile(msPath, []byte(msContent), 0o600)
+	if err != nil {
+		t.Fatalf("write msstat: %v", err)
+	}
+
+	origMD := mdraid.MDStatPath
+	origMS := mdraid.MSStatPath
+	mdraid.MDStatPath = mdPath
+	mdraid.MSStatPath = msPath
+	t.Cleanup(func() {
+		mdraid.MDStatPath = origMD
+		mdraid.MSStatPath = origMS
+	})
+
+	mdStat, err := mdraid.GetMDStat("md101")
+	if err != nil {
+		t.Fatalf("GetMDStat md101: %v", err)
+	}
+	if mdStat == nil || mdStat.Name != "md101" {
+		t.Fatalf("md101: got %+v, want Name=md101", mdStat)
+	}
+	if mdStat.DisksTotal != 2 || mdStat.DisksActive != 2 {
+		t.Fatalf("md101: got DisksTotal=%d DisksActive=%d, want 2/2", mdStat.DisksTotal, mdStat.DisksActive)
+	}
+
+	msStat, err := mdraid.GetMDStat("ms5")
+	if err != nil {
+		t.Fatalf("GetMDStat ms5: %v", err)
+	}
+	if msStat == nil || msStat.Name != "ms5" {
+		t.Fatalf("ms5: got %+v, want Name=ms5", msStat)
+	}
+	if msStat.DisksTotal != 2 || msStat.DisksActive != 2 {
+		t.Fatalf("ms5: got DisksTotal=%d DisksActive=%d, want 2/2", msStat.DisksTotal, msStat.DisksActive)
+	}
+
+	missing, err := mdraid.GetMDStat("md999")
+	if err != nil {
+		t.Fatalf("GetMDStat md999: %v", err)
+	}
+	if missing != nil {
+		t.Fatalf("md999: got %+v, want nil", missing)
+	}
+}
+
+//nolint:paralleltest // tests modify mdraid.MSStatPath global
+func TestGetMDStat_MissingFileReturnsNil(t *testing.T) {
+	tmp := t.TempDir()
+	origMS := mdraid.MSStatPath
+	mdraid.MSStatPath = filepath.Join(tmp, "does-not-exist")
+	t.Cleanup(func() { mdraid.MSStatPath = origMS })
+
+	stat, err := mdraid.GetMDStat("ms5")
+	if err != nil {
+		t.Fatalf("GetMDStat ms5 with missing file: %v", err)
+	}
+	if stat != nil {
+		t.Fatalf("got %+v, want nil", stat)
 	}
 }

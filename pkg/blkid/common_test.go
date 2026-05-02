@@ -148,3 +148,71 @@ func TestIsMDDevice(t *testing.T) {
 		})
 	}
 }
+
+func TestIsMDArrayName(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		input    string
+		expected bool
+	}{
+		{name: "md_zero", input: "md0", expected: true},
+		{name: "md_three_digit", input: "md101", expected: true},
+		{name: "md_partitionable", input: "md_d0", expected: true},
+		{name: "ms_zero", input: "ms0", expected: true},
+		{name: "ms_three_digit", input: "ms127", expected: true},
+		{name: "non_raid_disk", input: "sda", expected: false},
+		{name: "empty", input: "", expected: false},
+		// "ms" / "msf*" / "mds" all *match* by simple prefix on purpose:
+		// callers that follow RAID-specific code paths first inspect
+		// sysfs metadata (md/level or ms/level) and reject names with
+		// no such directory. Keeping the predicate prefix-only matches
+		// the behaviour of the previous strings.HasPrefix(name, "md")
+		// checks at the same callsites.
+		{name: "ms_alone", input: "ms", expected: true},
+		{name: "msftp", input: "msftp", expected: true},
+		{name: "mds", input: "mds", expected: true},
+		{name: "mdadm_extra", input: "mdadm-extra", expected: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := IsMDArrayName(testCase.input)
+			if result != testCase.expected {
+				t.Fatalf("IsMDArrayName(%q)=%v, want %v", testCase.input, result, testCase.expected)
+			}
+		})
+	}
+}
+
+func TestMDSysfsSubdir(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{name: "md_zero", input: "md0", expected: "md"},
+		{name: "md_three_digit", input: "md101", expected: "md"},
+		{name: "md_partitionable", input: "md_d0", expected: "md"},
+		{name: "ms_zero", input: "ms0", expected: "ms"},
+		{name: "ms_three_digit", input: "ms127", expected: "ms"},
+		{name: "non_raid_disk_defaults_to_md", input: "sda", expected: "md"},
+		{name: "empty_defaults_to_md", input: "", expected: "md"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := MDSysfsSubdir(testCase.input)
+			if result != testCase.expected {
+				t.Fatalf("MDSysfsSubdir(%q)=%q, want %q", testCase.input, result, testCase.expected)
+			}
+		})
+	}
+}

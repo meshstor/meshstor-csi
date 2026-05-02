@@ -95,8 +95,8 @@ func GetDeviceType(deviceName string) string {
 		return TypeLoop
 	}
 
-	// Linux MD RAID devices: use md/level if possible (e.g. "raid1").
-	if strings.HasPrefix(deviceName, "md") {
+	// Linux MD/MS RAID devices: use md/level (or ms/level) if possible (e.g. "raid1").
+	if IsMDArrayName(deviceName) {
 		return getMDDeviceType(deviceName)
 	}
 
@@ -127,7 +127,7 @@ func getDMDeviceType(deviceName string) string {
 }
 
 func getMDDeviceType(deviceName string) string {
-	mdLevel := readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "md", "level"))
+	mdLevel := readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName), "level"))
 	if mdLevel != "" {
 		return mdLevel
 	}
@@ -386,7 +386,7 @@ func getDeviceTransportAddress(deviceName string) string {
 }
 
 func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
-	mdUUID := readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", "uuid"))
+	mdUUID := readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), MDSysfsSubdir(mdDeviceName), "uuid"))
 	if mdUUID != "" && mdUUID != "00000000-0000-0000-0000-000000000000" {
 		return mdUUID
 	}
@@ -418,13 +418,13 @@ func resolveIdleSpare(state string, memberDir string) string {
 }
 
 func getMDDeviceState(deviceName string, holders []string) string {
-	if strings.HasPrefix(deviceName, "md") {
-		return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "md", "array_state"))
+	if IsMDArrayName(deviceName) {
+		return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName), "array_state"))
 	}
 
 	mdDeviceName := ""
 	for _, holder := range holders {
-		if strings.HasPrefix(holder, "md") {
+		if IsMDArrayName(holder) {
 			mdDeviceName = holder
 			break
 		}
@@ -433,19 +433,20 @@ func getMDDeviceState(deviceName string, holders []string) string {
 		return ""
 	}
 
-	memberDir := filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, "md", "dev-"+filepath.Base(deviceName))
+	memberDir := filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, MDSysfsSubdir(mdDeviceName), "dev-"+filepath.Base(deviceName))
 	state := readSysfsFile(filepath.Join(memberDir, "state"))
 
 	return resolveIdleSpare(state, memberDir)
 }
 
 func getMDDeviceAction(mdDeviceName string) string {
-	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", "sync_action"))
+	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), MDSysfsSubdir(mdDeviceName), "sync_action"))
 }
 
 func getMDDeviceMembers(mdDeviceName string) map[string]string {
 	mdMembers := make(map[string]string)
-	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md"))
+	subdir := MDSysfsSubdir(mdDeviceName)
+	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), subdir))
 	if err != nil {
 		return mdMembers
 	}
@@ -453,7 +454,7 @@ func getMDDeviceMembers(mdDeviceName string) map[string]string {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "dev-") {
 			continue
 		}
-		memberDir := filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), "md", entry.Name())
+		memberDir := filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), subdir, entry.Name())
 		mdMemberState := readSysfsFile(filepath.Join(memberDir, "state"))
 		if mdMemberState == "" {
 			continue

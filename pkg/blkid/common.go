@@ -117,6 +117,26 @@ func (di *DeviceInfo) IsMDDevice() bool {
 	return di.DeviceType == TypeMD || di.DeviceType == TypeMD0 || di.DeviceType == TypeMD1 || di.DeviceType == TypeMD10
 }
 
+// IsMDArrayName reports whether the device name belongs to an MD or MS
+// RAID array, by name prefix only. Use this at every callsite that
+// previously branched on strings.HasPrefix(name, "md").
+func IsMDArrayName(name string) bool {
+	return strings.HasPrefix(name, "md") || strings.HasPrefix(name, "ms")
+}
+
+// MDSysfsSubdir returns the kobject subdirectory the MD/MS subsystem
+// publishes under /sys/block/<name>/ ("md" or "ms"). The kernel ms
+// subsystem renames its attribute group to "ms" so /sys/block/msX/ms/...
+// mirrors /sys/block/mdX/md/... structurally. Defaults to "md" for
+// names that don't start with "ms".
+func MDSysfsSubdir(name string) string {
+	if strings.HasPrefix(name, "ms") {
+		return "ms"
+	}
+
+	return "md"
+}
+
 func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
 	if di.mdEventsCounter != MDEventsCounterUnknown {
 		return di.mdEventsCounter, nil
