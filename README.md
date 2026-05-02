@@ -1,0 +1,94 @@
+<p align="center">
+  <img src="./.github/assets/logo-hero.png" alt="MeshStor CSI" width="240">
+</p>
+
+**Distributed block storage for bare-metal Kubernetes — replicated NVMe volumes with no external dependencies, kernel-grade performance and reliability without operating a separate storage cluster.**
+
+<p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/meshstor/meshstor-csi" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/meshstor/meshstor-csi/releases"><img src="https://img.shields.io/github/v/release/meshstor/meshstor-csi" alt="Latest Release"></a>
+</p>
+
+---
+
+> **Origin.** MeshStor was designed by engineers who have spent a decade running databases on Kubernetes in production. Reliability targets, latency targets, and recovery behavior were chosen with those workloads in mind from the first commit rather than retrofitted later. Any vector database, AI workload, or stateful application benefits from that rigor; latency-sensitive workloads benefit most.
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+    A["1. Partition\nlocal NVMe drives\nvia GPT"] --> B["2. Export partitions\nto remote nodes\nvia NVMe-oF"]
+    B --> C["3. Assemble\nMD RAID array\non workload side"]
+    C --> D["4. Mount XFS\nfilesystem\nto pod"]
+```
+
+The controller selects which nodes should host partitions based on RDMA support, network latency, and available capacity. Each node manages its own partitions, exports, and imports through a reconciliation loop that runs every 10 seconds.
+
+---
+
+## ⚡ Native NVMe Performance
+
+Volumes are backed by GPT partitions on local NVMe drives, exported to remote nodes using NVMe-oF — over TCP on any IP network, or over RDMA (RoCEv2 on Ethernet, or InfiniBand) when supported. The entire data path stays in the kernel — no userspace proxies, no protocol translation, no copy-out-and-back-in for replication and near-zero CPU tax.
+
+For a layer-by-layer walkthrough of the data path, see [Architecture](https://docs.meshstor.io/concepts/architecture/). For an analysis of where the overhead lives, see [Performance](https://docs.meshstor.io/concepts/performance/).
+
+## 🛡️ Kernel-Level Replication
+
+Replication uses Linux MD RAID1 and RAID10 — the same subsystem that has protected data in production Linux systems for decades. There is no custom replication protocol to debug or distrust. When a network partition heals or a node returns, MD's resync logic brings the array back to clean state automatically.
+
+For the failure semantics and resync behavior, see [Replication](https://docs.meshstor.io/concepts/replication/) and [Self-Healing](https://docs.meshstor.io/operations/self-healing/).
+
+## 🧩 Zero External Dependencies
+
+No etcd cluster, no separate storage control plane, no additional agents. MeshStor runs as a single binary deployed as a StatefulSet (controller) and a DaemonSet (node plugin) in your existing Kubernetes cluster. The control plane lives in the same Kubernetes API server you already operate.
+
+For the component breakdown, see [Internals](https://docs.meshstor.io/concepts/internals/).
+
+---
+
+## Quickstart
+
+**1. Disable udev MD auto-assembly on each node** (one-time prerequisite):
+
+```bash
+sudo tee /etc/udev/rules.d/10-mdadm-no-udev-assemble.rules > /dev/null <<'EOF'
+SUBSYSTEM!="block", GOTO="md_no_udev_end"
+ACTION=="remove", GOTO="md_no_udev_end"
+ENV{ID_FS_TYPE}=="linux_raid_member", ENV{ANACONDA}="1"
+LABEL="md_no_udev_end"
+EOF
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+
+> Without this, udev auto-assembles MD arrays as soon as it sees `linux_raid_member` devices, racing MeshStor's reconciler. See [Prerequisites](https://docs.meshstor.io/getting-started/prerequisites/) for the full node-side checklist.
+
+**2. Install the chart:**
+
+```bash
+helm install meshstor-csi oci://ghcr.io/meshstor/charts/meshstor-csi \
+  --namespace meshstor --create-namespace
+```
+
+Full walkthrough — including a sample PVC and verification — at https://docs.meshstor.io/getting-started/installation/.
+
+---
+
+## Documentation
+
+📘 Full documentation: **<https://docs.meshstor.io/>**
+
+- [Architecture](https://docs.meshstor.io/concepts/architecture/) — how data flows from pod to disk through the kernel
+- [Comparison](https://docs.meshstor.io/why/comparison/) — head-to-head with Longhorn, OpenEBS, Rook-Ceph, LINSTOR, and local storage CSIs
+- [Installation](https://docs.meshstor.io/getting-started/installation/) — deploy MeshStor and create your first volume
+- [Project Status](https://docs.meshstor.io/why/project-status/) — Technical Preview maturity statement
+
+## Project Status
+
+**Technical Preview.** See [project status](https://docs.meshstor.io/why/project-status/) for the maturity statement and what to expect.
+
+## License
+
+Apache-2.0 — see [LICENSE](./LICENSE).
