@@ -155,23 +155,27 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	return nil
 }
 
-//nolint:funlen // unhealthy-MD teardown is documented inline; splitting hurts readability
-func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, localPartitions []blkid.DeviceInfo, nonEmptyPartitions []blkid.DeviceInfo) (string, error) {
-	// stop ANY MD device with this volume's MDUUID — including unhealthy ones
-	// (all-faulty / inactive). FindMDDeviceByVolumeID intentionally filters out
-	// devices without active members (it returns the "currently usable" MD),
-	// but the tear-down path here needs the raw match: if all members went
-	// faulty after an NVMe-oF disconnect, the assembled /dev/mdN still exists
-	// and still claims the underlying partitions, so the next mdadm --assemble
-	// at a fresh /dev/mdM will fail with "Found some drive for an array that
-	// is already active" unless we stop the unhealthy MD first.
+// StopMDDevicesForVolume unmounts and stops any MD device whose MDUUID
+// matches the volume's deterministic UUID. Used when callers need the
+// volume's underlying partitions released (so their `Holders` set in sysfs
+// is empty) before re-inspecting holder state — e.g. before
+// ConnectRemotePartitions, whose holders filter would otherwise hide
+// partitions still claimed by an unhealthy MD.
+//
+// Also kept as the tear-down step inside AssembleMDDevice: if all members
+// went faulty after an NVMe-oF disconnect, the assembled /dev/mdN still
+// exists and still claims the underlying partitions, so the next
+// `mdadm --assemble` at a fresh /dev/mdM would fail with "Found some drive
+// for an array that is already active" unless we stop the unhealthy MD
+// first.
+func StopMDDevicesForVolume(ctx context.Context, volumeID string) error {
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
-		return "", ErrGetMDUUIDFailed
+		return ErrGetMDUUIDFailed
 	}
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	for _, device := range devices {
 		if !device.IsMDDevice() {
@@ -183,13 +187,33 @@ func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 		err = UnmountMDDevice(ctx, device.Name)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", device.Name)
-			return "", err
+			return err
 		}
 		err = mdraid.Stop(ctx, device.Name)
 		if err != nil {
-			return "", err
+			return err
 		}
 		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
+	}
+	devicecache.Invalidate(ctx)
+
+	return nil
+}
+
+func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, localPartitions []blkid.DeviceInfo, nonEmptyPartitions []blkid.DeviceInfo) (string, error) {
+	// Stop any pre-existing MD device claiming our partitions. Required
+	// because `mdadm --assemble` to a fresh /dev/mdM otherwise fails with
+	// "Found some drive for an array that is already active". Self-heal
+	// callers (FindOrAssembleMDDevice) have already invoked this; the call
+	// here is the safety net for the AddImportedPartitions path and any
+	// future caller.
+	err := StopMDDevicesForVolume(ctx, volumeID)
+	if err != nil {
+		return "", err
+	}
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
+	if mdDeviceUUID == "" {
+		return "", ErrGetMDUUIDFailed
 	}
 
 	// add non-empty local partitions to assemble previously formatted MD device
