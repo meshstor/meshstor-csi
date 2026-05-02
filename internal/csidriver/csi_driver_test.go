@@ -5,7 +5,9 @@ package csidriver //nolint:testpackage // it tests internal functions
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -612,4 +614,101 @@ func TestIdentityGetPluginCapabilities(t *testing.T) {
 	if svc.GetType() != csi.PluginCapability_Service_CONTROLLER_SERVICE {
 		t.Fatalf("type=%v, want CONTROLLER_SERVICE", svc.GetType())
 	}
+}
+
+func TestDriverStopWaitsForInflightTask(t *testing.T) {
+	t.Parallel()
+
+	driver := &Driver{
+		taskQueue:  make(chan func(), probeQueueSize),
+		stopCh:     make(chan struct{}),
+		workerDone: make(chan struct{}),
+	}
+	go driver.runWorker()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	driver.taskQueue <- func() {
+		close(started)
+		<-release
+	}
+
+	<-started
+
+	stopReturned := make(chan struct{})
+	go func() {
+		driver.Stop()
+		close(stopReturned)
+	}()
+
+	select {
+	case <-stopReturned:
+		t.Fatal("Stop returned before in-flight task was released")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+
+	select {
+	case <-stopReturned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not return within 2s after task released")
+	}
+
+	select {
+	case <-driver.workerDone:
+	default:
+		t.Fatal("workerDone was not closed by the time Stop returned")
+	}
+}
+
+func TestDriverStopDropsQueuedTasks(t *testing.T) {
+	t.Parallel()
+
+	driver := &Driver{
+		taskQueue:  make(chan func(), probeQueueSize),
+		stopCh:     make(chan struct{}),
+		workerDone: make(chan struct{}),
+	}
+	go driver.runWorker()
+
+	firstStarted := make(chan struct{})
+	firstRelease := make(chan struct{})
+	var secondRan atomic.Int32
+
+	driver.taskQueue <- func() {
+		close(firstStarted)
+		<-firstRelease
+	}
+	driver.taskQueue <- func() {
+		secondRan.Add(1)
+	}
+
+	<-firstStarted
+
+	stopReturned := make(chan struct{})
+	go func() {
+		driver.Stop()
+		close(stopReturned)
+	}()
+
+	close(firstRelease)
+
+	select {
+	case <-stopReturned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not return within 2s")
+	}
+
+	if got := secondRan.Load(); got > 1 {
+		t.Fatalf("queued task ran %d times, want 0 or 1", got)
+	}
+}
+
+func TestDriverStopOnTestDriverDoesNotPanic(t *testing.T) {
+	t.Parallel()
+
+	driver := NewDriverForTest(nil)
+	driver.Stop()
 }

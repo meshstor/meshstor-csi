@@ -44,17 +44,17 @@ func AllMDMembersExpanded(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 		return false, nil
 	}
 
-	for _, m := range members {
-		if m.Size < targetSize {
+	for _, member := range members {
+		if member.Size < targetSize {
 			return false, nil
 		}
-		if !mdraid.HasMemberStateFlag(m.MDState, mdraid.MemberStateInSync) {
+		if !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) {
 			return false, nil
 		}
-		if mdraid.IsMemberFaulty(m.MDState) {
+		if mdraid.IsMemberFaulty(member.MDState) {
 			return false, nil
 		}
-		if mdraid.IsMemberBeingReplaced(m.MDState) {
+		if mdraid.IsMemberBeingReplaced(member.MDState) {
 			return false, nil
 		}
 	}

@@ -49,6 +49,8 @@ type Driver struct {
 	nodeID     string
 	role       string
 	taskQueue  chan func()
+	stopCh     chan struct{}
+	workerDone chan struct{}
 }
 
 // NewDriver creates a new driver.
@@ -62,10 +64,12 @@ func NewDriver(endpoint string, nodeID string, role string) *Driver {
 	)
 
 	driver := &Driver{
-		endpoint:  endpoint,
-		nodeID:    nodeID,
-		role:      role,
-		taskQueue: make(chan func(), probeQueueSize),
+		endpoint:   endpoint,
+		nodeID:     nodeID,
+		role:       role,
+		taskQueue:  make(chan func(), probeQueueSize),
+		stopCh:     make(chan struct{}),
+		workerDone: make(chan struct{}),
 	}
 
 	go driver.runWorker()
@@ -144,6 +148,11 @@ func (d *Driver) Stop() {
 	if d.grpcServer != nil {
 		d.grpcServer.GracefulStop()
 	}
+	if d.stopCh == nil {
+		return
+	}
+	close(d.stopCh)
+	<-d.workerDone
 }
 
 func ValidateVolumeCapability(volumeCapability *csi.VolumeCapability) error {
@@ -188,8 +197,14 @@ func ValidateVolumeCapability(volumeCapability *csi.VolumeCapability) error {
 }
 
 func (d *Driver) runWorker() {
-	for task := range d.taskQueue {
-		task()
+	defer close(d.workerDone)
+	for {
+		select {
+		case <-d.stopCh:
+			return
+		case task := <-d.taskQueue:
+			task()
+		}
 	}
 }
 
