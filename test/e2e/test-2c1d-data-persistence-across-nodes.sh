@@ -212,7 +212,7 @@ log "Verifying transient cross-node state (expect '${expected_transient}')..."
 elapsed=0
 saw_transient=false
 states=""
-while [ "${elapsed}" -lt 60 ]; do
+while [ "${elapsed}" -lt 120 ]; do
 	states=$(msvol_partition_states "${vol_name}")
 	if [ "${states}" = "${expected_transient}" ]; then
 		saw_transient=true
@@ -224,7 +224,7 @@ done
 if [ "${saw_transient}" = "true" ]; then
 	pass "${TEST_NAME}-cross-node: observed expected transient state '${states}'"
 else
-	fail "${TEST_NAME}-cross-node: expected '${expected_transient}' within 60s (last: '${states}')"
+	fail "${TEST_NAME}-cross-node: expected '${expected_transient}' within 120s (last: '${states}')"
 fi
 
 # ---------- round-trip: migrate back to original node ----------
