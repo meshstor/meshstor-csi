@@ -168,14 +168,19 @@ verify_multi_volumes() {
 	done
 
 	# Verify all CRs are deleted.
-	sleep 10
+	local cleanup_ok=true
 	for vol in ${vol_names}; do
-		if kubectl get msvol "${vol}" >/dev/null 2>&1; then
-			log "  WARNING: CR ${vol} still exists after cleanup"
-		fi
+		wait_msvol_deleted "${vol}" 120 || {
+			log "  FAIL: CR ${vol} still exists after cleanup"
+			cleanup_ok=false
+		}
 	done
 
-	pass "${TEST_NAME}: all ${label} volumes cleaned up"
+	if [ "${cleanup_ok}" = true ]; then
+		pass "${TEST_NAME}: all ${label} volumes cleaned up"
+	else
+		fail "${TEST_NAME}: ${label} cleanup"
+	fi
 }
 
 # ==========================================================================
