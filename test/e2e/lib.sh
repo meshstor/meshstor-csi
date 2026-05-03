@@ -914,8 +914,8 @@ verify_checksum_data() {
 snapshot_resources() {
 	local label="$1"
 	local snap_dir
-	if [ -n "${E2E_LOG_BASE}" ]; then
-		snap_dir="${E2E_LOG_BASE}/snapshots/${label}"
+	if [ -n "${_TEST_LOG_DIR}" ]; then
+		snap_dir="${_TEST_LOG_DIR}/snapshots/${label}"
 	else
 		snap_dir="/tmp/meshstor-e2e-snap-${label}"
 	fi
