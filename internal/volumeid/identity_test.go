@@ -4,6 +4,7 @@
 package volumeid_test
 
 import (
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -396,4 +397,109 @@ func TestParseLabelVolumePrefix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPartitionUUIDSuffix(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "valid_meshstor_uuid",
+			in:   "77777770-4cd7-492c-addd-e06455a5c2bd",
+			want: "492c-addd-e06455a5c2bd",
+		},
+		{
+			name: "valid_meshstor_uuid_other",
+			in:   "77777770-9db7-492c-addd-e06455a5c2bd",
+			want: "492c-addd-e06455a5c2bd",
+		},
+		{
+			name: "wrong_prefix",
+			in:   "12345678-4cd7-492c-addd-e06455a5c2bd",
+			want: "",
+		},
+		{
+			name: "too_short",
+			in:   "77777770-4cd7-492c-addd",
+			want: "",
+		},
+		{
+			name: "too_long",
+			in:   "77777770-4cd7-492c-addd-e06455a5c2bdEXTRA",
+			want: "",
+		},
+		{
+			name: "empty",
+			in:   "",
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := volumeid.PartitionUUIDSuffix(tt.in)
+			if got != tt.want {
+				t.Fatalf("PartitionUUIDSuffix(%q)=%q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLockedSuffixSet(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil_input", func(t *testing.T) {
+		t.Parallel()
+		got := volumeid.LockedSuffixSet(nil)
+		if got == nil {
+			t.Fatal("LockedSuffixSet(nil) returned nil map, want non-nil empty")
+		}
+		if len(got) != 0 {
+			t.Fatalf("LockedSuffixSet(nil) size=%d, want 0", len(got))
+		}
+	})
+
+	t.Run("empty_input", func(t *testing.T) {
+		t.Parallel()
+		got := volumeid.LockedSuffixSet([]string{})
+		if len(got) != 0 {
+			t.Fatalf("LockedSuffixSet([]) size=%d, want 0", len(got))
+		}
+	})
+
+	t.Run("valid_ids", func(t *testing.T) {
+		t.Parallel()
+		got := volumeid.LockedSuffixSet([]string{
+			"pvc-a2d0a9ca-0058-492c-addd-e06455a5c2bd",
+			"pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
+		})
+		want := map[string]struct{}{
+			"492c-addd-e06455a5c2bd": {},
+			"44a4-9b2a-07d927c803a7": {},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("LockedSuffixSet got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("skips_invalid", func(t *testing.T) {
+		t.Parallel()
+		got := volumeid.LockedSuffixSet([]string{
+			"pvc-a2d0a9ca-0058-492c-addd-e06455a5c2bd",
+			"not-a-pvc",
+			"",
+			"pvc-invalid",
+		})
+		want := map[string]struct{}{
+			"492c-addd-e06455a5c2bd": {},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("LockedSuffixSet got %v, want %v", got, want)
+		}
+	})
 }

@@ -181,3 +181,33 @@ func IsMeshstorPartition(device blkid.DeviceInfo) bool {
 func IsMeshstorRemotePartition(partition blkid.DeviceInfo) bool {
 	return strings.HasPrefix(partition.NVMEoFQualifiedName, blkid.NVMEoFSubsystemPrefix)
 }
+
+// PartitionUUIDSuffix returns the 22-character volume tail embedded in a
+// meshstor partition UUID. A meshstor partition UUID has the form
+// "77777770-XXXX-<22 chars derived from the volume ID>". Returns "" if
+// the UUID is not a meshstor partition UUID.
+func PartitionUUIDSuffix(partitionUUID string) string {
+	if len(partitionUUID) != 36 { //nolint:mnd // 36 = full UUID length
+		return ""
+	}
+	if !strings.HasPrefix(partitionUUID, PartitionPrefix) {
+		return ""
+	}
+
+	return partitionUUID[14:36] //nolint:mnd // 14 = len("77777770-XXXX-"), 36 = full UUID length
+}
+
+// LockedSuffixSet maps each valid volume ID in ids to the suffix that
+// appears in its partition UUIDs (GetVolumeIDSuffix(id, 18, 40)). Invalid
+// volume IDs are silently skipped. Always returns a non-nil map.
+func LockedSuffixSet(ids []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if !IsValidVolumeID(id) {
+			continue
+		}
+		set[GetVolumeIDSuffix(id, 18, 40)] = struct{}{} //nolint:mnd // matches GetPartitionUUID encoding
+	}
+
+	return set
+}
