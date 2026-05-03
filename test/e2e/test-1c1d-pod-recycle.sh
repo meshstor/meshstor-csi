@@ -117,7 +117,7 @@ pass "${TEST_NAME}: cumulative integrity across all cycles"
 # PVC deletion triggers async controller-side DeleteVolume + reconciler
 # partition removal, which takes longer than 'kubectl delete pvc' returns.
 # Without the wait, the after-snapshot samples mid-cleanup state and the
-# numberOfVolumes counter still includes our partition.
+# partition count still includes our partition.
 pv_to_wait="${vol_name}"
 
 cleanup_recycle

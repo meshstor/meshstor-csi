@@ -45,8 +45,8 @@ echo "${baseline_free}" | while read -r name free; do
 	log "  ${name}: ${free}"
 done
 
-baseline_volume_count=$(get_total_volume_count)
-log "Baseline volume count: ${baseline_volume_count}"
+baseline_partition_count=$(get_total_partition_count)
+log "Baseline partition count: ${baseline_partition_count}"
 
 # ---------- create volume ----------
 create_workload "${wl_name}"
@@ -61,27 +61,27 @@ wait_msvol_phase "${vol_name}" "Synced" 300 \
 # Each node's reconciler only updates its own device CRs. The owner node
 # creates STRIPE_WIDTH local partitions, so we wait for at least that.
 expected_increase="${STRIPE_WIDTH}"
-expected_total=$((baseline_volume_count + expected_increase))
+expected_total=$((baseline_partition_count + expected_increase))
 capacity_timeout=120
-log "Waiting up to ${capacity_timeout}s for volume count to reach ${expected_total}..."
+log "Waiting up to ${capacity_timeout}s for partition count to reach ${expected_total}..."
 
 elapsed=0
 while [ "${elapsed}" -lt "${capacity_timeout}" ]; do
-	post_volume_count=$(get_total_volume_count)
-	[ "${post_volume_count}" -ge "${expected_total}" ] && break
+	post_partition_count=$(get_total_partition_count)
+	[ "${post_partition_count}" -ge "${expected_total}" ] && break
 	sleep 5
 	elapsed=$((elapsed + 5))
 done
 
-# ---------- verify numberOfVolumes ----------
-post_volume_count=$(get_total_volume_count)
-actual_increase=$((post_volume_count - baseline_volume_count))
-log "Volume count: ${post_volume_count} (was ${baseline_volume_count}, increase=${actual_increase})"
+# ---------- verify partition count ----------
+post_partition_count=$(get_total_partition_count)
+actual_increase=$((post_partition_count - baseline_partition_count))
+log "Partition count: ${post_partition_count} (was ${baseline_partition_count}, increase=${actual_increase})"
 
 if [ "${actual_increase}" -ge "${expected_increase}" ]; then
-	pass "${TEST_NAME}: numberOfVolumes incremented correctly"
+	pass "${TEST_NAME}: partition count incremented correctly"
 else
-	fail "${TEST_NAME}: numberOfVolumes increased by ${actual_increase}, expected >= ${expected_increase}"
+	fail "${TEST_NAME}: partition count increased by ${actual_increase}, expected >= ${expected_increase}"
 fi
 
 # ---------- verify free space decreased by volume size ----------
@@ -150,18 +150,18 @@ delete_pvc "${pvc}"
 log "Waiting for reconciler to reclaim capacity..."
 elapsed=0
 while [ "${elapsed}" -lt "${capacity_timeout}" ]; do
-	reclaimed_volume_count=$(get_total_volume_count)
-	[ "${reclaimed_volume_count}" -le "${baseline_volume_count}" ] && break
+	reclaimed_partition_count=$(get_total_partition_count)
+	[ "${reclaimed_partition_count}" -le "${baseline_partition_count}" ] && break
 	sleep 5
 	elapsed=$((elapsed + 5))
 done
 
-reclaimed_volume_count=$(get_total_volume_count)
-log "Post-deletion volume count: ${reclaimed_volume_count} (baseline was ${baseline_volume_count})"
+reclaimed_partition_count=$(get_total_partition_count)
+log "Post-deletion partition count: ${reclaimed_partition_count} (baseline was ${baseline_partition_count})"
 
-if [ "${reclaimed_volume_count}" -le "${baseline_volume_count}" ]; then
+if [ "${reclaimed_partition_count}" -le "${baseline_partition_count}" ]; then
 	pass "${TEST_NAME}: capacity reclaimed after deletion"
 else
-	delta=$((reclaimed_volume_count - baseline_volume_count))
-	fail "${TEST_NAME}: ${delta} volume(s) still counted after deletion"
+	delta=$((reclaimed_partition_count - baseline_partition_count))
+	fail "${TEST_NAME}: ${delta} partition(s) still counted after deletion"
 fi

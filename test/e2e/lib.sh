@@ -57,10 +57,12 @@ die() {
 
 # ---------- device helpers ----------
 
-# get_total_volume_count sums numberOfVolumes across all MeshStorNodeDevice CRs.
-get_total_volume_count() {
-	kubectl get msnd -o jsonpath='{range .items[*]}{.status.numberOfVolumes}{"\n"}{end}' 2>/dev/null \
-		| awk '{s+=$1} END{print s+0}'
+# get_total_partition_count sums localPartitions + remotePartitions across all
+# MeshStorNodeDevice CRs. UnknownPartitions is excluded — it represents leaked
+# or in-flight partitions, not capacity legitimately consumed by a volume.
+get_total_partition_count() {
+	kubectl get msnd -o jsonpath='{range .items[*]}{.status.localPartitions} {.status.remotePartitions}{"\n"}{end}' 2>/dev/null \
+		| awk '{s+=$1+$2} END{print s+0}'
 }
 
 # get_msnd_free_space outputs "name freeSpace" lines for all MeshStorNodeDevice CRs.
@@ -943,8 +945,8 @@ snapshot_resources() {
 			2>/dev/null >"${snap_dir}/${node}.target_count" || echo 0 >"${snap_dir}/${node}.target_count"
 	done
 
-	# Volume count from MeshStorNodeDevice CRs.
-	get_total_volume_count >"${snap_dir}/total_volume_count"
+	# Partition count from MeshStorNodeDevice CRs.
+	get_total_partition_count >"${snap_dir}/total_partition_count"
 
 	# Store snap_dir path for retrieval (hyphens replaced — not valid in variable names).
 	local var_label="${label//-/_}"
@@ -991,11 +993,11 @@ assert_no_resource_leaks() {
 		fi
 	done
 
-	local b_vols a_vols
-	b_vols=$(cat "${before_dir}/total_volume_count" 2>/dev/null) || b_vols=0
-	a_vols=$(cat "${after_dir}/total_volume_count" 2>/dev/null) || a_vols=0
-	if [ "${a_vols}" -gt "${b_vols}" ]; then
-		log "  FAIL: volume count leaked: ${b_vols} -> ${a_vols}"
+	local b_parts a_parts
+	b_parts=$(cat "${before_dir}/total_partition_count" 2>/dev/null) || b_parts=0
+	a_parts=$(cat "${after_dir}/total_partition_count" 2>/dev/null) || a_parts=0
+	if [ "${a_parts}" -gt "${b_parts}" ]; then
+		log "  FAIL: partition count leaked: ${b_parts} -> ${a_parts}"
 		ok=false
 	fi
 
