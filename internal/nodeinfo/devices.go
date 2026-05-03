@@ -6,7 +6,6 @@ package nodeinfo
 import (
 	"context"
 	"errors"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,7 +83,12 @@ func (n NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64) 
 	return selectedDevices, nil
 }
 
-func (n NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, capacityBytes uint64) ([]meshstorv1.MeshStorNodeDevice, error) {
+func (n NodeInfo) GetSelectedBlockDevicesWithStatus(
+	ctx context.Context,
+	volumeCRs []meshstorv1.MeshStorVolume,
+	capacityBytes uint64,
+	lockedSuffixes map[string]struct{},
+) ([]meshstorv1.MeshStorNodeDevice, error) {
 	selectedDevices, err := n.GetSelectedDevices(ctx, capacityBytes)
 	if err != nil {
 		return nil, err
@@ -95,7 +99,7 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volumeC
 		if err != nil {
 			return nil, err
 		}
-		local, remote, unknown := countCSIPartitionsByLocality(ctx, deviceCR.Spec.Device, n.NodeID, volumeCRs)
+		local, remote, unknown := countCSIPartitionsByLocality(ctx, deviceCR.Spec.Device, n.NodeID, volumeCRs, lockedSuffixes)
 		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{
 			BiggestUsableFreeSpace: k8s.GetHumanReadableSize(biggestUsableFreeSpace),
 			LocalPartitions:        local,
@@ -106,51 +110,6 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(ctx context.Context, volumeC
 	}
 
 	return selectedDevices, nil
-}
-
-// usedPartitions returns the count of MeshStor-owned partitions on the device
-// that are claimed by some volume CR — both locally consumed (volume's MD on
-// this node) and exported via NVMe-oF for a remote node's MD. Orphan
-// (unknown) partitions are excluded since they do not reflect active CSI
-// I/O contention.
-func usedPartitions(d meshstorv1.MeshStorNodeDevice) uint16 {
-	return d.Status.LocalPartitions + d.Status.RemotePartitions
-}
-
-func (n NodeInfo) GetMultiQueueRatio(ctx context.Context, volumeCRs []meshstorv1.MeshStorVolume, capacityBytes uint64) (float64, error) {
-	selectedDevices, err := n.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, capacityBytes)
-	if err != nil {
-		return math.MaxFloat64, err
-	}
-	if len(selectedDevices) == 0 {
-		return math.MaxFloat64, nil
-	}
-	minMultiQueueRatio := slices.MinFunc(selectedDevices, func(a, b meshstorv1.MeshStorNodeDevice) int {
-		aUsed := usedPartitions(a)
-		if aUsed == 0 {
-			return 1
-		}
-		aMultiQueueRatio := float64(a.Spec.MultiQueue) / float64(aUsed)
-		bUsed := usedPartitions(b)
-		if bUsed == 0 {
-			return -1
-		}
-		bMultiQueueRatio := float64(b.Spec.MultiQueue) / float64(bUsed)
-		if aMultiQueueRatio > bMultiQueueRatio {
-			return 1
-		}
-		if aMultiQueueRatio < bMultiQueueRatio {
-			return -1
-		}
-
-		return 0
-	})
-	minUsed := usedPartitions(minMultiQueueRatio)
-	if minUsed == 0 {
-		return math.MaxFloat64, nil
-	}
-
-	return float64(minMultiQueueRatio.Spec.MultiQueue) / float64(minUsed), nil
 }
 
 // getSelectedBlockDevices gets the selected block devices for the node.
@@ -243,11 +202,20 @@ func findVolumeByPartitionUUID(partitionUUID string, volumeCRs []meshstorv1.Mesh
 // and classifies each as local (its owning volume's MD is on nodeID), remote
 // (owned by a volume whose MD is on a different node, or pre-assembly with
 // empty NodeName), or unknown (no matching volume CR).
+//
+// lockedSuffixes is the set of partition-UUID suffixes derived from volume
+// IDs whose volumeLock is currently held on this node. A partition that has
+// no CR claim but whose UUID suffix is in lockedSuffixes is treated as
+// in-flight (NodeStage or reconciler is mid-update) and skipped from all
+// three counters; the next reconciler tick will count it correctly once
+// the CR Apply-patch lands. lockedSuffixes may be nil — equivalent to an
+// empty set.
 func countCSIPartitionsByLocality(
 	ctx context.Context,
 	deviceName string,
 	nodeID string,
 	volumeCRs []meshstorv1.MeshStorVolume,
+	lockedSuffixes map[string]struct{},
 ) (uint16, uint16, uint16) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
@@ -263,15 +231,20 @@ func countCSIPartitionsByLocality(
 			continue
 		}
 		owningVolume := findVolumeByPartitionUUID(partition.PartitionUUID, volumeCRs)
-		if owningVolume == nil {
-			unknown++
+		if owningVolume != nil {
+			if owningVolume.Status.NodeName == nodeID {
+				local++
+
+				continue
+			}
+			remote++
+
 			continue
 		}
-		if owningVolume.Status.NodeName == nodeID {
-			local++
+		if _, inflight := lockedSuffixes[volumeid.PartitionUUIDSuffix(partition.PartitionUUID)]; inflight {
 			continue
 		}
-		remote++
+		unknown++
 	}
 
 	return local, remote, unknown

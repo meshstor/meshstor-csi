@@ -90,7 +90,7 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 	}
 
 	localNode := nodes[nodeID]
-	selectedDevices, err := localNode.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, 0)
+	selectedDevices, err := localNode.GetSelectedBlockDevicesWithStatus(ctx, volumeCRs, 0, nil)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get selected block devices with status")
 	} else {

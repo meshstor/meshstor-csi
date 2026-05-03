@@ -228,10 +228,92 @@ func TestCountCSIPartitionsByLocality(t *testing.T) {
 		{Name: "device1", ParentName: "", DeviceType: blkid.TypeDisk, PartitionUUID: volumeid.PartitionPrefix + "not-a-partition"},
 	})
 
-	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources)
+	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, nil)
 
 	if local != 1 || remote != 2 || unknown != 1 {
 		t.Fatalf("countCSIPartitionsByLocality = (local=%d remote=%d unknown=%d), want (1, 2, 1)",
+			local, remote, unknown)
+	}
+}
+
+func TestCountCSIPartitionsByLocality_LockedSkip(t *testing.T) {
+	t.Parallel()
+
+	const thisNode = "node-a"
+	var (
+		uuidLocal     = volumeid.PartitionPrefix + "0000-492c-addd-e06455a5c2bd"
+		uuidInflight  = volumeid.PartitionPrefix + "4cd7-492c-addd-e06455a5c2bd"
+		uuidUnrelated = volumeid.PartitionPrefix + "0000-1111-2222-333333333333"
+	)
+
+	volumeResources := []meshstorv1.MeshStorVolume{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-a2d0a9ca-0058-492c-addd-e06455a5c2bd"},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				NodeName: thisNode,
+				Partitions: []meshstorv1.MeshStorVolumePartition{
+					{PartitionUUID: uuidLocal},
+				},
+			},
+		},
+	}
+
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "device1p1", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidLocal},
+		{Name: "device1p2", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidInflight},
+		{Name: "device1p3", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidUnrelated},
+	})
+
+	lockedSuffixes := map[string]struct{}{
+		"492c-addd-e06455a5c2bd": {},
+	}
+
+	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, lockedSuffixes)
+
+	if local != 1 || remote != 0 || unknown != 1 {
+		t.Fatalf("with lock-aware skip: got (local=%d remote=%d unknown=%d), want (1, 0, 1) — "+
+			"uuidLocal stays local, uuidInflight skipped, uuidUnrelated still unknown",
+			local, remote, unknown)
+	}
+}
+
+func TestCountCSIPartitionsByLocality_LockedDoesNotOverrideCRMatch(t *testing.T) {
+	t.Parallel()
+
+	const (
+		thisNode  = "node-a"
+		otherNode = "node-b"
+	)
+	uuidRemote := volumeid.PartitionPrefix + "0000-492c-addd-e06455a5c2bd"
+
+	volumeResources := []meshstorv1.MeshStorVolume{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-a2d0a9ca-0058-492c-addd-e06455a5c2bd"},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				NodeName: otherNode,
+				Partitions: []meshstorv1.MeshStorVolumePartition{
+					{PartitionUUID: uuidRemote},
+				},
+			},
+		},
+	}
+
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "device1p1", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidRemote},
+	})
+
+	// Suffix is locked AND the partition is in a CR. The CR match must win.
+	lockedSuffixes := map[string]struct{}{
+		"492c-addd-e06455a5c2bd": {},
+	}
+
+	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, lockedSuffixes)
+
+	if local != 0 || remote != 1 || unknown != 0 {
+		t.Fatalf("CR-claimed partition with locked suffix: got (local=%d remote=%d unknown=%d), want (0, 1, 0) — "+
+			"lock-aware skip must not override an explicit CR match",
 			local, remote, unknown)
 	}
 }

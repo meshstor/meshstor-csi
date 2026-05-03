@@ -132,17 +132,17 @@ func TestMap_LockedIDs_ConcurrentChurn(t *testing.T) {
 	stop := make(chan struct{})
 
 	go func() {
-		i := 0
+		iter := 0
 		for {
 			select {
 			case <-stop:
 				return
 			default:
 			}
-			id := fmt.Sprintf("vol-%d", i%8)
+			id := fmt.Sprintf("vol-%d", iter%8)
 			_ = vlmap.Lock(id)
 			vlmap.Unlock(id)
-			i++
+			iter++
 		}
 	}()
 
