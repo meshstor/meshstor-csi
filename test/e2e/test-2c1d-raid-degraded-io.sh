@@ -8,10 +8,9 @@
 # WHY THIS TEST EXISTS:
 # The whole point of RAID1 replication is fault tolerance - if one member
 # fails, I/O should continue uninterrupted using the surviving members.
-# The existing test-2c1d-member-reconnection.sh test focuses on reconnection
-# and rebuild. This test focuses on the degraded window itself: the period
-# between a member failing and the array being rebuilt. During this window,
-# every write must succeed, every read must return correct data, and the
+# This test focuses on the degraded window itself: the period between a
+# member failing and the array being rebuilt. During this window, every
+# write must succeed, every read must return correct data, and the
 # application must see zero errors. This catches:
 # - MD RAID not handling device removal gracefully (I/O errors bubble up)
 # - XFS panic on degraded array (mount goes read-only)
