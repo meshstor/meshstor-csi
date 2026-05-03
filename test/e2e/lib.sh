@@ -619,6 +619,12 @@ on_test_exit() {
 		fi
 	fi
 
+	# Promote any soft fail() calls to a non-zero exit code so stop_log_collection
+	# preserves logs and all.sh records the test in its failed= accumulator.
+	if [ "${E2E_FAIL:-0}" -gt 0 ] && [ "${exit_code}" -eq 0 ]; then
+		exit_code=1
+	fi
+
 	# stop_log_collection re-raises to 1 when it detects a CSI restart;
 	# `|| exit_code=$?` captures that without tripping `set -e`.
 	stop_log_collection "${exit_code}" || exit_code=$?
