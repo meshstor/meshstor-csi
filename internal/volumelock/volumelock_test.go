@@ -4,6 +4,9 @@
 package volumelock_test
 
 import (
+	"fmt"
+	"reflect"
+	"sort"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -84,4 +87,70 @@ func TestMap_UnlockNonExistent(t *testing.T) {
 	vlmap := &volumelock.Map{}
 	// should not panic
 	vlmap.Unlock("vol-nonexistent")
+}
+
+func TestMap_LockedIDs_Snapshot(t *testing.T) {
+	t.Parallel()
+
+	vlmap := &volumelock.Map{}
+
+	got := vlmap.LockedIDs()
+	if len(got) != 0 {
+		t.Fatalf("expected empty snapshot, got %v", got)
+	}
+
+	err := vlmap.Lock("vol-a")
+	if err != nil {
+		t.Fatalf("lock vol-a: %v", err)
+	}
+	err = vlmap.Lock("vol-b")
+	if err != nil {
+		t.Fatalf("lock vol-b: %v", err)
+	}
+
+	got = vlmap.LockedIDs()
+	sort.Strings(got)
+	want := []string{"vol-a", "vol-b"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("after locking a+b: got %v, want %v", got, want)
+	}
+
+	vlmap.Unlock("vol-a")
+
+	got = vlmap.LockedIDs()
+	if !reflect.DeepEqual(got, []string{"vol-b"}) {
+		t.Fatalf("after unlocking a: got %v, want [vol-b]", got)
+	}
+
+	vlmap.Unlock("vol-b")
+}
+
+func TestMap_LockedIDs_ConcurrentChurn(t *testing.T) {
+	t.Parallel()
+
+	vlmap := &volumelock.Map{}
+	stop := make(chan struct{})
+
+	go func() {
+		i := 0
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			id := fmt.Sprintf("vol-%d", i%8)
+			_ = vlmap.Lock(id)
+			vlmap.Unlock(id)
+			i++
+		}
+	}()
+
+	for range 1000 {
+		ids := vlmap.LockedIDs()
+		if len(ids) > 8 {
+			t.Fatalf("snapshot length=%d exceeds 8 distinct IDs", len(ids))
+		}
+	}
+	close(stop)
 }

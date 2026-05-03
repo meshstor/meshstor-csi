@@ -38,3 +38,21 @@ func (m *Map) IsLocked(volumeID string) bool {
 
 	return exists
 }
+
+// LockedIDs returns a snapshot of currently-locked volume IDs.
+// The returned slice is independent of subsequent Lock/Unlock calls.
+// Iteration order is unspecified.
+func (m *Map) LockedIDs() []string {
+	ids := make([]string, 0)
+	m.locks.Range(func(key, _ any) bool {
+		id, ok := key.(string)
+		if !ok {
+			return true
+		}
+		ids = append(ids, id)
+
+		return true
+	})
+
+	return ids
+}
