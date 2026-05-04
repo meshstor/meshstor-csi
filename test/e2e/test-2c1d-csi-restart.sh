@@ -76,6 +76,64 @@ run_disruption() {
 	fi
 }
 
+# ==========================================================================
+#  Scenario 0: controller restart during CreateVolume (idempotency)
+#
+#  Distinct from run_disruption("controller"): that scenario restarts the
+#  controller on a healthy, already-provisioned volume. This one restarts
+#  the controller while CreateVolume is in flight, exercising the
+#  controller's idempotency on retry.
+# ==========================================================================
+
+run_during_create() {
+	local sc_name="mesh-tcp-during-create-e2e"
+	local wl_name="during-create"
+	local pvc="e2e-pvc-${wl_name}"
+
+	cleanup_during_create() {
+		delete_workload "${wl_name}" 2>/dev/null || true
+		delete_pvc "${pvc}" 2>/dev/null || true
+		delete_storageclass "${sc_name}" 2>/dev/null || true
+	}
+	_TEST_CLEANUP_FN=cleanup_during_create
+
+	create_storageclass "${sc_name}" "${REPLICA_COUNT}" "${STRIPE_WIDTH}"
+	create_workload "${wl_name}" "${sc_name}"
+
+	# Restart controller while CreateVolume is in flight.
+	sleep 2
+	log "Restarting controller during CreateVolume"
+	restart_csi_controller
+	wait_csi_ready
+
+	# Recovery: workload must reach Ready and volume must reach Synced.
+	wait_workload_ready "${wl_name}" 600 \
+		|| die "during-create: workload did not become Ready after restart"
+
+	local vol_name
+	vol_name=$(get_pv_from_pvc "${pvc}")
+	[ -z "${vol_name}" ] && die "during-create: PV not bound after restart"
+	wait_msvol_phase "${vol_name}" "Synced" 300 \
+		|| die "during-create: volume did not reach Synced"
+
+	# Idempotency assertions.
+	assert_single_msvol_for_pvc "during-create" "${pvc}"
+	assert_msvol_healthy "during-create" "${vol_name}"
+	assert_no_orphan_partitions "during-create"
+
+	# Data integrity round-trip on the freshly provisioned volume.
+	local pod
+	pod=$(get_workload_pod "${wl_name}")
+	write_checksum_data "${pod}" "during-create" 1
+	verify_checksum_data "${pod}" "during-create" \
+		|| fail "during-create: post-create data integrity failed"
+
+	cleanup_during_create
+	_TEST_CLEANUP_FN=""
+	pass "during-create: idempotent CreateVolume across controller restart"
+}
+run_during_create
+
 run_disruption "controller"
 run_disruption "all-nodes"
 run_disruption "single-node"
