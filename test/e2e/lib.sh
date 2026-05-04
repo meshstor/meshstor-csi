@@ -1339,6 +1339,36 @@ wait_msvol_active_devices_below() {
 	return 1
 }
 
+# wait_msvol_rebuild_started polls until rebuild is observably in flight,
+# either by phase=Syncing or by syncPercentage being a non-empty value below
+# 100%. Use after a degradation gate to guarantee the second disruption in a
+# compound test lands while recovery is actually under way (not after it
+# completed in a millisecond, not before it started).
+# Returns 0 once observed, 1 on timeout.
+wait_msvol_rebuild_started() {
+	local vol_name="$1" timeout="${2:-30}"
+	log "Waiting up to ${timeout}s for ${vol_name} rebuild to start..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local phase sync_pct
+		phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
+		sync_pct=$(get_msvol_field "${vol_name}" '{.status.syncPercentage}')
+		if [ "${phase}" = "Syncing" ]; then
+			log "Rebuild started: phase=Syncing (${elapsed}s)"
+			return 0
+		fi
+		if [ -n "${sync_pct}" ] && [ "${sync_pct}" != "100%" ]; then
+			log "Rebuild started: syncPercentage=${sync_pct} (${elapsed}s)"
+			return 0
+		fi
+		sleep 2
+		elapsed=$((elapsed + 2))
+	done
+	log "Rebuild start not observed within ${timeout}s"
+	return 1
+}
+
 # wait_msvol_heal polls until the volume is fully healed: phase=Synced,
 # status.activeDevices=EXPECTED_DEVICES, and the CR partition count
 # (status.partitions length) also equals EXPECTED_DEVICES. Use after any
