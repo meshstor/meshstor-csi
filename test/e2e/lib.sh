@@ -1490,6 +1490,98 @@ assert_msvol_partitions_unchanged() {
 	return 1
 }
 
+# assert_single_msvol_for_pvc asserts that exactly one MeshStorVolume CR
+# is bound to the given PVC. Catches retry-leaked-sibling bugs where a
+# disrupted CreateVolume creates a volume on retry without abandoning
+# the original.
+# Arguments: $1 = test_name, $2 = pvc
+assert_single_msvol_for_pvc() {
+	local test_name="$1" pvc="$2"
+	local pv_name
+	pv_name=$(get_pv_from_pvc "${pvc}")
+	if [ -z "${pv_name}" ]; then
+		fail "${test_name}: no PV bound to PVC ${pvc}"
+		return 1
+	fi
+	# The PV's name is the MeshStorVolume name. Count MeshStorVolumes
+	# whose name equals that — should be exactly one.
+	local count
+	count=$(kubectl get msvol -o jsonpath='{.items[*].metadata.name}' 2>/dev/null \
+		| tr ' ' '\n' | grep -cFx "${pv_name}" || true)
+	if [ "${count}" != "1" ]; then
+		fail "${test_name}: expected 1 MeshStorVolume for PVC ${pvc}, found ${count}"
+		return 1
+	fi
+	pass "${test_name}: exactly one MeshStorVolume for PVC ${pvc}"
+	return 0
+}
+
+# assert_msvol_healthy asserts CR phase=Synced, activeDevices=totalDevices=
+# EXPECTED_DEVICES, failedDevices=0. Use after CreateVolume completes to
+# verify the volume is fully synced rather than degraded-but-bound.
+# Arguments: $1 = test_name, $2 = vol_name
+assert_msvol_healthy() {
+	local test_name="$1" vol_name="$2"
+	local phase active total failed
+	phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
+	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
+	total=$(get_msvol_field "${vol_name}" '{.status.totalDevices}')
+	failed=$(get_msvol_field "${vol_name}" '{.status.failedDevices}')
+	active="${active:-0}"
+	total="${total:-0}"
+	failed="${failed:-0}"
+
+	local ok=true
+	if [ "${phase}" != "Synced" ]; then
+		log "  FAIL: phase=${phase}, expected Synced"
+		ok=false
+	fi
+	if [ "${active}" != "${EXPECTED_DEVICES}" ]; then
+		log "  FAIL: activeDevices=${active}, expected ${EXPECTED_DEVICES}"
+		ok=false
+	fi
+	if [ "${total}" != "${EXPECTED_DEVICES}" ]; then
+		log "  FAIL: totalDevices=${total}, expected ${EXPECTED_DEVICES}"
+		ok=false
+	fi
+	if [ "${failed}" != "0" ]; then
+		log "  FAIL: failedDevices=${failed}, expected 0"
+		ok=false
+	fi
+
+	if [ "${ok}" = true ]; then
+		pass "${test_name}: volume healthy (phase=Synced active=${active}/${total} failed=0)"
+		return 0
+	fi
+	fail "${test_name}: volume not healthy"
+	return 1
+}
+
+# assert_no_orphan_partitions asserts that no MeshStorNodeDevice in the
+# cluster has unknownPartitions > 0. Catches CreateVolume retry leaks
+# where a disrupted attempt left a partition on a node that no
+# MeshStorVolume claims. Cluster-wide check rather than per-volume —
+# the CR doesn't carry a per-partition node listing, but a healthy
+# cluster always has zero unknown partitions, so any orphan from any
+# volume surfaces here.
+# Arguments: $1 = test_name
+assert_no_orphan_partitions() {
+	local test_name="$1"
+	local total
+	total=$(kubectl get msnd -o jsonpath='{range .items[*]}{.status.unknownPartitions}{"\n"}{end}' 2>/dev/null \
+		| awk '{s+=$1} END{print s+0}')
+	if [ "${total}" != "0" ]; then
+		# Surface which nodes hold the orphans for diagnostics.
+		log "  Orphan distribution:"
+		kubectl get msnd -o jsonpath='{range .items[*]}{.spec.node}{" "}{.status.unknownPartitions}{"\n"}{end}' \
+			| awk '$2 > 0 {printf "    %s: %s unknown partitions\n", $1, $2}'
+		fail "${test_name}: ${total} unknown (orphan) partitions cluster-wide, expected 0"
+		return 1
+	fi
+	pass "${test_name}: no orphan partitions cluster-wide"
+	return 0
+}
+
 # assert_msvol_partition_nodes_excludes asserts that node is NOT in
 # status.partitions[*].nodeID.
 assert_msvol_partition_nodes_excludes() {
