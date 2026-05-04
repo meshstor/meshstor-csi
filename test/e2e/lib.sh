@@ -1207,6 +1207,21 @@ exec_on_csi_pod() {
 	kubectl exec -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin -- "$@"
 }
 
+# trigger_ngv forces NodeGetVolumeStats on the meshstor-csi-node pod hosting
+# the workload. NodeGetVolumeStats is the only call that translates kernel MD
+# member states (in_sync / spare-with-slot / faulty) into CR partition states,
+# but kubelet drives it on a slow polling cadence (default 60s, jittered) —
+# so a fast rebuild can complete before kubelet polls and the transient
+# Syncing/Replacing shape never reaches the CR. Tests that assert on those
+# transients call this before each sample to bypass the kubelet cadence.
+# Best-effort: failures are swallowed so polling loops keep making progress.
+trigger_ngv() {
+	local vol_name="$1" target_node="$2"
+	exec_on_csi_pod "${target_node}" \
+		/usr/local/bin/csi-client node stats --volume-id="${vol_name}" \
+		>/dev/null 2>&1 || true
+}
+
 # find_remote_member_nqn finds a remote NVMe-oF subsystem NQN for the volume.
 # Reads /sys/class/nvme/*/subsysnqn inside the CSI pod to find subsystems
 # connected from a remote node.

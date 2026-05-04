@@ -171,6 +171,7 @@ helm-install-smoke: ## Run helm install/uninstall smoke against the current kube
 build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/goparted hack/goparted/main.go
 	go build -o bin/meshstor-cleanup ./cmd/meshstor-cleanup/
+	go build -o bin/csi-client ./cmd/csi-client/
 	go build -ldflags "$(LDFLAGS)" -o bin/manager cmd/main.go
 
 .PHONY: run

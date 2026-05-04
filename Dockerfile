@@ -40,6 +40,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a \
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a \
     -o meshstor-cleanup ./cmd/meshstor-cleanup/
 
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a \
+    -o csi-client ./cmd/csi-client/
+
 # Build mdadm
 RUN git clone --depth 1 https://github.com/meshstor/mdadm /workspace/mdadm
 RUN cd /workspace/mdadm && git log -n 1 && make CXFLAGS="-D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64"
@@ -54,6 +57,7 @@ WORKDIR /
 RUN apk add --no-cache nvme-cli parted partx xfsprogs xfsprogs-extra eudev eudev-libs blkid wipefs iproute2-rdma iptables
 COPY --from=builder /workspace/manager .
 COPY --from=builder /workspace/meshstor-cleanup /usr/local/bin/meshstor-cleanup
+COPY --from=builder /workspace/csi-client /usr/local/bin/csi-client
 COPY --from=builder /workspace/mdadm/mdadm /sbin/mdadm
 USER 65532:65532
 

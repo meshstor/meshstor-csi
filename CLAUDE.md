@@ -9,7 +9,7 @@ MeshStor CSI is a Kubernetes CSI (Container Storage Interface) driver that provi
 ## Build & Test Commands
 
 ```bash
-make build              # Build binaries (bin/manager, bin/goparted)
+make build              # Build binaries (bin/manager, bin/goparted, bin/meshstor-cleanup, bin/csi-client)
 make lint               # Run go-licenses, copywrite headers, golangci-lint
 make fmt                # Run go fmt + shfmt
 make vet                # Run go vet

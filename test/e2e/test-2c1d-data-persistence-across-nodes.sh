@@ -212,7 +212,12 @@ log "Verifying transient cross-node state (expect '${expected_transient}')..."
 elapsed=0
 saw_transient=false
 states=""
+# trigger_ngv before each sample: NodeGetVolumeStats is the only path that
+# pushes kernel MD state (Syncing/Synced) into the CR, and kubelet's polling
+# cadence (60-90s) is slower than a 16Gi rebuild — without this, the
+# transient Syncing slot never reaches the CR.
 while [ "${elapsed}" -lt 120 ]; do
+	trigger_ngv "${vol_name}" "${new_node}"
 	states=$(msvol_partition_states "${vol_name}")
 	if [ "${states}" = "${expected_transient}" ]; then
 		saw_transient=true
