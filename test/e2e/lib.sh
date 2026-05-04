@@ -822,8 +822,8 @@ wait_writes_resume() {
 		sleep 1
 		elapsed=$((elapsed + 1))
 	done
-	log "WARNING: writes did not resume after ${SETTLE_TIMEOUT}s"
-	return 0
+	log "FAIL: writes did not resume after ${SETTLE_TIMEOUT}s"
+	return 1
 }
 
 # ---------- write gap detection ----------
