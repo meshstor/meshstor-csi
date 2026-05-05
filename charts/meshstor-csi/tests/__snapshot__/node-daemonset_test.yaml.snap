@@ -8,8 +8,8 @@ snapshot matches:
         app.kubernetes.io/instance: RELEASE-NAME
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: meshstor-csi
-        app.kubernetes.io/version: 0.1.0
-        helm.sh/chart: meshstor-csi-0.1.0
+        app.kubernetes.io/version: 0.1.1
+        helm.sh/chart: meshstor-csi-0.1.1
       name: meshstor-csi-node
       namespace: NAMESPACE
     spec:
@@ -40,7 +40,7 @@ snapshot matches:
                   valueFrom:
                     fieldRef:
                       fieldPath: spec.nodeName
-              image: ghcr.io/meshstor/meshstor-csi:0.1.0
+              image: ghcr.io/meshstor/meshstor-csi:0.1.1
               imagePullPolicy: IfNotPresent
               lifecycle:
                 preStop:
