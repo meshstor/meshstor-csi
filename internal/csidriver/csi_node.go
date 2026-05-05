@@ -145,6 +145,13 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID")
 		return nil, status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
 	}
+	// Drop kernel partitions whose CR entry is StateDeleting. These are
+	// stale survivors from a prior placement on this node — the volume
+	// relocated, the new owner failed+removed the partition from MD and
+	// flipped its CR state to Deleting, but our reconciler's 10s probe
+	// has not yet run the physical-removal pass. Assembling MD with a
+	// stale partition would expose pre-relocation data to the next pod.
+	localPartitions = volume.FilterFreshLocalPartitions(ctx, localPartitions, volumeCR, n.nodeID)
 	isLocalPartitionsMDEventsCounterEmpty, err := volume.IsLocalPartitionsMDEventsCounterEmpty(ctx, volumeCR, localPartitions)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check partition MD events counter")

@@ -31,6 +31,55 @@ func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions 
 	return len(localPartitions) >= max(volumeCR.Spec.StripeWidth, 1)
 }
 
+// FilterFreshLocalPartitions removes kernel partitions whose CR entry is
+// StateDeleting from localPartitions. Such partitions still exist on
+// disk during the small window between the controller transitioning the
+// CR entry (e.g. after a fail+remove on a different node where the
+// volume previously relocated) and the local reconciler's next probe
+// running its physical-removal pass. Their on-disk data is older than
+// the surviving MD members, so a fresh assembly that uses them would
+// expose stale data to the next pod — the relocation race exercised by
+// test-1c1d-pod-recycle.sh. Emits one warning per call when filtering
+// occurs so operators can spot the race in node logs.
+func FilterFreshLocalPartitions(
+	ctx context.Context,
+	localPartitions []blkid.DeviceInfo,
+	volumeCR *meshstorv1.MeshStorVolume,
+	localNodeID string,
+) []blkid.DeviceInfo {
+	if volumeCR == nil {
+		return localPartitions
+	}
+	deletingUUIDs := make(map[string]bool)
+	for _, p := range volumeCR.Status.Partitions {
+		if p.NodeID != localNodeID {
+			continue
+		}
+		if p.State == k8s.StateDeleting {
+			deletingUUIDs[p.PartitionUUID] = true
+		}
+	}
+	if len(deletingUUIDs) == 0 {
+		return localPartitions
+	}
+	fresh := make([]blkid.DeviceInfo, 0, len(localPartitions))
+	skipped := make([]string, 0, len(localPartitions))
+	for _, p := range localPartitions {
+		if deletingUUIDs[p.PartitionUUID] {
+			skipped = append(skipped, nvmeof.NicePartitionName(p, localNodeID))
+			continue
+		}
+		fresh = append(fresh, p)
+	}
+	if len(skipped) > 0 {
+		csilog.LogWarningS(ctx,
+			"skipping stale local partition(s) marked for deletion; awaiting reconciler removal",
+			"partitions", skipped)
+	}
+
+	return fresh
+}
+
 // plannedPartitionCount returns how many local partitions CreateLocalPartitions should create for
 // localNodeID, capped at gap (= stripeWidth - len(localPartitions)). Zero means "skip": a
 // consumer/exporter without StateRequested-with-empty-UUID slots in the CR has no business creating

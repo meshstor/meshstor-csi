@@ -353,14 +353,23 @@ func ImportPartitions(
 	return nil
 }
 
-// countLocalPartitions returns the number of partitions in the volume CR that
-// belong to the given local node.
+// countLocalPartitions returns the number of CR partitions on the local
+// node that still represent live members. Entries in StateDeleting are
+// skipped: they have already been failed+removed from the MD array on
+// the previous owner and are awaiting physical deletion by the local
+// reconciler. Counting them here would deflate expectedRemoteCount in
+// WaitForPartitionsConnected and let the wait exit before the surviving
+// remote member is connected, exposing stale on-disk data to assembly.
 func countLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localNodeID string) int {
 	count := 0
 	for _, partition := range volumeCR.Status.Partitions {
-		if partition.NodeID == localNodeID {
-			count++
+		if partition.NodeID != localNodeID {
+			continue
 		}
+		if partition.State == k8s.StateDeleting {
+			continue
+		}
+		count++
 	}
 
 	return count

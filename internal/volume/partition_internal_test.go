@@ -4,11 +4,14 @@
 package volume //nolint:testpackage // tests unexported helper
 
 import (
+	"context"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 //nolint:funlen // table-driven tests
@@ -91,6 +94,192 @@ func TestSortDevicesByFreeSpace(t *testing.T) {
 				if got[i] != tt.want[i] {
 					t.Fatalf("order = %v, want %v", got, tt.want)
 				}
+			}
+		})
+	}
+}
+
+// TestFilterFreshLocalPartitions covers the relocation race exercised by
+// test-1c1d-pod-recycle.sh: a stale local partition (CR state Deleting)
+// must be dropped from the kernel-scan list before NodeStage uses it for
+// MD assembly, while non-Deleting CR states and missing CR entries are
+// preserved.
+//
+//nolint:funlen // table-driven tests
+func TestFilterFreshLocalPartitions(t *testing.T) {
+	t.Parallel()
+
+	const localNode = "node-local"
+	deviceWithUUID := func(name, uuid string) blkid.DeviceInfo {
+		return blkid.DeviceInfo{Name: name, PartitionUUID: uuid}
+	}
+	crPartition := func(uuid, state string) meshstorv1.MeshStorVolumePartition {
+		return meshstorv1.MeshStorVolumePartition{NodeID: localNode, PartitionUUID: uuid, State: state}
+	}
+
+	tests := []struct {
+		name           string
+		volumeCR       *meshstorv1.MeshStorVolume
+		input          []blkid.DeviceInfo
+		wantPartitions []string
+	}{
+		{
+			name: "deleting_partition_is_dropped",
+			volumeCR: &meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{
+					Partitions: []meshstorv1.MeshStorVolumePartition{
+						crPartition("uuid-stale", k8s.StateDeleting),
+					},
+				},
+			},
+			input:          []blkid.DeviceInfo{deviceWithUUID("nvme0n1p8", "uuid-stale")},
+			wantPartitions: []string{},
+		},
+		{
+			name: "synced_partition_is_kept",
+			volumeCR: &meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{
+					Partitions: []meshstorv1.MeshStorVolumePartition{
+						crPartition("uuid-fresh", k8s.StateSynced),
+					},
+				},
+			},
+			input:          []blkid.DeviceInfo{deviceWithUUID("nvme0n1p8", "uuid-fresh")},
+			wantPartitions: []string{"nvme0n1p8"},
+		},
+		{
+			name: "replacing_partition_is_kept_conservative_filter",
+			volumeCR: &meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{
+					Partitions: []meshstorv1.MeshStorVolumePartition{
+						crPartition("uuid-replacing", k8s.StateReplacing),
+					},
+				},
+			},
+			input:          []blkid.DeviceInfo{deviceWithUUID("nvme0n1p8", "uuid-replacing")},
+			wantPartitions: []string{"nvme0n1p8"},
+		},
+		{
+			name: "kernel_partition_with_no_cr_entry_is_kept",
+			volumeCR: &meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{
+					Partitions: []meshstorv1.MeshStorVolumePartition{},
+				},
+			},
+			input:          []blkid.DeviceInfo{deviceWithUUID("nvme0n1p8", "uuid-orphan")},
+			wantPartitions: []string{"nvme0n1p8"},
+		},
+		{
+			name: "deleting_on_other_node_does_not_filter_local",
+			volumeCR: &meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{
+					Partitions: []meshstorv1.MeshStorVolumePartition{
+						{NodeID: "node-remote", PartitionUUID: "uuid-fresh", State: k8s.StateDeleting},
+					},
+				},
+			},
+			input:          []blkid.DeviceInfo{deviceWithUUID("nvme0n1p8", "uuid-fresh")},
+			wantPartitions: []string{"nvme0n1p8"},
+		},
+		{
+			name: "mixed_keeps_fresh_and_drops_stale",
+			volumeCR: &meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{
+					Partitions: []meshstorv1.MeshStorVolumePartition{
+						crPartition("uuid-stale", k8s.StateDeleting),
+						crPartition("uuid-fresh", k8s.StateSynced),
+					},
+				},
+			},
+			input: []blkid.DeviceInfo{
+				deviceWithUUID("nvme0n1p7", "uuid-stale"),
+				deviceWithUUID("nvme0n1p8", "uuid-fresh"),
+			},
+			wantPartitions: []string{"nvme0n1p8"},
+		},
+		{
+			name:           "nil_cr_returns_input_unchanged",
+			volumeCR:       nil,
+			input:          []blkid.DeviceInfo{deviceWithUUID("nvme0n1p8", "uuid-anything")},
+			wantPartitions: []string{"nvme0n1p8"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := FilterFreshLocalPartitions(context.Background(), tt.input, tt.volumeCR, localNode)
+			gotNames := make([]string, len(got))
+			for i, p := range got {
+				gotNames[i] = p.Name
+			}
+			if len(gotNames) != len(tt.wantPartitions) {
+				t.Fatalf("got %v, want %v", gotNames, tt.wantPartitions)
+			}
+			for i := range gotNames {
+				if gotNames[i] != tt.wantPartitions[i] {
+					t.Fatalf("got %v, want %v", gotNames, tt.wantPartitions)
+				}
+			}
+		})
+	}
+}
+
+// TestCountLocalPartitions_FiltersStateDeleting is the regression test for
+// the 1c1d-pod-recycle data-loss bug: counting a StateDeleting local
+// partition deflates expectedRemoteCount in WaitForPartitionsConnected
+// and lets the wait exit before the surviving remote member connects.
+func TestCountLocalPartitions_FiltersStateDeleting(t *testing.T) {
+	t.Parallel()
+
+	const localNode = "node-local"
+	tests := []struct {
+		name      string
+		partition []meshstorv1.MeshStorVolumePartition
+		want      int
+	}{
+		{
+			name: "deleting_local_is_excluded",
+			partition: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: localNode, PartitionUUID: "u1", State: k8s.StateDeleting},
+			},
+			want: 0,
+		},
+		{
+			name: "synced_local_is_counted",
+			partition: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: localNode, PartitionUUID: "u1", State: k8s.StateSynced},
+			},
+			want: 1,
+		},
+		{
+			name: "remote_partitions_not_counted_regardless_of_state",
+			partition: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "node-remote", PartitionUUID: "u1", State: k8s.StateSynced},
+				{NodeID: "node-remote", PartitionUUID: "u2", State: k8s.StateDeleting},
+			},
+			want: 0,
+		},
+		{
+			name: "mixed_local_states_counts_only_non_deleting",
+			partition: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: localNode, PartitionUUID: "u1", State: k8s.StateSynced},
+				{NodeID: localNode, PartitionUUID: "u2", State: k8s.StateDeleting},
+				{NodeID: localNode, PartitionUUID: "u3", State: k8s.StateSyncing},
+			},
+			want: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			volumeCR := &meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{Partitions: tt.partition},
+			}
+			got := countLocalPartitions(volumeCR, localNode)
+			if got != tt.want {
+				t.Fatalf("countLocalPartitions = %d, want %d", got, tt.want)
 			}
 		})
 	}
