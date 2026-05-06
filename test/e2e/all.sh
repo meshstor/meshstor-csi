@@ -22,6 +22,13 @@ trap cleanup_all EXIT
 setup_test_env
 create_workload "shared"
 wait_workload_ready "shared"
+# Wait for the shared volume's CR to reach Synced before any test runs. The
+# CR's Phase/ActiveDevices are populated lazily by NodeGetVolumeStats (kubelet
+# stats poll, ~60s default) — without this wait, the very first test's
+# on_test_exit guard observes phase=Requested,active=0/2 on a freshly-staged
+# (and otherwise healthy) shared volume and reports a spurious WARNING.
+shared_pv=$(get_pv_from_pvc "e2e-pvc-shared")
+[ -n "${shared_pv}" ] && wait_msvol_phase "${shared_pv}" "Synced" 120
 export E2E_ENV_READY=true E2E_WORKLOAD=shared
 
 failed=""
