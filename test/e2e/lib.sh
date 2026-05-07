@@ -797,6 +797,40 @@ wait_workload_ready() {
 	die "Workload ${name} not ready after ${timeout}s"
 }
 
+# wait_workload_replaced waits until the workload has a Running pod whose
+# UID differs from pre_pod and that has begun writing. Use after a
+# disruption that should have evicted the workload's pod: a silent
+# auto-heal regression (no eviction) fails this gate. wait_workload_ready
+# is insufficient on its own because an evicted pod stays in phase=Running
+# until terminationGracePeriod expires, so a UID comparison taken right
+# after wait_workload_ready can still see the old pod.
+wait_workload_replaced() {
+	local name="$1" pre_pod="$2" timeout="${3:-300}"
+	local deploy="e2e-workload-${name}"
+	log "Waiting up to ${timeout}s for ${name} pod to be replaced (was ${pre_pod})..."
+
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local pod
+		pod=$(kubectl get pods -n "${TEST_NAMESPACE}" -l "app=${deploy}" \
+			--field-selector=status.phase=Running \
+			-o jsonpath='{range .items[*]}{.metadata.name} {.metadata.deletionTimestamp}{"\n"}{end}' 2>/dev/null \
+			| awk -v pre="${pre_pod}" '$1 != pre && $2 == "" {print $1; exit}')
+		if [ -n "${pod}" ]; then
+			local count
+			count=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
+				sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || count=0
+			if [ "${count}" -gt 5 ]; then
+				log "Workload ${name} replaced: pod=${pod} (was ${pre_pod}), writes=${count}"
+				return 0
+			fi
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	die "Workload ${name} pod was not replaced within ${timeout}s (pre_pod=${pre_pod}); eviction path did not fire"
+}
+
 # ---------- write progress ----------
 
 # wait_writes_resume polls until the write count exceeds prev_count + SETTLE_WRITES,

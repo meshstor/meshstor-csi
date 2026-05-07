@@ -137,19 +137,23 @@ for N in ${ALL_NODES}; do
 			|| die "${cycle_tag}: expected ${EXPECTED_DEVICES} NQNs to disconnect, got ${disconnect_count}"
 		log "Disconnected ${disconnect_count} remote NVMe-oF subsystem(s)"
 
-		# Wait for the driver to observe the disruption before polling for
-		# recovery. Without this, status.activeDevices is stale (still 2/2
-		# from before the disconnect) and the recovery wait returns instantly.
-		wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 60 \
-			|| log "WARN: ${cycle_tag}: drop not observed in 60s (driver may have auto-healed)"
-
 		# --- driver evicts pod; replacement pod is scheduled back on N
 		# (nodeSelector); driver re-imports NVMe-oF; NodeStage reassembles MD.
 		# Wait for the full recovery: activeDevices back to expected, workload
 		# running, writes progressing.
 		wait_msvol_active_devices "${vol_name}" 300 \
 			|| die "${cycle_tag}: RAID did not rebuild to ${EXPECTED_DEVICES} active devices"
-		wait_workload_ready "${wl}" 300
+
+		# wait_workload_replaced asserts that ProcessMDDevice's
+		# no-active-members eviction path actually ran: a Running pod with
+		# UID != pre_pod must come up. status.activeDevices is unreliable
+		# as a disruption signal here -- it is only written by
+		# NodeGetVolumeStats, which kubelet does not poll fast enough to
+		# catch the brief mounted-but-degraded window between nvme
+		# disconnect and eviction. A silent auto-heal regression would
+		# leave pre_pod in place and fail this gate.
+		wait_workload_replaced "${wl}" "${pre_pod}" 300
+		pod_post=$(get_workload_pod "${wl}")
 
 		post_node=$(get_workload_node "${wl}")
 		if [ "${post_node}" != "${N}" ]; then
@@ -161,7 +165,6 @@ for N in ${ALL_NODES}; do
 			|| die "${cycle_tag}: NVMe-oF connections not restored"
 
 		# --- verify integrity.
-		pod_post=$(get_workload_pod "${wl}")
 		verify_checksum_data "${pod_post}" "remote-only-${N}-pre" \
 			|| fail "${cycle_tag}: pre-marker corrupted after cycle ${i}"
 		write_checksum_data "${pod_post}" "remote-only-${N}-${i}" 1
