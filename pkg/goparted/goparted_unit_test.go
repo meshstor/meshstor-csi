@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -407,6 +408,89 @@ func TestBuildDynamicOpts(t *testing.T) {
 			}
 			if !reflect.DeepEqual(gotLog, tt.wantLogOpts) {
 				t.Fatalf("logOpts: got %v, want %v", gotLog, tt.wantLogOpts)
+			}
+		})
+	}
+}
+
+//nolint:funlen // table-driven test with many cases
+func TestParsePartedPrintOutput(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		output    string
+		want      int
+		wantErr   bool
+		errSubstr string
+	}{
+		{
+			name:   "pure_json_no_partitions",
+			output: `{"disk":{"partitions":[]}}`,
+			want:   0,
+		},
+		{
+			name: "diagnostic_prefix_then_json",
+			output: "Error: /dev/nvme0n1: unrecognised disk label\n" +
+				`{"disk":{"partitions":[{"number":1}]}}` + "\n",
+			want: 1,
+		},
+		{
+			name:   "two_partitions_pure_json",
+			output: `{"disk":{"partitions":[{"number":1},{"number":2}]}}`,
+			want:   2,
+		},
+		{
+			name:   "diagnostic_only_no_body",
+			output: "Error: /dev/nvme0n1: unrecognised disk label\n",
+			want:   0,
+		},
+		{
+			name:   "empty_output",
+			output: "",
+			want:   0,
+		},
+		{
+			name:      "malformed_json_returns_error",
+			output:    `{"disk":`,
+			want:      0,
+			wantErr:   true,
+			errSubstr: "failed to parse parted JSON output",
+		},
+		{
+			name: "multiple_diagnostic_lines_then_json",
+			output: "Warning: line one\n" +
+				"Error: line two\n" +
+				`{"disk":{"partitions":[{"number":3},{"number":4},{"number":5}]}}`,
+			want: 3,
+		},
+		{
+			name:   "leading_whitespace_then_json",
+			output: "   \n\t\n" + `{"disk":{"partitions":[]}}`,
+			want:   0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := parsePartedPrintOutput(context.Background(), "nvme0n1", []byte(tt.output))
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("parsePartedPrintOutput: expected error, got nil")
+				}
+				if !strings.Contains(err.Error(), tt.errSubstr) {
+					t.Fatalf("parsePartedPrintOutput: error = %q, want it to contain %q", err.Error(), tt.errSubstr)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("parsePartedPrintOutput: unexpected error: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("parsePartedPrintOutput = %d, want %d", got, tt.want)
 			}
 		})
 	}
