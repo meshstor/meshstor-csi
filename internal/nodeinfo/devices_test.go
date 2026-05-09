@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 //nolint:paralleltest,funlen // it is a test, not a function
@@ -315,5 +317,50 @@ func TestCountCSIPartitionsByLocality_LockedDoesNotOverrideCRMatch(t *testing.T)
 		t.Fatalf("CR-claimed partition with locked suffix: got (local=%d remote=%d unknown=%d), want (0, 1, 0) — "+
 			"lock-aware skip must not override an explicit CR match",
 			local, remote, unknown)
+	}
+}
+
+//nolint:paralleltest // gomonkey patches are process-global
+func TestGetSelectedBlockDevicesWithStatus_TolerateNoGPT(t *testing.T) {
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	// Stub the partition-table reader: simulate a freshly added disk with no GPT.
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+		return 0, goparted.ErrDiskNotGPT
+	})
+
+	// devicecache lookups inside countCSIPartitionsByLocality should see an
+	// empty device list — no MeshStor partitions yet on this fresh disk.
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{})
+
+	node := NodeInfo{
+		NodeID:  "test-node",
+		IsLocal: false, // bypass the local discovery path; PreSelectedDevices is returned as-is
+		PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+			{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-node-nvme0n1"},
+				Spec: meshstorv1.MeshStorNodeDeviceSpec{
+					Node:   "test-node",
+					Device: "nvme0n1",
+				},
+			},
+		},
+	}
+
+	got, err := node.GetSelectedBlockDevicesWithStatus(ctx, nil, 0, nil)
+	if err != nil {
+		t.Fatalf("GetSelectedBlockDevicesWithStatus: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("GetSelectedBlockDevicesWithStatus: returned %d devices, want 1", len(got))
+	}
+	if got[0].Spec.Device != "nvme0n1" {
+		t.Fatalf("GetSelectedBlockDevicesWithStatus: device = %q, want nvme0n1", got[0].Spec.Device)
+	}
+	if got[0].Status.BiggestUsableFreeSpace != "0B" {
+		t.Fatalf("GetSelectedBlockDevicesWithStatus: BiggestUsableFreeSpace = %q, want %q",
+			got[0].Status.BiggestUsableFreeSpace, "0B")
 	}
 }

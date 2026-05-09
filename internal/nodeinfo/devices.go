@@ -96,7 +96,7 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(
 	for index := range selectedDevices {
 		deviceCR := &selectedDevices[index]
 		biggestUsableFreeSpace, err := goparted.GetBiggestGap(deviceCR.Spec.Device)
-		if err != nil {
+		if err != nil && !errors.Is(err, goparted.ErrDiskNotGPT) {
 			return nil, err
 		}
 		local, remote, unknown := countCSIPartitionsByLocality(ctx, deviceCR.Spec.Device, n.NodeID, volumeCRs, lockedSuffixes)
