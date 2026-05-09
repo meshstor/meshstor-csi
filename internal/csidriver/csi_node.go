@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 
@@ -876,14 +875,7 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 		return nil, status.Errorf(codes.Unavailable, "Failed to get local node: %v", err)
 	}
 
-	// prepare NVMe disks: format to 4K sectors and create GPT partition table if needed
-	err = prepareNVMeDisks(ctx, localNode)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to prepare NVMe disks")
-		return nil, status.Errorf(codes.Unavailable, "Failed to prepare NVMe disks: %v", err)
-	}
-
-	// re-select devices after preparation (freshly formatted disks now have GPT)
+	// check selected block devices
 	selectedBlockDevices, err := localNode.GetSelectedDevices(ctx, MinimalVolumeSize)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get selected block devices")
@@ -899,6 +891,9 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 			if device.Spec.SectorSize != 4096 { //nolint:mnd // it is 4k logical sector size
 				csilog.LogWarningS(ctx, "logical sector size is suboptimal", "device", device.Spec.Device, "logicalSectorSize", device.Spec.SectorSize)
 			}
+			if !goparted.HasGPT(device.Spec.Device) {
+				csilog.LogWarningS(ctx, "disk has no GPT partition table", "device", device.Spec.Device)
+			}
 		}
 
 		volumeCRs, err := n.k8sClient.ListVolumesByNodeID(ctx, n.nodeID)
@@ -912,65 +907,6 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	}
 
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
-}
-
-// prepareNVMeDisks checks selected NVMe disks and, for those that have no
-// partitions, converts them to 4K logical sector size and creates a GPT partition table.
-func prepareNVMeDisks(ctx context.Context, localNode nodeinfo.NodeInfo) error {
-	// capacityBytes=0 to include all devices regardless of free space (including those without GPT)
-	selectedDevices, err := localNode.GetSelectedDevices(ctx, 0)
-	if err != nil {
-		return err
-	}
-
-	for _, selectedDevice := range selectedDevices {
-		deviceName := selectedDevice.Spec.Device
-
-		// only prepare local NVMe disks (not NVMe-oF remote devices)
-		devices, err := devicecache.GetDevices(ctx)
-		if err != nil {
-			return err
-		}
-		deviceIndex := slices.IndexFunc(devices, func(d blkid.DeviceInfo) bool { return d.Name == deviceName })
-		if deviceIndex == -1 {
-			continue
-		}
-		if devices[deviceIndex].DeviceTransport != blkid.TransportNVME {
-			continue
-		}
-
-		// skip disks that already have partitions (volumes)
-		partitionCount, err := goparted.GetPartitionCount(ctx, deviceName)
-		if err != nil {
-			return err
-		}
-		if partitionCount > 0 {
-			continue
-		}
-
-		// format NVMe namespace to 4K sector size if needed
-		if selectedDevice.Spec.SectorSize != 4096 { //nolint:mnd // 4K logical sector size
-			csilog.LogInfoS(ctx, "formatting NVMe namespace to 4K sector size",
-				"device", deviceName, "currentSectorSize", selectedDevice.Spec.SectorSize)
-			err = goparted.FormatNVMeNamespace(ctx, deviceName, 4096) //nolint:mnd // 4K logical sector size
-			if err != nil {
-				return err
-			}
-			devicecache.Invalidate(ctx)
-		}
-
-		// create GPT partition table if needed
-		if !goparted.HasGPT(deviceName) {
-			csilog.LogInfoS(ctx, "creating GPT partition table", "device", deviceName)
-			err = goparted.InitializeGPT(ctx, deviceName)
-			if err != nil {
-				return err
-			}
-			devicecache.Invalidate(ctx)
-		}
-	}
-
-	return nil
 }
 
 func (n *nodeServer) validateNodeStageVolumeRequest(req *csi.NodeStageVolumeRequest) error {

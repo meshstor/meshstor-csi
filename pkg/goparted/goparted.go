@@ -841,19 +841,6 @@ func HasGPT(deviceName string) bool {
 	return ok
 }
 
-// InitializeGPT creates a new GPT partition table on the device using parted.
-func InitializeGPT(ctx context.Context, deviceName string) error {
-	devicePath := filepath.Join("/dev", deviceName)
-	commandArgs := []string{"parted", "--script", devicePath, "mklabel", "gpt"}
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("parted mklabel gpt failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
-	}
-
-	return nil
-}
-
 // partedDisk represents the top-level JSON output of `parted --json print`.
 type partedDisk struct {
 	Disk partedDiskInfo `json:"disk"`
