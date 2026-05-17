@@ -390,10 +390,60 @@ assert_no_csi_restarts() {
 	return 0
 }
 
-# Forward declaration, a no-op for now; assert_no_csi_restarts calls into
-# it whenever a restart is reported.
+# _capture_csi_restart_forensics dumps three best-effort forensic files for
+# the offending (pod, container) pair into ${_TEST_LOG_DIR}:
+#
+#   restart-describe-<pod>.txt — kubectl describe pod (full container
+#       statuses and any events embedded in the describe output).
+#   restart-events-<pod>.txt   — kubectl get events --field-selector
+#       involvedObject.name=<pod>. Catches OOMKilling / Unhealthy / BackOff
+#       events that often disappear from describe pod once the pod re-enters
+#       Ready state.
+#   <role>-<pod>-<container>-previous.log — kubectl logs --previous, with
+#       explicit stderr capture. If the kubectl call fails or returns empty,
+#       the file contains a single explanatory line so an empty or missing
+#       file always means "we never ran the capture", never "the capture
+#       silently failed."
+#
+# Helper is called by assert_no_csi_restarts immediately after
+# _report_csi_restart, both in the UID-changed branch and in the
+# restartCount / startedAt-triggered branch.
 _capture_csi_restart_forensics() {
-	:
+	local pod="$1" container="$2"
+	if [ -z "${_TEST_LOG_DIR}" ] || [ ! -d "${_TEST_LOG_DIR}" ]; then
+		return 0
+	fi
+
+	local describe_file="${_TEST_LOG_DIR}/restart-describe-${pod}.txt"
+	kubectl describe pod -n "${CSI_NAMESPACE}" "${pod}" \
+		>"${describe_file}" 2>&1 || true
+
+	local events_file="${_TEST_LOG_DIR}/restart-events-${pod}.txt"
+	kubectl get events -n "${CSI_NAMESPACE}" \
+		--field-selector "involvedObject.name=${pod}" \
+		>"${events_file}" 2>&1 || true
+
+	local role="node"
+	case "${pod}" in
+	*"${STS_NAME}"*) role="controller" ;;
+	esac
+	local previous_file="${_TEST_LOG_DIR}/${role}-${pod}-${container}-previous.log"
+	# Redirect ordering matters: `2>&1 1>file` first dupes fd2 to the
+	# command-substitution capture pipe (where fd1 currently points), then
+	# sends fd1 to file. Net effect: stdout -> file, stderr -> captured
+	# into previous_err. The inverse `1>file 2>&1` sends both streams to
+	# the file and would capture nothing useful.
+	local previous_err previous_exit
+	previous_err=$(kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c "${container}" --previous \
+		2>&1 1>"${previous_file}")
+	previous_exit=$?
+	# If the file is empty after a successful call OR the call failed,
+	# replace its contents with a structured note so the operator can
+	# always tell capture-attempted from capture-skipped.
+	if [ ! -s "${previous_file}" ]; then
+		printf '<no previous log: kubectl exit=%s stderr=%q>\n' \
+			"${previous_exit}" "${previous_err}" >"${previous_file}"
+	fi
 }
 
 # _report_csi_restart prints a structured restart report via log().
