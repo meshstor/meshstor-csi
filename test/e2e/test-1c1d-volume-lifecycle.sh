@@ -179,8 +179,7 @@ partition_uuid="${p_uuid}"
 
 # Find the MD device containing our partition.
 md_device_name=""
-md_devices=$(exec_on_csi_pod "${node}" \
-	sh -c 'ls -d /sys/block/md* 2>/dev/null | sed "s|/sys/block/||"' 2>/dev/null) || true
+md_devices=$(list_md_devices "${node}") || true
 
 for md in ${md_devices}; do
 	member_devs=$(exec_on_csi_pod "${node}" \
@@ -202,8 +201,9 @@ done
 if [ -z "${md_device_name}" ]; then
 	# Fallback: find any md with raid_disks=2.
 	for md in ${md_devices}; do
+		md_sub=$(md_sysfs_subdir "${md}")
 		raid_disks=$(exec_on_csi_pod "${node}" \
-			cat "/sys/block/${md}/md/raid_disks" 2>/dev/null) || raid_disks=0
+			cat "/sys/block/${md}/${md_sub}/raid_disks" 2>/dev/null) || raid_disks=0
 		if [ "${raid_disks}" = "2" ]; then
 			md_device_name="${md}"
 			log "  Using ${md} (raid_disks=2, fallback)"
@@ -213,14 +213,15 @@ if [ -z "${md_device_name}" ]; then
 fi
 
 if [ -n "${md_device_name}" ]; then
+	md_sub=$(md_sysfs_subdir "${md_device_name}")
 	raid_level=$(exec_on_csi_pod "${node}" \
-		cat "/sys/block/${md_device_name}/md/level" 2>/dev/null) || raid_level=""
+		cat "/sys/block/${md_device_name}/${md_sub}/level" 2>/dev/null) || raid_level=""
 	raid_disks=$(exec_on_csi_pod "${node}" \
-		cat "/sys/block/${md_device_name}/md/raid_disks" 2>/dev/null) || raid_disks=""
+		cat "/sys/block/${md_device_name}/${md_sub}/raid_disks" 2>/dev/null) || raid_disks=""
 	degraded=$(exec_on_csi_pod "${node}" \
-		cat "/sys/block/${md_device_name}/md/degraded" 2>/dev/null) || degraded=""
+		cat "/sys/block/${md_device_name}/${md_sub}/degraded" 2>/dev/null) || degraded=""
 	array_state=$(exec_on_csi_pod "${node}" \
-		cat "/sys/block/${md_device_name}/md/array_state" 2>/dev/null) || array_state=""
+		cat "/sys/block/${md_device_name}/${md_sub}/array_state" 2>/dev/null) || array_state=""
 
 	log "  ${md_device_name}: level=${raid_level} raid_disks=${raid_disks} degraded=${degraded} state=${array_state}"
 

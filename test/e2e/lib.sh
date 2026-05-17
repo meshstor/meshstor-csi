@@ -941,6 +941,43 @@ verify_checksum_data() {
 	fi
 }
 
+# ---------- MD/MS namespace helpers ----------
+
+# list_md_devices NODE
+# Print the basename of every md*/ms* RAID array on NODE, one per line.
+# Returns 0 even when no arrays exist. Mirrors the Go-side prefix logic in
+# pkg/blkid/common.go:IsMDArrayName — meshstor-md publishes arrays under
+# the ms* namespace when /proc/msstat exists; upstream md_mod uses md*.
+list_md_devices() {
+	local node="$1"
+	exec_on_csi_pod "${node}" \
+		sh -c 'ls -d /sys/block/m[ds][0-9]* 2>/dev/null | sed "s|/sys/block/||"' \
+		2>/dev/null || true
+}
+
+# md_sysfs_subdir NAME
+# Echo "ms" for ms-prefixed arrays, "md" otherwise. Mirrors
+# pkg/blkid/common.go:MDSysfsSubdir. The meshstor-md kernel module
+# publishes its attribute group under /sys/block/msX/ms/... rather than
+# /sys/block/msX/md/...
+md_sysfs_subdir() {
+	case "$1" in
+	ms*) echo ms ;;
+	*) echo md ;;
+	esac
+}
+
+# cat_mdstat NODE
+# Concatenate /proc/mdstat and /proc/msstat from NODE. Returns whichever
+# files exist (or empty if neither). Used by tests that grep mdstat for
+# an active raid level, where the level string itself is namespace-agnostic.
+cat_mdstat() {
+	local node="$1"
+	exec_on_csi_pod "${node}" \
+		sh -c 'cat /proc/mdstat /proc/msstat 2>/dev/null' \
+		2>/dev/null || true
+}
+
 # ---------- resource leak detection ----------
 
 # snapshot_resources captures per-node resource counts to temp files.
@@ -966,10 +1003,8 @@ snapshot_resources() {
 		grep -c . "${snap_dir}/${node}.nvmeof_nqns" >"${snap_dir}/${node}.nvmeof_count" 2>/dev/null \
 			|| echo 0 >"${snap_dir}/${node}.nvmeof_count"
 
-		# Active MD devices.
-		exec_on_csi_pod "${node}" \
-			sh -c 'ls -d /sys/block/md* 2>/dev/null | sed "s|/sys/block/||" || true' \
-			2>/dev/null >"${snap_dir}/${node}.md_devices" || true
+		# Active MD/MS devices (both namespaces).
+		list_md_devices "${node}" >"${snap_dir}/${node}.md_devices" || true
 		grep -c . "${snap_dir}/${node}.md_devices" >"${snap_dir}/${node}.md_count" 2>/dev/null \
 			|| echo 0 >"${snap_dir}/${node}.md_count"
 

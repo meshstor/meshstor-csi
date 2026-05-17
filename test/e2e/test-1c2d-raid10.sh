@@ -120,10 +120,10 @@ fi
 node=$(get_workload_node "${wl_name}")
 [ -z "${node}" ] && die "Cannot determine workload node"
 
-mdstat=$(exec_on_csi_pod "${node}" cat /proc/mdstat 2>/dev/null) || true
+mdstat=$(cat_mdstat "${node}") || true
 raid10_lines=$(echo "${mdstat}" | grep "active raid10" || true)
 if [ -z "${raid10_lines}" ]; then
-	log "  WARNING: no active raid10 arrays found in /proc/mdstat"
+	log "  WARNING: no active raid10 arrays found in /proc/mdstat or /proc/msstat"
 	log "  mdstat: ${mdstat}"
 else
 	log "  OK: found raid10 array(s)"

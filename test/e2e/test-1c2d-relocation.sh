@@ -248,8 +248,7 @@ fi
 
 # Find an MD device on new_node that contains one of the new partition UUIDs.
 md_device_name=""
-md_devices=$(exec_on_csi_pod "${new_node}" \
-	sh -c 'ls -d /sys/block/md* 2>/dev/null | sed "s|/sys/block/||"' 2>/dev/null) || true
+md_devices=$(list_md_devices "${new_node}") || true
 
 for md in ${md_devices}; do
 	member_devs=$(exec_on_csi_pod "${new_node}" \
@@ -268,13 +267,15 @@ done
 
 if [ -z "${md_device_name}" ]; then
 	fail "${TEST_NAME}: could not find MD device on new node holding new partitions"
+	ok=false
 else
+	md_sub=$(md_sysfs_subdir "${md_device_name}")
 	raid_level=$(exec_on_csi_pod "${new_node}" \
-		cat "/sys/block/${md_device_name}/md/level" 2>/dev/null) || raid_level=""
+		cat "/sys/block/${md_device_name}/${md_sub}/level" 2>/dev/null) || raid_level=""
 	raid_disks=$(exec_on_csi_pod "${new_node}" \
-		cat "/sys/block/${md_device_name}/md/raid_disks" 2>/dev/null) || raid_disks=""
+		cat "/sys/block/${md_device_name}/${md_sub}/raid_disks" 2>/dev/null) || raid_disks=""
 	degraded=$(exec_on_csi_pod "${new_node}" \
-		cat "/sys/block/${md_device_name}/md/degraded" 2>/dev/null) || degraded=""
+		cat "/sys/block/${md_device_name}/${md_sub}/degraded" 2>/dev/null) || degraded=""
 
 	log "  ${md_device_name}: level=${raid_level} raid_disks=${raid_disks} degraded=${degraded}"
 
