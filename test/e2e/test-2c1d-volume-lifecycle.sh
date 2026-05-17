@@ -292,7 +292,12 @@ done
 expected_md_uuid=$(derive_md_uuid "${vol_name}")
 for node in ${all_nodes}; do
 	md_devices=$(exec_on_csi_pod "${node}" \
-		sh -c 'for md in /sys/block/md*/md/uuid; do echo "$(basename $(dirname $(dirname $md))) $(cat $md 2>/dev/null)"; done 2>/dev/null' \
+		sh -c 'for blk in /sys/block/m[ds][0-9]*; do
+			name=$(basename "${blk}")
+			case "${name}" in ms*) sub=ms ;; *) sub=md ;; esac
+			uuid=$(cat "${blk}/${sub}/uuid" 2>/dev/null) || continue
+			echo "${name} ${uuid}"
+		done 2>/dev/null' \
 		2>/dev/null) || true
 	if echo "${md_devices}" | grep -qF "${expected_md_uuid}"; then
 		leaked_md=$(echo "${md_devices}" | grep -F "${expected_md_uuid}")
