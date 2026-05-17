@@ -495,10 +495,6 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 // Flag rationale:
 //
 //	-f                             force overwrite of any existing signature.
-//	-K                             skip whole-device BLKDISCARD at mkfs. On
-//	                               NVMe/TCP the TRIM fans across the fabric
-//	                               — wasted work since mkfs is about to
-//	                               overwrite the same ranges.
 //	-s size=4096                   match NVMe 4 KiB LBA. XFS sector size is
 //	                               the atomic unit for metadata and log
 //	                               writes; aligning to device LBA
@@ -594,7 +590,7 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, stripeWidt
 	devicePath := filepath.Join("/dev", deviceName)
 
 	commandArgs := []string{
-		"mkfs.xfs", "-f", "-K",
+		"mkfs.xfs", "-f",
 		"-s", "size=4096",
 		"-b", "size=4096",
 		"-i", "size=512",
