@@ -305,7 +305,7 @@ assert_no_csi_restarts() {
 	: >"${audit_file}"
 
 	local failed=0
-	while IFS=' ' read -r pod container baseline_uid baseline_rc baseline_started; do
+	while IFS=' ' read -r pod container baseline_uid baseline_rc baseline_started baseline_reason baseline_exit; do
 		[ -z "${pod}" ] && continue
 
 		local role="node"
@@ -322,28 +322,37 @@ assert_no_csi_restarts() {
 		local current_line
 		current_line=$(awk -v p="${pod}" -v c="${container}" '$1 == p && $2 == c { print; exit }' "${current_file}")
 		if [ -z "${current_line}" ]; then
-			printf '%s %s baseline rc=%s started=%s -> VANISHED\n' \
-				"${pod}" "${container}" "${baseline_rc}" "${baseline_started}" >>"${audit_file}"
+			printf '%s %s baseline rc=%s started=%s reason=%s exit=%s -> VANISHED\n' \
+				"${pod}" "${container}" "${baseline_rc}" "${baseline_started}" \
+				"${baseline_reason}" "${baseline_exit}" >>"${audit_file}"
 			_report_csi_restart "${pod}" "${container}" "${baseline_rc}" "vanished" "" "" "" "pod no longer present"
+			_capture_csi_restart_forensics "${pod}" "${container}"
 			failed=1
 			continue
 		fi
-		local current_uid current_rc current_started
+		local current_uid current_rc current_started current_reason current_exit
 		current_uid=$(echo "${current_line}" | awk '{print $3}')
 		current_rc=$(echo "${current_line}" | awk '{print $4}')
 		current_started=$(echo "${current_line}" | awk '{print $5}')
+		current_reason=$(echo "${current_line}" | awk '{print $6}')
+		current_exit=$(echo "${current_line}" | awk '{print $7}')
 		[ -z "${current_started}" ] && current_started="-"
+		[ -z "${current_reason}" ] && current_reason="-"
+		[ -z "${current_exit}" ] && current_exit="-"
 
-		printf '%s %s rc=%s->%s started=%s->%s uid_changed=%s\n' \
+		printf '%s %s rc=%s->%s started=%s->%s reason=%s->%s exit=%s->%s uid_changed=%s\n' \
 			"${pod}" "${container}" \
 			"${baseline_rc}" "${current_rc}" \
 			"${baseline_started}" "${current_started}" \
+			"${baseline_reason}" "${current_reason}" \
+			"${baseline_exit}" "${current_exit}" \
 			"$([ "${baseline_uid}" = "${current_uid}" ] && echo no || echo yes)" \
 			>>"${audit_file}"
 
 		if [ "${current_uid}" != "${baseline_uid}" ]; then
 			_report_csi_restart "${pod}" "${container}" "${baseline_rc}" "${current_rc}" \
 				"${baseline_uid}" "${current_uid}" "" "pod recreated (UID changed)"
+			_capture_csi_restart_forensics "${pod}" "${container}"
 			failed=1
 			continue
 		fi
@@ -367,6 +376,7 @@ assert_no_csi_restarts() {
 				2>/dev/null) || terminated=""
 			_report_csi_restart "${pod}" "${container}" "${baseline_rc}" "${current_rc}" \
 				"${baseline_uid}" "${current_uid}" "${terminated}" "${triggered}"
+			_capture_csi_restart_forensics "${pod}" "${container}"
 			failed=1
 		fi
 	done <"${_RESTART_BASELINE_FILE}"
@@ -378,6 +388,12 @@ assert_no_csi_restarts() {
 	fi
 	log "OK: no CSI pod restarts during test (audit: ${audit_file})"
 	return 0
+}
+
+# Forward declaration, a no-op for now; assert_no_csi_restarts calls into
+# it whenever a restart is reported.
+_capture_csi_restart_forensics() {
+	:
 }
 
 # _report_csi_restart prints a structured restart report via log().
