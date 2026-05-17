@@ -239,32 +239,46 @@ stop_log_collection() {
 _RESTART_BASELINE_FILE=""
 
 # snapshot_csi_restart_baseline writes one line per
-# (pod_name, container_name, pod_uid, restart_count) tuple covering every
-# controller and node CSI pod into ${_TEST_LOG_DIR}/restart-baseline.txt.
-# Called by init_test after start_log_collection so assert_no_csi_restarts
-# can later detect any restart that happened during the test window.
+# (pod_name, container_name, pod_uid, restart_count, last_termination_started_at)
+# tuple covering every controller and node CSI pod into
+# ${_TEST_LOG_DIR}/restart-baseline.txt. last_termination_started_at is "-"
+# when the container has never restarted. Called by init_test after
+# start_log_collection so assert_no_csi_restarts can later detect any restart
+# that happened during the test window, including ones where the API
+# restartCount has not yet propagated.
 snapshot_csi_restart_baseline() {
 	if [ -z "${_TEST_LOG_DIR}" ]; then
 		log "WARNING: snapshot_csi_restart_baseline called before start_log_collection"
 		return 0
 	fi
 	_RESTART_BASELINE_FILE="${_TEST_LOG_DIR}/restart-baseline.txt"
-	: >"${_RESTART_BASELINE_FILE}"
-
-	local label
-	for label in "${CSI_CONTROLLER_SELECTOR}" "${CSI_NODE_SELECTOR}"; do
-		kubectl get pods -n "${CSI_NAMESPACE}" -l "${label}" \
-			-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{"\n"}{range .status.containerStatuses[*]}{"  "}{.name}{" "}{.restartCount}{"\n"}{end}{end}' \
-			2>/dev/null \
-			| awk -v out="${_RESTART_BASELINE_FILE}" '
-				/^[^ ]/ { pod = $1; uid = $2; next }
-				/^  / { printf "%s %s %s %s\n", pod, $1, uid, $2 >> out }
-			' || true
-	done
+	_snapshot_csi_restarts_into "${_RESTART_BASELINE_FILE}"
 
 	local count
 	count=$(wc -l <"${_RESTART_BASELINE_FILE}" 2>/dev/null || echo 0)
 	log "Restart baseline captured: ${count} container(s) tracked"
+}
+
+# _snapshot_csi_restarts_into writes the current restart snapshot to the given
+# file. Shared by baseline capture and assert-time capture so both sides use
+# identical parsing and field counts.
+_snapshot_csi_restarts_into() {
+	local out_file="$1"
+	: >"${out_file}"
+
+	local label
+	for label in "${CSI_CONTROLLER_SELECTOR}" "${CSI_NODE_SELECTOR}"; do
+		kubectl get pods -n "${CSI_NAMESPACE}" -l "${label}" \
+			-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{"\n"}{range .status.containerStatuses[*]}{"  "}{.name}{" "}{.restartCount}{" "}{.lastState.terminated.startedAt}{"\n"}{end}{end}' \
+			2>/dev/null \
+			| awk -v out="${out_file}" '
+				/^[^ ]/ { pod = $1; uid = $2; next }
+				/^  / {
+					started = ($3 == "" ? "-" : $3)
+					printf "%s %s %s %s %s\n", pod, $1, uid, $2, started >> out
+				}
+			' || true
+	done
 }
 
 # assert_no_csi_restarts diffs the current CSI pod state against the baseline
@@ -282,20 +296,13 @@ assert_no_csi_restarts() {
 	fi
 
 	local current_file="${_TEST_LOG_DIR}/restart-current.txt"
-	: >"${current_file}"
-	local label
-	for label in "${CSI_CONTROLLER_SELECTOR}" "${CSI_NODE_SELECTOR}"; do
-		kubectl get pods -n "${CSI_NAMESPACE}" -l "${label}" \
-			-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{"\n"}{range .status.containerStatuses[*]}{"  "}{.name}{" "}{.restartCount}{"\n"}{end}{end}' \
-			2>/dev/null \
-			| awk -v out="${current_file}" '
-				/^[^ ]/ { pod = $1; uid = $2; next }
-				/^  / { printf "%s %s %s %s\n", pod, $1, uid, $2 >> out }
-			' || true
-	done
+	_snapshot_csi_restarts_into "${current_file}"
+
+	local audit_file="${_TEST_LOG_DIR}/restart-audit.txt"
+	: >"${audit_file}"
 
 	local failed=0
-	while IFS=' ' read -r pod container baseline_uid baseline_rc; do
+	while IFS=' ' read -r pod container baseline_uid baseline_rc baseline_started; do
 		[ -z "${pod}" ] && continue
 
 		local role="node"
@@ -312,35 +319,61 @@ assert_no_csi_restarts() {
 		local current_line
 		current_line=$(awk -v p="${pod}" -v c="${container}" '$1 == p && $2 == c { print; exit }' "${current_file}")
 		if [ -z "${current_line}" ]; then
+			printf '%s %s baseline rc=%s started=%s -> VANISHED\n' \
+				"${pod}" "${container}" "${baseline_rc}" "${baseline_started}" >>"${audit_file}"
 			_report_csi_restart "${pod}" "${container}" "${baseline_rc}" "vanished" "" "" "" "pod no longer present"
 			failed=1
 			continue
 		fi
-		local current_uid current_rc
+		local current_uid current_rc current_started
 		current_uid=$(echo "${current_line}" | awk '{print $3}')
 		current_rc=$(echo "${current_line}" | awk '{print $4}')
+		current_started=$(echo "${current_line}" | awk '{print $5}')
+		[ -z "${current_started}" ] && current_started="-"
+
+		printf '%s %s rc=%s->%s started=%s->%s uid_changed=%s\n' \
+			"${pod}" "${container}" \
+			"${baseline_rc}" "${current_rc}" \
+			"${baseline_started}" "${current_started}" \
+			"$([ "${baseline_uid}" = "${current_uid}" ] && echo no || echo yes)" \
+			>>"${audit_file}"
+
 		if [ "${current_uid}" != "${baseline_uid}" ]; then
 			_report_csi_restart "${pod}" "${container}" "${baseline_rc}" "${current_rc}" \
 				"${baseline_uid}" "${current_uid}" "" "pod recreated (UID changed)"
 			failed=1
 			continue
 		fi
+
+		# Two independent signals catch a restart. restartCount is the
+		# obvious one; lastState.terminated.startedAt covers cases where
+		# the API restartCount has not yet propagated by check-time. A
+		# change in startedAt — including "-" -> timestamp on first
+		# restart — proves a new lastState.terminated record was written.
+		local triggered=""
 		if [ "${current_rc}" -gt "${baseline_rc}" ]; then
+			triggered="restartCount increased ${baseline_rc} -> ${current_rc}"
+		elif [ "${current_started}" != "${baseline_started}" ] && [ "${current_started}" != "-" ]; then
+			triggered="lastState.terminated.startedAt changed ${baseline_started} -> ${current_started}"
+		fi
+
+		if [ -n "${triggered}" ]; then
 			local terminated
 			terminated=$(kubectl get pod -n "${CSI_NAMESPACE}" "${pod}" \
 				-o jsonpath="{.status.containerStatuses[?(@.name=='${container}')].lastState.terminated}" \
 				2>/dev/null) || terminated=""
 			_report_csi_restart "${pod}" "${container}" "${baseline_rc}" "${current_rc}" \
-				"${baseline_uid}" "${current_uid}" "${terminated}" "in-place container restart"
+				"${baseline_uid}" "${current_uid}" "${terminated}" "${triggered}"
 			failed=1
 		fi
 	done <"${_RESTART_BASELINE_FILE}"
 
 	if [ "${failed}" -ne 0 ]; then
 		log "FAIL: unexpected CSI pod restart(s) detected during test"
+		log "  audit log: ${audit_file}"
 		return 1
 	fi
-	log "OK: no CSI pod restarts during test"
+	log "OK: no CSI pod restarts during test (audit: ${audit_file})"
 	return 0
 }
 
