@@ -239,9 +239,10 @@ stop_log_collection() {
 _RESTART_BASELINE_FILE=""
 
 # snapshot_csi_restart_baseline writes one line per
-# (pod_name, container_name, pod_uid, restart_count, last_termination_started_at)
-# tuple covering every controller and node CSI pod into
-# ${_TEST_LOG_DIR}/restart-baseline.txt. last_termination_started_at is "-"
+# (pod_name, container_name, pod_uid, restart_count,
+#  last_termination_started_at, last_termination_reason,
+#  last_termination_exit_code) tuple covering every controller and node CSI
+# pod into ${_TEST_LOG_DIR}/restart-baseline.txt. Trailing fields are "-"
 # when the container has never restarted. Called by init_test after
 # start_log_collection so assert_no_csi_restarts can later detect any restart
 # that happened during the test window, including ones where the API
@@ -269,13 +270,15 @@ _snapshot_csi_restarts_into() {
 	local label
 	for label in "${CSI_CONTROLLER_SELECTOR}" "${CSI_NODE_SELECTOR}"; do
 		kubectl get pods -n "${CSI_NAMESPACE}" -l "${label}" \
-			-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{"\n"}{range .status.containerStatuses[*]}{"  "}{.name}{" "}{.restartCount}{" "}{.lastState.terminated.startedAt}{"\n"}{end}{end}' \
+			-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{"\n"}{range .status.containerStatuses[*]}{"  "}{.name}{" "}{.restartCount}{" "}{.lastState.terminated.startedAt}{" "}{.lastState.terminated.reason}{" "}{.lastState.terminated.exitCode}{"\n"}{end}{end}' \
 			2>/dev/null \
 			| awk -v out="${out_file}" '
 				/^[^ ]/ { pod = $1; uid = $2; next }
 				/^  / {
-					started = ($3 == "" ? "-" : $3)
-					printf "%s %s %s %s %s\n", pod, $1, uid, $2, started >> out
+					started   = ($3 == "" ? "-" : $3)
+					reason    = ($4 == "" ? "-" : $4)
+					exit_code = ($5 == "" ? "-" : $5)
+					printf "%s %s %s %s %s %s %s\n", pod, $1, uid, $2, started, reason, exit_code >> out
 				}
 			' || true
 	done
