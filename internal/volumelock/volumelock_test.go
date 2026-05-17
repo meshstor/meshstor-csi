@@ -6,7 +6,7 @@ package volumelock_test
 import (
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -109,7 +109,7 @@ func TestMap_LockedIDs_Snapshot(t *testing.T) {
 	}
 
 	got = vlmap.LockedIDs()
-	sort.Strings(got)
+	slices.Sort(got)
 	want := []string{"vol-a", "vol-b"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("after locking a+b: got %v, want %v", got, want)

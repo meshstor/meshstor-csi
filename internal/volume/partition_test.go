@@ -8,7 +8,11 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -88,5 +92,112 @@ func TestCreateLocalPartitions_InvalidNode(t *testing.T) {
 	}
 	if !errors.Is(err, volume.ErrInvalidNode) {
 		t.Fatalf("expected ErrInvalidNode, got: %v", err)
+	}
+}
+
+func newFakeK8sClientWithVolume(t *testing.T, vol *meshstorv1.MeshStorVolume) *k8s.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, meshstorv1.AddToScheme(scheme))
+	builder := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&meshstorv1.MeshStorVolume{})
+	if vol != nil {
+		builder = builder.WithObjects(vol)
+	}
+
+	return k8s.NewClient(builder.Build())
+}
+
+//nolint:funlen // table-driven test
+func TestCleanupLocalVolumeCR_RemovesOnlyListedUUIDs(t *testing.T) {
+	t.Parallel()
+
+	const volName = "vol-cleanup"
+	const nodeID = "node-a"
+
+	makeVol := func(parts ...meshstorv1.MeshStorVolumePartition) *meshstorv1.MeshStorVolume {
+		return &meshstorv1.MeshStorVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: volName},
+			Spec: meshstorv1.MeshStorVolumeSpec{
+				CapacityBytes: 1 << 30,
+				ReplicaCount:  1,
+				StripeWidth:   1,
+			},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				Partitions: append([]meshstorv1.MeshStorVolumePartition{}, parts...),
+			},
+		}
+	}
+	part := func(uuid, state string) meshstorv1.MeshStorVolumePartition {
+		return meshstorv1.MeshStorVolumePartition{NodeID: nodeID, PartitionUUID: uuid, State: state}
+	}
+
+	tests := []struct {
+		name           string
+		startVol       *meshstorv1.MeshStorVolume
+		removed        []blkid.DeviceInfo
+		wantPartitions []string
+		wantDeleted    bool
+		wantCRGone     bool
+	}{
+		{
+			name: "removes_only_listed_uuids",
+			startVol: makeVol(
+				part("A", k8s.StateSynced),
+				part("B", k8s.StateDeleting),
+				part("C", k8s.StateDeleting),
+			),
+			removed:        []blkid.DeviceInfo{{PartitionUUID: "B"}},
+			wantPartitions: []string{"A", "C"},
+			wantDeleted:    false,
+			wantCRGone:     false,
+		},
+		{
+			name: "empty_list_is_noop",
+			startVol: makeVol(
+				part("A", k8s.StateSynced),
+				part("B", k8s.StateDeleting),
+			),
+			removed:        nil,
+			wantPartitions: []string{"A", "B"},
+			wantDeleted:    false,
+			wantCRGone:     false,
+		},
+		{
+			name: "empties_status_triggers_delete_volume",
+			startVol: makeVol(
+				part("A", k8s.StateDeleting),
+			),
+			removed:        []blkid.DeviceInfo{{PartitionUUID: "A"}},
+			wantPartitions: nil,
+			wantDeleted:    true,
+			wantCRGone:     true,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			cli := newFakeK8sClientWithVolume(t, testCase.startVol)
+
+			deleted, err := volume.CleanupLocalVolumeCR(
+				context.Background(), cli, volName, nodeID, testCase.startVol, testCase.removed,
+			)
+			require.NoError(t, err)
+			assert.Equal(t, testCase.wantDeleted, deleted, "deleted return value")
+
+			got, err := cli.GetVolume(context.Background(), volName)
+			if testCase.wantCRGone {
+				require.Error(t, err, "expected CR to be deleted")
+				return
+			}
+			require.NoError(t, err)
+			gotUUIDs := make([]string, 0, len(got.Status.Partitions))
+			for _, p := range got.Status.Partitions {
+				gotUUIDs = append(gotUUIDs, p.PartitionUUID)
+			}
+			assert.ElementsMatch(t, testCase.wantPartitions, gotUUIDs)
+		})
 	}
 }

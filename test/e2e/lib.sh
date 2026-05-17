@@ -396,6 +396,41 @@ snapshot_unknown_partitions_baseline() {
 	log "Unknown-partition baseline captured: ${count} MSND(s) tracked"
 }
 
+# assert_no_pre_existing_orphans refuses to start a test run if any
+# MeshStorNodeDevice already reports unknownPartitions > 0. The reconciler
+# has no autonomous orphan-partition cleanup (a kernel partition with a
+# 77777770-* UUID but no MeshStorVolume claim persists across pod restarts
+# and redeploys), and downstream absolute-zero orphan assertions
+# (e.g. 2c1d-csi-restart during-create) would mis-attribute the stale orphan
+# to the current test. Waits up to ${timeout}s (default 30) for MSND status
+# to populate after CSI start before judging. Dies on detection so the
+# operator wipes the stale 77777770-* partitions before continuing.
+assert_no_pre_existing_orphans() {
+	local timeout="${1:-30}"
+	local elapsed=0
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		local populated
+		populated=$(kubectl get msnd -o jsonpath='{range .items[*]}{.status.updatedAt}{"\n"}{end}' 2>/dev/null \
+			| grep -c .)
+		if [ "${populated:-0}" -gt 0 ]; then
+			local total
+			total=$(kubectl get msnd -o jsonpath='{range .items[*]}{.status.unknownPartitions}{"\n"}{end}' 2>/dev/null \
+				| awk '{s+=$1} END{print s+0}')
+			if [ "${total}" = "0" ]; then
+				log "OK: no pre-existing orphan partitions across ${populated} MSND(s)"
+				return 0
+			fi
+			log "Pre-existing orphan partition distribution:"
+			kubectl get msnd -o jsonpath='{range .items[*]}{.spec.node}{" "}{.spec.device}{" "}{.status.unknownPartitions}{"\n"}{end}' \
+				| awk '$3 > 0 {printf "  %s %s: %s unknown partitions\n", $1, $2, $3}'
+			die "Cluster carries ${total} pre-existing orphan partition(s); refusing to run tests. Wipe stale 77777770-* partitions on the listed devices and retry."
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	die "MSND status did not populate within ${timeout}s; cannot verify orphan partition baseline"
+}
+
 # _report_unknown_partitions prints a structured unknown-partition report via log().
 # Args: msnd baseline_count current_count node device
 _report_unknown_partitions() {

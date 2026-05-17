@@ -304,7 +304,7 @@ func CleanupLocalVolumeCR(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	volumeID string,
-	nodeID string,
+	_ string,
 	volumeCR *meshstorv1.MeshStorVolume,
 	removedPartitions []blkid.DeviceInfo,
 ) (bool, error) {
@@ -323,20 +323,13 @@ func CleanupLocalVolumeCR(
 		return false, fmt.Errorf("failed to get fresh volume CR: %w", err)
 	}
 
-	if len(removedPartitions) > 0 {
-		removedUUIDs := make(map[string]bool, len(removedPartitions))
-		for _, p := range removedPartitions {
-			removedUUIDs[p.PartitionUUID] = true
-		}
-		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartition) bool {
-			return removedUUIDs[partitionCR.PartitionUUID]
-		})
-	} else {
-		// partitions are already deleted or never existed, remove all entries for this node
-		volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartition) bool {
-			return partitionCR.NodeID == nodeID
-		})
+	removedUUIDs := make(map[string]bool, len(removedPartitions))
+	for _, p := range removedPartitions {
+		removedUUIDs[p.PartitionUUID] = true
 	}
+	volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartition) bool {
+		return removedUUIDs[partitionCR.PartitionUUID]
+	})
 
 	if len(volumeCR.Status.Partitions) == 0 {
 		err = k8sClient.DeleteVolume(volCtx, volumeID)

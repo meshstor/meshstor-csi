@@ -20,6 +20,10 @@ log "Test logs base directory: ${E2E_LOG_BASE}"
 # Set up shared test environment and workload once.
 trap cleanup_all EXIT
 setup_test_env
+# Refuse to start if any MSND already reports unknownPartitions > 0. Stale
+# orphans from a prior session bias absolute-zero orphan assertions
+# downstream and the reconciler has no autonomous orphan-partition cleanup.
+assert_no_pre_existing_orphans
 create_workload "shared"
 wait_workload_ready "shared"
 # Wait for the shared volume's CR to reach Synced before any test runs. The

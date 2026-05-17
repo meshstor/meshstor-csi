@@ -373,17 +373,34 @@ func ExpandRemotePartitions(
 	}
 }
 
+// crOnlyDeleteSettleDelay is the minimum age of a StateDeleting CR entry
+// before ProcessDeletingPartitions is allowed to erase it without a
+// corresponding kernel-partition removal. The probe-driven reconciler ticks
+// every ~10s, so 30s = three consecutive scans that all failed to see the
+// kernel partition. This buys time for sysfs to settle after a sibling
+// partition was just created (the BLKRRPART/udev cycle inside
+// goparted.CreatePartition can transiently drop a sibling partition node
+// from /sys/class/block). Without the gate, a single bad scan would erase
+// the CR entry and orphan the kernel partition for good — the
+// 1c1d-pod-recycle race exposed by the e2e suite.
+const crOnlyDeleteSettleDelay = 30 * time.Second
+
+//nolint:gocognit,funlen // single-volume cleanup orchestration; splitting hurts readability
 func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
-		deletingUUIDs := make(map[string]bool)
-		for _, p := range volumeCR.Status.Partitions {
-			if p.NodeID == nodeID && p.State == k8s.StateDeleting {
-				deletingUUIDs[p.PartitionUUID] = true
+		deletingUpdatedAt := make(map[string]time.Time)
+		for _, partition := range volumeCR.Status.Partitions {
+			if partition.NodeID == nodeID && partition.State == k8s.StateDeleting {
+				var updatedAt time.Time
+				if partition.UpdatedAt != nil {
+					updatedAt = partition.UpdatedAt.Time
+				}
+				deletingUpdatedAt[partition.PartitionUUID] = updatedAt
 			}
 		}
-		if len(deletingUUIDs) == 0 {
+		if len(deletingUpdatedAt) == 0 {
 			continue
 		}
 
@@ -395,20 +412,46 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 		localPartitions, err := volumeid.FindPartitionsByVolumeID(volCtx, volumeCR.Name)
 		if err != nil {
 			volumeLock.Unlock(volumeCR.Name)
+
 			continue
 		}
 
-		var removedPartitions []blkid.DeviceInfo
+		partitionByUUID := make(map[string]blkid.DeviceInfo, len(localPartitions))
 		for _, partition := range localPartitions {
-			if !deletingUUIDs[partition.PartitionUUID] {
+			partitionByUUID[partition.PartitionUUID] = partition
+		}
+
+		removedPartitions := make([]blkid.DeviceInfo, 0, len(deletingUpdatedAt))
+		for uuid, updatedAt := range deletingUpdatedAt {
+			partition, present := partitionByUUID[uuid]
+			if !present {
+				// Kernel partition absent. Avoid CR-only cleanup while the
+				// Deleting transition is still fresh: the kernel may have
+				// transiently dropped the partition node during a GPT
+				// reprobe triggered by a sibling partition creation, and
+				// the next reconciler tick will resolve it correctly.
+				// Erasing the CR entry now would orphan the still-present
+				// kernel partition (see [[crOnlyDeleteSettleDelay]]).
+				if time.Since(updatedAt) < crOnlyDeleteSettleDelay {
+					csilog.LogWarningS(volCtx,
+						"skipping CR-only cleanup for fresh Deleting entry; awaiting kernel partition reappearance",
+						"partitionUUID", uuid,
+						"ageSeconds", int(time.Since(updatedAt).Seconds()),
+					)
+
+					continue
+				}
+				removedPartitions = append(removedPartitions, blkid.DeviceInfo{PartitionUUID: uuid})
+
 				continue
 			}
 			err = volume.RemoveLocalPartition(volCtx, &partition, nodeID, volumeCR)
 			if err != nil {
 				csilog.LogErrorS(volCtx, err, "failed to remove local partition", "partition", nvmeof.NicePartitionName(partition, nodeID))
-			} else {
-				removedPartitions = append(removedPartitions, partition)
+
+				continue
 			}
+			removedPartitions = append(removedPartitions, partition)
 		}
 		volumeLock.Unlock(volumeCR.Name)
 
