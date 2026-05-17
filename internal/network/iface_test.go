@@ -88,10 +88,14 @@ func TestGetRDMAInterfacesIntegration(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	_, err := GetRDMAInterfaces(ctx)
+	ifaces, err := GetRDMAInterfaces(ctx)
 	if err != nil {
-		t.Skipf("rdma command not available: %v", err)
+		t.Fatalf("GetRDMAInterfaces must not error when rdma is unavailable: %v", err)
 	}
+	if ifaces == nil {
+		ifaces = []string{}
+	}
+	_ = ifaces
 }
 
 func mustMarshal(t *testing.T, v any) string {

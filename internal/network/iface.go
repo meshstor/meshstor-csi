@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"k8s.io/klog/v2"
+
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 func GetRDMAAddresses(ctx context.Context) ([]string, error) {
@@ -34,7 +36,12 @@ func GetRDMAAddresses(ctx context.Context) ([]string, error) {
 func GetRDMAInterfaces(ctx context.Context) ([]string, error) {
 	output, err := exec.CommandContext(ctx, "rdma", "--json", "link", "show").CombinedOutput()
 	if err != nil {
-		return nil, err
+		// rdma tooling or the kernel netlink subsystem may be unavailable on this node.
+		// RDMA is optional, so treat invocation failure the same as "no RDMA interfaces".
+		csilog.LogWarningS(ctx, "rdma link show failed; assuming no RDMA interfaces",
+			"error", err, "output", strings.TrimSpace(string(output)))
+
+		return nil, nil
 	}
 
 	return parseRDMALinksJSON(output)
