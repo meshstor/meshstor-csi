@@ -187,23 +187,18 @@ stop_log_collection() {
 			kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
 				--since-time="${_LOG_START_TIME}" \
 				>"${_TEST_LOG_DIR}/controller-${pod}-final.log" 2>/dev/null || true
-			kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
-				--previous \
-				>"${_TEST_LOG_DIR}/controller-${pod}-previous.log" 2>/dev/null || true
 		done
 
 		for pod in ${node_pods}; do
 			kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
 				--since-time="${_LOG_START_TIME}" \
 				>"${_TEST_LOG_DIR}/node-${pod}-final.log" 2>/dev/null || true
-			kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
-				--previous \
-				>"${_TEST_LOG_DIR}/node-${pod}-previous.log" 2>/dev/null || true
 		done
 	fi
 
-	# Restart assertion runs after --previous logs are captured so panic
-	# traces are already on disk by the time the failure is reported.
+	# Restart assertion drives previous-log capture itself via
+	# _capture_csi_restart_forensics, called only for containers that
+	# actually restarted.
 	local restart_status=0
 	assert_no_csi_restarts || restart_status=1
 	if [ "${restart_status}" -ne 0 ] && [ "${exit_code}" -eq 0 ]; then
