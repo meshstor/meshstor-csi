@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // Subsystem tokens recognised by ResolveSubsystem and CalculateNextDeviceName.
@@ -85,4 +86,23 @@ func ResolveSubsystem(specSubsystem, specBitmap string) (string, error) {
 func hasLocalMSSubsystem() bool {
 	_, err := os.Stat(msStatPath)
 	return err == nil
+}
+
+// subsysFromDeviceName returns the `--subsys=` value to pass to mdadm
+// for operations on an existing device. The subsystem is encoded in the
+// device-name prefix (`msN` vs `mdN`), so post-create mutators
+// (Assemble, Grow, Stop, AddMember, RemoveMember, FailMember,
+// ReplaceMember) can recover it without an extra parameter.
+//
+// Symmetry with the Create path is load-bearing: when Create runs
+// `mdadm --subsys=ms ... --bitmap=auto`, the meshstor-md fork may
+// write a v6 (llbitmap) on-disk bitmap that the default-subsystem
+// mdadm cannot run. Without `--subsys` on assemble the kernel rejects
+// RUN_ARRAY with EINVAL, so every mutator must echo the same flag.
+func subsysFromDeviceName(deviceName string) string {
+	if strings.HasPrefix(deviceName, SubsystemMS) {
+		return SubsystemMS
+	}
+
+	return SubsystemMD
 }

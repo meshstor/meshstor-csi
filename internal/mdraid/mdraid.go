@@ -186,8 +186,8 @@ func buildCreateArgs(deviceName, uuid string, replicaCount, stripeWidth int, sub
 // from the given partitions.
 func Assemble(ctx context.Context, deviceName string, partitionPaths []string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
-	commandArgs := make([]string, 0, 4+1+len(partitionPaths)) //nolint:mnd // mdadm CLI arguments plus device plus partitions
-	commandArgs = append(commandArgs, "mdadm", "--verbose", "--assemble", "--run")
+	commandArgs := make([]string, 0, 5+1+len(partitionPaths)) //nolint:mnd // mdadm CLI arguments plus device plus partitions
+	commandArgs = append(commandArgs, "mdadm", "--subsys="+subsysFromDeviceName(deviceName), "--verbose", "--assemble", "--run")
 	commandArgs = append(commandArgs, mdDevicePath)
 	commandArgs = append(commandArgs, partitionPaths...)
 
@@ -204,7 +204,7 @@ func Assemble(ctx context.Context, deviceName string, partitionPaths []string) e
 // Stop runs `mdadm --stop` to deactivate an MD device.
 func Stop(ctx context.Context, deviceName string) error {
 	devicePath := filepath.Join("/dev", deviceName)
-	commandArgs := []string{"mdadm", "--verbose", "--stop", devicePath}
+	commandArgs := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", "--stop", devicePath}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -222,7 +222,7 @@ func ReplaceMember(ctx context.Context, deviceName string, oldMemberName string,
 	mdDevicePath := filepath.Join("/dev", deviceName)
 	oldMemberPath := filepath.Join("/dev", oldMemberName)
 	newMemberPath := filepath.Join("/dev", newMemberName)
-	commandArgs := []string{"mdadm", "--verbose", "--manage", mdDevicePath, "--replace", oldMemberPath, "--with", newMemberPath}
+	commandArgs := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", "--manage", mdDevicePath, "--replace", oldMemberPath, "--with", newMemberPath}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -237,7 +237,7 @@ func ReplaceMember(ctx context.Context, deviceName string, oldMemberName string,
 func FailMember(ctx context.Context, deviceName string, memberName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
 	memberPath := filepath.Join("/dev", memberName)
-	commandArgs := []string{"mdadm", "--verbose", "--manage", mdDevicePath, "--fail", memberPath}
+	commandArgs := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", "--manage", mdDevicePath, "--fail", memberPath}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -255,7 +255,7 @@ func FailMember(ctx context.Context, deviceName string, memberName string) error
 // (e.g. after an NVMe-oF disconnect leaves a faulty member with no /dev node).
 func RemoveMember(ctx context.Context, deviceName string, memberName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
-	commandArgs := []string{"mdadm", "--verbose", "--remove", mdDevicePath, memberName}
+	commandArgs := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", "--remove", mdDevicePath, memberName}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -280,7 +280,7 @@ var ErrGrowResyncInProgress = errors.New("mdadm grow failed: array is resyncing"
 // sync completes.
 func Grow(ctx context.Context, deviceName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
-	commandArgs := []string{"mdadm", "--verbose", "--grow", mdDevicePath, "--size=max"}
+	commandArgs := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", "--grow", mdDevicePath, "--size=max"}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -306,7 +306,7 @@ func AddMember(ctx context.Context, deviceName string, partitionPath string, reA
 	if reAdd {
 		addFlag = "--re-add"
 	}
-	commandArgs := []string{"mdadm", "--verbose", "--manage", addFlag, mdDevicePath, partitionPath}
+	commandArgs := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", "--manage", addFlag, mdDevicePath, partitionPath}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {

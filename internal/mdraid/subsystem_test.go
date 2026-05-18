@@ -68,6 +68,32 @@ func TestResolveSubsystem(t *testing.T) {
 	}
 }
 
+func TestSubsysFromDeviceName(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		deviceName string
+		want       string
+	}{
+		{"ms_prefix_3_digit", "ms101", "ms"},
+		{"ms_prefix_4_digit", "ms1234", "ms"},
+		{"md_prefix_3_digit", "md101", "md"},
+		{"md_prefix_4_digit", "md1234", "md"},
+		{"unknown_prefix_defaults_md", "nvme0n1", "md"},
+		{"empty_defaults_md", "", "md"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			got := subsysFromDeviceName(testCase.deviceName)
+			if got != testCase.want {
+				t.Fatalf("subsysFromDeviceName(%q) = %q, want %q", testCase.deviceName, got, testCase.want)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // mutates msStatPath global
 func TestHasLocalMSSubsystem(t *testing.T) {
 	orig := msStatPath
