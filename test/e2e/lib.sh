@@ -2041,7 +2041,7 @@ delete_pvc() {
 # create_storageclass creates a StorageClass with custom parameters.
 create_storageclass() {
 	local name="$1" replica_count="$2" stripe_width="${3:-1}"
-	local subsystem="${4:-}" bitmap="${5:-}"
+	local subsystem="${4:-${SUBSYSTEM:-}}" bitmap="${5:-${BITMAP:-}}"
 	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width}, subsystem=${subsystem:-<default>}, bitmap=${bitmap:-<default>})"
 	{
 		cat <<EOF
