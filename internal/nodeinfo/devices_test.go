@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -16,6 +17,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
@@ -362,5 +364,60 @@ func TestGetSelectedBlockDevicesWithStatus_TolerateNoGPT(t *testing.T) {
 	if got[0].Status.BiggestUsableFreeSpace != "0B" {
 		t.Fatalf("GetSelectedBlockDevicesWithStatus: BiggestUsableFreeSpace = %q, want %q",
 			got[0].Status.BiggestUsableFreeSpace, "0B")
+	}
+}
+
+//nolint:paralleltest // gomonkey patches are process-global and we mutate devicePathPrefixes
+func TestGetSelectedBlockDevices_NoGPTRecommendsGPT(t *testing.T) {
+	// Mock /dev with a single bare disk node so ResolveDeviceAlias resolves it.
+	tempDir := t.TempDir()
+	err := os.WriteFile(filepath.Join(tempDir, "nvme0n1"), []byte("device"), 0o600)
+	if err != nil {
+		t.Fatalf("failed to create device file: %v", err)
+	}
+	originalPrefixes := devicePathPrefixes
+	devicePathPrefixes = []string{tempDir}
+	defer func() { devicePathPrefixes = originalPrefixes }()
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	// The disk has no GPT label, so the free-space probe reports ErrDiskNotGPT.
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+		return 0, goparted.ErrDiskNotGPT
+	})
+
+	// Capture warnings emitted while selecting devices.
+	var warnings []string
+	patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, message string, _ ...any) {
+		warnings = append(warnings, message)
+	})
+
+	// Cache must report the device as a disk (allowed type) so selection reaches the free-space check.
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "nvme0n1", ParentName: "", DeviceType: blkid.TypeDisk},
+	})
+
+	selected, err := getSelectedBlockDevices(ctx, []string{"nvme0n1"}, 512*1024*1024)
+	if err != nil {
+		t.Fatalf("getSelectedBlockDevices: %v", err)
+	}
+
+	// A disk with no GPT must be skipped, not selected.
+	if len(selected) != 0 {
+		t.Fatalf("getSelectedBlockDevices selected %d devices, want 0 (no-GPT disk must be skipped)", len(selected))
+	}
+
+	// The warning must point the operator at the real fix (create a GPT),
+	// not the misleading "not enough space".
+	if len(warnings) != 1 {
+		t.Fatalf("got %d warnings, want 1: %v", len(warnings), warnings)
+	}
+	if strings.Contains(warnings[0], "not enough space") {
+		t.Errorf("warning is misleading for a no-GPT disk: %q", warnings[0])
+	}
+	if !strings.Contains(warnings[0], "GPT") {
+		t.Errorf("warning should recommend creating a GPT, got: %q", warnings[0])
 	}
 }

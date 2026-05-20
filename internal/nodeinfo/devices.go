@@ -114,6 +114,8 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(
 
 // getSelectedBlockDevices gets the selected block devices for the node.
 // If no selected block devices are found, we should fallback to remote block devices.
+//
+//nolint:funlen // it is just long, not complex
 func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []string, capacityBytes uint64) (map[string][]blkid.DeviceInfo, error) {
 	if len(preSelectedBlockDevices) == 0 {
 		// no log entry here, because lack of devices is should be logged on upper level
@@ -163,7 +165,15 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 
 		// check if it has enough space
 		freeSpaceBytes, err := goparted.GetBiggestGap(deviceName)
-		if err != nil && !errors.Is(err, goparted.ErrDiskNotGPT) {
+		if errors.Is(err, goparted.ErrDiskNotGPT) {
+			// The disk is usable but carries no GPT partition table, so it has no usable free
+			// region yet. The driver never initializes a GPT itself (to avoid wiping a disk that
+			// may hold data); the operator must create one first. Report that distinctly instead
+			// of the misleading "not enough space" (the disk may be entirely empty and large).
+			csilog.LogWarningS(ctx, "device has no GPT partition table; initialize one (e.g. `sgdisk -o /dev/"+deviceName+"`) to make it usable", "device", deviceName)
+			continue
+		}
+		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to get free space on device", "devicePath", deviceName)
 			continue
 		}
