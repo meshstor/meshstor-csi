@@ -20,6 +20,13 @@ const (
 	unmountForceTimeout = 10 * time.Second
 )
 
+// FilesystemTypeXFS is the only filesystem MeshStor formats and mounts. The
+// CSI layer rejects any other non-empty fsType (see csidriver validation), and
+// an empty fsType from the volume capability is resolved to this value so the
+// mount is always issued with an explicit `-t xfs` rather than relying on
+// libblkid autodetection.
+const FilesystemTypeXFS = "xfs"
+
 // listMountPoints is the indirection used by every mount-table inspector in
 // this file. It is var (not const) so unit tests can replace the source of
 // mount-point data without monkey-patching k8s.io/mount-utils, which has
@@ -190,6 +197,13 @@ func MountMDDevice(ctx context.Context, mdDeviceName string, targetPath string, 
 	}
 	if mounted {
 		return nil
+	}
+
+	// The volume capability may omit fsType; MeshStor only supports XFS, so
+	// default it here and mount with an explicit type rather than relying on
+	// libblkid autodetection.
+	if fsType == "" {
+		fsType = FilesystemTypeXFS
 	}
 
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)

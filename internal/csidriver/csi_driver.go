@@ -29,6 +29,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -206,7 +207,7 @@ func ValidateVolumeCapability(volumeCapability *csi.VolumeCapability) error {
 	}
 
 	fsType := mount.GetFsType()
-	if len(fsType) > 0 && fsType != "xfs" {
+	if len(fsType) > 0 && fsType != volume.FilesystemTypeXFS {
 		return status.Error(codes.InvalidArgument, "Only xfs filesystem is supported")
 	}
 
