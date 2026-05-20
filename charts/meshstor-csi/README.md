@@ -47,7 +47,7 @@ meshstor-csi is a Kubernetes CSI driver that provides distributed block storage 
 | imagePullSecrets | Image pull secrets. Accepts a single name, a list of names, or a list of `{name: ...}` dicts. The chart references existing secrets; it does NOT create them from username/password. | list | `[]` |
 | nameOverride | Override the chart name used to construct resource names. | string | `""` |
 | node.affinity | Pod affinity / anti-affinity for node pods. Empty by default — the DaemonSet already runs at most one pod per node. | object | `{}` |
-| node.containerSecurityContext | Security context for the main csi-plugin container. Bind-mounts /dev, /sys/kernel/config, the kubelet dir with Bidirectional propagation, and runs mdadm/nvme-cli — `privileged: true` is required. | object | `{"privileged":true}` |
+| node.containerSecurityContext | Security context for the main csi-plugin container. Bind-mounts /dev, /sys/kernel/config, the kubelet dir with Bidirectional propagation, and runs mdadm/nvme-cli — `privileged: true` is required. `runAsUser: 0` overrides the image's non-root `USER 65532`: the node plugin must run as root because containerd does not make privileged caps effective for a non-root uid (it could neither bind the CSI socket in the root-owned kubelet plugin dir nor run mknod/mount/mdadm). The controller stays non-root; only the node DaemonSet runs as root. | object | `{"privileged":true,"runAsGroup":0,"runAsUser":0}` |
 | node.extraEnv | Extra env vars merged into the csi-plugin container. | list | `[]` |
 | node.extraVolumeMounts | Extra volume mounts on the csi-plugin container. Pair with `extraVolumes`. | list | `[]` |
 | node.extraVolumes | Extra pod volumes (e.g. host paths, ConfigMaps). Pair with `extraVolumeMounts`. | list | `[]` |

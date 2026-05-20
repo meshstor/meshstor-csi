@@ -20,6 +20,15 @@ tests:
           path: spec.template.spec.containers[0].securityContext.privileged
           value: true
 
+  - it: csi-plugin runs as root (overrides image USER 65532 so it can bind the kubelet socket)
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+          value: 0
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsGroup
+          value: 0
+
   - it: csi-plugin args set --role=node explicitly
     asserts:
       - contains:

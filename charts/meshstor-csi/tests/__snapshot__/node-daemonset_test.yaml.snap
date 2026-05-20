@@ -64,6 +64,8 @@ snapshot matches:
                   protocol: TCP
               securityContext:
                 privileged: true
+                runAsGroup: 0
+                runAsUser: 0
               volumeMounts:
                 - mountPath: /var/lib/kubelet
                   mountPropagation: Bidirectional
