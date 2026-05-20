@@ -28,6 +28,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -35,6 +36,10 @@ const (
 	// DriverName to be registered.
 	DriverName        = "io.meshstor.csi.mesh"
 	MinimalVolumeSize = 512 * 1024 * 1024 // 512 MiB
+
+	// nodeModuleCheckTimeout bounds the RDMA-link probe performed while
+	// verifying required NVMe-oF kernel modules at node startup.
+	nodeModuleCheckTimeout = 10 * time.Second
 )
 
 type Driver struct {
@@ -99,6 +104,18 @@ func (d *Driver) Controller() *controllerServer {
 }
 
 func (d *Driver) Run() error {
+	// Fail fast if the node is missing the NVMe-oF kernel modules: crashing
+	// here (before binding the socket or registering with kubelet) keeps a
+	// misconfigured node from advertising a driver it cannot actually serve.
+	if d.role == "node" {
+		ctx, cancel := context.WithTimeout(context.Background(), nodeModuleCheckTimeout)
+		moduleErr := nvmeof.EnsureRequiredModulesLoaded(ctx)
+		cancel()
+		if moduleErr != nil {
+			return moduleErr
+		}
+	}
+
 	err := d.initKubeClient()
 	if err != nil {
 		return err
