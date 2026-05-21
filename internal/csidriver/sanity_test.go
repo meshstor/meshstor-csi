@@ -49,8 +49,11 @@ func TestSanity(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	// force only one replica of the volume
 	patches.ApplyFunc(k8s.ParseVolumeContextValue, func(map[string]string, string) (int, error) { return 1, nil })
-	// force md777 device path
-	patches.ApplyFunc(mdraid.CalculateNextDeviceName, func() string { return "md777" })
+	// force md777 device path; the matching ResolveSubsystem patch below
+	// keeps the mdadm --subsys flag consistent with the md prefix even on
+	// dev machines where /proc/msstat is present (ms kernel module loaded).
+	patches.ApplyFunc(mdraid.CalculateNextDeviceName, func(string) string { return "md777" })
+	patches.ApplyFunc(mdraid.ResolveSubsystem, func(string, string) (string, error) { return "md", nil })
 	// force valid volume ID
 	patches.ApplyFunc(volumeid.IsValidVolumeID, func(volumeID string) bool { return true }) //nolint:revive // volumeID is not used, but we need to keep signature same
 	// force valid volume ID suffix
