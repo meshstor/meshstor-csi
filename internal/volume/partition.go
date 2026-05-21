@@ -31,8 +31,8 @@ func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions 
 	return len(localPartitions) >= max(volumeCR.Spec.StripeWidth, 1)
 }
 
-// FilterFreshLocalPartitions removes kernel partitions whose CR entry is
-// StateDeleting from localPartitions. Such partitions still exist on
+// FilterFreshLocalPartitions splits localPartitions into fresh partitions and
+// stale ones whose CR entry is StateDeleting. Such partitions still exist on
 // disk during the small window between the controller transitioning the
 // CR entry (e.g. after a fail+remove on a different node where the
 // volume previously relocated) and the local reconciler's next probe
@@ -41,35 +41,49 @@ func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions 
 // expose stale data to the next pod — the relocation race exercised by
 // test-1c1d-pod-recycle.sh. Emits one warning per call when filtering
 // occurs so operators can spot the race in node logs.
+//
+// The returned stale slice lets NodeStage defer (release the volume lock and
+// retry) while any stale partition is still physically present. Proceeding
+// would create a fresh local partition that reuses the stale partition's
+// (nodeID, nvmeofNamespaceID) CR list-map key — a key the fresh partition must
+// reuse, since the NSID encodes the stripe index shared across replicas — and
+// the SSA write would clobber the stale entry's StateDeleting bookkeeping,
+// stranding its kernel partition as an orphan on disk (the leak detected by
+// the e2e unknown-partition check). Deferring lets the reconciler complete
+// physical removal first, so the next attempt records the fresh partition
+// without overwriting any live record.
 func FilterFreshLocalPartitions(
 	ctx context.Context,
 	localPartitions []blkid.DeviceInfo,
 	volumeCR *meshstorv1.MeshStorVolume,
 	localNodeID string,
-) []blkid.DeviceInfo {
+) ([]blkid.DeviceInfo, []blkid.DeviceInfo) {
 	if volumeCR == nil {
-		return localPartitions
+		return localPartitions, nil
 	}
 	deletingUUIDs := make(map[string]bool)
-	for _, p := range volumeCR.Status.Partitions {
-		if p.NodeID != localNodeID {
+	for _, partition := range volumeCR.Status.Partitions {
+		if partition.NodeID != localNodeID {
 			continue
 		}
-		if p.State == k8s.StateDeleting {
-			deletingUUIDs[p.PartitionUUID] = true
+		if partition.State == k8s.StateDeleting {
+			deletingUUIDs[partition.PartitionUUID] = true
 		}
 	}
 	if len(deletingUUIDs) == 0 {
-		return localPartitions
+		return localPartitions, nil
 	}
 	fresh := make([]blkid.DeviceInfo, 0, len(localPartitions))
+	stale := make([]blkid.DeviceInfo, 0, len(localPartitions))
 	skipped := make([]string, 0, len(localPartitions))
-	for _, p := range localPartitions {
-		if deletingUUIDs[p.PartitionUUID] {
-			skipped = append(skipped, nvmeof.NicePartitionName(p, localNodeID))
+	for _, partition := range localPartitions {
+		if deletingUUIDs[partition.PartitionUUID] {
+			stale = append(stale, partition)
+			skipped = append(skipped, nvmeof.NicePartitionName(partition, localNodeID))
+
 			continue
 		}
-		fresh = append(fresh, p)
+		fresh = append(fresh, partition)
 	}
 	if len(skipped) > 0 {
 		csilog.LogWarningS(ctx,
@@ -77,7 +91,7 @@ func FilterFreshLocalPartitions(
 			"partitions", skipped)
 	}
 
-	return fresh
+	return fresh, stale
 }
 
 // plannedPartitionCount returns how many local partitions CreateLocalPartitions should create for

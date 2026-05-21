@@ -150,7 +150,19 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// flipped its CR state to Deleting, but our reconciler's 10s probe
 	// has not yet run the physical-removal pass. Assembling MD with a
 	// stale partition would expose pre-relocation data to the next pod.
-	localPartitions = volume.FilterFreshLocalPartitions(ctx, localPartitions, volumeCR, n.nodeID)
+	localPartitions, staleLocalPartitions := volume.FilterFreshLocalPartitions(ctx, localPartitions, volumeCR, n.nodeID)
+	// A StateDeleting partition is still physically present on this node. If we
+	// proceeded, CreateLocalPartitions + RequestVolumePartitions would record a
+	// fresh local partition under the same (nodeID, nvmeofNamespaceID) CR
+	// list-map key (the NSID is the stripe index, which the replacement must
+	// reuse), clobbering the stale entry's StateDeleting record and orphaning
+	// its kernel partition on disk. Bail with a retryable error: the deferred
+	// Unlock releases the volume lock so the reconciler's physical-removal pass
+	// can run, and the kubelet-driven retry then proceeds cleanly.
+	if len(staleLocalPartitions) > 0 {
+		csilog.LogWarningS(ctx, "deferring NodeStage until reconciler removes stale local partition(s)")
+		return nil, status.Errorf(codes.Unavailable, "Stale local partition(s) pending reconciler removal; retry")
+	}
 	isLocalPartitionsMDEventsCounterEmpty, err := volume.IsLocalPartitionsMDEventsCounterEmpty(ctx, volumeCR, localPartitions)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check partition MD events counter")

@@ -208,7 +208,7 @@ func TestFilterFreshLocalPartitions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := FilterFreshLocalPartitions(context.Background(), tt.input, tt.volumeCR, localNode)
+			got, _ := FilterFreshLocalPartitions(context.Background(), tt.input, tt.volumeCR, localNode)
 			gotNames := make([]string, len(got))
 			for i, p := range got {
 				gotNames[i] = p.Name
@@ -222,6 +222,67 @@ func TestFilterFreshLocalPartitions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFilterFreshLocalPartitions_ReportsStale is the regression test for the
+// 1c1d-pod-recycle orphan-partition leak: a StateDeleting local partition that
+// is still physically present must be reported in the stale return so
+// NodeStage can defer (release the volume lock, let the reconciler remove it)
+// instead of creating a fresh partition that reuses the same
+// (nodeID, nvmeofNamespaceID) CR list-map key and clobbers the StateDeleting
+// bookkeeping entry — which strands the kernel partition as an orphan.
+func TestFilterFreshLocalPartitions_ReportsStale(t *testing.T) {
+	t.Parallel()
+
+	const localNode = "node-local"
+	volumeCR := &meshstorv1.MeshStorVolume{
+		Status: meshstorv1.MeshStorVolumeStatus{
+			Partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: localNode, PartitionUUID: "uuid-stale", State: k8s.StateDeleting},
+				{NodeID: localNode, PartitionUUID: "uuid-fresh", State: k8s.StateSynced},
+			},
+		},
+	}
+	input := []blkid.DeviceInfo{
+		{Name: "nvme0n1p7", PartitionUUID: "uuid-stale"},
+		{Name: "nvme0n1p8", PartitionUUID: "uuid-fresh"},
+	}
+
+	fresh, stale := FilterFreshLocalPartitions(context.Background(), input, volumeCR, localNode)
+
+	if len(fresh) != 1 || fresh[0].Name != "nvme0n1p8" {
+		t.Fatalf("fresh: got %v, want [nvme0n1p8]", fresh)
+	}
+	if len(stale) != 1 || stale[0].Name != "nvme0n1p7" {
+		t.Fatalf("stale: got %v, want [nvme0n1p7]", stale)
+	}
+}
+
+// TestFilterFreshLocalPartitions_NoStaleWhenAbsent verifies that a StateDeleting
+// CR entry whose kernel partition is already gone (reconciler removed it)
+// produces no stale entry, so NodeStage proceeds normally instead of looping.
+func TestFilterFreshLocalPartitions_NoStaleWhenAbsent(t *testing.T) {
+	t.Parallel()
+
+	const localNode = "node-local"
+	volumeCR := &meshstorv1.MeshStorVolume{
+		Status: meshstorv1.MeshStorVolumeStatus{
+			Partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: localNode, PartitionUUID: "uuid-stale", State: k8s.StateDeleting},
+			},
+		},
+	}
+	// kernel scan no longer sees uuid-stale (already removed)
+	input := []blkid.DeviceInfo{{Name: "nvme0n1p8", PartitionUUID: "uuid-fresh"}}
+
+	fresh, stale := FilterFreshLocalPartitions(context.Background(), input, volumeCR, localNode)
+
+	if len(fresh) != 1 || fresh[0].Name != "nvme0n1p8" {
+		t.Fatalf("fresh: got %v, want [nvme0n1p8]", fresh)
+	}
+	if len(stale) != 0 {
+		t.Fatalf("stale: got %v, want []", stale)
 	}
 }
 
