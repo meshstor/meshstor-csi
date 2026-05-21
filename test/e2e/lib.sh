@@ -1759,28 +1759,73 @@ assert_msvol_healthy() {
 	return 1
 }
 
-# assert_no_orphan_partitions asserts that no MeshStorNodeDevice in the
-# cluster has unknownPartitions > 0. Catches CreateVolume retry leaks
-# where a disrupted attempt left a partition on a node that no
-# MeshStorVolume claims. Cluster-wide check rather than per-volume —
-# the CR doesn't carry a per-partition node listing, but a healthy
-# cluster always has zero unknown partitions, so any orphan from any
-# volume surfaces here.
+# assert_no_orphan_partitions asserts that this test created no orphan
+# partitions — a kernel partition on a node that no MeshStorVolume claims
+# (e.g. a CreateVolume retry leak where a disrupted attempt left a partition
+# behind). The check is a DELTA against the per-test baseline captured by
+# init_test (snapshot_unknown_partitions_baseline): only MeshStorNodeDevices
+# whose unknownPartitions grew since this test started are attributed here.
+# Orphans inherited from earlier tests in the same suite run are excluded —
+# the reconciler has no autonomous orphan-partition cleanup, so a leak from a
+# prior test would otherwise be mis-attributed to this one (an absolute
+# cluster-wide zero check did exactly that). When no baseline is available the
+# delta cannot be computed, so it falls back to the absolute cluster-wide
+# check rather than silently passing.
 # Arguments: $1 = test_name
 assert_no_orphan_partitions() {
 	local test_name="$1"
-	local total
-	total=$(kubectl get msnd -o jsonpath='{range .items[*]}{.status.unknownPartitions}{"\n"}{end}' 2>/dev/null \
-		| awk '{s+=$1} END{print s+0}')
-	if [ "${total}" != "0" ]; then
-		# Surface which nodes hold the orphans for diagnostics.
-		log "  Orphan distribution:"
-		kubectl get msnd -o jsonpath='{range .items[*]}{.spec.node}{" "}{.status.unknownPartitions}{"\n"}{end}' \
-			| awk '$2 > 0 {printf "    %s: %s unknown partitions\n", $1, $2}'
-		fail "${test_name}: ${total} unknown (orphan) partitions cluster-wide, expected 0"
+
+	if [ -z "${_UNKNOWN_PARTITIONS_BASELINE_FILE}" ] || [ ! -f "${_UNKNOWN_PARTITIONS_BASELINE_FILE}" ]; then
+		log "WARNING: no unknown-partition baseline; using absolute orphan check"
+		local total
+		total=$(kubectl get msnd -o jsonpath='{range .items[*]}{.status.unknownPartitions}{"\n"}{end}' 2>/dev/null \
+			| awk '{s+=$1} END{print s+0}')
+		if [ "${total}" != "0" ]; then
+			log "  Orphan distribution:"
+			kubectl get msnd -o jsonpath='{range .items[*]}{.spec.node}{" "}{.status.unknownPartitions}{"\n"}{end}' \
+				| awk '$2 > 0 {printf "    %s: %s unknown partitions\n", $1, $2}'
+			fail "${test_name}: ${total} unknown (orphan) partitions cluster-wide, expected 0"
+			return 1
+		fi
+		pass "${test_name}: no orphan partitions cluster-wide"
+		return 0
+	fi
+
+	local current_file="${_TEST_LOG_DIR}/orphan-current-${test_name}.txt"
+	: >"${current_file}"
+	kubectl get msnd \
+		-o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.unknownPartitions}{"\n"}{end}' \
+		2>/dev/null \
+		| awk -v out="${current_file}" '
+			NF == 0 { next }
+			{ count = ($2 == "") ? 0 : $2; printf "%s %s\n", $1, count >> out }
+		' || true
+
+	local total_new=0 failed=0 header_printed=0
+	local msnd current_count baseline_count
+	while IFS=' ' read -r msnd current_count; do
+		[ -z "${msnd}" ] && continue
+		current_count="${current_count:-0}"
+		baseline_count=$(awk -v m="${msnd}" '$1 == m { print $2; exit }' "${_UNKNOWN_PARTITIONS_BASELINE_FILE}")
+		baseline_count="${baseline_count:-0}"
+		if [ "${current_count}" -gt "${baseline_count}" ]; then
+			if [ "${header_printed}" -eq 0 ]; then
+				log "  New orphan distribution (baseline -> current):"
+				header_printed=1
+			fi
+			local node
+			node=$(kubectl get msnd "${msnd}" -o jsonpath='{.spec.node}' 2>/dev/null) || node=""
+			log "    ${node:-${msnd}}: ${baseline_count} -> ${current_count} unknown partitions"
+			total_new=$((total_new + current_count - baseline_count))
+			failed=1
+		fi
+	done <"${current_file}"
+
+	if [ "${failed}" -ne 0 ]; then
+		fail "${test_name}: ${total_new} new unknown (orphan) partition(s) since test start, expected 0"
 		return 1
 	fi
-	pass "${test_name}: no orphan partitions cluster-wide"
+	pass "${test_name}: no new orphan partitions since test start"
 	return 0
 }
 
