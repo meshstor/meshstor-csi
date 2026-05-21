@@ -21,19 +21,29 @@ var (
 	msStatPath   = "/proc/msstat"
 )
 
-// CalculateNextDeviceName finds the next available md/ms device name. The
-// prefix is "ms" when /proc/msstat exists (the meshstor-md kernel module
-// is loaded), otherwise "md". The chosen namespace is scanned in both
-// /dev/<prefix>[0-9][0-9][0-9]* and /sys/block/<prefix>[0-9][0-9][0-9]*
-// (sysfs catches stale arrays whose /dev node has been removed but whose
-// kernel state still reserves the name) and the next sequential number is
-// returned. md and ms are independent kernel namespaces, so a number used
-// in one does not constrain the other.
-func CalculateNextDeviceName() string {
-	prefix := "md"
-	_, err := os.Stat(msStatPath)
-	if err == nil {
-		prefix = "ms"
+// CalculateNextDeviceName finds the next available md/ms device name.
+// subsystem selects the namespace:
+//
+//	"auto" -> "ms" if /proc/msstat exists (meshstor-md loaded), else "md".
+//	"md"   -> force md, regardless of /proc/msstat.
+//	"ms"   -> force ms, regardless of /proc/msstat (mdadm will fail later
+//	          if ms is genuinely unavailable; the caller is responsible
+//	          for invoking ResolveSubsystem first when that matters).
+//
+// The chosen namespace is scanned in both /dev/<prefix>[0-9][0-9][0-9]*
+// and /sys/block/<prefix>[0-9][0-9][0-9]* (sysfs catches stale arrays
+// whose /dev node has been removed but whose kernel state still reserves
+// the name) and the next sequential number is returned. md and ms are
+// independent kernel namespaces, so a number used in one does not
+// constrain the other.
+func CalculateNextDeviceName(subsystem string) string {
+	prefix := subsystem
+	if subsystem == SubsystemAuto || subsystem == "" {
+		prefix = SubsystemMD
+		_, err := os.Stat(msStatPath)
+		if err == nil {
+			prefix = SubsystemMS
+		}
 	}
 
 	devFiles, _ := filepath.Glob(mdDeviceGlob)

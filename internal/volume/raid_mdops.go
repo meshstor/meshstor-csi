@@ -19,7 +19,7 @@ import (
 )
 
 func CreateMDDevice(ctx context.Context, volumeID string, replicaCount int, stripeWidth int, localPartitions []blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
-	mdDeviceName := mdraid.CalculateNextDeviceName()
+	mdDeviceName := mdraid.CalculateNextDeviceName("auto")
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
@@ -243,7 +243,7 @@ func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 		return "", fmt.Errorf("%w: no partitions to assemble", volumeid.ErrInvalidVolumeID)
 	}
 
-	mdDeviceName := mdraid.CalculateNextDeviceName()
+	mdDeviceName := mdraid.CalculateNextDeviceName("auto")
 	err = mdraid.Assemble(ctx, mdDeviceName, allPartitionPaths)
 	if err != nil {
 		return "", err

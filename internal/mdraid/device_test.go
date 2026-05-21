@@ -57,7 +57,7 @@ func TestCalculateNextDeviceName(t *testing.T) {
 
 			withGlobs(t, dir, dir, "")
 
-			got := CalculateNextDeviceName()
+			got := CalculateNextDeviceName("auto")
 			if got != tt.expected {
 				t.Fatalf("CalculateNextDeviceName() = %q, want %q", got, tt.expected)
 			}
@@ -87,7 +87,7 @@ func TestCalculateNextDeviceName_SkipsSysfsReservedName(t *testing.T) {
 
 	withGlobs(t, devDir, sysDir, "")
 
-	got := CalculateNextDeviceName()
+	got := CalculateNextDeviceName("auto")
 	if got != "md103" {
 		t.Fatalf("CalculateNextDeviceName() = %q, want %q", got, "md103")
 	}
@@ -113,7 +113,7 @@ func TestCalculateNextDeviceName_PrefersMSWhenMSStatExists(t *testing.T) {
 
 	withGlobs(t, devDir, sysDir, msStat)
 
-	got := CalculateNextDeviceName()
+	got := CalculateNextDeviceName("auto")
 	if got != "ms103" {
 		t.Fatalf("CalculateNextDeviceName() = %q, want %q", got, "ms103")
 	}
@@ -143,4 +143,23 @@ func withGlobs(t *testing.T, devDir, sysDir, msStat string) {
 		sysBlockGlob = origSys
 		msStatPath = origMSStat
 	})
+}
+
+//nolint:paralleltest // tests modify glob/path globals
+func TestCalculateNextDeviceName_PinnedSubsystem(t *testing.T) {
+	devDir := t.TempDir()
+	sysDir := t.TempDir()
+
+	// /proc/msstat absent — auto would pick md. Pinning ms should still pick ms.
+	withGlobs(t, devDir, sysDir, "")
+
+	if got := CalculateNextDeviceName("ms"); got != "ms101" {
+		t.Fatalf("pinned ms: got %q, want %q", got, "ms101")
+	}
+	if got := CalculateNextDeviceName("md"); got != "md101" {
+		t.Fatalf("pinned md: got %q, want %q", got, "md101")
+	}
+	if got := CalculateNextDeviceName("auto"); got != "md101" {
+		t.Fatalf("auto with no msstat: got %q, want %q", got, "md101")
+	}
 }
