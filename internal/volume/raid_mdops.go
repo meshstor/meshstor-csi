@@ -18,8 +18,22 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-func CreateMDDevice(ctx context.Context, volumeID string, replicaCount int, stripeWidth int, localPartitions []blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo) (string, error) {
-	mdDeviceName := mdraid.CalculateNextDeviceName("auto")
+func CreateMDDevice(
+	ctx context.Context,
+	volumeID string,
+	replicaCount int,
+	stripeWidth int,
+	subsystem string,
+	bitmap string,
+	localPartitions []blkid.DeviceInfo,
+	connectedPartitions []blkid.DeviceInfo,
+) (string, error) {
+	chosenSubsystem, err := mdraid.ResolveSubsystem(subsystem, bitmap)
+	if err != nil {
+		return "", err
+	}
+
+	mdDeviceName := mdraid.CalculateNextDeviceName(chosenSubsystem)
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
@@ -30,7 +44,7 @@ func CreateMDDevice(ctx context.Context, volumeID string, replicaCount int, stri
 		return "", ErrNoPartitionsFound
 	}
 
-	err := mdraid.Create(ctx, mdDeviceName, mdDeviceUUID, replicaCount, stripeWidth, "auto", "auto", allPartitionPaths)
+	err = mdraid.Create(ctx, mdDeviceName, mdDeviceUUID, replicaCount, stripeWidth, chosenSubsystem, bitmap, allPartitionPaths)
 	if err != nil {
 		return "", err
 	}
