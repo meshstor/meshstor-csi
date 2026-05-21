@@ -456,7 +456,15 @@ func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID strin
 		return "", status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
 	}
 
-	mdDeviceName, err := AssembleMDDevice(ctx, nodeID, volumeID, localPartitions, nonEmptyPartitions)
+	mdDeviceName, err := AssembleMDDevice(
+		ctx,
+		nodeID,
+		volumeID,
+		k8s.EffectiveSubsystem(volumeCR),
+		k8s.EffectiveBitmap(volumeCR),
+		localPartitions,
+		nonEmptyPartitions,
+	)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to assemble MD device")
 		return "", status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)

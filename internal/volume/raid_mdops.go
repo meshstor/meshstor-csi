@@ -214,14 +214,27 @@ func StopMDDevicesForVolume(ctx context.Context, volumeID string) error {
 	return nil
 }
 
-func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, localPartitions []blkid.DeviceInfo, nonEmptyPartitions []blkid.DeviceInfo) (string, error) {
+func AssembleMDDevice(
+	ctx context.Context,
+	localNodeID string,
+	volumeID string,
+	subsystem string,
+	bitmap string,
+	localPartitions []blkid.DeviceInfo,
+	nonEmptyPartitions []blkid.DeviceInfo,
+) (string, error) {
+	chosenSubsystem, err := mdraid.ResolveSubsystem(subsystem, bitmap)
+	if err != nil {
+		return "", err
+	}
+
 	// Stop any pre-existing MD device claiming our partitions. Required
 	// because `mdadm --assemble` to a fresh /dev/{md,ms}M otherwise fails with
 	// "Found some drive for an array that is already active". Self-heal
 	// callers (FindOrAssembleMDDevice) have already invoked this; the call
 	// here is the safety net for the AddImportedPartitions path and any
 	// future caller.
-	err := StopMDDevicesForVolume(ctx, volumeID)
+	err = StopMDDevicesForVolume(ctx, volumeID)
 	if err != nil {
 		return "", err
 	}
@@ -257,7 +270,7 @@ func AssembleMDDevice(ctx context.Context, localNodeID string, volumeID string, 
 		return "", fmt.Errorf("%w: no partitions to assemble", volumeid.ErrInvalidVolumeID)
 	}
 
-	mdDeviceName := mdraid.CalculateNextDeviceName("auto")
+	mdDeviceName := mdraid.CalculateNextDeviceName(chosenSubsystem)
 	err = mdraid.Assemble(ctx, mdDeviceName, allPartitionPaths)
 	if err != nil {
 		return "", err

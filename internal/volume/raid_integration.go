@@ -47,11 +47,24 @@ func AddImportedPartitions(
 			continue
 		}
 		volumeCRIndex := slices.IndexFunc(volumeCRs, func(v meshstorv1.MeshStorVolume) bool { return v.Name == volumeID })
-		if volumeCRIndex >= 0 && len(localPartitions) > 0 && !HasAllLocalPartitions(&volumeCRs[volumeCRIndex], localPartitions) {
-			csilog.LogWarningS(volCtx, "local partitions count does not match stripeWidth",
-				"localPartitions", len(localPartitions), "stripeWidth", max(volumeCRs[volumeCRIndex].Spec.StripeWidth, 1))
+		if volumeCRIndex < 0 {
+			csilog.LogWarningS(volCtx, "volume CR not found, skipping assemble", "volumeID", volumeID)
+			continue
 		}
-		_, err = AssembleMDDevice(volCtx, localNodeID, volumeID, localPartitions, partitions)
+		volumeCR := &volumeCRs[volumeCRIndex]
+		if len(localPartitions) > 0 && !HasAllLocalPartitions(volumeCR, localPartitions) {
+			csilog.LogWarningS(volCtx, "local partitions count does not match stripeWidth",
+				"localPartitions", len(localPartitions), "stripeWidth", max(volumeCR.Spec.StripeWidth, 1))
+		}
+		_, err = AssembleMDDevice(
+			volCtx,
+			localNodeID,
+			volumeID,
+			k8s.EffectiveSubsystem(volumeCR),
+			k8s.EffectiveBitmap(volumeCR),
+			localPartitions,
+			partitions,
+		)
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to assemble MD device")
 			continue
