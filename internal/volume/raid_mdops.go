@@ -287,8 +287,13 @@ func AssembleMDDevice(
 		return "", fmt.Errorf("%w: no partitions to assemble", volumeid.ErrInvalidVolumeID)
 	}
 
+	// Hold mdNameMutex across allocate+assemble for the same reason as
+	// CreateMDDevice: the allocated name is not reserved until mdadm registers
+	// the array in /sys/block.
+	mdNameMutex.Lock()
 	mdDeviceName := mdraid.CalculateNextDeviceName(chosenSubsystem)
 	err = mdraid.Assemble(ctx, mdDeviceName, allPartitionPaths)
+	mdNameMutex.Unlock()
 	if err != nil {
 		return "", err
 	}
