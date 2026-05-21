@@ -468,3 +468,45 @@ func TestParseVolumeContextString_UnknownField(t *testing.T) {
 		t.Fatal("unknown field: expected error, got nil")
 	}
 }
+
+func TestEffectiveSubsystem(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", "auto"},
+		{"auto", "auto"},
+		{"md", "md"},
+		{"ms", "ms"},
+	}
+	for _, testCase := range cases {
+		volumeCR := &meshstorv1.MeshStorVolume{Spec: meshstorv1.MeshStorVolumeSpec{Subsystem: testCase.in}}
+		got := k8s.EffectiveSubsystem(volumeCR)
+		if got != testCase.want {
+			t.Fatalf("EffectiveSubsystem(%q) = %q, want %q", testCase.in, got, testCase.want)
+		}
+	}
+}
+
+func TestEffectiveBitmap(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", "auto"},
+		{"auto", "auto"},
+		{"internal", "internal"},
+		{"lockless", "lockless"},
+	}
+	for _, testCase := range cases {
+		volumeCR := &meshstorv1.MeshStorVolume{Spec: meshstorv1.MeshStorVolumeSpec{Bitmap: testCase.in}}
+		got := k8s.EffectiveBitmap(volumeCR)
+		if got != testCase.want {
+			t.Fatalf("EffectiveBitmap(%q) = %q, want %q", testCase.in, got, testCase.want)
+		}
+	}
+}

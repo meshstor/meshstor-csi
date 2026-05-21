@@ -282,6 +282,27 @@ func ParseVolumeContextString(volumeContext map[string]string, fieldName string)
 	return "", fmt.Errorf("%w: %s=%q", ErrInvalidVolumeValue, fieldName, value)
 }
 
+// EffectiveSubsystem returns Spec.Subsystem, coercing legacy empty CRs
+// (created before the field existed) to SubsystemDefaultValue. Never
+// returns an empty string.
+func EffectiveSubsystem(volumeCR *meshstorv1.MeshStorVolume) string {
+	if volumeCR == nil || volumeCR.Spec.Subsystem == "" {
+		return SubsystemDefaultValue
+	}
+
+	return volumeCR.Spec.Subsystem
+}
+
+// EffectiveBitmap returns Spec.Bitmap, coercing legacy empty CRs to
+// BitmapDefaultValue. Never returns an empty string.
+func EffectiveBitmap(volumeCR *meshstorv1.MeshStorVolume) string {
+	if volumeCR == nil || volumeCR.Spec.Bitmap == "" {
+		return BitmapDefaultValue
+	}
+
+	return volumeCR.Spec.Bitmap
+}
+
 // GetStartIndexFromStartingToken returns the start index for pagination.
 func GetStartIndexFromStartingToken(volumeList []meshstorv1.MeshStorVolume, startingToken string) (int, error) {
 	if startingToken == "" {
