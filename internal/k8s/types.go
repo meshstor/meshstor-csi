@@ -80,6 +80,10 @@ const (
 	MemberMissingTimeoutContextKey   = "memberMissingTimeout"
 	MemberMissingTimeoutDefaultValue = 900 // seconds (15 minutes)
 	MemberMissingTimeoutMinimumValue = 60  // seconds (1 minute)
+	SubsystemContextKey              = "subsystem"
+	SubsystemDefaultValue            = "auto"
+	BitmapContextKey                 = "bitmap"
+	BitmapDefaultValue               = "auto"
 )
 
 //nolint:gochecknoglobals // it is constant...
@@ -87,6 +91,11 @@ var (
 	MountedPartitionStates   = []string{StateSyncing, StateSynced, StateIdleSpare, StateFaulty, StateWantReplacement}
 	MountablePartitionStates = []string{StateCreated, StateMissing, StateSyncing, StateSynced, StateIdleSpare, StateFaulty, StateWantReplacement, StateReplacing}
 	ReplacedPartitionStates  = []string{StateWantReplacement, StateReplacing, StateDeleting}
+
+	//nolint:gochecknoglobals // per-field allow-lists for string StorageClass params
+	allowedSubsystemValues = []string{"auto", "md", "ms"}
+	//nolint:gochecknoglobals // per-field allow-lists for string StorageClass params
+	allowedBitmapValues = []string{"auto", "internal", "lockless"}
 )
 
 // RemotePartition holds the minimal info for a remote partition extracted from
