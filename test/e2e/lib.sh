@@ -622,6 +622,8 @@ setup_namespace() {
 		kubectl get secret -n "${CSI_NAMESPACE}" ghcr.io -o json \
 			| jq 'del(.metadata.namespace,.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp)' \
 			| kubectl apply -n "${TEST_NAMESPACE}" -f - >&2
+		kubectl patch -n "${TEST_NAMESPACE}" serviceaccount default \
+			--type merge -p '{"imagePullSecrets":[{"name":"ghcr.io"}]}' >&2
 	fi
 }
 
