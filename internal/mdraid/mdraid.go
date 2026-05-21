@@ -122,10 +122,28 @@ import (
 //	                                CPU bottleneck > ~300k IOPS). Set via
 //	                                host udev rule, not mdadm CLI — see
 //	                                docs/getting-started/prerequisites.md.
-func Create(ctx context.Context, deviceName string, uuid string, replicaCount int, stripeWidth int, partitionPaths []string) error {
-	level, layout, raidDevices, err := DetermineRAIDLevel(replicaCount, stripeWidth)
+func Create(ctx context.Context, deviceName string, uuid string, replicaCount int, stripeWidth int, subsystem string, bitmap string, partitionPaths []string) error {
+	commandArgs, err := buildCreateArgs(deviceName, uuid, replicaCount, stripeWidth, subsystem, bitmap, partitionPaths)
 	if err != nil {
 		return err
+	}
+
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mdadm create failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+	devicecache.Invalidate(ctx)
+
+	return nil
+}
+
+// buildCreateArgs constructs the argv for `mdadm --create`. Pure function
+// for testability — Create wraps it and execs the result.
+func buildCreateArgs(deviceName, uuid string, replicaCount, stripeWidth int, subsystem, bitmap string, partitionPaths []string) ([]string, error) {
+	level, layout, raidDevices, err := DetermineRAIDLevel(replicaCount, stripeWidth)
+	if err != nil {
+		return nil, err
 	}
 
 	// Pad with "missing" placeholders up to the effective raid-devices count
@@ -136,14 +154,18 @@ func Create(ctx context.Context, deviceName string, uuid string, replicaCount in
 		allPaths = append(allPaths, "missing")
 	}
 
-	commandArgs := make([]string, 0, 18+len(allPaths)) //nolint:mnd // mdadm CLI arguments plus partitions
-	commandArgs = append(commandArgs, "mdadm", "--verbose", "--create", "--level="+level)
-	commandArgs = append(commandArgs,
+	args := make([]string, 0, 20+len(allPaths)) //nolint:mnd // mdadm CLI arguments plus partitions
+	args = append(args,
+		"mdadm",
+		"--subsys="+subsystem,
+		"--verbose",
+		"--create",
+		"--level="+level,
 		"--raid-devices="+strconv.Itoa(raidDevices),
 		"--metadata=1.2",
 		"--homehost=any",
 		"--assume-clean",
-		"--bitmap=auto",
+		"--bitmap="+bitmap,
 		"--bitmap-chunk=128M",
 		"--consistency-policy=bitmap",
 		"--failfast",
@@ -151,20 +173,13 @@ func Create(ctx context.Context, deviceName string, uuid string, replicaCount in
 	if layout != "" {
 		// RAID10: set chunk=64K to match XFS su=64k. --chunk is silently
 		// ignored on RAID1 (mdadm(8)).
-		commandArgs = append(commandArgs, "--chunk=64", "--layout="+layout)
+		args = append(args, "--chunk=64", "--layout="+layout)
 	}
-	commandArgs = append(commandArgs, "--uuid", uuid)
-	commandArgs = append(commandArgs, filepath.Join("/dev", deviceName))
-	commandArgs = append(commandArgs, allPaths...)
+	args = append(args, "--uuid", uuid)
+	args = append(args, filepath.Join("/dev", deviceName))
+	args = append(args, allPaths...)
 
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("mdadm create failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
-	}
-	devicecache.Invalidate(ctx)
-
-	return nil
+	return args, nil
 }
 
 // Assemble runs `mdadm --assemble --run` to reassemble an existing RAID device

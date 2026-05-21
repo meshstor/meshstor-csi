@@ -30,7 +30,7 @@ func CreateMDDevice(ctx context.Context, volumeID string, replicaCount int, stri
 		return "", ErrNoPartitionsFound
 	}
 
-	err := mdraid.Create(ctx, mdDeviceName, mdDeviceUUID, replicaCount, stripeWidth, allPartitionPaths)
+	err := mdraid.Create(ctx, mdDeviceName, mdDeviceUUID, replicaCount, stripeWidth, "auto", "auto", allPartitionPaths)
 	if err != nil {
 		return "", err
 	}
