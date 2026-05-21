@@ -86,6 +86,12 @@ spec:
           spec:
             description: MeshStorVolumeSpec defines the desired state of MeshStorVolume.
             properties:
+              bitmap:
+                description: |-
+                  Bitmap selects the mdadm write-intent bitmap mode ("auto",
+                  "internal", or "lockless"). Legacy CRs may be empty; read via
+                  k8s.EffectiveBitmap which coerces to "auto". Immutable after creation.
+                type: string
               capacityBytes:
                 format: int64
                 type: integer
@@ -103,6 +109,12 @@ spec:
                 type: integer
               stripeWidth:
                 type: integer
+              subsystem:
+                description: |-
+                  Subsystem pins the kernel RAID subsystem ("auto", "md", or "ms").
+                  Legacy CRs may be empty; read via k8s.EffectiveSubsystem which
+                  coerces to "auto". Immutable after creation.
+                type: string
             required:
             - capacityBytes
             - memberMissingTimeout

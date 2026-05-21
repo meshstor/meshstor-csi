@@ -11,12 +11,20 @@ import (
 
 // MeshStorVolumeSpec defines the desired state of MeshStorVolume.
 type MeshStorVolumeSpec struct {
-	CapacityBytes        int64        `json:"capacityBytes"`
-	ReplicaCount         int          `json:"replicaCount"`
-	StripeWidth          int          `json:"stripeWidth"`
-	MemberMissingTimeout int          `json:"memberMissingTimeout"`
-	FormattedAt          *metav1.Time `json:"formattedAt,omitempty"`
-	NVMEoFNamespaceIDs   []uint32     `json:"nvmeofNamespaceIDs"` //nolint:tagliatelle // CRD renders as int32 (OpenAPI limit, values in [1,8192])
+	CapacityBytes        int64 `json:"capacityBytes"`
+	ReplicaCount         int   `json:"replicaCount"`
+	StripeWidth          int   `json:"stripeWidth"`
+	MemberMissingTimeout int   `json:"memberMissingTimeout"`
+	// Subsystem pins the kernel RAID subsystem ("auto", "md", or "ms").
+	// Legacy CRs may be empty; read via k8s.EffectiveSubsystem which
+	// coerces to "auto". Immutable after creation.
+	Subsystem string `json:"subsystem,omitempty"`
+	// Bitmap selects the mdadm write-intent bitmap mode ("auto",
+	// "internal", or "lockless"). Legacy CRs may be empty; read via
+	// k8s.EffectiveBitmap which coerces to "auto". Immutable after creation.
+	Bitmap             string       `json:"bitmap,omitempty"`
+	FormattedAt        *metav1.Time `json:"formattedAt,omitempty"`
+	NVMEoFNamespaceIDs []uint32     `json:"nvmeofNamespaceIDs"` //nolint:tagliatelle // CRD renders as int32 (OpenAPI limit, values in [1,8192])
 }
 
 // MeshStorVolumeStatus defines the observed state of MeshStorVolume.
