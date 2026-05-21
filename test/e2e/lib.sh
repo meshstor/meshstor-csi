@@ -629,7 +629,8 @@ setup_namespace() {
 
 setup_storageclass() {
 	log "Creating StorageClass ${STORAGE_CLASS}"
-	cat <<EOF | kubectl apply -f -
+	{
+		cat <<EOF
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -644,6 +645,9 @@ parameters:
   replicaCount: "${REPLICA_COUNT}"
   stripeWidth: "${STRIPE_WIDTH}"
 EOF
+		[ -n "${SUBSYSTEM:-}" ] && printf '  subsystem: "%s"\n' "${SUBSYSTEM}"
+		[ -n "${BITMAP:-}" ] && printf '  bitmap: "%s"\n' "${BITMAP}"
+	} | kubectl apply -f -
 }
 
 setup_test_env() {
@@ -2037,8 +2041,10 @@ delete_pvc() {
 # create_storageclass creates a StorageClass with custom parameters.
 create_storageclass() {
 	local name="$1" replica_count="$2" stripe_width="${3:-1}"
-	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width})"
-	cat <<EOF | kubectl apply -f -
+	local subsystem="${4:-}" bitmap="${5:-}"
+	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width}, subsystem=${subsystem:-<default>}, bitmap=${bitmap:-<default>})"
+	{
+		cat <<EOF
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -2053,6 +2059,9 @@ parameters:
   replicaCount: "${replica_count}"
   stripeWidth: "${stripe_width}"
 EOF
+		[ -n "${subsystem}" ] && printf '  subsystem: "%s"\n' "${subsystem}"
+		[ -n "${bitmap}" ] && printf '  bitmap: "%s"\n' "${bitmap}"
+	} | kubectl apply -f -
 }
 
 # delete_storageclass deletes a StorageClass by name.
