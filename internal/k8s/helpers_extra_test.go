@@ -403,3 +403,68 @@ func TestGetMemberMissingTimeout(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestParseVolumeContextString_Subsystem(t *testing.T) {
+	t.Parallel()
+
+	// Absent key returns the field default.
+	val, err := k8s.ParseVolumeContextString(map[string]string{}, k8s.SubsystemContextKey)
+	if err != nil {
+		t.Fatalf("absent key: unexpected error: %v", err)
+	}
+	if val != "auto" {
+		t.Fatalf("absent key: got %q, want %q", val, "auto")
+	}
+
+	for _, value := range []string{"auto", "md", "ms"} {
+		got, err := k8s.ParseVolumeContextString(map[string]string{k8s.SubsystemContextKey: value}, k8s.SubsystemContextKey)
+		if err != nil {
+			t.Fatalf("value %q: unexpected error: %v", value, err)
+		}
+		if got != value {
+			t.Fatalf("value %q: got %q", value, got)
+		}
+	}
+
+	_, err = k8s.ParseVolumeContextString(map[string]string{k8s.SubsystemContextKey: "garbage"}, k8s.SubsystemContextKey)
+	if err == nil {
+		t.Fatal("unknown value: expected error, got nil")
+	}
+}
+
+func TestParseVolumeContextString_Bitmap(t *testing.T) {
+	t.Parallel()
+
+	val, err := k8s.ParseVolumeContextString(map[string]string{}, k8s.BitmapContextKey)
+	if err != nil {
+		t.Fatalf("absent key: unexpected error: %v", err)
+	}
+	if val != "auto" {
+		t.Fatalf("absent key: got %q, want %q", val, "auto")
+	}
+
+	for _, value := range []string{"auto", "internal", "lockless"} {
+		got, err := k8s.ParseVolumeContextString(map[string]string{k8s.BitmapContextKey: value}, k8s.BitmapContextKey)
+		if err != nil {
+			t.Fatalf("value %q: unexpected error: %v", value, err)
+		}
+		if got != value {
+			t.Fatalf("value %q: got %q", value, got)
+		}
+	}
+
+	for _, bad := range []string{"none", "clustered", "garbage", ""} {
+		_, err = k8s.ParseVolumeContextString(map[string]string{k8s.BitmapContextKey: bad}, k8s.BitmapContextKey)
+		if err == nil {
+			t.Fatalf("value %q: expected error, got nil", bad)
+		}
+	}
+}
+
+func TestParseVolumeContextString_UnknownField(t *testing.T) {
+	t.Parallel()
+	_, err := k8s.ParseVolumeContextString(map[string]string{}, "nopeField")
+	if err == nil {
+		t.Fatal("unknown field: expected error, got nil")
+	}
+}

@@ -251,6 +251,37 @@ func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) 
 	return value, nil
 }
 
+// ParseVolumeContextString returns the StorageClass value for fieldName
+// after validating it against the per-field allow-list. Absent keys
+// return the field's default (e.g. "auto"). An empty string in the map
+// is treated as an explicit invalid value and rejected.
+func ParseVolumeContextString(volumeContext map[string]string, fieldName string) (string, error) {
+	var defaultValue string
+	var allowed []string
+
+	switch fieldName {
+	case SubsystemContextKey:
+		defaultValue = SubsystemDefaultValue
+		allowed = allowedSubsystemValues
+	case BitmapContextKey:
+		defaultValue = BitmapDefaultValue
+		allowed = allowedBitmapValues
+	default:
+		return "", fmt.Errorf("%w: %s", ErrInvalidFieldName, fieldName)
+	}
+
+	value, ok := volumeContext[fieldName]
+	if !ok {
+		return defaultValue, nil
+	}
+
+	if slices.Contains(allowed, value) {
+		return value, nil
+	}
+
+	return "", fmt.Errorf("%w: %s=%q", ErrInvalidVolumeValue, fieldName, value)
+}
+
 // GetStartIndexFromStartingToken returns the start index for pagination.
 func GetStartIndexFromStartingToken(volumeList []meshstorv1.MeshStorVolume, startingToken string) (int, error) {
 	if startingToken == "" {
