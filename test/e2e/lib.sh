@@ -1177,25 +1177,20 @@ assert_no_resource_leaks() {
 	local all_nodes
 	all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
 
+	# NVMe-oF subsystems (host controllers) and nvmet targets are intentionally
+	# long-lived shared infrastructure: their NQN is keyed per node-pair
+	# (nqn:transport:source:target), so one controller/subsystem multiplexes
+	# every partition flowing between two nodes. An empty controller/subsystem
+	# left after a partition departs is reused by the next one, not a leak — so
+	# they are deliberately not audited here. Only MD devices and partition CRs
+	# are per-volume and must return to baseline.
 	for node in ${all_nodes}; do
-		local b_nvmeof a_nvmeof b_md a_md b_target a_target
-		b_nvmeof=$(cat "${before_dir}/${node}.nvmeof_count" 2>/dev/null) || b_nvmeof=0
-		a_nvmeof=$(cat "${after_dir}/${node}.nvmeof_count" 2>/dev/null) || a_nvmeof=0
+		local b_md a_md
 		b_md=$(cat "${before_dir}/${node}.md_count" 2>/dev/null) || b_md=0
 		a_md=$(cat "${after_dir}/${node}.md_count" 2>/dev/null) || a_md=0
-		b_target=$(cat "${before_dir}/${node}.target_count" 2>/dev/null) || b_target=0
-		a_target=$(cat "${after_dir}/${node}.target_count" 2>/dev/null) || a_target=0
 
-		if [ "${a_nvmeof}" -gt "${b_nvmeof}" ]; then
-			log "  FAIL: ${node} NVMe-oF subsystems leaked: ${b_nvmeof} -> ${a_nvmeof}"
-			ok=false
-		fi
 		if [ "${a_md}" -gt "${b_md}" ]; then
 			log "  FAIL: ${node} MD devices leaked: ${b_md} -> ${a_md}"
-			ok=false
-		fi
-		if [ "${a_target}" -gt "${b_target}" ]; then
-			log "  FAIL: ${node} NVMe-oF targets leaked: ${b_target} -> ${a_target}"
 			ok=false
 		fi
 	done
