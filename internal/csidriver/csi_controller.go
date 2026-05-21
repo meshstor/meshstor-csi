@@ -82,6 +82,18 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse member missing timeout: %v", err)
 	}
 
+	subsystem, err := k8s.ParseVolumeContextString(req.GetParameters(), k8s.SubsystemContextKey)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to parse subsystem")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse subsystem: %v", err)
+	}
+
+	bitmap, err := k8s.ParseVolumeContextString(req.GetParameters(), k8s.BitmapContextKey)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to parse bitmap")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse bitmap: %v", err)
+	}
+
 	capacityRange := req.GetCapacityRange()
 	if capacityRange == nil {
 		csilog.LogErrorS(ctx, nil, "CapacityRange cannot be empty")
@@ -113,7 +125,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 			return nil, err
 		}
 
-		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth, memberMissingTimeout)
+		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth, memberMissingTimeout, subsystem, bitmap)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create volume CR")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)
