@@ -36,6 +36,12 @@ var (
 // the name) and the next sequential number is returned. md and ms are
 // independent kernel namespaces, so a number used in one does not
 // constrain the other.
+//
+// The returned name is NOT reserved: it only becomes visible to a subsequent
+// call once mdadm --create/--assemble registers the array in /sys/block.
+// Concurrent callers must therefore serialize allocation through to
+// materialization (see volume.mdNameMutex) or two of them will receive the
+// same name.
 func CalculateNextDeviceName(subsystem string) string {
 	prefix := subsystem
 	if subsystem == SubsystemAuto || subsystem == "" {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
@@ -17,6 +18,16 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
+
+// mdNameMutex serializes MD device-name allocation across the concurrent
+// NodeStage / NodePublish-self-heal / reconciler paths. The name returned by
+// mdraid.CalculateNextDeviceName is not reserved until mdadm registers the
+// array in /sys/block, so allocation and the mdadm create/assemble that
+// consumes it must run as one critical section — otherwise two volumes can
+// receive the same name and collide on /dev/{md,ms}N.
+//
+//nolint:gochecknoglobals // process-wide lock for the shared md-name namespace
+var mdNameMutex sync.Mutex
 
 func CreateMDDevice(
 	ctx context.Context,
@@ -33,7 +44,6 @@ func CreateMDDevice(
 		return "", err
 	}
 
-	mdDeviceName := mdraid.CalculateNextDeviceName(chosenSubsystem)
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
@@ -44,7 +54,14 @@ func CreateMDDevice(
 		return "", ErrNoPartitionsFound
 	}
 
+	// Hold mdNameMutex across allocate+create so a concurrent allocation cannot
+	// pick the same name before mdadm has registered this array in /sys/block.
+	// Released before the slower WaitForMDDevice: by the time mdadm --create
+	// returns, /sys/block/<name> exists, so the next allocation already sees it.
+	mdNameMutex.Lock()
+	mdDeviceName := mdraid.CalculateNextDeviceName(chosenSubsystem)
 	err = mdraid.Create(ctx, mdDeviceName, mdDeviceUUID, replicaCount, stripeWidth, chosenSubsystem, bitmap, allPartitionPaths)
+	mdNameMutex.Unlock()
 	if err != nil {
 		return "", err
 	}
