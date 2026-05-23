@@ -142,9 +142,20 @@ func sortDevicesByFreeSpace(devices []meshstorv1.MeshStorNodeDevice) {
 	})
 }
 
+// filterDevicesBySectorSize keeps only devices whose SectorSize matches the
+// volume's (see blkid.SectorSizeMatches: a 0 sectorSize — unconstrained — or a
+// 0 device SectorSize — unknown/legacy — both match; a known mismatch is
+// dropped).
+func filterDevicesBySectorSize(devices []meshstorv1.MeshStorNodeDevice, sectorSize uint16) []meshstorv1.MeshStorNodeDevice {
+	return lo.Filter(devices, func(device meshstorv1.MeshStorNodeDevice, _ int) bool {
+		return blkid.SectorSizeMatches(sectorSize, device.Spec.SectorSize)
+	})
+}
+
 // selectAvailableDevices returns block devices suitable for partition creation.
 // When excludeOccupied is true, drives that already hold a partition listed in
-// existingPartitions are filtered out.
+// existingPartitions are filtered out. Only devices whose SectorSize equals
+// sectorSize are considered (sectorSize == 0 is unconstrained).
 //
 //nolint:revive // yes, excludeOccupied is control flag
 func selectAvailableDevices(
@@ -153,11 +164,13 @@ func selectAvailableDevices(
 	partitionSize uint64,
 	existingPartitions []blkid.DeviceInfo,
 	excludeOccupied bool,
+	sectorSize uint16,
 ) ([]meshstorv1.MeshStorNodeDevice, error) {
 	selectedBlockDevices, err := localNode.GetSelectedDevices(ctx, partitionSize)
 	if err != nil {
 		return nil, err
 	}
+	selectedBlockDevices = filterDevicesBySectorSize(selectedBlockDevices, sectorSize)
 
 	if !excludeOccupied {
 		sortDevicesByFreeSpace(selectedBlockDevices)
@@ -274,7 +287,7 @@ func CreateLocalPartitions(
 		return nil, err
 	}
 
-	availableDevices, err := selectAvailableDevices(volCtx, localNode, partitionSize, localPartitions, true)
+	availableDevices, err := selectAvailableDevices(volCtx, localNode, partitionSize, localPartitions, true, volumeCR.Spec.SectorSize)
 	if err != nil {
 		return nil, err
 	}

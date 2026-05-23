@@ -50,7 +50,7 @@ func TestCreateLocalPartitions_ConsumerNoStateRequestedSkipsCreation(t *testing.
 
 	selectCalls := 0
 	patches.ApplyFunc(selectAvailableDevices,
-		func(_ context.Context, _ nodeinfo.NodeInfo, _ uint64, _ []blkid.DeviceInfo, _ bool) ([]meshstorv1.MeshStorNodeDevice, error) {
+		func(_ context.Context, _ nodeinfo.NodeInfo, _ uint64, _ []blkid.DeviceInfo, _ bool, _ uint16) ([]meshstorv1.MeshStorNodeDevice, error) {
 			selectCalls++
 
 			return nil, nil
@@ -104,7 +104,7 @@ func TestCreateLocalPartitions_ConsumerStateRequestedTriggersCreation(t *testing
 	t.Cleanup(patches.Reset)
 
 	patches.ApplyFunc(selectAvailableDevices,
-		func(_ context.Context, _ nodeinfo.NodeInfo, _ uint64, _ []blkid.DeviceInfo, _ bool) ([]meshstorv1.MeshStorNodeDevice, error) {
+		func(_ context.Context, _ nodeinfo.NodeInfo, _ uint64, _ []blkid.DeviceInfo, _ bool, _ uint16) ([]meshstorv1.MeshStorNodeDevice, error) {
 			return []meshstorv1.MeshStorNodeDevice{
 				{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1"}},
 				{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme1n1"}},
@@ -158,7 +158,7 @@ func TestCreateLocalPartitions_OwnerGapFill(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	patches.ApplyFunc(selectAvailableDevices,
-		func(_ context.Context, _ nodeinfo.NodeInfo, _ uint64, _ []blkid.DeviceInfo, _ bool) ([]meshstorv1.MeshStorNodeDevice, error) {
+		func(_ context.Context, _ nodeinfo.NodeInfo, _ uint64, _ []blkid.DeviceInfo, _ bool, _ uint16) ([]meshstorv1.MeshStorNodeDevice, error) {
 			return []meshstorv1.MeshStorNodeDevice{
 				{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1"}},
 				{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme1n1"}},

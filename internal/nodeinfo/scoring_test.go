@@ -109,7 +109,7 @@ func TestScoreNodes(t *testing.T) {
 		t.Parallel()
 
 		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
-		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1, 0)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 
 		if len(ranked) < 2 {
@@ -129,7 +129,7 @@ func TestScoreNodes(t *testing.T) {
 		t.Parallel()
 
 		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
-		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1, 0)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 
 		for _, nodeID := range ranked {
@@ -143,7 +143,7 @@ func TestScoreNodes(t *testing.T) {
 		t.Parallel()
 
 		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
-		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1, 0)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 
 		for _, nodeID := range ranked {
@@ -157,7 +157,7 @@ func TestScoreNodes(t *testing.T) {
 		t.Parallel()
 
 		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
-		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1, 0)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 
 		for _, nodeID := range ranked {
@@ -171,7 +171,7 @@ func TestScoreNodes(t *testing.T) {
 		t.Parallel()
 
 		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
-		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1, 0)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 
 		for _, nodeID := range ranked {
@@ -185,7 +185,7 @@ func TestScoreNodes(t *testing.T) {
 		t.Parallel()
 
 		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
-		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1, 0)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 
 		for _, nodeID := range ranked {
@@ -200,7 +200,7 @@ func TestScoreNodes(t *testing.T) {
 
 		capacityBytes := uint64(1 * 1024 * 1024 * 1024) // 1Gi
 		// Request 2 drives per stripe - tcp-node only has 1 drive
-		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 2)
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 2, 0)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 
 		for _, nodeID := range ranked {
@@ -219,7 +219,7 @@ func TestScoreNodes(t *testing.T) {
 		t.Parallel()
 
 		capacityBytes := uint64(100 * 1024 * 1024 * 1024) // 100Gi - larger than any node
-		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+		scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1, 0)
 		ranked := nodeinfo.RankedNodeIDs(scores)
 
 		if len(ranked) != 0 {
@@ -438,7 +438,7 @@ func TestScoreNodesRespectsRelocationReserve(t *testing.T) {
 	}
 
 	capacityBytes := uint64(10 * 1024 * 1024 * 1024) // 10Gi — well below 50Gi free
-	scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1)
+	scores := nodeinfo.ScoreNodes(ctx, nodes, "local-node", capacityBytes, 1, 0)
 	ranked := nodeinfo.RankedNodeIDs(scores)
 
 	contains := func(id string) bool {
@@ -453,5 +453,32 @@ func TestScoreNodesRespectsRelocationReserve(t *testing.T) {
 	}
 	if contains("low-reserve-node") {
 		t.Errorf("low-reserve-node should be filtered out by reserve gate; got %v", ranked)
+	}
+}
+
+func TestScoreNodesFiltersBySectorSize(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dev := func(name string, size uint16) meshstorv1.MeshStorNodeDevice {
+		return meshstorv1.MeshStorNodeDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", SectorSize: size},
+			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+		}
+	}
+	nodes := map[string]nodeinfo.NodeInfo{
+		"node-4k":   {NodeID: "node-4k", Ready: true, IsTCPReachable: true, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{dev("node-4k-d", 4096)}},
+		"node-512":  {NodeID: "node-512", Ready: true, IsTCPReachable: true, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{dev("node-512-d", 512)}},
+		"node-0lbs": {NodeID: "node-0lbs", Ready: true, IsTCPReachable: true, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{dev("node-0lbs-d", 0)}},
+	}
+	// A 4096 volume keeps only node-4k. node-512 (known mismatch) and node-0lbs
+	// (unconfirmable LBS) are both excluded — declared sectorSize is authoritative.
+	ranked := nodeinfo.RankedNodeIDs(nodeinfo.ScoreNodes(ctx, nodes, "local-node", 1<<20, 1, 4096))
+	if slices.Contains(ranked, "node-512") || slices.Contains(ranked, "node-0lbs") {
+		t.Fatalf("node-512 and node-0lbs must be excluded by a 4096 volume; got %v", ranked)
+	}
+	if !slices.Contains(ranked, "node-4k") {
+		t.Fatalf("node-4k (match) must be kept; got %v", ranked)
 	}
 }

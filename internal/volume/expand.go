@@ -244,7 +244,7 @@ func createExpansionPartition(
 		existingDrives[p.ParentName] = true
 	}
 
-	selectedDevices, err := selectAvailableDevices(ctx, localNode, targetSize, existingPartitions, false)
+	selectedDevices, err := selectAvailableDevices(ctx, localNode, targetSize, existingPartitions, false, volumeCR.Spec.SectorSize)
 	if err != nil {
 		return nil, fmt.Errorf("failed to select available devices: %w", err)
 	}

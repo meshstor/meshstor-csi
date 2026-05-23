@@ -345,3 +345,32 @@ func TestCountLocalPartitions_FiltersStateDeleting(t *testing.T) {
 		})
 	}
 }
+
+func TestFilterDevicesBySectorSize(t *testing.T) {
+	t.Parallel()
+
+	devs := []meshstorv1.MeshStorNodeDevice{
+		{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "a", SectorSize: 512}},
+		{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "b", SectorSize: 4096}},
+	}
+	got := filterDevicesBySectorSize(devs, 4096)
+	if len(got) != 1 || got[0].Spec.Device != "b" {
+		t.Fatalf("want only b, got %+v", got)
+	}
+	if len(filterDevicesBySectorSize(devs, 0)) != 2 {
+		t.Fatal("sectorSize 0 must be unconstrained")
+	}
+
+	// A device with an unknown (0) SectorSize is excluded for a constrained
+	// volume: declared sectorSize is authoritative, so an unconfirmable device
+	// must not seed or join the array.
+	withUnknown := []meshstorv1.MeshStorNodeDevice{
+		{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "a", SectorSize: 512}},
+		{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "b", SectorSize: 4096}},
+		{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "z", SectorSize: 0}},
+	}
+	got = filterDevicesBySectorSize(withUnknown, 4096)
+	if len(got) != 1 || got[0].Spec.Device != "b" {
+		t.Fatalf("want only b (4096); 512 and unknown(0) dropped; got %+v", got)
+	}
+}

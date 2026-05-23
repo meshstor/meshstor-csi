@@ -97,6 +97,7 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 	volumeCR.Name = "pvc-test-expand"
 	volumeCR.Spec.CapacityBytes = 2 << 30 // 2 GiB target
 	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Spec.SectorSize = 4096
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -113,9 +114,14 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 			}, nil
 		})
 
-	// selectAvailableDevices: return a device with enough space
+	// selectAvailableDevices: return a device with enough space, and assert the
+	// volume's sector size is threaded through (regression guard for the arg).
 	patches.ApplyFunc(selectAvailableDevices,
-		func(_ context.Context, _ nodeinfo.NodeInfo, _ uint64, _ []blkid.DeviceInfo, _ bool) ([]meshstorv1.MeshStorNodeDevice, error) {
+		func(_ context.Context, _ nodeinfo.NodeInfo, _ uint64, _ []blkid.DeviceInfo, _ bool, sectorSize uint16) ([]meshstorv1.MeshStorNodeDevice, error) {
+			if sectorSize != volumeCR.Spec.SectorSize {
+				t.Fatalf("selectAvailableDevices got sectorSize=%d, want %d", sectorSize, volumeCR.Spec.SectorSize)
+			}
+
 			return []meshstorv1.MeshStorNodeDevice{
 				{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1"}},
 			}, nil

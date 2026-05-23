@@ -10,6 +10,7 @@ import (
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -34,6 +35,7 @@ func ScoreNodes(
 	localNodeID string,
 	capacityBytes uint64,
 	stripeWidth int,
+	sectorSize uint16,
 ) []NodeScore {
 	scores := make([]NodeScore, 0, len(nodes))
 	for nodeID, node := range nodes {
@@ -71,7 +73,7 @@ func ScoreNodes(
 		// Count drives with sufficient free space.
 		// For remote nodes we use PreSelectedDevices and their BiggestUsableFreeSpace
 		// from the MeshStorNodeDevice status to avoid probing remote disks.
-		drivesWithSpace := countDrivesWithCapacity(node, capacityBytes)
+		drivesWithSpace, sectorMismatch := countDrivesWithCapacity(node, capacityBytes, sectorSize)
 		score.DrivesWithSpace = drivesWithSpace
 		score.HasEnoughSpace = drivesWithSpace >= stripeWidth
 
@@ -80,6 +82,8 @@ func ScoreNodes(
 				"nodeID", nodeID,
 				"drivesWithSpace", drivesWithSpace,
 				"stripeWidth", stripeWidth,
+				"sectorSize", sectorSize,
+				"drivesExcludedForSectorSize", sectorMismatch,
 			)
 
 			continue
@@ -144,25 +148,29 @@ func RankedNodeIDs(scores []NodeScore) []string {
 	return nodeIDs
 }
 
-// countDrivesWithCapacity counts the number of pre-selected drives on a node
-// that have enough free space for the requested volume capacity.
-func countDrivesWithCapacity(node NodeInfo, capacityBytes uint64) int {
-	if len(node.PreSelectedDevices) == 0 {
-		return 0
-	}
-
-	count := 0
+// countDrivesWithCapacity counts the pre-selected drives on a node that have
+// enough free space for the requested volume capacity AND a matching sector
+// size (see blkid.SectorSizeMatches — a 0 on either side is treated as
+// unconstrained/unknown and matches). It also returns how many otherwise-
+// spacious drives were excluded solely for a sector-size mismatch, so callers
+// can log a distinct, actionable reason instead of a generic capacity shortfall.
+func countDrivesWithCapacity(node NodeInfo, capacityBytes uint64, sectorSize uint16) (int, int) {
+	withSpace := 0
+	sectorMismatch := 0
 	for _, device := range node.PreSelectedDevices {
 		freeSpaceBytes, err := k8s.ParseHumanReadableSize(device.Status.BiggestUsableFreeSpace)
-		if err != nil || freeSpaceBytes <= 0 {
+		if err != nil || freeSpaceBytes <= 0 || uint64(freeSpaceBytes) < capacityBytes {
 			continue
 		}
-		if uint64(freeSpaceBytes) >= capacityBytes {
-			count++
+		if !blkid.SectorSizeMatches(sectorSize, device.Spec.SectorSize) {
+			sectorMismatch++
+
+			continue
 		}
+		withSpace++
 	}
 
-	return count
+	return withSpace, sectorMismatch
 }
 
 // estimateLatency returns estimated latency for a node based on its transport.

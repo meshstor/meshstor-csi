@@ -638,7 +638,7 @@ func selectAndRequestPartitions(
 		return err
 	}
 
-	nodeScores := nodeinfo.ScoreNodes(volCtx, nodes, nodeID, partitionSize, volumeCR.Spec.StripeWidth)
+	nodeScores := nodeinfo.ScoreNodes(volCtx, nodes, nodeID, partitionSize, volumeCR.Spec.StripeWidth, volumeCR.Spec.SectorSize)
 	rankedNodeIDs := make([]string, 0, len(nodeScores))
 	for _, score := range nodeScores {
 		if !excludedNodes[score.NodeID] {
