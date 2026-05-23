@@ -282,6 +282,26 @@ func ParseVolumeContextString(volumeContext map[string]string, fieldName string)
 	return "", fmt.Errorf("%w: %s=%q", ErrInvalidVolumeValue, fieldName, value)
 }
 
+// ParseSectorSize returns the StorageClass sectorSize (bytes) after
+// validating it against allowedSectorSizeValues. An absent key returns
+// SectorSizeDefaultValue. An empty or unsupported value is rejected.
+func ParseSectorSize(volumeContext map[string]string) (uint16, error) {
+	value, ok := volumeContext[SectorSizeContextKey]
+	if !ok {
+		return SectorSizeDefaultValue, nil
+	}
+
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s=%q: %w", ErrInvalidVolumeValue, SectorSizeContextKey, value, err)
+	}
+	if !slices.Contains(allowedSectorSizeValues, parsed) {
+		return 0, fmt.Errorf("%w: %s=%q (must be one of %v)", ErrInvalidVolumeValue, SectorSizeContextKey, value, allowedSectorSizeValues)
+	}
+
+	return uint16(parsed), nil //nolint:gosec // value is constrained to {512,4096}
+}
+
 // EffectiveSubsystem returns Spec.Subsystem, coercing legacy empty CRs
 // (created before the field existed) to SubsystemDefaultValue. Never
 // returns an empty string.

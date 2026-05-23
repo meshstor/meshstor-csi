@@ -510,3 +510,32 @@ func TestEffectiveBitmap(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSectorSize(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		params  map[string]string
+		want    uint16
+		wantErr bool
+	}{
+		{"absent defaults to 4096", map[string]string{}, 4096, false},
+		{"explicit 512", map[string]string{"sectorSize": "512"}, 512, false},
+		{"explicit 4096", map[string]string{"sectorSize": "4096"}, 4096, false},
+		{"unsupported value", map[string]string{"sectorSize": "1024"}, 0, true},
+		{"non-numeric", map[string]string{"sectorSize": "abc"}, 0, true},
+		{"empty string", map[string]string{"sectorSize": ""}, 0, true},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := k8s.ParseSectorSize(testCase.params)
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("err=%v wantErr=%v", err, testCase.wantErr)
+			}
+			if !testCase.wantErr && got != testCase.want {
+				t.Fatalf("got %d want %d", got, testCase.want)
+			}
+		})
+	}
+}
