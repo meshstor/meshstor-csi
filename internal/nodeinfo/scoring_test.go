@@ -246,10 +246,8 @@ func TestRankedNodeIDs(t *testing.T) {
 }
 
 //nolint:funlen // table-driven tests
-func TestHasRelocationReserve(t *testing.T) {
+func TestCountPlaceableDrives(t *testing.T) {
 	t.Parallel()
-
-	ctx := context.Background()
 
 	makeDrive := func(name, size, free string) meshstorv1.MeshStorNodeDevice {
 		return meshstorv1.MeshStorNodeDevice{
@@ -265,27 +263,40 @@ func TestHasRelocationReserve(t *testing.T) {
 		return drive
 	}
 
+	const oneGi = uint64(1) << 30
+
 	tests := []struct {
-		name       string
-		node       nodeinfo.NodeInfo
-		sectorSize uint16
-		wantOK     bool
-		comment    string
+		name          string
+		node          nodeinfo.NodeInfo
+		capacityBytes uint64
+		sectorSize    uint16
+		wantPlaceable int
+		wantSectorMM  int
+		wantNotEnough int
+		comment       string
 	}{
 		{
-			name:    "P0_disabled_passes_even_with_full_drives",
-			node:    nodeinfo.NodeInfo{RelocationReservePercent: 0, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "1Ti", "1Mi")}},
-			wantOK:  true,
-			comment: "P=0 means gate disabled; helper short-circuits to true",
+			name:          "no_drives",
+			node:          nodeinfo.NodeInfo{RelocationReservePercent: 10},
+			capacityBytes: oneGi,
+			comment:       "empty node: all tallies zero; ScoreNodes excludes it via stripeWidth",
 		},
 		{
-			name:    "no_drives_passes_helper",
-			node:    nodeinfo.NodeInfo{RelocationReservePercent: 10, PreSelectedDevices: nil},
-			wantOK:  true,
-			comment: "N=0: helper defers to next filter (countDrivesWithCapacity will exclude this node)",
+			name:          "p0_degrades_to_capacity_placeable",
+			node:          nodeinfo.NodeInfo{RelocationReservePercent: 0, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "1Ti", "300Gi")}},
+			capacityBytes: oneGi,
+			wantPlaceable: 1,
+			comment:       "P=0: reserve term drops out; drive needs only capacity",
 		},
 		{
-			name: "uniform_drives_all_above_trigger_pass",
+			name:          "p0_free_below_capacity",
+			node:          nodeinfo.NodeInfo{RelocationReservePercent: 0, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "1Ti", "500Mi")}},
+			capacityBytes: oneGi,
+			wantNotEnough: 1,
+			comment:       "P=0: 500Mi < 1Gi capacity",
+		},
+		{
+			name: "uniform_all_above_threshold",
 			node: nodeinfo.NodeInfo{
 				RelocationReservePercent: 20,
 				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
@@ -295,12 +306,13 @@ func TestHasRelocationReserve(t *testing.T) {
 					makeDrive("d", "1Ti", "300Gi"),
 				},
 			},
-			wantOK: true,
+			capacityBytes: oneGi,
+			wantPlaceable: 4,
+			comment:       "20% of 1Ti = 204.8Gi; +1Gi cap ~= 205.8Gi; 300Gi clears it",
 		},
 		{
-			name: "uniform_drives_one_below_trigger_fails",
+			name: "uniform_one_below_threshold",
 			node: nodeinfo.NodeInfo{
-				NodeID:                   "uniform-fail",
 				RelocationReservePercent: 20,
 				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
 					makeDrive("a", "1Ti", "300Gi"),
@@ -309,42 +321,15 @@ func TestHasRelocationReserve(t *testing.T) {
 					makeDrive("d", "1Ti", "100Gi"),
 				},
 			},
-			wantOK: false,
+			capacityBytes: oneGi,
+			wantPlaceable: 3,
+			wantNotEnough: 1,
+			comment:       "the 100Gi drive is below the ~205.8Gi threshold",
 		},
 		{
-			name:    "non_uniform_each_above_its_own_reserve_passes",
-			comment: "per-drive: 1Ti drives need 200Gi (have 400); 4Ti drive needs 800Gi (have 900)",
+			name:    "per_drive_small_passes_large_near_full_excluded",
+			comment: "per-drive: 1Ti drives clear ~205.8Gi; the 4Ti drive needs ~820.2Gi but has 300Gi",
 			node: nodeinfo.NodeInfo{
-				RelocationReservePercent: 20,
-				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
-					makeDrive("a", "1Ti", "400Gi"),
-					makeDrive("b", "1Ti", "400Gi"),
-					makeDrive("c", "1Ti", "400Gi"),
-					makeDrive("d", "4Ti", "900Gi"),
-				},
-			},
-			wantOK: true,
-		},
-		{
-			name:    "non_uniform_small_drive_below_own_reserve_fails",
-			comment: "per-drive: small 1Ti drive needs 200Gi but has 150Gi; large drive is fine",
-			node: nodeinfo.NodeInfo{
-				NodeID:                   "non-uniform-small-fail",
-				RelocationReservePercent: 20,
-				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
-					makeDrive("a", "1Ti", "150Gi"),
-					makeDrive("b", "1Ti", "400Gi"),
-					makeDrive("c", "1Ti", "400Gi"),
-					makeDrive("d", "4Ti", "1Ti"),
-				},
-			},
-			wantOK: false,
-		},
-		{
-			name:    "non_uniform_large_drive_below_own_reserve_fails",
-			comment: "per-drive: 4Ti drive needs 800Gi but has 300Gi",
-			node: nodeinfo.NodeInfo{
-				NodeID:                   "non-uniform-large-fail",
 				RelocationReservePercent: 20,
 				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
 					makeDrive("a", "1Ti", "400Gi"),
@@ -353,13 +338,14 @@ func TestHasRelocationReserve(t *testing.T) {
 					makeDrive("d", "4Ti", "300Gi"),
 				},
 			},
-			wantOK: false,
+			capacityBytes: oneGi,
+			wantPlaceable: 3,
+			wantNotEnough: 1,
 		},
 		{
-			name:    "mixed_sector_4096_volume_ignores_512_drives",
-			comment: "the reported bug: a 4096 volume must not be gated by the small 512 drives",
+			name:    "mixed_sector_4096_ignores_512",
+			comment: "reported bug: 512 drives are sector mismatches, not gating; the 4096 drive is placeable",
 			node: nodeinfo.NodeInfo{
-				NodeID:                   "mixed-sector-ok",
 				RelocationReservePercent: 10,
 				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
 					makeDriveSS("nvme0n1", "14Gi", "13Gi", 512),
@@ -367,67 +353,76 @@ func TestHasRelocationReserve(t *testing.T) {
 					makeDriveSS("nvme2n1", "465Gi", "400Gi", 4096),
 				},
 			},
-			sectorSize: 4096,
-			wantOK:     true,
+			capacityBytes: oneGi,
+			sectorSize:    4096,
+			wantPlaceable: 1,
+			wantSectorMM:  2,
 		},
 		{
-			name:    "mixed_sector_matching_drive_below_own_reserve_fails",
-			comment: "4096 volume; the matching 4096 drive itself lacks its 10% reserve",
+			name:    "mixed_sector_matching_drive_below_reserve",
+			comment: "the only 4096 drive lacks its 10% reserve (46.5Gi) + 1Gi cap given 40Gi free",
 			node: nodeinfo.NodeInfo{
-				NodeID:                   "mixed-sector-fail",
 				RelocationReservePercent: 10,
 				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
 					makeDriveSS("nvme0n1", "14Gi", "13Gi", 512),
 					makeDriveSS("nvme2n1", "465Gi", "40Gi", 4096),
 				},
 			},
-			sectorSize: 4096,
-			wantOK:     false,
+			capacityBytes: oneGi,
+			sectorSize:    4096,
+			wantSectorMM:  1,
+			wantNotEnough: 1,
 		},
 		{
-			name:    "unconstrained_volume_considers_all_drives",
-			comment: "sectorSize 0 (legacy/unconstrained): the small 512 drive below its own reserve fails the node",
+			name:    "reserve_must_survive_placement_fails",
+			comment: "free 120Gi, cap 50Gi, reserve 10% of 1000Gi = 100Gi; 120 < 150",
 			node: nodeinfo.NodeInfo{
-				NodeID:                   "unconstrained-small-fail",
 				RelocationReservePercent: 10,
-				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
-					makeDriveSS("nvme0n1", "14Gi", "1Gi", 512),
-					makeDriveSS("nvme2n1", "465Gi", "400Gi", 4096),
-				},
+				PreSelectedDevices:       []meshstorv1.MeshStorNodeDevice{makeDrive("a", "1000Gi", "120Gi")},
 			},
-			sectorSize: 0,
-			wantOK:     false,
+			capacityBytes: 50 * oneGi,
+			wantNotEnough: 1,
 		},
 		{
-			name: "unparseable_free_fails_gate",
+			name:    "reserve_must_survive_placement_passes",
+			comment: "free 160Gi, cap 50Gi, reserve 100Gi; 160 >= 150",
 			node: nodeinfo.NodeInfo{
-				NodeID:                   "bad-free",
 				RelocationReservePercent: 10,
-				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
-					makeDrive("a", "1Ti", "garbage"),
-				},
+				PreSelectedDevices:       []meshstorv1.MeshStorNodeDevice{makeDrive("a", "1000Gi", "160Gi")},
 			},
-			wantOK: false,
+			capacityBytes: 50 * oneGi,
+			wantPlaceable: 1,
 		},
 		{
-			name: "unparseable_size_fails_gate",
-			node: nodeinfo.NodeInfo{
-				NodeID:                   "bad-size",
-				RelocationReservePercent: 10,
-				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
-					makeDrive("a", "garbage", "100Gi"),
-				},
-			},
-			wantOK: false,
+			name:          "unparseable_free_not_enough",
+			node:          nodeinfo.NodeInfo{RelocationReservePercent: 10, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "1Ti", "garbage")}},
+			capacityBytes: oneGi,
+			wantNotEnough: 1,
+			comment:       "unparseable free space excludes just this drive",
+		},
+		{
+			name:          "unparseable_size_with_reserve_not_enough",
+			node:          nodeinfo.NodeInfo{RelocationReservePercent: 10, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "garbage", "100Gi")}},
+			capacityBytes: oneGi,
+			wantNotEnough: 1,
+			comment:       "P>0 but size unparseable: can't verify reserve, exclude drive",
+		},
+		{
+			name:          "unparseable_size_with_p0_placeable",
+			node:          nodeinfo.NodeInfo{RelocationReservePercent: 0, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "garbage", "100Gi")}},
+			capacityBytes: oneGi,
+			wantPlaceable: 1,
+			comment:       "P=0: size is never needed, so an unparseable size is harmless",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := nodeinfo.HasRelocationReserve(ctx, tt.node, tt.sectorSize)
-			if got != tt.wantOK {
-				t.Fatalf("HasRelocationReserve = %v, want %v (%s)", got, tt.wantOK, tt.comment)
+			placeable, sectorMM, notEnough := nodeinfo.CountPlaceableDrives(tt.node, tt.capacityBytes, tt.sectorSize)
+			if placeable != tt.wantPlaceable || sectorMM != tt.wantSectorMM || notEnough != tt.wantNotEnough {
+				t.Fatalf("CountPlaceableDrives = (placeable=%d, sectorMM=%d, notEnough=%d), want (%d, %d, %d) (%s)",
+					placeable, sectorMM, notEnough, tt.wantPlaceable, tt.wantSectorMM, tt.wantNotEnough, tt.comment)
 			}
 		})
 	}
@@ -459,8 +454,8 @@ func TestScoreNodesRespectsRelocationReserve(t *testing.T) {
 				},
 			},
 		},
-		// Has reserve, but the single drive is below the trigger — should be excluded.
-		// P=20, N=1, S=1Ti → T=204.8Gi. Free=100Gi < T.
+		// Has reserve, but the single drive lacks capacity+reserve headroom — excluded.
+		// P=20, S=1Ti → reserve 204.8Gi; +10Gi cap ~= 214.8Gi. Free=100Gi < threshold.
 		"low-reserve-node": {
 			NodeID:                   "low-reserve-node",
 			Ready:                    true,

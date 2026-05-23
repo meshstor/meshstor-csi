@@ -111,8 +111,8 @@ func driverAlive(devices []meshstorv1.MeshStorNodeDevice, now time.Time) bool {
 }
 
 // CanHostNewPartitions: this node is a legal placement target for new
-// partitions. Used by ScoreNodes and NodeStageVolume. Capacity is
-// checked separately by the scorer's countDrivesWithCapacity.
+// partitions. Used by ScoreNodes and NodeStageVolume. Capacity and the
+// relocation reserve are checked separately by the scorer's CountPlaceableDrives.
 func (n NodeInfo) CanHostNewPartitions() bool {
 	return n.Ready && !n.Unschedulable && (n.IsTCPReachable || n.IsRDMAReachable)
 }

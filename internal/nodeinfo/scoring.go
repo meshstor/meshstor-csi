@@ -66,24 +66,22 @@ func ScoreNodes(
 			continue
 		}
 
-		if !HasRelocationReserve(ctx, node, sectorSize) {
-			continue
-		}
-
-		// Count drives with sufficient free space.
-		// For remote nodes we use PreSelectedDevices and their BiggestUsableFreeSpace
-		// from the MeshStorNodeDevice status to avoid probing remote disks.
-		drivesWithSpace, sectorMismatch := countDrivesWithCapacity(node, capacityBytes, sectorSize)
-		score.DrivesWithSpace = drivesWithSpace
-		score.HasEnoughSpace = drivesWithSpace >= stripeWidth
+		// Count drives that can host a new partition while preserving the node's
+		// relocation reserve. For remote nodes we use PreSelectedDevices and their
+		// BiggestUsableFreeSpace from the MeshStorNodeDevice status to avoid probing
+		// remote disks.
+		placeable, sectorMismatch, notEnoughSpace := CountPlaceableDrives(node, capacityBytes, sectorSize)
+		score.DrivesWithSpace = placeable
+		score.HasEnoughSpace = placeable >= stripeWidth
 
 		if !score.HasEnoughSpace {
-			csilog.LogWarningS(ctx, "node does not have enough drives with sufficient space",
+			csilog.LogWarningS(ctx, "node has too few placeable drives",
 				"nodeID", nodeID,
-				"drivesWithSpace", drivesWithSpace,
+				"placeable", placeable,
 				"stripeWidth", stripeWidth,
 				"sectorSize", sectorSize,
 				"drivesExcludedForSectorSize", sectorMismatch,
+				"drivesShortOnSpaceOrReserve", notEnoughSpace,
 			)
 
 			continue
@@ -148,29 +146,66 @@ func RankedNodeIDs(scores []NodeScore) []string {
 	return nodeIDs
 }
 
-// countDrivesWithCapacity counts the pre-selected drives on a node that have
-// enough free space for the requested volume capacity AND a matching sector
-// size (see blkid.SectorSizeMatches — a 0 on either side is treated as
-// unconstrained/unknown and matches). It also returns how many otherwise-
-// spacious drives were excluded solely for a sector-size mismatch, so callers
-// can log a distinct, actionable reason instead of a generic capacity shortfall.
-func countDrivesWithCapacity(node NodeInfo, capacityBytes uint64, sectorSize uint16) (int, int) {
-	withSpace := 0
+// CountPlaceableDrives counts the pre-selected drives that can host a new
+// partition of capacityBytes while preserving the node's relocation reserve,
+// and tallies why the rest were excluded. A drive is placeable iff its sector
+// size matches the volume (blkid.SectorSizeMatches) AND its free space covers
+// the volume PLUS the per-drive reserve:
+//
+//	free >= capacityBytes + (P * drive.Spec.Size) / 100
+//
+// where P is node.RelocationReservePercent. P == 0 drops the reserve term,
+// degrading the gate to free >= capacityBytes. Using each drive's own size
+// (not the node average) keeps a small drive from being held to a reserve sized
+// for a larger sibling, and the +capacityBytes term guarantees the reserve
+// still holds after this placement consumes capacity.
+//
+// A drive whose sector size mismatches the volume's is counted under
+// sectorMismatch (a 0 on either side is unconstrained and matches). A matching
+// drive that lacks the free space — including one with an unparseable status,
+// or an unparseable Spec.Size when P > 0 — is counted under notEnoughSpace and
+// excluded individually, never vetoing the whole node.
+//
+// Returns (placeable, sectorMismatch, notEnoughSpace).
+func CountPlaceableDrives(node NodeInfo, capacityBytes uint64, sectorSize uint16) (int, int, int) {
+	placeable := 0
 	sectorMismatch := 0
+	notEnoughSpace := 0
+
 	for _, device := range node.PreSelectedDevices {
-		freeSpaceBytes, err := k8s.ParseHumanReadableSize(device.Status.BiggestUsableFreeSpace)
-		if err != nil || freeSpaceBytes <= 0 || uint64(freeSpaceBytes) < capacityBytes {
-			continue
-		}
 		if !blkid.SectorSizeMatches(sectorSize, device.Spec.SectorSize) {
 			sectorMismatch++
 
 			continue
 		}
-		withSpace++
+
+		freeSpaceBytes, err := k8s.ParseHumanReadableSize(device.Status.BiggestUsableFreeSpace)
+		if err != nil || freeSpaceBytes <= 0 {
+			notEnoughSpace++
+
+			continue
+		}
+
+		var reserve uint64
+		if node.RelocationReservePercent > 0 {
+			size, sizeErr := k8s.ParseHumanReadableSize(device.Spec.Size)
+			if sizeErr != nil || size <= 0 {
+				notEnoughSpace++
+
+				continue
+			}
+			reserve = (uint64(node.RelocationReservePercent) * uint64(size)) / 100 //nolint:mnd // 100 is the percent denominator
+		}
+
+		if uint64(freeSpaceBytes) < capacityBytes+reserve {
+			notEnoughSpace++
+
+			continue
+		}
+		placeable++
 	}
 
-	return withSpace, sectorMismatch
+	return placeable, sectorMismatch, notEnoughSpace
 }
 
 // estimateLatency returns estimated latency for a node based on its transport.
@@ -189,80 +224,4 @@ func estimateLatency(node NodeInfo) time.Duration {
 	}
 
 	return network.EstimatedTCPLatency
-}
-
-// HasRelocationReserve reports whether the node still satisfies its
-// relocation-reserve threshold for drives this volume can actually use. The
-// check is PER-DRIVE against each drive's OWN size: a drive fails the gate if
-// its BiggestUsableFreeSpace falls below
-//
-//	T = (P * drive.Spec.Size) / 100
-//
-// where P is RelocationReservePercent. Using each drive's own size (not the
-// node average) keeps a small drive from being held to a reserve sized for a
-// larger sibling — otherwise a node with one big and several small drives is
-// wrongly excluded.
-//
-// Only drives whose sector size matches the volume's are considered (see
-// blkid.SectorSizeMatches): a wrong-sector-size drive the volume can never use
-// must not gate the node. A 0 sectorSize (unconstrained/legacy volume) matches
-// every drive.
-//
-// Unparseable Spec.Size or BiggestUsableFreeSpace fails the gate (we err on the
-// strict side). P == 0 disables the gate; a node with no considered drive
-// returns true and lets the next filter (countDrivesWithCapacity) exclude it.
-// On a breach the function emits a structured warning naming the failing drive.
-func HasRelocationReserve(ctx context.Context, node NodeInfo, sectorSize uint16) bool {
-	if node.RelocationReservePercent == 0 {
-		return true
-	}
-
-	for _, drive := range node.PreSelectedDevices {
-		if !blkid.SectorSizeMatches(sectorSize, drive.Spec.SectorSize) {
-			continue
-		}
-
-		size, err := k8s.ParseHumanReadableSize(drive.Spec.Size)
-		if err != nil || size <= 0 {
-			csilog.LogWarningS(ctx, "node lacks relocation reserve, skipping",
-				"nodeID", node.NodeID,
-				"reservePercent", node.RelocationReservePercent,
-				"reason", "unparseable drive size",
-				"failingDrive", drive.Spec.Device,
-				"driveSize", drive.Spec.Size,
-			)
-
-			return false
-		}
-
-		// Per-drive reserve: each usable drive must keep P% of its OWN size free.
-		trigger := (int64(node.RelocationReservePercent) * size) / 100 //nolint:mnd // 100 is the percent denominator
-
-		freeSpace, err := k8s.ParseHumanReadableSize(drive.Status.BiggestUsableFreeSpace)
-		if err != nil {
-			csilog.LogWarningS(ctx, "node lacks relocation reserve, skipping",
-				"nodeID", node.NodeID,
-				"reservePercent", node.RelocationReservePercent,
-				"reason", "unparseable free space",
-				"failingDrive", drive.Spec.Device,
-				"freeSpaceRaw", drive.Status.BiggestUsableFreeSpace,
-			)
-
-			return false
-		}
-		if freeSpace < trigger {
-			csilog.LogWarningS(ctx, "node lacks relocation reserve, skipping",
-				"nodeID", node.NodeID,
-				"reservePercent", node.RelocationReservePercent,
-				"trigger", trigger,
-				"failingDrive", drive.Spec.Device,
-				"driveSize", size,
-				"freeBytes", freeSpace,
-			)
-
-			return false
-		}
-	}
-
-	return true
 }
