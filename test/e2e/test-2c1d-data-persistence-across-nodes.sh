@@ -67,7 +67,15 @@ _TEST_CLEANUP_FN=cleanup_cross_node
 # transient "Synced Synced Syncing" shape is observable from the CR
 # status (the default 5Gi can finish rebuilding faster than the Probe
 # loop propagates state through the CR on a fast NVMe-RDMA cluster).
-create_workload "${wl_name}" "${STORAGE_CLASS}" "16Gi"
+#
+# Capped at 12Gi (not 16Gi): at replicaCount=2/stripeWidth=1 the per-
+# partition size equals the full capacity and must fit a single
+# sector-matched drive's free space on each holder. When the harness
+# selects the smaller-capacity sector size (e.g. a ~13.4Gi 512-LBS drive
+# rather than the spacious 4096-LBS drive), 16Gi has nowhere to land and
+# CreateVolume rejects it with FailedPrecondition; 12Gi still fits with
+# ~10% headroom while staying slow enough to rebuild observably.
+create_workload "${wl_name}" "${STORAGE_CLASS}" "12Gi"
 wait_workload_ready "${wl_name}"
 
 original_node=$(get_workload_node "${wl_name}")
@@ -214,7 +222,7 @@ saw_transient=false
 states=""
 # trigger_ngv before each sample: NodeGetVolumeStats is the only path that
 # pushes kernel MD state (Syncing/Synced) into the CR, and kubelet's polling
-# cadence (60-90s) is slower than a 16Gi rebuild — without this, the
+# cadence (60-90s) is slower than a 12Gi rebuild — without this, the
 # transient Syncing slot never reaches the CR.
 while [ "${elapsed}" -lt 120 ]; do
 	trigger_ngv "${vol_name}" "${new_node}"
