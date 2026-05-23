@@ -22,7 +22,14 @@ type MeshStorVolumeSpec struct {
 	// Bitmap selects the mdadm write-intent bitmap mode ("auto",
 	// "internal", or "lockless"). Legacy CRs may be empty; read via
 	// k8s.EffectiveBitmap which coerces to "auto". Immutable after creation.
-	Bitmap             string       `json:"bitmap,omitempty"`
+	Bitmap string `json:"bitmap,omitempty"`
+	// SectorSize is the logical block size (bytes) every member of this
+	// volume must report. Decided at create from StorageClass `sectorSize`
+	// (default 4096) and immutable afterward: an MD array's logical_block_size
+	// cannot change once data exists. Matches MeshStorNodeDevice.Spec.SectorSize
+	// so member/volume comparisons need no conversion. 0 on legacy/manual CRs
+	// means "unconstrained".
+	SectorSize         uint16       `json:"sectorSize,omitempty"`
 	FormattedAt        *metav1.Time `json:"formattedAt,omitempty"`
 	NVMEoFNamespaceIDs []uint32     `json:"nvmeofNamespaceIDs"` //nolint:tagliatelle // CRD renders as int32 (OpenAPI limit, values in [1,8192])
 }
