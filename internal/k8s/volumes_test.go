@@ -496,3 +496,15 @@ func TestClearVolumeNodeName_EmptiesNodeName(t *testing.T) {
 	assert.Empty(t, got.Status.NodeName)
 	assert.Equal(t, k8s.PhaseSynced, got.Status.Phase)
 }
+
+func TestCreateVolumeStoresSectorSize(t *testing.T) {
+	t.Parallel()
+	cli := newFakeClientWithVolume(t, nil)
+
+	err := cli.CreateVolume(context.Background(), "pvc-ss", 1<<30, 2, 1, 900, "auto", "auto", 4096)
+	require.NoError(t, err)
+
+	vol, err := cli.GetVolume(context.Background(), "pvc-ss")
+	require.NoError(t, err)
+	assert.Equal(t, uint16(4096), vol.Spec.SectorSize)
+}

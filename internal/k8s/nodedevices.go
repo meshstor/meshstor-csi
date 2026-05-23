@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -108,7 +109,7 @@ func (c *Client) GetDeviceCapacity(ctx context.Context, replicaCount int, stripe
 // the volume is already attached). When ownerNodeID is empty, any qualifying
 // nodes are accepted (used for volume creation before a node is assigned).
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
-func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, replicaCount int, stripeWidth int, capacityBytes int64) error {
+func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, replicaCount int, stripeWidth int, capacityBytes int64, sectorSize uint16) error {
 	partitionSize := PartitionSizeBytes(capacityBytes, stripeWidth)
 
 	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
@@ -117,11 +118,18 @@ func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, replicaC
 		return status.Errorf(codes.Unavailable, "Failed to list node devices: %v", err)
 	}
 
-	// Group drives by node, counting how many have enough free space for one partition
+	// Group drives by node, counting how many have enough free space AND a
+	// matching sector size (see blkid.SectorSizeMatches). Filtering by sector
+	// size here keeps the create-time preflight consistent with the placement
+	// filter (nodeinfo.ScoreNodes), so an LBS-incompatible volume fails loudly
+	// at CreateVolume instead of binding and then stranding at NodeStage.
 	nodeDrivesWithSpace := make(map[string]int)
 	for _, nodeDevice := range nodeDeviceList.Items {
 		freeSpaceBytes, parseErr := ParseHumanReadableSize(nodeDevice.Status.BiggestUsableFreeSpace)
 		if parseErr != nil || freeSpaceBytes < partitionSize {
+			continue
+		}
+		if !blkid.SectorSizeMatches(sectorSize, nodeDevice.Spec.SectorSize) {
 			continue
 		}
 		nodeDrivesWithSpace[nodeDevice.Spec.Node]++
@@ -130,8 +138,8 @@ func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, replicaC
 	// When an owner node is specified, verify it has enough drives
 	if ownerNodeID != "" && nodeDrivesWithSpace[ownerNodeID] < stripeWidth {
 		return status.Errorf(codes.FailedPrecondition,
-			"Owner node %s does not have enough drives with %d bytes free space (has %d, need %d)",
-			ownerNodeID, partitionSize, nodeDrivesWithSpace[ownerNodeID], stripeWidth)
+			"Owner node %s does not have enough drives with %d bytes free space and sectorSize %d (has %d, need %d)",
+			ownerNodeID, partitionSize, sectorSize, nodeDrivesWithSpace[ownerNodeID], stripeWidth)
 	}
 
 	// Count nodes with enough drives
@@ -143,8 +151,8 @@ func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, replicaC
 	}
 	if nodesWithSpace < replicaCount {
 		return status.Errorf(codes.FailedPrecondition,
-			"Not enough nodes with %d bytes free space for %d replicas (have %d nodes, need %d)",
-			partitionSize, replicaCount, nodesWithSpace, replicaCount)
+			"Not enough nodes with %d bytes free space and sectorSize %d for %d replicas (have %d nodes, need %d)",
+			partitionSize, sectorSize, replicaCount, nodesWithSpace, replicaCount)
 	}
 
 	return nil

@@ -43,7 +43,7 @@ var errNotEnoughNodesToRequestPartitions = errors.New("not enough nodes to reque
 //
 //nolint:interfacebloat // slightly big
 type Volumes interface {
-	CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, replicaCount int, stripeWidth int, memberMissingTimeout int, subsystem string, bitmap string) error
+	CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, replicaCount int, stripeWidth int, memberMissingTimeout int, subsystem string, bitmap string, sectorSize uint16) error
 	GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error)
 	DeleteVolume(ctx context.Context, name string) error
 	ListVolumes(ctx context.Context) ([]meshstorv1.MeshStorVolume, error)
@@ -69,6 +69,8 @@ type Volumes interface {
 
 // CreateVolume creates a new MeshStorVolume CR with the given parameters.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list;create
+//
+//nolint:revive // argument-limit: these map 1:1 to MeshStorVolumeSpec fields
 func (c *Client) CreateVolume(
 	ctx context.Context,
 	volumeID string,
@@ -78,6 +80,7 @@ func (c *Client) CreateVolume(
 	memberMissingTimeout int,
 	subsystem string,
 	bitmap string,
+	sectorSize uint16,
 ) error {
 	volumeCRList := &meshstorv1.MeshStorVolumeList{}
 	err := c.inner.List(ctx, volumeCRList)
@@ -102,6 +105,7 @@ func (c *Client) CreateVolume(
 			MemberMissingTimeout: memberMissingTimeout,
 			Subsystem:            subsystem,
 			Bitmap:               bitmap,
+			SectorSize:           sectorSize,
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			Phase:      PhaseNew,

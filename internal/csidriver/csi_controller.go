@@ -13,6 +13,7 @@ import (
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/volume"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -94,6 +95,12 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse bitmap: %v", err)
 	}
 
+	sectorSize, err := k8s.ParseSectorSize(req.GetParameters())
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to parse sector size")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse sector size: %v", err)
+	}
+
 	capacityRange := req.GetCapacityRange()
 	if capacityRange == nil {
 		csilog.LogErrorS(ctx, nil, "CapacityRange cannot be empty")
@@ -114,18 +121,18 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 
 	// Check if volume CR already exists.
 	volumeCR, wrappedErr := d.k8sClient.GetVolume(ctx, req.GetName())
-	if wrappedErr != nil && status.Code(wrappedErr) != codes.NotFound { //nolint:gocritic // prefer else-if here
+	if wrappedErr != nil && status.Code(wrappedErr) != codes.NotFound { //nolint:gocritic,nestif // prefer else-if here
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
 	} else if status.Code(wrappedErr) == codes.NotFound {
 		// Pre-flight: verify enough nodes have drives with sufficient free space per partition
-		err = d.k8sClient.CheckCapacity(ctx, "", replicaCount, stripeWidth, alignedPartitionSize)
+		err = d.k8sClient.CheckCapacity(ctx, "", replicaCount, stripeWidth, alignedPartitionSize, sectorSize)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "not enough space to create volume")
 			return nil, err
 		}
 
-		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth, memberMissingTimeout, subsystem, bitmap)
+		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth, memberMissingTimeout, subsystem, bitmap, sectorSize)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create volume CR")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)
@@ -133,6 +140,13 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	} else if volumeCR.Spec.CapacityBytes != alignedCapacityBytes {
 		csilog.LogErrorS(ctx, nil, "Volume with the same name exists but with different capacity")
 		return nil, status.Errorf(codes.AlreadyExists, "Volume with the same name exists but with different capacity")
+	} else if !blkid.SectorSizeMatches(volumeCR.Spec.SectorSize, sectorSize) {
+		// Immutable: an existing volume's sector size cannot change. A legacy
+		// CR with SectorSize==0 (unconstrained) matches any request and is left
+		// as-is — there is no upgrade path to a fixed size (LBS can't change
+		// once data exists).
+		csilog.LogErrorS(ctx, nil, "Volume with the same name exists but with different sector size")
+		return nil, status.Errorf(codes.AlreadyExists, "Volume with the same name exists but with different sector size")
 	}
 
 	return &csi.CreateVolumeResponse{Volume: &csi.Volume{
@@ -368,7 +382,7 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	// Pre-flight: verify enough nodes have drives with sufficient free space for the
 	// per-partition growth delta. Existing partitions already occupy space on their drives,
 	// so we check for the additional bytes needed rather than the full new capacity.
-	err := d.k8sClient.CheckCapacity(ctx, volumeCR.Status.NodeName, volumeCR.Spec.ReplicaCount, stripeWidth, alignedPartitionSize)
+	err := d.k8sClient.CheckCapacity(ctx, volumeCR.Status.NodeName, volumeCR.Spec.ReplicaCount, stripeWidth, alignedPartitionSize, volumeCR.Spec.SectorSize)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "not enough space to expand volume")
 		return nil, err

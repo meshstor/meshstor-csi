@@ -84,3 +84,57 @@ func TestDeleteVolume_WithPartitions_ReturnsUnavailableAndMarksDeleting(t *testi
 		}
 	}
 }
+
+func TestCreateVolume_SectorSizeImmutable(t *testing.T) {
+	t.Parallel()
+
+	existing := &meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-ss"},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			CapacityBytes: 1 << 30, ReplicaCount: 2, StripeWidth: 1, SectorSize: 512,
+		},
+	}
+	driver := csidriver.NewDriverForTest(newTestK8sClient(t, existing))
+	_, err := driver.Controller().CreateVolume(context.Background(), &csi.CreateVolumeRequest{
+		Name: "pvc-ss",
+		VolumeCapabilities: []*csi.VolumeCapability{{
+			AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}},
+			AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+		}},
+		CapacityRange: &csi.CapacityRange{RequiredBytes: 1 << 30},
+		Parameters:    map[string]string{"replicaCount": "2", "stripeWidth": "1", "sectorSize": "4096"},
+	})
+	if status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("expected AlreadyExists for sector-size change, got %v", err)
+	}
+}
+
+// A legacy/pre-field CR has SectorSize==0 (unconstrained). Re-creating it with a
+// concrete sectorSize must SUCCEED idempotently (the request's sectorSize is not
+// applied — there is no upgrade path — but it must not be rejected).
+func TestCreateVolume_LegacyZeroSectorSizeIsCompatible(t *testing.T) {
+	t.Parallel()
+
+	existing := &meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-legacy"},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			CapacityBytes: 1 << 30, ReplicaCount: 2, StripeWidth: 1, SectorSize: 0,
+		},
+	}
+	driver := csidriver.NewDriverForTest(newTestK8sClient(t, existing))
+	resp, err := driver.Controller().CreateVolume(context.Background(), &csi.CreateVolumeRequest{
+		Name: "pvc-legacy",
+		VolumeCapabilities: []*csi.VolumeCapability{{
+			AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}},
+			AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+		}},
+		CapacityRange: &csi.CapacityRange{RequiredBytes: 1 << 30},
+		Parameters:    map[string]string{"replicaCount": "2", "stripeWidth": "1", "sectorSize": "4096"},
+	})
+	if err != nil {
+		t.Fatalf("legacy zero-sectorSize CR must be re-attachable, got %v", err)
+	}
+	if resp.GetVolume().GetVolumeId() != "pvc-legacy" {
+		t.Fatalf("unexpected volume id %q", resp.GetVolume().GetVolumeId())
+	}
+}
