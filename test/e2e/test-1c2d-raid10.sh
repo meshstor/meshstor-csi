@@ -44,6 +44,9 @@ cleanup_dpc2() {
 _TEST_CLEANUP_FN=cleanup_dpc2
 
 # ---------- create single-copy, 2 drives-per-copy ----------
+# replicaCount=1, stripeWidth=2 needs one node with two sector-matched drives.
+# Skip when the cluster's drive mix can't satisfy that at the active sector size.
+require_sector_capacity 2 1
 create_storageclass "${SC_NAME}" 1 2
 
 create_workload "${wl_name}" "${SC_NAME}"

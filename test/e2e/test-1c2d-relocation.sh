@@ -58,6 +58,9 @@ check() {
 
 snapshot_resources "before-1c2d-relocation"
 
+# replicaCount=1, stripeWidth=2 needs one node with two sector-matched drives.
+# Skip when the cluster's drive mix can't satisfy that at the active sector size.
+require_sector_capacity 2 1
 create_storageclass "${SC_NAME}" 1 2
 create_workload "${wl_name}" "${SC_NAME}"
 wait_pvc_bound "${pvc}"

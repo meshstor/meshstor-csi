@@ -24,6 +24,9 @@ SKIP_CLEANUP="${SKIP_CLEANUP:-false}"
 REPLICA_COUNT="${REPLICA_COUNT:-2}"
 STRIPE_WIDTH="${STRIPE_WIDTH:-1}"
 EXPECTED_DEVICES=$(($REPLICA_COUNT * $STRIPE_WIDTH))
+# DRIVER_DEFAULT_SECTOR_SIZE mirrors internal/k8s/types.go SectorSizeDefaultValue:
+# the logical_block_size the driver enforces when a StorageClass omits sectorSize.
+DRIVER_DEFAULT_SECTOR_SIZE=4096
 PROVISIONER="io.meshstor.csi.mesh"
 DS_NAME="meshstor-csi-node"
 STS_NAME="meshstor-csi-controller"
@@ -55,7 +58,35 @@ die() {
 	exit 1
 }
 
+# skip logs a structured SKIP reason and exits 0 so all.sh does not record the
+# test as failed. Use for preconditions the current cluster cannot satisfy
+# (e.g. too few drives of the required sector size for the requested layout).
+skip() {
+	log "SKIP: $1"
+	exit 0
+}
+
 # ---------- device helpers ----------
+
+# require_sector_capacity <stripe_width> <replica_count> skips the current test
+# when the cluster cannot place the requested layout at the volume's required
+# sector size. The required size mirrors the driver: SECTOR_SIZE when set, else
+# the driver default (DRIVER_DEFAULT_SECTOR_SIZE). A node qualifies only when it
+# exposes at least <stripe_width> MeshStorNodeDevice drives whose logical block
+# size equals that sector size; the test needs at least <replica_count> such
+# nodes (the same node/drive constraint CheckCapacity enforces at CreateVolume).
+require_sector_capacity() {
+	local stripe_width="$1" replica_count="$2"
+	local sector="${SECTOR_SIZE:-${DRIVER_DEFAULT_SECTOR_SIZE}}"
+	local qualifying_nodes
+	qualifying_nodes=$(kubectl get msnd -o jsonpath='{range .items[*]}{.spec.sectorSize}{" "}{.spec.node}{"\n"}{end}' 2>/dev/null \
+		| awk -v want="${sector}" -v need="${stripe_width}" '$1 == want { drives[$2]++ } END { n = 0; for (node in drives) if (drives[node] >= need) n++; print n }')
+	qualifying_nodes="${qualifying_nodes:-0}"
+	if [ "${qualifying_nodes}" -lt "${replica_count}" ]; then
+		skip "needs ${replica_count} node(s) with >=${stripe_width} drive(s) of sectorSize=${sector}; cluster has ${qualifying_nodes}"
+	fi
+	log "Sector-size precondition met: ${qualifying_nodes} node(s) with >=${stripe_width} drive(s) of sectorSize=${sector} (need ${replica_count})"
+}
 
 # get_total_partition_count sums localPartitions + remotePartitions across all
 # MeshStorNodeDevice CRs. UnknownPartitions is excluded — it represents leaked
@@ -2111,6 +2142,11 @@ create_storageclass() {
 	local name="$1" replica_count="$2" stripe_width="${3:-1}"
 	local subsystem="${4:-${SUBSYSTEM:-}}" bitmap="${5:-${BITMAP:-}}" sector_size="${6:-${SECTOR_SIZE:-}}"
 	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width}, subsystem=${subsystem:-<default>}, bitmap=${bitmap:-<default>}, sector_size=${sector_size:-<default>})"
+	# StorageClass parameters are immutable, so kubectl apply over a stale
+	# same-named SC left by an interrupted run fails with "updates to parameters
+	# are forbidden". Delete first; the SC is test-owned and created before the
+	# workload, so removing it here is safe.
+	delete_storageclass "${name}"
 	{
 		cat <<EOF
 apiVersion: storage.k8s.io/v1
