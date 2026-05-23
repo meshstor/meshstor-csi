@@ -733,6 +733,10 @@
                 "description": "Number of MD RAID members. `\"1\"` = local-only (no replication), `\"2\"` = mirrored (one local + one remote partition).",
                 "type": "string"
               },
+              "sectorSize": {
+                "description": "Logical block size (bytes) every array member must report: `\"512\"` or `\"4096\"` (default `\"4096\"`, immutable after creation). All members of a volume share this size, so provisioning needs at least `replicaCount` nodes whose drives report it; on all-512-byte hardware set `\"512\"` or volumes fail to provision with \"not enough nodes\".",
+                "type": "string"
+              },
               "stripeWidth": {
                 "description": "Stripe width across remote partitions. `\"1\"` disables striping; higher values stripe each replica across multiple remote drives.",
                 "type": "string"
