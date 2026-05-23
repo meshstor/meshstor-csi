@@ -49,6 +49,12 @@ func TestSanity(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	// force only one replica of the volume
 	patches.ApplyFunc(k8s.ParseVolumeContextValue, func(map[string]string, string) (int, error) { return 1, nil })
+	// force the volume sector size to match the loop device's logical_block_size
+	// so the strict sector-size selection filter keeps it. Without this the
+	// default (4096) would exclude a 512-sector loop device, leaving NodeStage
+	// with no local partition ("not enough nodes to request partitions").
+	loopSectorSize := blkid.GetDeviceLogicalSectorSize(deviceEnv)
+	patches.ApplyFunc(k8s.ParseSectorSize, func(map[string]string) (uint16, error) { return loopSectorSize, nil })
 	// force md777 device path; the matching ResolveSubsystem patch below
 	// keeps the mdadm --subsys flag consistent with the md prefix even on
 	// dev machines where /proc/msstat is present (ms kernel module loaded).
@@ -97,8 +103,9 @@ func TestSanity(t *testing.T) {
 			Name: testNodeID + "-" + deviceEnv,
 		},
 		Spec: meshstorv1.MeshStorNodeDeviceSpec{
-			Device: deviceEnv,
-			Node:   testNodeID,
+			Device:     deviceEnv,
+			Node:       testNodeID,
+			SectorSize: loopSectorSize,
 		},
 		Status: meshstorv1.MeshStorNodeDeviceStatus{
 			BiggestUsableFreeSpace: "11Gi",

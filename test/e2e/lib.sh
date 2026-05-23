@@ -647,13 +647,41 @@ parameters:
 EOF
 		[ -n "${SUBSYSTEM:-}" ] && printf '  subsystem: "%s"\n' "${SUBSYSTEM}"
 		[ -n "${BITMAP:-}" ] && printf '  bitmap: "%s"\n' "${BITMAP}"
+		[ -n "${SECTOR_SIZE:-}" ] && printf '  sectorSize: "%s"\n' "${SECTOR_SIZE}"
 	} | kubectl apply -f -
+}
+
+# detect_sector_size exports SECTOR_SIZE (only when unset) to the logical block
+# size present on the most nodes, so the default StorageClass provisions on any
+# cluster regardless of drive LBS instead of relying on the driver's 4096
+# default happening to match the hardware. An explicit SECTOR_SIZE is respected.
+detect_sector_size() {
+	if [ -n "${SECTOR_SIZE:-}" ]; then
+		log "Using SECTOR_SIZE=${SECTOR_SIZE} (explicit)"
+		return 0
+	fi
+	local best="" elapsed=0
+	# Node-device CRs are published shortly after the CSI node pods start.
+	while [ "${elapsed}" -lt 30 ]; do
+		best=$(kubectl get msnd -o jsonpath='{range .items[*]}{.spec.sectorSize}{" "}{.spec.node}{"\n"}{end}' 2>/dev/null \
+			| awk '$1 != "" && $1 != 0 { if (!seen[$1","$2]++) cnt[$1]++ } END { b=""; bc=-1; for (s in cnt) if (cnt[s]+0 > bc) { bc=cnt[s]+0; b=s } print b }')
+		[ -n "${best}" ] && break
+		sleep 2
+		elapsed=$((elapsed + 2))
+	done
+	if [ -n "${best}" ]; then
+		export SECTOR_SIZE="${best}"
+		log "Auto-detected SECTOR_SIZE=${SECTOR_SIZE} (logical_block_size available on the most nodes)"
+	else
+		log "Could not detect a node-device sector size; using the driver default (sectorSize omitted)"
+	fi
 }
 
 setup_test_env() {
 	setup_namespace
-	setup_storageclass
 	wait_csi_ready
+	detect_sector_size
+	setup_storageclass
 }
 
 cleanup_workloads() {
@@ -2081,8 +2109,8 @@ delete_pvc() {
 # create_storageclass creates a StorageClass with custom parameters.
 create_storageclass() {
 	local name="$1" replica_count="$2" stripe_width="${3:-1}"
-	local subsystem="${4:-${SUBSYSTEM:-}}" bitmap="${5:-${BITMAP:-}}"
-	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width}, subsystem=${subsystem:-<default>}, bitmap=${bitmap:-<default>})"
+	local subsystem="${4:-${SUBSYSTEM:-}}" bitmap="${5:-${BITMAP:-}}" sector_size="${6:-${SECTOR_SIZE:-}}"
+	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width}, subsystem=${subsystem:-<default>}, bitmap=${bitmap:-<default>}, sector_size=${sector_size:-<default>})"
 	{
 		cat <<EOF
 apiVersion: storage.k8s.io/v1
@@ -2101,6 +2129,7 @@ parameters:
 EOF
 		[ -n "${subsystem}" ] && printf '  subsystem: "%s"\n' "${subsystem}"
 		[ -n "${bitmap}" ] && printf '  bitmap: "%s"\n' "${bitmap}"
+		[ -n "${sector_size}" ] && printf '  sectorSize: "%s"\n' "${sector_size}"
 	} | kubectl apply -f -
 }
 
