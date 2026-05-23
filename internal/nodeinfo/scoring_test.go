@@ -258,12 +258,19 @@ func TestHasRelocationReserve(t *testing.T) {
 			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: free},
 		}
 	}
+	makeDriveSS := func(name, size, free string, sectorSize uint16) meshstorv1.MeshStorNodeDevice {
+		drive := makeDrive(name, size, free)
+		drive.Spec.SectorSize = sectorSize
+
+		return drive
+	}
 
 	tests := []struct {
-		name    string
-		node    nodeinfo.NodeInfo
-		wantOK  bool
-		comment string
+		name       string
+		node       nodeinfo.NodeInfo
+		sectorSize uint16
+		wantOK     bool
+		comment    string
 	}{
 		{
 			name:    "P0_disabled_passes_even_with_full_drives",
@@ -305,34 +312,37 @@ func TestHasRelocationReserve(t *testing.T) {
 			wantOK: false,
 		},
 		{
-			name: "non_uniform_3x1Ti_plus_1x4Ti_all_above",
+			name:    "non_uniform_each_above_its_own_reserve_passes",
+			comment: "per-drive: 1Ti drives need 200Gi (have 400); 4Ti drive needs 800Gi (have 900)",
 			node: nodeinfo.NodeInfo{
 				RelocationReservePercent: 20,
 				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
 					makeDrive("a", "1Ti", "400Gi"),
 					makeDrive("b", "1Ti", "400Gi"),
 					makeDrive("c", "1Ti", "400Gi"),
-					makeDrive("d", "4Ti", "400Gi"),
+					makeDrive("d", "4Ti", "900Gi"),
 				},
 			},
 			wantOK: true,
 		},
 		{
-			name: "non_uniform_small_drive_below_trigger_fails",
+			name:    "non_uniform_small_drive_below_own_reserve_fails",
+			comment: "per-drive: small 1Ti drive needs 200Gi but has 150Gi; large drive is fine",
 			node: nodeinfo.NodeInfo{
 				NodeID:                   "non-uniform-small-fail",
 				RelocationReservePercent: 20,
 				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
-					makeDrive("a", "1Ti", "300Gi"),
+					makeDrive("a", "1Ti", "150Gi"),
 					makeDrive("b", "1Ti", "400Gi"),
 					makeDrive("c", "1Ti", "400Gi"),
-					makeDrive("d", "4Ti", "400Gi"),
+					makeDrive("d", "4Ti", "1Ti"),
 				},
 			},
 			wantOK: false,
 		},
 		{
-			name: "non_uniform_large_drive_below_trigger_fails",
+			name:    "non_uniform_large_drive_below_own_reserve_fails",
+			comment: "per-drive: 4Ti drive needs 800Gi but has 300Gi",
 			node: nodeinfo.NodeInfo{
 				NodeID:                   "non-uniform-large-fail",
 				RelocationReservePercent: 20,
@@ -344,6 +354,49 @@ func TestHasRelocationReserve(t *testing.T) {
 				},
 			},
 			wantOK: false,
+		},
+		{
+			name:    "mixed_sector_4096_volume_ignores_512_drives",
+			comment: "the reported bug: a 4096 volume must not be gated by the small 512 drives",
+			node: nodeinfo.NodeInfo{
+				NodeID:                   "mixed-sector-ok",
+				RelocationReservePercent: 10,
+				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+					makeDriveSS("nvme0n1", "14Gi", "13Gi", 512),
+					makeDriveSS("nvme1n1", "14Gi", "13Gi", 512),
+					makeDriveSS("nvme2n1", "465Gi", "400Gi", 4096),
+				},
+			},
+			sectorSize: 4096,
+			wantOK:     true,
+		},
+		{
+			name:    "mixed_sector_matching_drive_below_own_reserve_fails",
+			comment: "4096 volume; the matching 4096 drive itself lacks its 10% reserve",
+			node: nodeinfo.NodeInfo{
+				NodeID:                   "mixed-sector-fail",
+				RelocationReservePercent: 10,
+				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+					makeDriveSS("nvme0n1", "14Gi", "13Gi", 512),
+					makeDriveSS("nvme2n1", "465Gi", "40Gi", 4096),
+				},
+			},
+			sectorSize: 4096,
+			wantOK:     false,
+		},
+		{
+			name:    "unconstrained_volume_considers_all_drives",
+			comment: "sectorSize 0 (legacy/unconstrained): the small 512 drive below its own reserve fails the node",
+			node: nodeinfo.NodeInfo{
+				NodeID:                   "unconstrained-small-fail",
+				RelocationReservePercent: 10,
+				PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+					makeDriveSS("nvme0n1", "14Gi", "1Gi", 512),
+					makeDriveSS("nvme2n1", "465Gi", "400Gi", 4096),
+				},
+			},
+			sectorSize: 0,
+			wantOK:     false,
 		},
 		{
 			name: "unparseable_free_fails_gate",
@@ -372,7 +425,7 @@ func TestHasRelocationReserve(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := nodeinfo.HasRelocationReserve(ctx, tt.node)
+			got := nodeinfo.HasRelocationReserve(ctx, tt.node, tt.sectorSize)
 			if got != tt.wantOK {
 				t.Fatalf("HasRelocationReserve = %v, want %v (%s)", got, tt.wantOK, tt.comment)
 			}
