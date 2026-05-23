@@ -124,6 +124,17 @@ func IsMDArrayName(name string) bool {
 	return strings.HasPrefix(name, "md") || strings.HasPrefix(name, "ms")
 }
 
+// SectorSizeMatches reports whether a device's actual logical_block_size
+// satisfies a volume's wanted one. want == 0 (the volume is unconstrained — a
+// legacy/manual CR with no declared size) matches any device. Otherwise the
+// device must report exactly that size; a device whose LBS is 0/unknown (a
+// legacy device CR not yet republished, or an unreadable sysfs read) is NOT
+// accepted for a constrained volume. Declared sectorSize is authoritative —
+// there is no runtime LBS re-check downstream.
+func SectorSizeMatches(want, actual uint16) bool {
+	return want == 0 || want == actual
+}
+
 // MDSysfsSubdir returns the kobject subdirectory the MD/MS subsystem
 // publishes under /sys/block/<name>/ ("md" or "ms"). The kernel ms
 // subsystem renames its attribute group to "ms" so /sys/block/msX/ms/...
