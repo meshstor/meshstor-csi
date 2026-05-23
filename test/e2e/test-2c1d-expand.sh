@@ -181,9 +181,19 @@ resize_pvc "${pvc}" "10Gi"
 
 verify_expand "7Gi->10Gi" "10Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
 
-# Clean up blocker.
+# Clean up blocker. Wait for the blocker's MeshStorVolume CR to be fully
+# gone before proceeding: DeleteVolume + reconciler teardown of the
+# blocker's local partition (and the MSND free-space refresh that follows)
+# is asynchronous and can take ~2min. Phase 6's 10Gi->12Gi expand needs a
+# sector-matched drive on the owner node with enough free space, and the
+# owner node also hosts a blocker partition; racing ahead before that space
+# is reclaimed makes the ControllerExpandVolume capacity preflight fail with
+# FailedPrecondition ("0 drives with <size> free space"), which surfaces
+# only as a misleading "PVC capacity did not reach 12Gi" timeout.
 delete_workload "${blocker_wl_name}"
 delete_pvc "${blocker_pvc}"
+wait_msvol_deleted "${blocker_vol}" 300 \
+	|| die "blocker volume ${blocker_vol} did not delete; its partition would strand owner-node free space and block the 10Gi->12Gi expand"
 
 # Refresh state.
 initial_writes=$(get_write_count "${wl_name}")
