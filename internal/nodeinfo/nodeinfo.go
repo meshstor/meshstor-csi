@@ -5,7 +5,9 @@ package nodeinfo
 
 import (
 	"context"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -136,6 +138,44 @@ func (n NodeInfo) ShouldLogImportErrors() bool {
 	return n.Ready
 }
 
+// labelSelectedDevices builds a node's PreSelectedDevices from its
+// selected-block-devices label, used for the LOCAL node only: GetSelectedDevices
+// re-probes the live disks from these tokens (mapping each entry's Device — or
+// "any" — back through getSelectedBlockDevices), so the entries just need to
+// carry the label tokens, not real CR data. The "any" wildcard becomes a
+// placeholder whose Device is "any", which expands to all NVMe drives.
+func labelSelectedDevices(node corev1.Node) []meshstorv1.MeshStorNodeDevice {
+	tokens := k8s.ParseSelectedBlockDevicesLabelValue(node.GetLabels())
+	devices := make([]meshstorv1.MeshStorNodeDevice, 0, len(tokens))
+	for _, token := range tokens {
+		devices = append(devices, meshstorv1.MeshStorNodeDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: node.GetName() + "-" + token},
+			Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: token, Node: node.GetName()},
+		})
+	}
+
+	return devices
+}
+
+// groupDevicesByNode groups node-device CRs by Spec.Node so remote placement
+// reads the same CR set CheckCapacity enumerates (just grouped, not counted).
+// Each group is sorted by Spec.Device purely for deterministic ordering — the
+// input is keyed by Node+"-"+Device (see ListNodeDevices), so device names
+// within a node are unique and the non-stable sort never sees ties.
+func groupDevicesByNode(nodeDevices map[string]meshstorv1.MeshStorNodeDevice) map[string][]meshstorv1.MeshStorNodeDevice {
+	byNode := make(map[string][]meshstorv1.MeshStorNodeDevice)
+	for _, nodeDevice := range nodeDevices {
+		byNode[nodeDevice.Spec.Node] = append(byNode[nodeDevice.Spec.Node], nodeDevice)
+	}
+	for nodeName := range byNode {
+		slices.SortFunc(byNode[nodeName], func(a, b meshstorv1.MeshStorNodeDevice) int {
+			return strings.Compare(a.Spec.Device, b.Spec.Device)
+		})
+	}
+
+	return byNode
+}
+
 //nolint:funlen // it is just long, not complex
 func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (map[string]NodeInfo, error) {
 	resultNodes := make(map[string]NodeInfo)
@@ -163,13 +203,10 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 		return nil, err
 	}
 
-	// build a secondary index by node+usedAlias for alias-based lookups
-	nodeDevicesByAlias := make(map[string]meshstorv1.MeshStorNodeDevice)
-	for _, nodeDevice := range nodeDevices {
-		if nodeDevice.Spec.UsedAlias != "" {
-			nodeDevicesByAlias[nodeDevice.Spec.Node+"-"+nodeDevice.Spec.UsedAlias] = nodeDevice
-		}
-	}
+	// Group node-device CRs by node — the same source CheckCapacity enumerates.
+	// Used for REMOTE nodes so placement (ScoreNodes) sees a node's full drive
+	// set and agrees with the create-time preflight (no usedAlias="any" collapse).
+	devicesByNode := groupDevicesByNode(nodeDevices)
 
 	now := time.Now()
 
@@ -179,29 +216,21 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 		nodeInfo.RelocationReservePercent = resolveRelocationReservePercent(
 			ctx, node.GetLabels(), defaultRelocationReservePercent, node.GetName())
 
-		// add pre-selected block devices
-		preSelectedBlockDevices := k8s.ParseSelectedBlockDevicesLabelValue(node.GetLabels())
-		for _, device := range preSelectedBlockDevices {
-			nodeDevice, found := nodeDevices[node.GetName()+"-"+device]
-			if !found {
-				nodeDevice, found = nodeDevicesByAlias[node.GetName()+"-"+device]
-			}
-			if !found {
-				nodeDevice = meshstorv1.MeshStorNodeDevice{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: node.GetName() + "-" + device,
-					},
-					Spec: meshstorv1.MeshStorNodeDeviceSpec{
-						Device: device,
-						Node:   node.GetName(),
-					},
-				}
-			}
-			nodeInfo.PreSelectedDevices = append(nodeInfo.PreSelectedDevices, nodeDevice)
+		if node.GetName() == localNodeID {
+			// Local node: PreSelectedDevices carries the selection tokens (incl.
+			// the "any" wildcard) so GetSelectedDevices can re-probe local disks.
+			nodeInfo.PreSelectedDevices = labelSelectedDevices(node)
+		} else {
+			// Remote node: the published CR set IS the node's selected drives
+			// (UpdateDeviceStats prunes CRs to exactly those), matching CheckCapacity.
+			nodeInfo.PreSelectedDevices = devicesByNode[node.GetName()]
 		}
 
 		// Ready = k8s Ready condition AND driver heartbeat fresh.
 		// Local node's driver is trivially alive (we are it), handled below.
+		// For a remote node this also means zero published device CRs (empty
+		// PreSelectedDevices) => driverAlive false => not ready, which is correct:
+		// no heartbeat yet, so it is not a placement target.
 		nodeInfo.Ready = k8s.IsNodeReady(node) && driverAlive(nodeInfo.PreSelectedDevices, now)
 
 		// add network addresses
@@ -249,19 +278,7 @@ func GetLocalNode(ctx context.Context, k8sClient *k8s.Client, localNodeID string
 	// Local: the driver that would populate MSND.Status is this process.
 	// Ignore driverAlive and trust k8s Ready alone.
 	nodeInfo.Ready = k8s.IsNodeReady(node)
-	preSelectedBlockDevices := k8s.ParseSelectedBlockDevicesLabelValue(node.GetLabels())
-	for _, device := range preSelectedBlockDevices {
-		nodeDevice := meshstorv1.MeshStorNodeDevice{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: node.GetName() + "-" + device,
-			},
-			Spec: meshstorv1.MeshStorNodeDeviceSpec{
-				Device: device,
-				Node:   node.GetName(),
-			},
-		}
-		nodeInfo.PreSelectedDevices = append(nodeInfo.PreSelectedDevices, nodeDevice)
-	}
+	nodeInfo.PreSelectedDevices = labelSelectedDevices(node)
 
 	nodeInfo.TCPAddresses, nodeInfo.RDMAAddresses, err = getLocalNodeNetworkAddress(ctx, node)
 	if err != nil {
