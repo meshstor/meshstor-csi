@@ -281,6 +281,16 @@ func AreDeviceMembersSynced(mdDevice blkid.DeviceInfo, replicaCount int, stripeW
 	return inSyncCount >= realMembers
 }
 
+// IsDeviceSyncInProgress reports whether the MD device is mid
+// recovery/resync/reshape/check, read from the sysfs sync_action (MDAction).
+// A redundancy-reducing action (member fail/remove, or a --replace that
+// evicts an active member) must not be initiated while a sync is running:
+// reducing redundancy during resync risks permanent data loss. Mirrors the
+// MDAction gate in AreDeviceMembersSynced.
+func IsDeviceSyncInProgress(mdDevice blkid.DeviceInfo) bool {
+	return mdDevice.MDAction != "" && mdDevice.MDAction != "idle"
+}
+
 // AreExpectedMembersSynced checks if the MD device has all expected members
 // synced and is in a healthy active/clean state.
 //

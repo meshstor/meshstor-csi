@@ -421,6 +421,16 @@ func initiateReplaceMember(
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) error {
+	// Never start a member replacement while a sync/recovery is running.
+	// A --replace evicts the candidate once the spare finishes; initiating it
+	// mid-sync stacks operations on a transient/degraded array (the wedge's
+	// want_replacement priming). initiateFailRemove already gates on
+	// AreDeviceMembersSynced; this is the weaker, healing-safe gate for the
+	// replicaCount>=2 path so a degraded-but-idle array can still heal.
+	if mdraid.IsDeviceSyncInProgress(mdDevice) {
+		return nil
+	}
+
 	spare := mdraid.FindIdleSpareMember(mdDevice.MDMembers)
 	if spare == "" {
 		return nil // no spare available, skip
