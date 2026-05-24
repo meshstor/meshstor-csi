@@ -216,3 +216,24 @@ func TestMDSysfsSubdir(t *testing.T) {
 		})
 	}
 }
+
+func TestParseReplacementRole(t *testing.T) {
+	t.Parallel()
+
+	// Real mdadm v4.6 --examine output: an interrupted relocation's abandoned
+	// replacement target carries a "Replacement device N" role; a complete
+	// member carries an "Active device N" role.
+	replacement := []byte("        Version : 1.2\n    Feature Map : 0x13\n   Device Role : Replacement device 1\nRecovery Offset : 12574720 sectors\n")
+	active := []byte("        Version : 1.2\n    Feature Map : 0x1\n   Device Role : Active device 1\n")
+	spareNoRole := []byte("        Version : 1.2\n    Feature Map : 0x0\n   Device Role : spare\n")
+
+	if !parseReplacementRole(replacement) {
+		t.Fatal("parseReplacementRole(replacement) = false, want true")
+	}
+	if parseReplacementRole(active) {
+		t.Fatal("parseReplacementRole(active) = true, want false")
+	}
+	if parseReplacementRole(spareNoRole) {
+		t.Fatal("parseReplacementRole(spare) = true, want false")
+	}
+}

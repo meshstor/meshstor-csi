@@ -180,3 +180,39 @@ func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
 	di.mdEventsCounter = mdEvents
 	return di.mdEventsCounter, nil //nolint:nlreturn
 }
+
+// parseReplacementRole reports whether `mdadm --examine` output describes a
+// member carrying the replacement role (an interrupted/abandoned --replace
+// target). Matched on the human-readable "Device Role : Replacement ..." line.
+func parseReplacementRole(examineOutput []byte) bool {
+	for _, line := range strings.Split(string(examineOutput), "\n") {
+		key, value, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		if strings.TrimSpace(key) == "Device Role" {
+			return strings.Contains(strings.ToLower(value), "replacement")
+		}
+	}
+
+	return false
+}
+
+// IsIncompleteReplacement reports whether this partition's on-disk MD
+// superblock carries the replacement role — i.e. it is an interrupted
+// relocation's abandoned replacement target, holding only a subset of its
+// source's data. Such a member must not be re-incorporated as a replacement
+// (a re-add restores the replacement role and recreates the relocation wedge);
+// it is retired once the array holds its full in_sync complement. Returns false
+// on any examine error (fail open to "not a replacement" so a transient error
+// never causes a member to be wrongly dropped).
+func (di *DeviceInfo) IsIncompleteReplacement(ctx context.Context) bool {
+	devicePath := filepath.Join("/dev", filepath.Base(di.Name))
+	cmd := exec.CommandContext(ctx, "mdadm", "--examine", devicePath) //nolint:gosec // path is filepath.Base of a sysfs device name
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return false
+	}
+
+	return parseReplacementRole(output)
+}
