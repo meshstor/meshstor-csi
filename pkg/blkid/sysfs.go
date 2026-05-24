@@ -409,6 +409,15 @@ func resolveIdleSpare(state string, memberDir string) string {
 	if !strings.Contains(state, "spare") {
 		return state
 	}
+	// A replacement-flagged member is never a genuine idle hot-spare, even at
+	// slot=none. `mdadm --add` re-adds an interrupted relocation's abandoned
+	// replacement as "spare,replacement" with slot=none; collapsing it to
+	// idle-spare would hide the replacement flag, so FindIdleSpareMember would
+	// pick it as a `--replace --with` target (mdadm EEXIST spin) and
+	// IsUnsyncedReplacementMember would miss it.
+	if strings.Contains(state, "replacement") {
+		return state
+	}
 	slot := readSysfsFile(filepath.Join(memberDir, "slot"))
 	if slot == "none" {
 		return MDMemberStateIdleSpare
