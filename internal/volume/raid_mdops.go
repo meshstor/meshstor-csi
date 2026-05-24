@@ -150,11 +150,12 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	allPartitionPaths := make([]string, 0, len(partitions)+len(localPartitions))
 	allPartitionUUIDs := make([]string, 0, len(partitions)+len(localPartitions))
 	for _, localPartition := range localPartitions {
+		holders := blkid.GetDeviceHolders(localPartition.Name, false)
 		switch {
 		case volumeid.IsMDUUIDMismatch(localPartition.MDUUID, mdDeviceUUID):
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping local partition", "partitionMDUUID", localPartition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
-		case len(localPartition.Holders) > 0:
-			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partition", nvmeof.NicePartitionName(localPartition, localNodeID), "holders", localPartition.Holders)
+		case len(holders) > 0:
+			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partition", nvmeof.NicePartitionName(localPartition, localNodeID), "holders", holders)
 		default:
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", localPartition.Name))
 			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(localPartition, localNodeID))
