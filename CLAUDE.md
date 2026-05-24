@@ -6,6 +6,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 MeshStor CSI is a Kubernetes CSI (Container Storage Interface) driver that provides distributed block storage using NVMe-oF (NVMe over Fabrics) transport and Linux MD RAID. It creates replicated volumes by partitioning local NVMe drives, exporting partitions to remote nodes via NVMe-oF, and assembling them into MD RAID arrays with XFS filesystem.
 
+## Data Safety (MANDATORY)
+
+This driver manages live user data on replicated block storage, where data loss or corruption is catastrophic.
+
+**Before proposing ANY code change — including refactors, optimizations, bugfixes, and seemingly trivial edits — you MUST evaluate whether it introduces a risk of data loss or corruption.** This is mandatory and non-negotiable.
+
+The evaluation MUST consider, at minimum:
+
+- **Direct data-path damage** — any path that could drop, overwrite, truncate, mis-order, or expose stale/torn data. High-risk areas: partition (GPT) edits, MD member add/remove, NVMe-oF export/import, mount/format, and UUID derivation.
+- **Interruption at any lifecycle stage** — a kernel panic, NVMe-oF transport disruption, or node/network failure can happen anytime, including creation, assembly, member add/remove, degraded operation, rebuild/resync recovery, expansion, stop, or teardown. Code MUST take into account the possibility of interruption at every stage and handle its consequences. Rebuild/resync recovery MUST be robust (e.g. member selection for `AssembleMDDevice` in `NodeStageVolume`).
+
+Always perform this evaluation. State it explicitly whenever a change touches the data path (partition/GPT, MD, NVMe-oF, mount, format, or UUID-derivation code) or carries non-trivial risk — and in those cases, name the failure mode and choose the safest approach: fail closed, verify live device/holder state before destructive actions, and never reduce redundancy without confirming it is safe.
+
 ## Build & Test Commands
 
 ```bash
@@ -20,12 +33,18 @@ make manifests          # Generate CRDs and ClusterRoles via controller-gen
 make generate           # Generate DeepCopy methods via controller-gen
 ```
 
-Run a single test (requires root for tests that use loop devices/mdadm):
+Run a single test:
 ```bash
-sudo TEST_DEVICE=/dev/loop777 go test -count=1 -gcflags="all=-l" -run TestName ./internal/volume/
+go test -count=1 -gcflags="all=-l" -run TestName ./internal/volume/
 ```
 
 The `-gcflags="all=-l"` flag is required because tests use `gomonkey` for monkey-patching, which needs inlining disabled.
+
+Most tests run without root. Only `internal/csidriver/sanity_test.go` and `pkg/goparted/goparted_test.go` need root and a real block device; they skip unless `TEST_DEVICE` is set:
+```bash
+sudo TEST_DEVICE=/dev/loop777 go test -count=1 -gcflags="all=-l" -run TestName ./pkg/goparted/
+```
+All other tests MUST NOT be prefixed with `sudo`.
 
 ## Architecture
 
@@ -54,6 +73,8 @@ The driver runs as a single binary (`cmd/main.go`) in two roles, auto-detected b
 - `MeshStorVolume` (`msvol`) - tracks volume spec (capacity, replicaCount, stripeWidth) and status (partitions per node, MD state, sync percentage)
 - `MeshStorNodeDevice` (`msnd`) - tracks per-node block devices (model, serial, size, free space)
 
+Go types live in `api/v1/*_types.go`. After editing them you MUST run `make manifests generate` to regenerate CRDs, ClusterRoles, and DeepCopy methods.
+
 ### Volume Lifecycle Flow
 
 1. Controller creates `MeshStorVolume` CR
@@ -65,15 +86,18 @@ The driver runs as a single binary (`cmd/main.go`) in two roles, auto-detected b
 
 ## Code Style
 
-- Use idiomatic Go naming; avoid abbreviations except: `ctx`, `err`, `req`, `resp`, `md/MD`, `fs/FS`, `id/ID`, `uuid/UUID`, `csi/CSI`, `k8s/K8s`, `api/API`, `cr/CR`, `nvmeof/NVMeoF`, `stats/Stats`
-- Use early returns; avoid `else` after `return`
-- Do NOT use variable declaration inside `if` initializer (e.g., avoid `if err := doThing(); err != nil`)
+- Code SHOULD follow an idempotent architecture: operations MUST be safe to retry and re-run, converging to the same end state whether invoked once or many times. This is reconciliation-driven code — every step can be retried after partial completion, crash, or restart, so check current state before acting, make destructive actions conditional on live state, and never assume a prior step ran exactly once.
+- Use idiomatic Go naming; identifiers SHOULD NOT use abbreviations except: `ctx`, `err`, `req`, `resp`, `md/MD`, `fs/FS`, `id/ID`, `uuid/UUID`, `csi/CSI`, `k8s/K8s`, `api/API`, `cr/CR`, `nvmeof/NVMeoF`, `stats/Stats`
+- SHOULD use early returns and SHOULD NOT use `else` after `return`
+- MUST NOT declare variables inside an `if` initializer (e.g., avoid `if err := doThing(); err != nil`)
+- SHOULD NOT create proxy/wrapper functions whose only job is to call another function with a fixed argument (e.g., `Foo()` that just calls `internalFoo(true)`). Each layer of indirection costs the reader a jump without adding an abstraction. If tempted to wrap, ask whether the wrapper adds a meaningful invariant; if not, export the underlying function (rename if too internal) and call it directly. A helper MUST NOT be extracted purely to satisfy a linter such as `nestif` — use `//nolint:nestif` or restructure instead.
 - Variable naming conventions for devices:
   - `device*` for root disk (e.g., `deviceName` = "nvme0n1")
   - `partition*` for partition (e.g., `partitionName` = "nvme0n1p3")
   - `mdDevice*` for MD RAID (e.g., `mdDeviceName` = "md0")
   - `fs*` for filesystem (e.g., `fsUUID`)
-- Git commits: Conventional Commits (`type(scope): summary`). Body must explain WHAT and WHY.
+- Git commits: Conventional Commits (`type(scope): summary`). The body MUST explain WHAT and WHY.
+- Commits MUST be created unsigned, and you MUST NOT probe or set `SSH_AUTH_SOCK` to use an SSH signing key — ssh-agent is frequently unavailable in non-interactive shells. If commit signing is ever enabled in git config, override it per-commit with `git -c commit.gpgsign=false commit …`.
 
 ## Linting
 
@@ -85,8 +109,9 @@ golangci-lint v2 with nearly all linters enabled. Key settings:
 
 ## Other
 
-- Do NOT create pull requests unless explicitly asked by the user.
+- MUST NOT create pull requests unless explicitly asked by the user.
+- The `docs/` directory is gitignored (`.gitignore:40`). Design specs and implementation plans written under `docs/` (e.g., `docs/superpowers/specs/`, `docs/superpowers/plans/`) are intentionally kept local — you MUST NOT `git add` or commit them, and MUST NOT use `git add -f` to bypass the ignore rule unless the user explicitly asks.
 
 ## License
 
-Apache-2.0. All source files must have copyright headers (enforced by `copywrite` tool via `make lint`). Config in `.copywrite.hcl`.
+Apache-2.0. All source files MUST have copyright headers (enforced by `copywrite` tool via `make lint`). Config in `.copywrite.hcl`.
