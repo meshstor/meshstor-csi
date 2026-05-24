@@ -170,6 +170,15 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}
+		// Refuse to re-add an interrupted relocation's abandoned replacement.
+		// mdadm --add re-adds it carrying its replacement role (spare,replacement),
+		// recreating the 3-member wedge. It holds only a subset of an in_sync
+		// source's data, so leaving it out cannot reduce redundancy; it is retired
+		// by initiateRetireReplacement once the array is fully synced.
+		if partition.IsIncompleteReplacement(ctx) {
+			csilog.LogWarningS(ctx, "skipping re-add of incomplete replacement partition", "partition", nvmeof.NicePartitionName(partition, localNodeID))
+			continue
+		}
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 		allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(partition, localNodeID))
 	}
