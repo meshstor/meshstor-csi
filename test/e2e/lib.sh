@@ -101,6 +101,60 @@ get_msnd_free_space() {
 	kubectl get msnd -o jsonpath='{range .items[*]}{.metadata.name} {.status.biggestUsableFreeSpace}{"\n"}{end}' 2>/dev/null
 }
 
+# wait_sector_free_space blocks until at least need_nodes nodes each expose a
+# drive whose sectorSize matches the active SECTOR_SIZE and whose
+# biggestUsableFreeSpace is >= min_bytes. When owner_node is non-empty that node
+# must be among the qualifying nodes.
+#
+# This mirrors the controller expand preflight (ControllerExpandVolume ->
+# CheckCapacity in internal/k8s/nodedevices.go), which requires the owner node to
+# have a sector-matched drive with >= the new per-partition size free. Deleting a
+# MeshStorVolume only reports that the CR object is gone; the reconciler tears down
+# the partition and refreshes MeshStorNodeDevice free space afterwards (a ~10-30s+
+# lag). Gating a space-sensitive step on reclaimed free space here, rather than on
+# CR deletion alone, avoids racing that async reclaim and tripping a
+# FailedPrecondition that the external resizer retries silently -- which otherwise
+# surfaces only as a misleading "PVC capacity did not reach Ngi" timeout.
+wait_sector_free_space() {
+	local min_bytes="$1" need_nodes="$2" owner_node="${3:-}" timeout="${4:-180}"
+	local sector="${SECTOR_SIZE:-${DRIVER_DEFAULT_SECTOR_SIZE}}"
+	local target="${need_nodes} node(s) with a sectorSize=${sector} drive >= ${min_bytes} bytes free"
+	[ -n "${owner_node}" ] && target="${target} (including ${owner_node})"
+	log "Waiting up to ${timeout}s for ${target}..."
+
+	local elapsed=0 qualifying count
+	while :; do
+		qualifying=$(kubectl get msnd \
+			-o jsonpath='{range .items[*]}{.spec.sectorSize}{" "}{.spec.node}{" "}{.status.biggestUsableFreeSpace}{"\n"}{end}' 2>/dev/null \
+			| awk -v want="${sector}" -v min="${min_bytes}" '
+				function tobytes(s,   n, u, m) {
+					if (!match(s, /[0-9.]+/)) return 0
+					n = substr(s, RSTART, RLENGTH); u = substr(s, RSTART + RLENGTH)
+					m = 1
+					if (u == "Ki") m = 1024
+					else if (u == "Mi") m = 1048576
+					else if (u == "Gi") m = 1073741824
+					else if (u == "Ti") m = 1099511627776
+					else if (u == "Pi") m = 1125899906842624
+					else if (u == "Ei") m = 1152921504606846976
+					return n * m
+				}
+				$1 == want && tobytes($3) >= min { print $2 }' \
+			| sort -u)
+		count=$(printf '%s\n' "${qualifying}" | grep -c . || true)
+		if [ "${count}" -ge "${need_nodes}" ] \
+			&& { [ -z "${owner_node}" ] || printf '%s\n' "${qualifying}" | grep -qx "${owner_node}"; }; then
+			log "Free space ready: ${count} qualifying node(s) (${elapsed}s)"
+			return 0
+		fi
+		[ "${elapsed}" -ge "${timeout}" ] && break
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	log "Timed out after ${timeout}s: [$(printf '%s' "${qualifying}" | tr '\n' ' ')] have a sectorSize=${sector} drive >= ${min_bytes} bytes free (need ${need_nodes}${owner_node:+, including ${owner_node}})"
+	return 1
+}
+
 # ---------- size parsing ----------
 
 # parse_human_size converts a human-readable size (e.g. "5Gi", "1.5Ti") to bytes.

@@ -176,6 +176,18 @@ pass "${TEST_NAME}: blocker volume created"
 #  Phase 4: Blocked expansion 7Gi -> 10Gi (mdadm replacement path)
 # ==========================================================================
 
+# The 7Gi->10Gi ControllerExpandVolume preflight requires the owner node to expose
+# a sectorSize-matched drive with >=10Gi free. With only two ~13.4Gi sectorSize=512
+# drives per node, that headroom is fragile: a prior test's MeshStorVolume reports
+# deleted (CR gone) before the reconciler reclaims its partition and refreshes
+# MeshStorNodeDevice free space, so a not-yet-reclaimed leftover can still be
+# starving the owner here. Gate on the owner actually having the room the preflight
+# checks for, or that preflight fails with FailedPrecondition -- retried silently by
+# the external resizer and surfaced only as a misleading "did not reach 10Gi" timeout.
+expand_owner=$(get_workload_node "${wl_name}")
+wait_sector_free_space "$(parse_human_size "10Gi")" 1 "${expand_owner}" 300 \
+	|| die "owner node ${expand_owner} lacks a sectorSize-matched drive with >=10Gi free (prior-test partition not reclaimed?); the 7Gi->10Gi expand preflight would fail"
+
 log "Expanding 7Gi -> 10Gi (replacement path expected)"
 resize_pvc "${pvc}" "10Gi"
 
@@ -194,6 +206,14 @@ delete_workload "${blocker_wl_name}"
 delete_pvc "${blocker_pvc}"
 wait_msvol_deleted "${blocker_vol}" 300 \
 	|| die "blocker volume ${blocker_vol} did not delete; its partition would strand owner-node free space and block the 10Gi->12Gi expand"
+
+# wait_msvol_deleted only confirms the CR is gone; the partition teardown and the
+# owner node's MeshStorNodeDevice free-space refresh lag behind it. Gate Phase 6
+# on the owner actually exposing a sectorSize-matched drive with >=12Gi free, so
+# we don't race the reclaim into the silently-retried preflight FailedPrecondition.
+expand_owner=$(get_workload_node "${wl_name}")
+wait_sector_free_space "$(parse_human_size "12Gi")" 1 "${expand_owner}" 300 \
+	|| die "owner node ${expand_owner} did not reclaim >=12Gi free after blocker deletion; the 10Gi->12Gi expand preflight would fail"
 
 # Refresh state.
 initial_writes=$(get_write_count "${wl_name}")
