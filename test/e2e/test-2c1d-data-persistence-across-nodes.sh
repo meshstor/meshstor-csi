@@ -264,22 +264,36 @@ rt_pod=$(get_workload_pod "${wl_name}")
 verify_checksum_data "${rt_pod}" "cross-node" \
 	|| fail "${TEST_NAME}: checksum data corrupted after round-trip"
 
-# Workload is back on ${original_node}. The cross-node phase's
-# initiateReplaceMember runs to completion under the new staging node:
-# rebuild finishes, the candidate remote is removed via mdadm --remove
-# and reaches StateDeleting, and the reconciler tears down its NVMe-oF
-# target + on-disk partition. The final partition set has count ==
-# EXPECTED_DEVICES on EXPECTED_DEVICES distinct nodes, but WHICH remote
-# was retired (and therefore the exact UUID set) depends on
-# FindFaultyOrSlowestPartition's latency ranking and is not
-# deterministic. Timeout is 600s because a full 50Gi rebuild can run
-# right up against 300s plus the post-rebuild cleanup.
+# Workload is back on ${original_node}, whose local partition went stale
+# while the volume lived on the cross-node host. The host-local revival path
+# (reviveHostLocalOrphan) zeroes that stale partition, re-adds it as a spare,
+# and the reconciler relocates a remote member onto it via mdadm --replace;
+# the evicted remote reaches StateDeleting and the reconciler tears down its
+# NVMe-oF target + on-disk partition. The final partition set therefore has
+# count == EXPECTED_DEVICES on EXPECTED_DEVICES distinct nodes, one of which
+# MUST be the workload node (a local replica is re-established). WHICH remote
+# is retained (and the exact UUID set) depends on FindFaultyOrSlowestPartition's
+# latency ranking and is not deterministic. Timeout is 600s because a full 50Gi
+# rebuild can run right up against 300s plus the post-rebuild cleanup.
 wait_msvol_heal "${vol_name}" 600 \
 	|| {
 		fail "${TEST_NAME}-roundtrip: partition set did not stabilise within 600s"
 		exit 1
 	}
 assert_msvol_partition_set_consistent "${TEST_NAME}-roundtrip" "${vol_name}"
+
+# Locality regression guard: after the round-trip the workload node MUST hold a
+# local replica again. Before the host-local revival fix, the stale local
+# partition was left as an un-retired Missing orphan and both replicas stayed
+# remote -- the volume wedged at partitions=EXPECTED_DEVICES+1 with no local
+# copy. The fix revives the host orphan and relocates a remote onto it, so
+# ${rt_node} must appear in the healed partition set.
+if ! snapshot_msvol_partition_nodes "${vol_name}" | grep -qx "${rt_node}"; then
+	healed_nodes=$(snapshot_msvol_partition_nodes "${vol_name}" | tr '\n' ' ')
+	fail "${TEST_NAME}-roundtrip: no local replica on workload node ${rt_node} after heal (partition nodes: ${healed_nodes})"
+	exit 1
+fi
+pass "${TEST_NAME}-roundtrip: host locality re-established on ${rt_node}"
 
 pass "${TEST_NAME}: round-trip migration data intact"
 
