@@ -54,26 +54,14 @@ run_disruption() {
 	assert_msvol_partitions_unchanged "${scenario}" "${vol_local}" "${pre_snap}"
 	assert_no_interruption "${scenario}" "${before}" "${after}"
 
-	# Verify CR state is consistent after restart.
-	local pvc="e2e-pvc-${wl}"
-	local vol_name
-	vol_name=$(get_pv_from_pvc "${pvc}")
-	if [ -n "${vol_name}" ]; then
-		local phase active total failed_devs
-		phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
-		active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
-		total=$(get_msvol_field "${vol_name}" '{.status.totalDevices}')
-		failed_devs=$(get_msvol_field "${vol_name}" '{.status.failedDevices}')
-		if [ "${phase}" != "Synced" ]; then
-			log "  FAIL: CR phase=${phase} after ${scenario} restart, expected Synced"
-		fi
-		if [ "${active}" != "${total}" ]; then
-			log "  FAIL: activeDevices=${active} != totalDevices=${total} after ${scenario} restart"
-		fi
-		if [ "${failed_devs:-0}" != "0" ]; then
-			log "  FAIL: failedDevices=${failed_devs} after ${scenario} restart"
-		fi
-	fi
+	# Verify CR state converged after restart. wait_csi_ready only checks
+	# pod readiness; the reconciler's first post-restart tick is probe-
+	# driven and can lag the Ready transition. wait_msvol_heal +
+	# assert_msvol_healthy together fail closed on a degraded CR, which
+	# the previous log-only block silently allowed to pass.
+	wait_msvol_heal "${vol_local}" 120 \
+		|| fail "${scenario}: CR did not converge to Synced/active=${EXPECTED_DEVICES} within 120s after restart"
+	assert_msvol_healthy "${scenario}" "${vol_local}"
 }
 
 # ==========================================================================
@@ -154,8 +142,18 @@ run_disruption_combined() {
 	before=$(capture_state "${wl}")
 	log "Pre-disruption (combined): ${before}"
 
-	restart_csi_controller
-	restart_all_csi_nodes
+	# Issue both deletes in background subshells so kubectl's blocking
+	# wait does not serialize them. Sequential restart is already covered
+	# by the preceding run_disruption "controller"/"all-nodes" calls;
+	# this scenario only adds coverage if controller and node reconcilers
+	# are torn down within the same window (the dangerous state where
+	# neither is alive to resolve a partial partition assignment).
+	log "Restarting controller + all node pods concurrently"
+	restart_csi_controller &
+	local pid_ctrl=$!
+	restart_all_csi_nodes &
+	local pid_nodes=$!
+	wait "${pid_ctrl}" "${pid_nodes}" || true
 
 	wait_csi_ready
 	wait_writes_resume "${wl}" "$(write_count "${before}")"
@@ -166,5 +164,9 @@ run_disruption_combined() {
 
 	assert_msvol_partitions_unchanged "combined" "${vol_local}" "${pre_snap}"
 	assert_no_interruption "combined" "${before}" "${after}"
+
+	wait_msvol_heal "${vol_local}" 120 \
+		|| fail "combined: CR did not converge to Synced/active=${EXPECTED_DEVICES} within 120s after combined restart"
+	assert_msvol_healthy "combined" "${vol_local}"
 }
 run_disruption_combined
