@@ -58,9 +58,10 @@ wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
 
 # ---------- wait for reconciler ----------
-# Each node's reconciler only updates its own device CRs. The owner node
-# creates STRIPE_WIDTH local partitions, so we wait for at least that.
-expected_increase="${STRIPE_WIDTH}"
+# A REPLICA_COUNT x STRIPE_WIDTH volume places one partition on each
+# participating drive. get_total_partition_count sums localPartitions +
+# remotePartitions cluster-wide, so the expected delta is EXPECTED_DEVICES.
+expected_increase="${EXPECTED_DEVICES}"
 expected_total=$((baseline_partition_count + expected_increase))
 capacity_timeout=120
 log "Waiting up to ${capacity_timeout}s for partition count to reach ${expected_total}..."
@@ -78,10 +79,10 @@ post_partition_count=$(get_total_partition_count)
 actual_increase=$((post_partition_count - baseline_partition_count))
 log "Partition count: ${post_partition_count} (was ${baseline_partition_count}, increase=${actual_increase})"
 
-if [ "${actual_increase}" -ge "${expected_increase}" ]; then
+if [ "${actual_increase}" -eq "${expected_increase}" ]; then
 	pass "${TEST_NAME}: partition count incremented correctly"
 else
-	fail "${TEST_NAME}: partition count increased by ${actual_increase}, expected >= ${expected_increase}"
+	fail "${TEST_NAME}: partition count increased by ${actual_increase}, expected exactly ${expected_increase}"
 fi
 
 # ---------- verify free space decreased by volume size ----------
@@ -94,6 +95,7 @@ if [ "${actual_increase}" -eq "${expected_increase}" ]; then
 	max_expected=$((vol_size_bytes * 120 / 100))
 
 	free_check_ok=true
+	nodes_decreased=0
 	while read -r name base_free_str; do
 		[ -z "${name}" ] && continue
 		post_free_str=$(echo "${post_free}" | awk -v n="${name}" '$1==n {print $2}')
@@ -106,6 +108,7 @@ if [ "${actual_increase}" -eq "${expected_increase}" ]; then
 		decrease=$((base_bytes - post_bytes))
 		if [ "${decrease}" -ge "${min_expected}" ] && [ "${decrease}" -le "${max_expected}" ]; then
 			log "  OK: ${name} decreased by $((decrease / 1073741824))Gi (~${PVC_SIZE})"
+			nodes_decreased=$((nodes_decreased + 1))
 		else
 			log "  FAIL: ${name} decreased by ${decrease}B, expected ~${vol_size_bytes}B (${PVC_SIZE})"
 			free_check_ok=false
@@ -114,8 +117,16 @@ if [ "${actual_increase}" -eq "${expected_increase}" ]; then
 ${baseline_free}
 BASELINE
 
+	# A 2c1d volume must show a decrease on exactly EXPECTED_DEVICES drives
+	# (one local on the owner node, one remote on the replica node). Fewer
+	# means a reconciler stalled and the test would otherwise pass vacuously.
+	if [ "${nodes_decreased}" -ne "${expected_increase}" ]; then
+		log "  FAIL: ${nodes_decreased} node(s) decreased, expected exactly ${expected_increase}"
+		free_check_ok=false
+	fi
+
 	if [ "${free_check_ok}" = true ]; then
-		pass "${TEST_NAME}: biggestUsableFreeSpace decreased by volume size"
+		pass "${TEST_NAME}: biggestUsableFreeSpace decreased on exactly ${expected_increase} node(s)"
 	else
 		fail "${TEST_NAME}: biggestUsableFreeSpace did not decrease as expected"
 	fi
