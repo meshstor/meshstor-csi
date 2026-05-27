@@ -97,7 +97,7 @@ pass "${TEST_NAME}: volume created and synced"
 wl_pod=$(get_workload_pod "${wl_name}")
 write_checksum_data "${wl_pod}" "1c1d-lifecycle-integrity" 1
 verify_checksum_data "${wl_pod}" "1c1d-lifecycle-integrity" \
-	|| fail "${TEST_NAME}: data integrity after sync"
+	|| die "${TEST_NAME}: data integrity after sync"
 
 # ==========================================================================
 #  Phase 2: Exhaustive CR validation (single-copy specific)
@@ -115,7 +115,8 @@ check "spec.stripeWidth" "${drives}" '[ "${drives}" = "1" ]'
 check "spec.formattedAt" "${formatted}" '[ -n "${formatted}" ] && [ "${formatted}" != "null" ]'
 
 nsid_count=$(echo "${nsids}" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
-check "spec.nvmeofNamespaceIDs count" "${nsid_count}" '[ "${nsid_count}" -ge 1 ] 2>/dev/null'
+# calculateNVMEoFNamespaceIDs allocates stripeWidth*2 IDs (helpers.go:417); 1c1d => 2.
+check "spec.nvmeofNamespaceIDs count" "${nsid_count}" '[ "${nsid_count}" = "2" ]'
 nsid_first=$(echo "${nsids}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d[0])" 2>/dev/null || echo "")
 check "spec.nvmeofNamespaceIDs[0]" "${nsid_first}" '[ -n "${nsid_first}" ] && [ "${nsid_first}" -ge 1 ] && [ "${nsid_first}" -le 8192 ] 2>/dev/null'
 
@@ -175,44 +176,30 @@ node=$(get_workload_node "${wl_name}")
 [ -z "${node}" ] && die "Cannot determine workload node"
 log "Inspecting RAID on node ${node}..."
 
-partition_uuid="${p_uuid}"
-
-# Find the MD device containing our partition.
+# Find the MD device for THIS volume by matching the derived MD UUID against
+# each array's sysfs uuid. UUID-keyed lookup is deterministic and avoids the
+# co-location ambiguity with the shared 2c1d volume (which also has
+# raid_disks=2, so a raid_disks-based fallback would mis-identify it).
+expected_md_uuid=$(derive_md_uuid "${vol_name}")
 md_device_name=""
 md_devices=$(list_md_devices "${node}") || true
 
 for md in ${md_devices}; do
-	member_devs=$(exec_on_csi_pod "${node}" \
-		sh -c "ls /sys/block/${md}/slaves/ 2>/dev/null" 2>/dev/null) || true
-
-	for member in ${member_devs}; do
-		member_partuuid=$(exec_on_csi_pod "${node}" \
-			sh -c "cat /sys/block/${md}/slaves/${member}/../${member}/partuuid 2>/dev/null || \
-				blkid -s PARTUUID -o value /dev/${member} 2>/dev/null" 2>/dev/null) || true
-
-		if [ "${member_partuuid}" = "${partition_uuid}" ]; then
-			md_device_name="${md}"
-			log "Found MD device: ${md} (member ${member} matches partition UUID)"
-			break 2
-		fi
-	done
+	md_sub=$(md_sysfs_subdir "${md}")
+	md_uuid=$(exec_on_csi_pod "${node}" \
+		cat "/sys/block/${md}/${md_sub}/uuid" 2>/dev/null) || md_uuid=""
+	if [ "${md_uuid}" = "${expected_md_uuid}" ]; then
+		md_device_name="${md}"
+		log "Found MD device by UUID: ${md} (uuid=${md_uuid})"
+		break
+	fi
 done
 
 if [ -z "${md_device_name}" ]; then
-	# Fallback: find any md with raid_disks=2.
-	for md in ${md_devices}; do
-		md_sub=$(md_sysfs_subdir "${md}")
-		raid_disks=$(exec_on_csi_pod "${node}" \
-			cat "/sys/block/${md}/${md_sub}/raid_disks" 2>/dev/null) || raid_disks=0
-		if [ "${raid_disks}" = "2" ]; then
-			md_device_name="${md}"
-			log "  Using ${md} (raid_disks=2, fallback)"
-			break
-		fi
-	done
-fi
-
-if [ -n "${md_device_name}" ]; then
+	log "  FAIL: no MD device with uuid=${expected_md_uuid} on ${node} (volume=${vol_name})"
+	ok=false
+	fail "${TEST_NAME}: RAID placeholder geometry (MD device not found)"
+else
 	md_sub=$(md_sysfs_subdir "${md_device_name}")
 	raid_level=$(exec_on_csi_pod "${node}" \
 		cat "/sys/block/${md_device_name}/${md_sub}/level" 2>/dev/null) || raid_level=""
@@ -234,8 +221,6 @@ if [ -n "${md_device_name}" ]; then
 	else
 		fail "${TEST_NAME}: RAID placeholder geometry"
 	fi
-else
-	log "  WARNING: could not find MD device to inspect sysfs"
 fi
 
 # ==========================================================================
@@ -304,17 +289,24 @@ fi
 #  Phase 5: Verify physical partition cleanup
 # ==========================================================================
 
-sleep 10
-
 log "Verifying partitions removed..."
+# Partition removal runs asynchronously in the reconciler after DeleteVolume.
+# wait_pv_deleted only proves the K8s PV is gone — poll for the physical
+# device entry under /dev/disk/by-partuuid/ rather than guessing a fixed wait.
 while read -r pnode puuid; do
 	[ -z "${pnode}" ] || [ -z "${puuid}" ] && continue
 
+	elapsed=0
+	while [ "${elapsed}" -lt 60 ]; do
+		partition_exists_on_node "${pnode}" "${puuid}" || break
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
 	if partition_exists_on_node "${pnode}" "${puuid}"; then
-		log "  FAIL: partition ${puuid} still exists on node ${pnode}"
+		log "  FAIL: partition ${puuid} still exists on node ${pnode} after 60s"
 		ok=false
 	else
-		log "  OK: partition ${puuid} gone from node ${pnode}"
+		log "  OK: partition ${puuid} gone from node ${pnode} (${elapsed}s)"
 	fi
 done <<<"${nodes_and_uuids}"
 
