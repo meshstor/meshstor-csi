@@ -31,10 +31,16 @@ wl=$(ensure_workload "integrity")
 # subsequent shared-workload tests start unpinned; the resulting rolling
 # update is absorbed by the post-test auto-heal window in on_test_exit.
 cleanup_data_integrity_stress() {
-	[ -z "${wl:-}" ] && return 0
-	kubectl patch deploy -n "${TEST_NAMESPACE}" "e2e-workload-${wl}" --type=json \
-		-p='[{"op":"remove","path":"/spec/template/spec/nodeSelector"}]' \
-		>/dev/null 2>&1 || true
+	# Restore iptables first (if Phase 2 partitioned a remote) so a mid-test
+	# die does not leave the shared volume severed for the next test in all.sh.
+	if [ -n "${remote_node:-}" ] && [ -n "${node:-}" ]; then
+		restore_network "${node}" "${remote_node}" 2>/dev/null || true
+	fi
+	if [ -n "${wl:-}" ]; then
+		kubectl patch deploy -n "${TEST_NAMESPACE}" "e2e-workload-${wl}" --type=json \
+			-p='[{"op":"remove","path":"/spec/template/spec/nodeSelector"}]' \
+			>/dev/null 2>&1 || true
+	fi
 }
 _TEST_CLEANUP_FN=cleanup_data_integrity_stress
 
@@ -46,6 +52,20 @@ vol_name=$(get_pv_from_pvc "${pvc}")
 [ -z "${vol_name}" ] && die "Cannot determine PV name"
 wait_msvol_phase "${vol_name}" "Synced" 300 \
 	|| die "Volume did not reach Synced phase"
+
+# Resolve a remote partition node for iptables-based degradation (Phase 2).
+# Done before pre_snap so cleanup_data_integrity_stress can reliably
+# restore_network even on an early die.
+partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
+remote_node=""
+for pn in ${partition_nodes}; do
+	if [ "${pn}" != "${node}" ]; then
+		remote_node="${pn}"
+		break
+	fi
+done
+[ -z "${remote_node}" ] && die "No remote partition node found for ${vol_name}"
+log "Remote partition node: ${remote_node}"
 
 pre_snap=$(snapshot_msvol_partitions "${vol_name}")
 ok=true
@@ -77,40 +97,30 @@ pass "${TEST_NAME}: baseline 50MB written and verified"
 #  Phase 2: Write during degraded RAID (50MB more)
 # ==========================================================================
 
-nqn=$(find_remote_member_nqn "${node}" "${vol_name}") || true
-if [ -n "${nqn}" ]; then
-	log "Disconnecting remote member for degraded I/O"
-	disconnect_nvmeof_subsystem "${node}" "${nqn}"
+# Use iptables (simulate_network_partition) rather than a clean nvme disconnect:
+# the reconciler re-imports clean disconnects within TickInterval (10s), which
+# can close the degraded window before the 5x10MB writes land — turning Phase 2
+# into a silent write-to-healthy-array test and trivialising the post-rebuild
+# integrity proof. iptables holds the partition for the full write phase.
+log "Partitioning ${node} -X-> ${remote_node} for degraded I/O"
+simulate_network_partition "${node}" "${remote_node}"
 
-	# Wait for degraded state.
-	elapsed=0
-	while [ "${elapsed}" -lt 60 ]; do
-		active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
-		[ "${active:-0}" -lt "${EXPECTED_DEVICES}" ] && break
-		sleep 5
-		elapsed=$((elapsed + 5))
-	done
+# Hard gate: the degraded-window writes MUST land while active < EXPECTED.
+wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 120 \
+	|| die "${TEST_NAME}: array did not enter degraded state within 120s; degraded-window writes would land on a healthy array (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')/${EXPECTED_DEVICES})"
 
-	log "Writing 5 x 10MB checksum files during degraded state"
-	pod=$(get_workload_pod "${wl}")
-	i=1
-	while [ "${i}" -le 5 ]; do
-		write_checksum_data "${pod}" "degraded-${i}" 10
-		i=$((i + 1))
-	done
+log "Writing 5 x 10MB checksum files during degraded state"
+pod=$(get_workload_pod "${wl}")
+i=1
+while [ "${i}" -le 5 ]; do
+	write_checksum_data "${pod}" "degraded-${i}" 10
+	i=$((i + 1))
+done
 
-	# Wait for reconnect and rebuild.
-	wait_msvol_active_devices "${vol_name}" 300 \
-		|| die "RAID did not rebuild"
-else
-	log "SKIP: no remote member to disconnect, writing without degradation"
-	pod=$(get_workload_pod "${wl}")
-	i=1
-	while [ "${i}" -le 5 ]; do
-		write_checksum_data "${pod}" "degraded-${i}" 10
-		i=$((i + 1))
-	done
-fi
+# Restore network and wait for full rebuild before verification.
+restore_network "${node}" "${remote_node}"
+wait_msvol_active_devices "${vol_name}" 300 \
+	|| die "RAID did not rebuild"
 
 # ==========================================================================
 #  Phase 3: Verify all 10 files after rebuild

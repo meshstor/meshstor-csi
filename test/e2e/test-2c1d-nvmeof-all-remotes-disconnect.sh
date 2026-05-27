@@ -67,42 +67,51 @@ log "Pre-disruption: ${before}"
 pod_pre=$(get_workload_pod "${wl}")
 write_checksum_data "${pod_pre}" "all-remotes-dc" 1
 
-# ---------- disconnect ALL remote members ----------
+# ---------- partition every remote member ----------
+# Originally this used `nvme disconnect`; that produces a sub-second degraded
+# window because the reconciler re-imports within ~1s (verified empirically
+# on this kernel). kubelet's NodeGetVolumeStats poll (≤60s) cannot reliably
+# observe that window, so no degradation gate is provable with clean
+# disconnect. iptables (simulate_network_partition) holds the partition open
+# until restore_network, giving the gate and the local-only I/O assertions a
+# stable state to verify against. The test's intent — "verify the array
+# survives losing all remote members" — is preserved; only the loss mechanism
+# changes from clean teardown to packet drop.
+partitioned_remotes=""
+cleanup_all_remotes_dc() {
+	for r in ${partitioned_remotes}; do
+		restore_network "${node}" "${r}" 2>/dev/null || true
+	done
+}
+_TEST_CLEANUP_FN=cleanup_all_remotes_dc
+
 disconnect_count=0
 for remote_node in ${partition_nodes}; do
 	[ "${remote_node}" = "${node}" ] && continue
-
-	nqns=$(exec_on_csi_pod "${node}" \
-		sh -c "cat /sys/class/nvme/*/subsysnqn 2>/dev/null" \
-		| grep "meshstor.*:${remote_node}:" || true)
-
-	for nqn in ${nqns}; do
-		log "Disconnecting remote from ${remote_node}: ${nqn}"
-		disconnect_nvmeof_subsystem "${node}" "${nqn}" || true
-		disconnect_count=$((disconnect_count + 1))
-	done
+	log "Partitioning ${node} -X-> ${remote_node}"
+	simulate_network_partition "${node}" "${remote_node}"
+	partitioned_remotes="${partitioned_remotes} ${remote_node}"
+	disconnect_count=$((disconnect_count + 1))
 done
 
 expected_disconnect=$((EXPECTED_DEVICES - 1))
 [ "${disconnect_count}" -eq "${expected_disconnect}" ] \
-	|| die "${TEST_NAME}: expected to disconnect ${expected_disconnect} remote(s) (EXPECTED_DEVICES=${EXPECTED_DEVICES} minus 1 local), got ${disconnect_count}"
-log "Disconnected ${disconnect_count} remote NVMe-oF subsystem(s)"
+	|| die "${TEST_NAME}: expected to partition ${expected_disconnect} remote(s) (EXPECTED_DEVICES=${EXPECTED_DEVICES} minus 1 local), got ${disconnect_count}"
+log "Partitioned ${disconnect_count} remote node(s)"
 
-# Wait for RAID to observe the degraded (not zero-member) state: exactly
-# EXPECTED_DEVICES-1 active. Without this precise check, a buggy driver that
-# drops the local member alongside the remotes would still satisfy active<=1.
-log "Waiting for RAID to report degraded state (${expected_disconnect} active)..."
-elapsed=0
-while [ "${elapsed}" -lt 60 ]; do
-	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
-	active="${active:-0}"
-	if [ "${active}" = "${expected_disconnect}" ]; then
-		log "RAID running on local partition only: ${active} active device(s)"
-		break
-	fi
-	sleep 5
-	elapsed=$((elapsed + 5))
-done
+# Wait for RAID to observe the degraded state. Two gates:
+#   1. wait_msvol_active_devices_below: must drop below expected_disconnect+1
+#      (i.e. active ≤ expected_disconnect). die-on-timeout catches a silent
+#      regression where the partition no longer surfaces to MD.
+#   2. Defensive exact-match: active must equal expected_disconnect — guards
+#      against a buggy driver that also drops the local member (active < expected).
+log "Waiting for RAID to report degraded state (≤${expected_disconnect} active)..."
+wait_msvol_active_devices_below "${vol_name}" "$((expected_disconnect + 1))" 120 \
+	|| die "${TEST_NAME}: array did not degrade within 120s of partitioning remotes (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}'), expected ≤${expected_disconnect})"
+active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
+[ "${active:-0}" = "${expected_disconnect}" ] \
+	|| die "${TEST_NAME}: expected exactly ${expected_disconnect} active (local only), got ${active}"
+log "RAID running on local partition only: ${active} active device(s)"
 
 # ---------- verify I/O on local partition alone ----------
 sleep 5
@@ -138,7 +147,11 @@ else
 	fail "${TEST_NAME}: I/O errors on local-only array"
 fi
 
-# ---------- wait for auto-reconnect and rebuild ----------
+# ---------- restore network and wait for auto-reconnect + rebuild ----------
+for r in ${partitioned_remotes}; do
+	restore_network "${node}" "${r}"
+done
+partitioned_remotes=""
 wait_msvol_active_devices "${vol_name}" 300 \
 	|| die "RAID did not rebuild to ${EXPECTED_DEVICES} active devices"
 

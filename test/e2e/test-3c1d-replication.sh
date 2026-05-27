@@ -39,7 +39,17 @@ if [ "${node_count}" -lt 3 ]; then
 fi
 
 # ---------- cleanup ----------
+# Tracks remote nodes currently iptables-partitioned from the workload node.
+# cleanup_three iterates this so a mid-test die does not leave packet-drop
+# rules in place for the next test in all.sh. Cleared each time the test
+# explicitly restores network.
+partitioned_3c1d=""
+
 cleanup_three() {
+	for r in ${partitioned_3c1d}; do
+		[ -n "${node:-}" ] && restore_network "${node}" "${r}" 2>/dev/null || true
+	done
+	partitioned_3c1d=""
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
 	delete_storageclass "${SC_NAME}" 2>/dev/null || true
@@ -111,20 +121,38 @@ else
 fi
 
 # ---------- test degradation tolerance ----------
+# Use iptables rather than `nvme disconnect`: clean disconnect produces a
+# sub-second degraded window because the reconciler re-imports within ~1s
+# (verified on this kernel). kubelet's NodeGetVolumeStats poll (≤60s) cannot
+# reliably observe that window. iptables holds the partition until
+# restore_network, giving the degradation gate a stable state to verify.
 node=$(get_workload_node "${wl_name}")
 before=$(capture_state "${wl_name}")
 
-nqn=$(find_remote_member_nqn "${node}" "${vol_name}") || true
-if [ -n "${nqn}" ]; then
-	log "Disconnecting 1 of 3 members to test degradation tolerance"
-	disconnect_nvmeof_subsystem "${node}" "${nqn}"
+partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
+site1_remote=""
+for pn in ${partition_nodes}; do
+	if [ "${pn}" != "${node}" ]; then
+		site1_remote="${pn}"
+		break
+	fi
+done
 
-	# With 3 replicas, losing 1 should leave 2 active - still operational.
-	sleep 15
+if [ -n "${site1_remote}" ]; then
+	log "Partitioning 1 of 3 members (${node} -X-> ${site1_remote})"
+	simulate_network_partition "${node}" "${site1_remote}"
+	partitioned_3c1d="${partitioned_3c1d} ${site1_remote}"
+
+	# Hard gate: active must drop below 3. Threshold hardcoded (not
+	# EXPECTED_DEVICES) because lib.sh defaults REPLICA_COUNT to 2.
+	wait_msvol_active_devices_below "${vol_name}" 3 120 \
+		|| die "${TEST_NAME}: array did not degrade after partitioning 1 of 3 members (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')/3)"
 	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
-	log "Active devices after disconnect: ${active}/3"
+	log "Active devices after partition: ${active}/3"
 
-	# Wait for rebuild.
+	# Restore network and wait for rebuild back to 3.
+	restore_network "${node}" "${site1_remote}"
+	partitioned_3c1d=$(echo " ${partitioned_3c1d} " | sed "s/ ${site1_remote} / /g" | tr -s ' ')
 	elapsed=0
 	while [ "${elapsed}" -lt 300 ]; do
 		active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
@@ -140,33 +168,35 @@ if [ -n "${nqn}" ]; then
 	after=$(capture_state "${wl_name}")
 	assert_no_interruption "${TEST_NAME}-degradation" "${before}" "${after}" "${vol_name}"
 else
-	log "  SKIP: could not find remote NQN for degradation test"
+	log "  SKIP: could not find a remote partition node for degradation test"
 fi
 
 # ---------- test 2-of-3 members disconnected ----------
-# After full rebuild from previous test, disconnect 2 members.
+# After full rebuild from previous test, partition 2 of the 3 members.
 wait_msvol_phase "${vol_name}" "Synced" 300 || true
 
-# Find and disconnect 2 remote members.
+# Partition the two remote nodes (skip the workload node).
 dc_count=0
+site2_remotes=""
 partition_nodes=$(get_msvol_partition_nodes "${vol_name}")
 for remote_node in ${partition_nodes}; do
 	[ "${remote_node}" = "${node}" ] && continue
 	[ "${dc_count}" -ge 2 ] && break
-	nqn=$(exec_on_csi_pod "${node}" \
-		sh -c "cat /sys/class/nvme/*/subsysnqn 2>/dev/null" \
-		| grep "meshstor.*:${remote_node}:" | head -1 || true)
-	if [ -n "${nqn}" ]; then
-		log "Disconnecting member from ${remote_node}: ${nqn}"
-		disconnect_nvmeof_subsystem "${node}" "${nqn}" || true
-		dc_count=$((dc_count + 1))
-	fi
+	log "Partitioning ${node} -X-> ${remote_node}"
+	simulate_network_partition "${node}" "${remote_node}"
+	site2_remotes="${site2_remotes} ${remote_node}"
+	partitioned_3c1d="${partitioned_3c1d} ${remote_node}"
+	dc_count=$((dc_count + 1))
 done
 
 if [ "${dc_count}" -ge 2 ]; then
-	sleep 10
+	# Hard gate: with 2 of 3 members partitioned, active must drop below 2
+	# (only the local member left). Without this gate the read check below
+	# trivially passes on a still-healthy 3-member array.
+	wait_msvol_active_devices_below "${vol_name}" 2 120 \
+		|| die "${TEST_NAME}: array did not degrade to 1 of 3 members after 2 partitions (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')/3)"
 	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
-	log "Active devices after 2 disconnects: ${active}/3"
+	log "Active devices after 2 partitions: ${active}/3"
 
 	# With 1 of 3 members, RAID1 should still serve reads.
 	two_dc_pod=$(get_workload_pod "${wl_name}")
@@ -174,13 +204,17 @@ if [ "${dc_count}" -ge 2 ]; then
 		read_test=$(kubectl exec -n "${TEST_NAMESPACE}" "${two_dc_pod}" -c writer -- \
 			sh -c 'cat /volume/writes.log 2>/dev/null | tail -1' 2>/dev/null) || read_test=""
 		if [ -n "${read_test}" ]; then
-			pass "${TEST_NAME}: reads work with 2 of 3 members disconnected"
+			pass "${TEST_NAME}: reads work with 2 of 3 members partitioned"
 		else
 			fail "${TEST_NAME}: reads failed with only 1 member active"
 		fi
 	fi
 
-	# Wait for rebuild.
+	# Restore networks and wait for rebuild back to 3 members.
+	for r in ${site2_remotes}; do
+		restore_network "${node}" "${r}"
+		partitioned_3c1d=$(echo " ${partitioned_3c1d} " | sed "s/ ${r} / /g" | tr -s ' ')
+	done
 	elapsed=0
 	while [ "${elapsed}" -lt 300 ]; do
 		active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
@@ -189,7 +223,7 @@ if [ "${dc_count}" -ge 2 ]; then
 		elapsed=$((elapsed + 10))
 	done
 else
-	log "  SKIP: could not disconnect 2 remote members"
+	log "  SKIP: could not partition 2 remote members"
 fi
 
 # ---------- cleanup ----------

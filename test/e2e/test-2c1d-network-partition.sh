@@ -65,20 +65,14 @@ log "Pre-disruption: ${before}"
 # ---------- simulate network partition ----------
 simulate_network_partition "${node}" "${remote_node}"
 
-# Wait for RAID to detect degraded state (kernel timeout path — slower than
-# clean disconnect due to fast_io_fail_tmo + ctrl_loss_tmo).
-log "Waiting for RAID degradation via kernel timeouts..."
-elapsed=0
-while [ "${elapsed}" -lt 120 ]; do
-	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
-	active="${active:-0}"
-	if [ "${active}" -lt "${EXPECTED_DEVICES}" ]; then
-		log "RAID degraded: ${active}/${EXPECTED_DEVICES} (${elapsed}s)"
-		break
-	fi
-	sleep 5
-	elapsed=$((elapsed + 5))
-done
+# Hard gate on degradation. With ctrl-loss-tmo=3 MD fails the partitioned
+# member within a few seconds; kubelet's NodeGetVolumeStats poll (≤60s)
+# propagates it to status.activeDevices. die-on-timeout ensures the
+# "writes continue on surviving local member" assertion below cannot pass
+# trivially on a still-healthy array.
+wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 120 \
+	|| die "${TEST_NAME}: array did not degrade within 120s after network partition (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')/${EXPECTED_DEVICES})"
+log "RAID degraded: $(get_msvol_field "${vol_name}" '{.status.activeDevices}')/${EXPECTED_DEVICES}"
 
 # Verify writes continue on surviving local member.
 sleep 5

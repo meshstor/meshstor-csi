@@ -78,19 +78,20 @@ else
 				[ -L \"\${link}\" ] && rm -f \"\${link}\"; \
 			done 2>/dev/null" 2>/dev/null || true
 
-		# RAID should detect faulty member.
-		elapsed=0
-		while [ "${elapsed}" -lt 120 ]; do
-			active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
-			[ "${active:-0}" -lt "${EXPECTED_DEVICES}" ] && break
-			sleep 5
-			elapsed=$((elapsed + 5))
-		done
+		# Best-effort wait for MD to observe the missing member. On this
+		# kernel removing only the configfs port-subsystem symlink does NOT
+		# kick existing controllers (the subsystem object survives), so MD
+		# may never see the export gone. That is acceptable here — the
+		# test's real proof is "driver still serves I/O and the reconciler
+		# restores the export"; degradation is a happens-if-it-happens
+		# signal, not a hard precondition. Do NOT die here.
+		wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 60 || true
 		log "Active devices after export removal: $(get_msvol_field "${vol_name}" '{.status.activeDevices}')"
 
-		# Wait for reconciler to re-export and rebuild.
+		# Wait for reconciler to re-export and rebuild. die (not log) so a
+		# silent rebuild failure does not pass via local-only checksum match.
 		wait_msvol_active_devices "${vol_name}" 300 \
-			|| log "WARNING: RAID did not fully rebuild after export removal"
+			|| die "${TEST_NAME}: RAID did not fully rebuild within 300s after export removal"
 
 		wait_writes_resume "${wl_name}" "$(write_count "${before}")"
 
