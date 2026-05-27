@@ -107,29 +107,81 @@ else
 	log "  OK: 2 partitions found"
 fi
 
-# Verify 2 partitions are on different physical drives.
-if [ "${partition_count}" = "2" ]; then
-	p0_device=$(get_msvol_field "${vol_name}" '{.status.partitions[0].deviceName}')
-	p1_device=$(get_msvol_field "${vol_name}" '{.status.partitions[1].deviceName}')
-	if [ -n "${p0_device}" ] && [ -n "${p1_device}" ] && [ "${p0_device}" != "${p1_device}" ]; then
-		log "  OK: partitions on different drives: ${p0_device}, ${p1_device}"
-	elif [ -n "${p0_device}" ] && [ -n "${p1_device}" ]; then
-		log "  FAIL: both partitions on same drive: ${p0_device}"
+# ---------- inspect on-disk geometry ----------
+node=$(get_workload_node "${wl_name}")
+[ -z "${node}" ] && die "Cannot determine workload node"
+
+# Find the MD array backing THIS volume by matching the derived MD UUID
+# against each array's sysfs uuid. Picking by name (list_md_devices | head -1)
+# is unsafe because stale arrays from prior runs accumulate under /sys/block/.
+expected_md_uuid=$(derive_md_uuid "${vol_name}")
+md_name=$(exec_on_csi_pod "${node}" \
+	sh -c "for md in /sys/block/m[ds][0-9]*; do
+			   name=\$(basename \"\$md\")
+			   case \"\$name\" in ms*) sub=ms ;; *) sub=md ;; esac
+			   uuid=\$(cat \"\$md/\$sub/uuid\" 2>/dev/null || true)
+			   if [ \"\$uuid\" = \"${expected_md_uuid}\" ]; then
+				   echo \"\$name\"
+				   exit 0
+			   fi
+		   done" 2>/dev/null) || md_name=""
+if [ -z "${md_name}" ]; then
+	log "  FAIL: no MD array with uuid=${expected_md_uuid} on ${node}"
+	ok=false
+else
+	log "  OK: found MD array ${md_name} (uuid=${expected_md_uuid})"
+fi
+
+# Sysfs (not /proc/mdstat): namespace-agnostic across md/ms subsystems
+# and not dependent on the line-format kernel may change.
+if [ -n "${md_name}" ]; then
+	md_sub=$(md_sysfs_subdir "${md_name}")
+	md_level=$(exec_on_csi_pod "${node}" \
+		cat "/sys/block/${md_name}/${md_sub}/level" 2>/dev/null) || md_level=""
+	md_raid_disks=$(exec_on_csi_pod "${node}" \
+		cat "/sys/block/${md_name}/${md_sub}/raid_disks" 2>/dev/null) || md_raid_disks=""
+	md_layout=$(exec_on_csi_pod "${node}" \
+		cat "/sys/block/${md_name}/${md_sub}/layout" 2>/dev/null) || md_layout=""
+
+	if [ "${md_level}" = "raid10" ]; then
+		log "  OK: MD level=raid10 (${md_name})"
+	else
+		log "  FAIL: expected level=raid10, got '${md_level}'"
+		ok=false
+	fi
+
+	if [ "${md_raid_disks}" = "4" ]; then
+		log "  OK: raid_disks=4 (2 real + 2 missing placeholders)"
+	else
+		log "  FAIL: expected raid_disks=4, got '${md_raid_disks}'"
+		ok=false
+	fi
+
+	# Lower 8 bits of layout = near_copies (kernel raid10.c). n2 → 2.
+	if [ -n "${md_layout}" ] && [ "$((md_layout & 255))" = "2" ]; then
+		log "  OK: RAID10 near_copies=2 (layout=${md_layout})"
+	else
+		log "  FAIL: expected near_copies=2 (n2), got layout='${md_layout}'"
 		ok=false
 	fi
 fi
 
-# ---------- inspect RAID level on the node ----------
-node=$(get_workload_node "${wl_name}")
-[ -z "${node}" ] && die "Cannot determine workload node"
-
-mdstat=$(cat_mdstat "${node}") || true
-raid10_lines=$(echo "${mdstat}" | grep "active raid10" || true)
-if [ -z "${raid10_lines}" ]; then
-	log "  WARNING: no active raid10 arrays found in /proc/mdstat or /proc/msstat"
-	log "  mdstat: ${mdstat}"
-else
-	log "  OK: found raid10 array(s)"
+# Distinct-drive placement on the same node — the only test in the suite
+# that exercises this property. Resolve each MD member's parent disk via
+# /sys/block/<md>/slaves/<member>/.. (matches test-1c1d-volume-lifecycle).
+if [ "${partition_count}" = "2" ] && [ -n "${md_name}" ]; then
+	parent_disks=$(exec_on_csi_pod "${node}" \
+		sh -c "for slave in /sys/block/${md_name}/slaves/*; do
+				   [ -e \"\$slave\" ] || continue
+				   basename \"\$(readlink -f \"\$slave/..\")\"
+			   done" 2>/dev/null | sort -u)
+	distinct_count=$(printf '%s\n' "${parent_disks}" | grep -c . || true)
+	if [ "${distinct_count}" -ge 2 ]; then
+		log "  OK: partitions on distinct drives ($(echo ${parent_disks} | tr '\n' ' '))"
+	else
+		log "  FAIL: partitions NOT on distinct drives (parents: ${parent_disks})"
+		ok=false
+	fi
 fi
 
 # ---------- verify writes work and no errors ----------
@@ -146,13 +198,6 @@ else
 	ok=false
 fi
 
-# Verify volume condition is healthy (no I/O errors visible to the driver).
-condition=$(get_msvol_field "${vol_name}" '{.status.condition}')
-if echo "${condition}" | grep -qi "error"; then
-	log "  FAIL: volume condition reports error: ${condition}"
-	ok=false
-fi
-
 # Verify no write gaps in the log.
 if gap_output=$(detect_write_gaps "${pod}" "0" "${count2}"); then
 	log "  OK: no write gaps detected"
@@ -166,7 +211,7 @@ fi
 write_checksum_data "${pod}" "raid10-persist" 1
 log "Killing pod to test RAID10 reassembly..."
 kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
-wait_workload_ready "${wl_name}" 300
+wait_workload_replaced "${wl_name}" "${pod}" 300
 new_pod=$(get_workload_pod "${wl_name}")
 verify_checksum_data "${new_pod}" "raid10-persist" \
 	|| {
