@@ -499,10 +499,13 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	}
 
 	// Step 3b (CR present): clear Status.NodeName LAST, only after teardown
-	// succeeded. Retried calls find Status.NodeName already empty and skip
-	// this step.
+	// succeeded. ClearVolumeNodeName is a compare-and-swap on n.nodeID: a
+	// retried call (NodeName already empty) and a concurrent relocation where
+	// the new owner already re-claimed NodeName both no-op rather than clobber
+	// the claim — see ClearVolumeNodeName. The in-memory guard avoids a needless
+	// API round-trip when this node never owned the volume.
 	if volumeCR.Status.NodeName == n.nodeID {
-		err = n.k8sClient.ClearVolumeNodeName(ctx, volumeCR.Name)
+		err = n.k8sClient.ClearVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to clear volume CR node name")
 			return nil, status.Errorf(codes.Unavailable, "Failed to clear volume CR node name: %v", err)

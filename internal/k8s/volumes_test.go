@@ -489,12 +489,41 @@ func TestClearVolumeNodeName_EmptiesNodeName(t *testing.T) {
 
 	cli := newFakeClientWithVolume(t, vol)
 
-	err := cli.ClearVolumeNodeName(context.Background(), testVolumeName)
+	err := cli.ClearVolumeNodeName(context.Background(), testVolumeName, testNodeA)
 	require.NoError(t, err)
 
 	got := getVolume(t, cli)
 	assert.Empty(t, got.Status.NodeName)
 	assert.Equal(t, k8s.PhaseSynced, got.Status.Phase)
+}
+
+// TestClearVolumeNodeName_DoesNotClobberConcurrentClaim is the regression test
+// for the relocation wedge. When a workload migrates node-a -> node-b faster
+// than node-a's NodeUnstageVolume completes, node-b's NodeStageVolume eagerly
+// claims NodeName=node-b (csi_node.go:127) while node-a is still tearing down.
+// node-a must only RELEASE ownership it still holds: clearing here would clobber
+// node-b's claim and strand NodeName="", orphaning the volume so no node exports
+// its partitions (reconciler.go:118) or drives the heal (reconciler.go:480/518),
+// wedging a degraded array forever.
+func TestClearVolumeNodeName_DoesNotClobberConcurrentClaim(t *testing.T) {
+	t.Parallel()
+	// Volume owned by node-a (the snapshot node-a read at NodeUnstage start).
+	vol := makeVolume()
+	vol.Status.NodeName = testNodeA
+	vol.Status.Phase = k8s.PhaseSynced
+
+	cli := newFakeClientWithVolume(t, vol)
+
+	// node-b's NodeStageVolume eagerly claims ownership.
+	require.NoError(t, cli.UpdateVolumeNodeName(context.Background(), testVolumeName, "node-b"))
+
+	// node-a's NodeUnstageVolume tries to clear — but it no longer owns the volume.
+	err := cli.ClearVolumeNodeName(context.Background(), testVolumeName, testNodeA)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, "node-b", got.Status.NodeName,
+		"node-a must not release ownership already reclaimed by node-b")
 }
 
 func TestCreateVolumeStoresSectorSize(t *testing.T) {

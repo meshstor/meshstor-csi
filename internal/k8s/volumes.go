@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -62,7 +63,7 @@ type Volumes interface {
 	UpdatePartitionSize(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, partitionUUID string, sizeBytes int64) error
 	UpdateVolumePhase(ctx context.Context, name, phase string) error
 	UpdateVolumeNodeName(ctx context.Context, name, nodeID string) error
-	ClearVolumeNodeName(ctx context.Context, name string) error
+	ClearVolumeNodeName(ctx context.Context, name, nodeID string) error
 	ApplyVolumeIntentPartition(ctx context.Context, name string, partition meshstorv1.MeshStorVolumePartition) error
 	ApplyVolumeObservedPartitions(ctx context.Context, name string, observed []meshstorv1.MeshStorVolumePartition) error
 }
@@ -718,19 +719,39 @@ func (c *Client) UpdateVolumeNodeName(ctx context.Context, name, nodeID string) 
 	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
 }
 
-// ClearVolumeNodeName patches Status.NodeName to empty via JSON Merge Patch.
-// Seeds the base with a non-empty NodeName so MergeFrom computes a diff that
-// explicitly sets the field to "" rather than omitting it.
+// ClearVolumeNodeName releases ownership of the volume by emptying
+// Status.NodeName — but only while it is still nodeID (compare-and-swap).
+//
+// A node may unconditionally CLAIM ownership (UpdateVolumeNodeName sets
+// NodeName to itself), but it MUST only RELEASE ownership it still holds.
+// During a rapid relocation X→Y, Y's NodeStageVolume eagerly claims NodeName=Y
+// while X's NodeUnstageVolume is still tearing down. An unconditional clear
+// here clobbers Y's claim and strands NodeName="" — which orphans the volume:
+// remote nodes stop exporting partitions (CollectPartitionsForExporting gates
+// on NodeName != ""), and the host node skips every heal path
+// (ProcessPartitionReplacement / RequestMissingPartitions / ConnectRemotePartitions
+// all gate on NodeName == localNodeID), wedging a degraded array forever.
+//
+// The re-fetch + match check skips the clear when another node already owns the
+// volume; the optimistic-lock patch closes the residual window between the read
+// and the patch, and RetryOnConflict re-evaluates ownership on a concurrent write.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
-func (c *Client) ClearVolumeNodeName(ctx context.Context, name string) error {
-	base := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	base.Status.NodeName = "__clear__"
-	patch := client.MergeFrom(base.DeepCopy())
+func (c *Client) ClearVolumeNodeName(ctx context.Context, name, nodeID string) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest, err := c.GetVolume(ctx, name)
+		if err != nil {
+			return err
+		}
+		if latest.Status.NodeName != nodeID {
+			return nil // another node owns the volume now; nothing to release
+		}
 
-	updated := base.DeepCopy()
-	updated.Status.NodeName = ""
+		patch := client.MergeFromWithOptions(latest.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		updated := latest.DeepCopy()
+		updated.Status.NodeName = ""
 
-	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+		return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+	})
 }
 
 // ApplyVolumeIntentPartition applies a single partition entry under a
