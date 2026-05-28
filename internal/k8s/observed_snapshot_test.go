@@ -113,3 +113,71 @@ func TestEnvtest_UpdatePartitionStates_PreservesSiblingState(t *testing.T) {
 			states["node-b"], k8s.StateSynced)
 	}
 }
+
+// TestEnvtest_UpdatePartitionStates_MissingMemberMapsToMissing guards the
+// coherence follow-on for the readMemberState unification: a member whose
+// backing block link is gone is reported as MDState "missing" by blkid, and the
+// partition-state switch must translate that to StateMissing (matching the
+// !partitionFound branch), not fall through to StateUnknown.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process; integration scenario
+func TestEnvtest_UpdatePartitionStates_MissingMemberMapsToMissing(t *testing.T) {
+	ctx := devicecache.NewContext(context.Background())
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	testenv.SeedVolume(t, cli, "pvc-missing")
+
+	partition := meshstorv1.MeshStorVolumePartition{
+		NodeID: "node-a", NVMEoFNamespaceID: 1,
+		PartitionUUID: "77777770-cccc-4000-8000-000000000003",
+		State:         k8s.StateCreated,
+	}
+	err := meshstor.ApplyVolumeIntentPartition(ctx, "pvc-missing", partition)
+	if err != nil {
+		t.Fatalf("intent apply: %v", err)
+	}
+
+	// Seed an observed Synced state so the entry is in MountedPartitionStates
+	// and owned by the observed field manager.
+	err = meshstor.ApplyVolumeObservedPartitions(ctx, "pvc-missing",
+		[]meshstorv1.MeshStorVolumePartition{
+			{NodeID: "node-a", NVMEoFNamespaceID: 1, State: k8s.StateSynced},
+		})
+	if err != nil {
+		t.Fatalf("seed observed: %v", err)
+	}
+
+	// The device is still a holder of the MD array and matches by UUID
+	// (partitionFound=true), but its member state is "missing" — the synthetic
+	// state blkid emits when the dev-<member>/block link is gone.
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{
+			Name:          "nvme0n1p1",
+			PartitionUUID: "77777770-cccc-4000-8000-000000000003",
+			Holders:       []string{"md0"},
+			MDState:       "missing",
+		},
+	})
+
+	latest, err := meshstor.GetVolume(ctx, "pvc-missing")
+	if err != nil {
+		t.Fatalf("get volume: %v", err)
+	}
+	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "md0")
+	if err != nil {
+		t.Fatalf("update states: %v", err)
+	}
+
+	var got meshstorv1.MeshStorVolume
+	err = cli.Get(ctx, client.ObjectKey{Name: "pvc-missing"}, &got)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if len(got.Status.Partitions) != 1 {
+		t.Fatalf("partitions len = %d, want 1", len(got.Status.Partitions))
+	}
+	if got.Status.Partitions[0].State != k8s.StateMissing {
+		t.Errorf("state = %q, want %q (MDState missing → StateMissing)",
+			got.Status.Partitions[0].State, k8s.StateMissing)
+	}
+}

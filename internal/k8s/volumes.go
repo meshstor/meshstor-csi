@@ -324,6 +324,11 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 				newState = StateSynced
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateIdleSpare):
 				newState = StateIdleSpare
+			case device.MDState == mdraid.MemberStateMissing:
+				// blkid emits the synthetic "missing" state when a member's
+				// dev-<member>/block link is gone. Mirror the !partitionFound
+				// branch below so CR status stays coherent.
+				newState = StateMissing
 			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateSpare):
 				// The kernel "spare" flag with a numeric slot means the member is
 				// rebuilding to fill that slot. The In_sync flag is only set after
