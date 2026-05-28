@@ -725,6 +725,10 @@
           "parameters": {
             "type": "object",
             "properties": {
+              "bitmap": {
+                "description": "mdadm write-intent bitmap mode: `\"auto\"`, `\"internal\"`, or `\"lockless\"` (default `\"auto\"`, immutable after creation). `\"internal\"` writes a portable v5 bitmap that assembles under any md/ms kernel; `\"lockless\"` writes a v6 llbitmap that requires meshstor-md kernel support and is NOT portable to stock md kernels; `\"auto\"` lets mdadm choose and may write a lockless bitmap under the `ms` subsystem.",
+                "type": "string"
+              },
               "memberMissingTimeout": {
                 "description": "Seconds before a missing MD member triggers reconciliation (re-add or re-export). Tune higher for flaky links to avoid spurious rebuilds.",
                 "type": "string"
@@ -739,6 +743,10 @@
               },
               "stripeWidth": {
                 "description": "Stripe width across remote partitions. `\"1\"` disables striping; higher values stripe each replica across multiple remote drives.",
+                "type": "string"
+              },
+              "subsystem": {
+                "description": "Kernel RAID subsystem backing the array: `\"auto\"`, `\"md\"`, or `\"ms\"` (default `\"auto\"`, immutable after creation). `\"auto\"` uses the meshstor-md (`ms`) subsystem when its kernel module is loaded on the node (detected via `/proc/msstat`) and falls back to stock Linux `md` otherwise; `\"md\"` always pins stock MD RAID; `\"ms\"` requires the meshstor-md module loaded on every node hosting a member.",
                 "type": "string"
               }
             }

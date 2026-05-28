@@ -404,6 +404,21 @@ storageClasses:
       # nodes whose drives report it; on all-512-byte hardware set `"512"` or
       # volumes fail to provision with "not enough nodes".
       sectorSize: "4096"
+      # -- Kernel RAID subsystem backing the array: `"auto"`, `"md"`, or
+      # `"ms"` (default `"auto"`, immutable after creation). `"auto"` uses
+      # the meshstor-md (`ms`) subsystem when its kernel module is loaded on
+      # the node (detected via `/proc/msstat`) and falls back to stock Linux
+      # `md` otherwise; `"md"` always pins stock MD RAID; `"ms"` requires the
+      # meshstor-md module loaded on every node hosting a member.
+      subsystem: "auto"
+      # -- mdadm write-intent bitmap mode: `"auto"`, `"internal"`, or
+      # `"lockless"` (default `"auto"`, immutable after creation).
+      # `"internal"` writes a portable v5 bitmap that assembles under any
+      # md/ms kernel; `"lockless"` writes a v6 llbitmap that requires
+      # meshstor-md kernel support and is NOT portable to stock md kernels;
+      # `"auto"` lets mdadm choose and may write a lockless bitmap under the
+      # `ms` subsystem.
+      bitmap: "auto"
   - name: meshstor-local-storage
     isDefault: false
     reclaimPolicy: Delete
@@ -417,6 +432,8 @@ storageClasses:
       stripeWidth: "1"
       memberMissingTimeout: "900"
       sectorSize: "4096"
+      subsystem: "auto"
+      bitmap: "auto"
 
 # `helm test` resources for end-to-end smoke testing.
 tests:
