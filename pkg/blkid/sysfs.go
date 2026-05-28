@@ -401,20 +401,34 @@ func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 	return normalizeMDUUID(findKeyValue(output, "MD_UUID"))
 }
 
-// resolveIdleSpare checks if a "spare" member is truly idle (slot=none).
-// The kernel marks all non-in_sync, non-faulty members as "spare", but
-// only those with slot=none are genuinely idle hot-spares. Members with
-// a numeric slot are rebuilding to fill that position.
-func resolveIdleSpare(state string, memberDir string) string {
+// readMemberState computes one MD member's effective state from its sysfs
+// dev-<member> directory. It returns "" when the member has no readable state
+// attribute, MDMemberStateMissing when the backing "block" symlink is gone (the
+// rdev was kicked but its dev-<member> directory lingers until mddev_unlock, or
+// the bind-time link creation failed), and otherwise the kernel state string
+// with a genuinely idle hot-spare (spare flag + slot=none) collapsed to
+// MDMemberStateIdleSpare.
+//
+// The kernel marks all non-in_sync, non-faulty members "spare", but only those
+// with slot=none are genuine idle hot-spares; a numeric slot means the member is
+// rebuilding to fill that position. A replacement-flagged member is never a
+// genuine idle hot-spare, even at slot=none: `mdadm --add` re-adds an
+// interrupted relocation's abandoned replacement as "spare,replacement" with
+// slot=none; collapsing it to idle-spare would hide the replacement flag, so
+// FindIdleSpareMember would pick it as a `--replace --with` target (mdadm EEXIST
+// spin) and IsUnsyncedReplacementMember would miss it.
+func readMemberState(memberDir string) string {
+	state := readSysfsFile(filepath.Join(memberDir, "state"))
+	if state == "" {
+		return ""
+	}
+	_, err := os.Stat(filepath.Join(memberDir, "block"))
+	if err != nil {
+		return MDMemberStateMissing
+	}
 	if !strings.Contains(state, "spare") {
 		return state
 	}
-	// A replacement-flagged member is never a genuine idle hot-spare, even at
-	// slot=none. `mdadm --add` re-adds an interrupted relocation's abandoned
-	// replacement as "spare,replacement" with slot=none; collapsing it to
-	// idle-spare would hide the replacement flag, so FindIdleSpareMember would
-	// pick it as a `--replace --with` target (mdadm EEXIST spin) and
-	// IsUnsyncedReplacementMember would miss it.
 	if strings.Contains(state, "replacement") {
 		return state
 	}
@@ -443,9 +457,8 @@ func getMDDeviceState(deviceName string, holders []string) string {
 	}
 
 	memberDir := filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, MDSysfsSubdir(mdDeviceName), "dev-"+filepath.Base(deviceName))
-	state := readSysfsFile(filepath.Join(memberDir, "state"))
 
-	return resolveIdleSpare(state, memberDir)
+	return readMemberState(memberDir)
 }
 
 func getMDDeviceAction(mdDeviceName string) string {
@@ -464,15 +477,9 @@ func getMDDeviceMembers(mdDeviceName string) map[string]string {
 			continue
 		}
 		memberDir := filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), subdir, entry.Name())
-		mdMemberState := readSysfsFile(filepath.Join(memberDir, "state"))
+		mdMemberState := readMemberState(memberDir)
 		if mdMemberState == "" {
 			continue
-		}
-		_, err = os.Stat(filepath.Join(memberDir, "block"))
-		if err != nil {
-			mdMemberState = MDMemberStateMissing
-		} else {
-			mdMemberState = resolveIdleSpare(mdMemberState, memberDir)
 		}
 		mdMembers[strings.TrimPrefix(entry.Name(), "dev-")] = mdMemberState
 	}

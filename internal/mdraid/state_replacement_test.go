@@ -11,18 +11,18 @@ import (
 )
 
 // TestLeftoverReplacementSelectionConsequence documents the downstream effect of
-// the resolveIdleSpare masking bug (see
-// pkg/blkid.TestResolveIdleSparePreservesReplacement).
+// the idle-spare masking bug (see
+// pkg/blkid.TestReadMemberStatePreservesReplacement).
 //
 // Once a re-added abandoned replacement ("spare,replacement", slot=none) has
 // been collapsed to the synthetic idle-spare state, member selection picks it as
 // a `--replace --with` target while the in-progress-replacement guard cannot see
 // it. The un-masked kernel state behaves correctly on both. Preserving the
-// replacement flag in resolveIdleSpare flips both checks to the correct branch.
+// replacement flag in readMemberState flips both checks to the correct branch.
 func TestLeftoverReplacementSelectionConsequence(t *testing.T) {
 	t.Parallel()
 
-	masked := blkid.MDMemberStateIdleSpare // what resolveIdleSpare returns today
+	masked := blkid.MDMemberStateIdleSpare // what idle-spare masking would return
 	kernel := "spare,replacement"          // what the kernel actually reports
 
 	// Masked: wrongly selected as an idle spare, invisible to the guard.
