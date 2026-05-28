@@ -156,6 +156,14 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping local partition", "partitionMDUUID", localPartition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 		case len(holders) > 0:
 			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partition", nvmeof.NicePartitionName(localPartition, localNodeID), "holders", holders)
+		case localPartition.IsIncompleteReplacement(ctx):
+			// Refuse to re-add an interrupted relocation's abandoned replacement on the
+			// local node. `mdadm --add` would re-seat it as a floating spare,replacement
+			// leftover; it holds only a subset of an in_sync source's data, so leaving it
+			// out cannot reduce redundancy. It stays a CR orphan that reviveHostLocalOrphan
+			// reclaims (zeroes + re-adds as a clean spare) once the array is fully synced.
+			csilog.LogWarningS(ctx, "skipping re-add of incomplete replacement local partition; revival reclaims it",
+				"partition", nvmeof.NicePartitionName(localPartition, localNodeID))
 		default:
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", localPartition.Name))
 			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(localPartition, localNodeID))
@@ -173,8 +181,9 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 		// Refuse to re-add an interrupted relocation's abandoned replacement.
 		// mdadm --add re-adds it carrying its replacement role (spare,replacement),
 		// recreating the 3-member wedge. It holds only a subset of an in_sync
-		// source's data, so leaving it out cannot reduce redundancy; it is retired
-		// by initiateRetireReplacement once the array is fully synced.
+		// source's data, so leaving it out cannot reduce redundancy; it stays a
+		// CR orphan, retired by initiateRetireOrphan (remote) or reclaimed by
+		// reviveHostLocalOrphan (host) once the array is fully synced.
 		if partition.IsIncompleteReplacement(ctx) {
 			csilog.LogWarningS(ctx, "skipping re-add of incomplete replacement partition", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
