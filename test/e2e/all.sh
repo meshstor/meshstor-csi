@@ -35,12 +35,18 @@ shared_pv=$(get_pv_from_pvc "e2e-pvc-shared")
 [ -n "${shared_pv}" ] && wait_msvol_phase "${shared_pv}" "Synced" 120
 export E2E_ENV_READY=true E2E_WORKLOAD=shared
 
-failed=""
+# Collect the test scripts up front so the per-test header can report progress
+# (passed/failed/total). The -e guard drops the literal glob when nothing matches.
+testScripts=()
 for testScriptPath in "${E2E_DIR}"/test-*.sh; do
-	if [ ! -e "${testScriptPath}" ]; then
-		continue
-	fi
+	[ -e "${testScriptPath}" ] && testScripts+=("${testScriptPath}")
+done
+total=${#testScripts[@]}
 
+failed=""
+passedCount=0
+failedCount=0
+for testScriptPath in "${testScripts[@]}"; do
 	testScriptName="${testScriptPath##*/}"
 	testName="${testScriptName#test-}"
 	testName="${testName%.sh}"
@@ -48,11 +54,14 @@ for testScriptPath in "${E2E_DIR}"/test-*.sh; do
 	testLogDir="${E2E_LOG_BASE}/${testName}"
 	mkdir -p "${testLogDir}"
 
-	echo "=== ${testName} ==="
+	echo "=== ${testName} (passed: ${passedCount}, failed: ${failedCount}, total: ${total}) ==="
 	"${testScriptPath}" 2>&1 | tee "${testLogDir}/script.log"
 	rc=${PIPESTATUS[0]}
 	if [ "${rc}" -ne 0 ]; then
 		failed="${failed} ${testName}"
+		failedCount=$((failedCount + 1))
+	else
+		passedCount=$((passedCount + 1))
 	fi
 	echo
 done
@@ -69,4 +78,4 @@ if [ -n "${failed}" ]; then
 	echo "FAILED:${failed}"
 	exit 1
 fi
-echo "All tests passed."
+echo "ALL TESTS PASSED."
