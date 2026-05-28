@@ -1,7 +1,9 @@
 {
   "env": {
     "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING": "1",
-    "CLAUDE_CODE_ENABLE_TELEMETRY": "0"
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+    "CLAUDE_CODE_NO_FLICKER": "1",
+    "USE_BUILTIN_RIPGREP": "0"
   },
   "permissions": {
     "allow": [
@@ -49,9 +51,9 @@
       "Bash(sudo make test:*)",
       "Bash(GIT_SEQUENCE_EDITOR=true git:*)"
     ],
-    "defaultMode": "acceptEdits"
+    "defaultMode": "auto"
   },
-  "model": "claude-opus-4-7",
+  "model": "claude-opus-4-8",
   "enabledPlugins": {
     "superpowers@claude-plugins-official": true,
     "superpowers@superpowers-marketplace": true
