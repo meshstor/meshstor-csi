@@ -12,11 +12,11 @@
 # MD RAID and XFS are grown. All of this must happen while the workload
 # continues writing without interruption. This test validates:
 #
-# 1. In-place expansion (5Gi -> 7Gi): partition growth with I/O continuity
-# 2. Blocker volume: 3Gi volume on all nodes consumes free space
-# 3. Blocked expansion (7Gi -> 10Gi): forces mdadm replacement path
-# 4. Idempotency (10Gi -> 10Gi): re-patching to same size is a no-op
-# 5. Expansion with disruption (10Gi -> 12Gi + CSI restart)
+# 1. In-place expansion (1Gi -> 2Gi): partition growth with I/O continuity
+# 2. Blocker volume: 1Gi volume on all nodes consumes free space
+# 3. Blocked expansion (2Gi -> 3Gi): forces mdadm replacement path
+# 4. Idempotency (3Gi -> 3Gi): re-patching to same size is a no-op
+# 5. Expansion with disruption (3Gi -> 4Gi + CSI restart)
 
 . "$(dirname "$0")/lib.sh"
 
@@ -115,12 +115,12 @@ verify_expand() {
 }
 
 # ==========================================================================
-#  Phase 1: Create volume at 5Gi
+#  Phase 1: Create volume at 1Gi
 # ==========================================================================
 
 create_storageclass "${SC_NAME}" "${REPLICA_COUNT}" "${STRIPE_WIDTH}"
 
-create_workload "${wl_name}" "${SC_NAME}"
+create_workload "${wl_name}" "${SC_NAME}" "1Gi"
 wait_workload_ready "${wl_name}"
 
 vol_name=$(get_pv_from_pvc "${pvc}")
@@ -141,16 +141,16 @@ initial_writes=$(get_write_count "${wl_name}")
 # Write checksum data that must survive all expansions.
 write_checksum_data "${initial_pod}" "pre-expand" 1
 
-pass "${TEST_NAME}: volume created at 5Gi"
+pass "${TEST_NAME}: volume created at 1Gi"
 
 # ==========================================================================
-#  Phase 2: In-place expansion 5Gi -> 7Gi
+#  Phase 2: In-place expansion 1Gi -> 2Gi
 # ==========================================================================
 
-log "Expanding 5Gi -> 7Gi (in-place)"
-resize_pvc "${pvc}" "7Gi"
+log "Expanding 1Gi -> 2Gi (in-place)"
+resize_pvc "${pvc}" "2Gi"
 
-verify_expand "5Gi->7Gi" "7Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
+verify_expand "1Gi->2Gi" "2Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
 
 # Refresh state for next phase.
 initial_writes=$(get_write_count "${wl_name}")
@@ -163,7 +163,7 @@ node_count=$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')
 log "Creating blocker volume on all ${node_count} nodes"
 
 create_storageclass "${BLOCKER_SC_NAME}" "${node_count}" "1"
-create_workload "${blocker_wl_name}" "${BLOCKER_SC_NAME}" "3Gi"
+create_workload "${blocker_wl_name}" "${BLOCKER_SC_NAME}" "1Gi"
 wait_workload_ready "${blocker_wl_name}"
 
 blocker_vol=$(get_pv_from_pvc "${blocker_pvc}")
@@ -173,57 +173,57 @@ wait_msvol_phase "${blocker_vol}" "Synced" 300 \
 pass "${TEST_NAME}: blocker volume created"
 
 # ==========================================================================
-#  Phase 4: Blocked expansion 7Gi -> 10Gi (mdadm replacement path)
+#  Phase 4: Blocked expansion 2Gi -> 3Gi (mdadm replacement path)
 # ==========================================================================
 
-# The 7Gi->10Gi ControllerExpandVolume preflight requires the owner node to expose
-# a sectorSize-matched drive with >=10Gi free. With only two ~13.4Gi sectorSize=512
+# The 2Gi->3Gi ControllerExpandVolume preflight requires the owner node to expose
+# a sectorSize-matched drive with >=3Gi free. With only two ~13.4Gi sectorSize=512
 # drives per node, that headroom is fragile: a prior test's MeshStorVolume reports
 # deleted (CR gone) before the reconciler reclaims its partition and refreshes
 # MeshStorNodeDevice free space, so a not-yet-reclaimed leftover can still be
 # starving the owner here. Gate on the owner actually having the room the preflight
 # checks for, or that preflight fails with FailedPrecondition -- retried silently by
-# the external resizer and surfaced only as a misleading "did not reach 10Gi" timeout.
+# the external resizer and surfaced only as a misleading "did not reach 3Gi" timeout.
 expand_owner=$(get_workload_node "${wl_name}")
-wait_sector_free_space "$(parse_human_size "10Gi")" 1 "${expand_owner}" 300 \
-	|| die "owner node ${expand_owner} lacks a sectorSize-matched drive with >=10Gi free (prior-test partition not reclaimed?); the 7Gi->10Gi expand preflight would fail"
+wait_sector_free_space "$(parse_human_size "3Gi")" 1 "${expand_owner}" 300 \
+	|| die "owner node ${expand_owner} lacks a sectorSize-matched drive with >=3Gi free (prior-test partition not reclaimed?); the 2Gi->3Gi expand preflight would fail"
 
-log "Expanding 7Gi -> 10Gi (replacement path expected)"
-resize_pvc "${pvc}" "10Gi"
+log "Expanding 2Gi -> 3Gi (replacement path expected)"
+resize_pvc "${pvc}" "3Gi"
 
-verify_expand "7Gi->10Gi" "10Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
+verify_expand "2Gi->3Gi" "3Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
 
 # Clean up blocker. Wait for the blocker's MeshStorVolume CR to be fully
 # gone before proceeding: DeleteVolume + reconciler teardown of the
 # blocker's local partition (and the MSND free-space refresh that follows)
-# is asynchronous and can take ~2min. Phase 6's 10Gi->12Gi expand needs a
+# is asynchronous and can take ~2min. Phase 6's 3Gi->4Gi expand needs a
 # sector-matched drive on the owner node with enough free space, and the
 # owner node also hosts a blocker partition; racing ahead before that space
 # is reclaimed makes the ControllerExpandVolume capacity preflight fail with
 # FailedPrecondition ("0 drives with <size> free space"), which surfaces
-# only as a misleading "PVC capacity did not reach 12Gi" timeout.
+# only as a misleading "PVC capacity did not reach 4Gi" timeout.
 delete_workload "${blocker_wl_name}"
 delete_pvc "${blocker_pvc}"
 wait_msvol_deleted "${blocker_vol}" 300 \
-	|| die "blocker volume ${blocker_vol} did not delete; its partition would strand owner-node free space and block the 10Gi->12Gi expand"
+	|| die "blocker volume ${blocker_vol} did not delete; its partition would strand owner-node free space and block the 3Gi->4Gi expand"
 
 # wait_msvol_deleted only confirms the CR is gone; the partition teardown and the
 # owner node's MeshStorNodeDevice free-space refresh lag behind it. Gate Phase 6
-# on the owner actually exposing a sectorSize-matched drive with >=12Gi free, so
+# on the owner actually exposing a sectorSize-matched drive with >=4Gi free, so
 # we don't race the reclaim into the silently-retried preflight FailedPrecondition.
 expand_owner=$(get_workload_node "${wl_name}")
-wait_sector_free_space "$(parse_human_size "12Gi")" 1 "${expand_owner}" 300 \
-	|| die "owner node ${expand_owner} did not reclaim >=12Gi free after blocker deletion; the 10Gi->12Gi expand preflight would fail"
+wait_sector_free_space "$(parse_human_size "4Gi")" 1 "${expand_owner}" 300 \
+	|| die "owner node ${expand_owner} did not reclaim >=4Gi free after blocker deletion; the 3Gi->4Gi expand preflight would fail"
 
 # Refresh state.
 initial_writes=$(get_write_count "${wl_name}")
 
 # ==========================================================================
-#  Phase 5: Idempotency (10Gi -> 10Gi)
+#  Phase 5: Idempotency (3Gi -> 3Gi)
 # ==========================================================================
 
-log "Re-patching to 10Gi (idempotency test)"
-resize_pvc "${pvc}" "10Gi"
+log "Re-patching to 3Gi (idempotency test)"
+resize_pvc "${pvc}" "3Gi"
 
 sleep 10
 
@@ -239,18 +239,18 @@ fi
 initial_writes=$(get_write_count "${wl_name}")
 
 # ==========================================================================
-#  Phase 6: Expansion with disruption (10Gi -> 12Gi + CSI restart)
+#  Phase 6: Expansion with disruption (3Gi -> 4Gi + CSI restart)
 # ==========================================================================
 
-log "Expanding 10Gi -> 12Gi with CSI node restart"
-resize_pvc "${pvc}" "12Gi"
+log "Expanding 3Gi -> 4Gi with CSI node restart"
+resize_pvc "${pvc}" "4Gi"
 
 # Restart CSI node immediately after resize.
 node=$(get_workload_node "${wl_name}")
 restart_csi_node_on "${node}"
 wait_csi_ready
 
-verify_expand "10Gi->12Gi+restart" "12Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
+verify_expand "3Gi->4Gi+restart" "4Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
 
 log "All expand phases completed"
 
