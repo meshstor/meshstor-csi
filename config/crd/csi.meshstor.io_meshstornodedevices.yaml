@@ -24,28 +24,25 @@ spec:
       name: Serial
       type: string
     - jsonPath: .status.localPartitions
-      name: LocalPartitions
+      name: Local
       type: number
     - jsonPath: .status.remotePartitions
-      name: RemotePartitions
+      name: Remote
       type: number
     - jsonPath: .status.unknownPartitions
-      name: UnknownPartitions
-      type: number
-    - jsonPath: .spec.multiQueue
-      name: MultiQueue
+      name: Unknown
       type: number
     - jsonPath: .status.biggestUsableFreeSpace
-      name: BiggestUsableFreeSpace
+      name: Usable
       type: string
     - jsonPath: .spec.size
       name: Size
       type: string
     - jsonPath: .spec.sectorSize
-      name: SectorSize
+      name: Sector
       type: number
     - jsonPath: .status.updatedAt
-      name: UpdatedAt
+      name: Age
       type: date
     name: v1
     schema:

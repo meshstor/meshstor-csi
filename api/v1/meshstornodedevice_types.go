@@ -33,14 +33,13 @@ type MeshStorNodeDeviceStatus struct {
 // +kubebuilder:resource:scope=Cluster,shortName=msnd
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=".spec.model"
 // +kubebuilder:printcolumn:name="Serial",type=string,JSONPath=".spec.serial"
-// +kubebuilder:printcolumn:name="LocalPartitions",type=number,JSONPath=".status.localPartitions"
-// +kubebuilder:printcolumn:name="RemotePartitions",type=number,JSONPath=".status.remotePartitions"
-// +kubebuilder:printcolumn:name="UnknownPartitions",type=number,JSONPath=".status.unknownPartitions"
-// +kubebuilder:printcolumn:name="MultiQueue",type=number,JSONPath=".spec.multiQueue"
-// +kubebuilder:printcolumn:name="BiggestUsableFreeSpace",type=string,JSONPath=".status.biggestUsableFreeSpace"
+// +kubebuilder:printcolumn:name="Local",type=number,JSONPath=".status.localPartitions"
+// +kubebuilder:printcolumn:name="Remote",type=number,JSONPath=".status.remotePartitions"
+// +kubebuilder:printcolumn:name="Unknown",type=number,JSONPath=".status.unknownPartitions"
+// +kubebuilder:printcolumn:name="Usable",type=string,JSONPath=".status.biggestUsableFreeSpace"
 // +kubebuilder:printcolumn:name="Size",type=string,JSONPath=".spec.size"
-// +kubebuilder:printcolumn:name="SectorSize",type=number,JSONPath=".spec.sectorSize"
-// +kubebuilder:printcolumn:name="UpdatedAt",type=date,JSONPath=".status.updatedAt"
+// +kubebuilder:printcolumn:name="Sector",type=number,JSONPath=".spec.sectorSize"
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".status.updatedAt"
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 
