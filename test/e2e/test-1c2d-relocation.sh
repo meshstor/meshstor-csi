@@ -92,10 +92,10 @@ original_uuid_0=$(get_msvol_field "${vol_name}" '{.status.partitions[0].partitio
 original_uuid_1=$(get_msvol_field "${vol_name}" '{.status.partitions[1].partitionUUID}')
 log "Original partition UUIDs: ${original_uuid_0} ${original_uuid_1}"
 
-# Per-partition size estimate from spec.capacityBytes / stripeWidth — used
+# Per-partition size estimate from spec.capacity / stripeWidth — used
 # to score destination drives in Phase 2.
-volume_capacity=$(get_msvol_field "${vol_name}" '{.spec.capacityBytes}')
-[ -z "${volume_capacity}" ] && die "Cannot read spec.capacityBytes"
+volume_capacity=$(msvol_capacity_bytes "${vol_name}")
+[ -z "${volume_capacity}" ] && die "Cannot read spec.capacity"
 per_partition_bytes=$((volume_capacity / 2))
 log "Per-partition size estimate: ${per_partition_bytes} bytes"
 

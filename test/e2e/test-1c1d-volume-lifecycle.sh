@@ -77,11 +77,11 @@ kubectl get msvol "${vol_name}" >/dev/null 2>&1 \
 	|| die "MeshStorVolume CR ${vol_name} does not exist"
 
 # Verify CR spec.
-capacity=$(get_msvol_field "${vol_name}" '{.spec.capacityBytes}')
+capacity=$(msvol_capacity_bytes "${vol_name}")
 replica_count=$(get_msvol_field "${vol_name}" '{.spec.replicaCount}')
 drives=$(get_msvol_field "${vol_name}" '{.spec.stripeWidth}')
 
-[ -z "${capacity}" ] || [ "${capacity}" = "0" ] && die "capacityBytes is missing or zero"
+[ -z "${capacity}" ] || [ "${capacity}" = "0" ] && die "capacity is missing or zero"
 [ "${replica_count}" = "1" ] || die "replicaCount=${replica_count}, expected 1"
 [ "${drives}" = "1" ] || die "stripeWidth=${drives}, expected 1"
 log "CR spec OK: capacity=${capacity}, replica_count=${replica_count}, drives=${drives}"
@@ -109,7 +109,7 @@ log "Validating CR fields..."
 formatted=$(get_msvol_field "${vol_name}" '{.spec.formattedAt}')
 nsids=$(get_msvol_field "${vol_name}" '{.spec.nvmeofNamespaceIDs}')
 
-check "spec.capacityBytes" "${capacity}" '[ -n "${capacity}" ] && [ "${capacity}" -gt 0 ] 2>/dev/null'
+check "spec.capacity" "${capacity}" '[ -n "${capacity}" ] && [ "${capacity}" -gt 0 ] 2>/dev/null'
 check "spec.replicaCount" "${replica_count}" '[ "${replica_count}" = "1" ]'
 check "spec.stripeWidth" "${drives}" '[ "${drives}" = "1" ]'
 check "spec.formattedAt" "${formatted}" '[ -n "${formatted}" ] && [ "${formatted}" != "null" ]'

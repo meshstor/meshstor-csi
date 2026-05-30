@@ -173,8 +173,16 @@ parse_human_size() {
 		esac
 	done
 
-	echo 0
-	return 1
+	# No suffix: a resource.Quantity in canonical BinarySI form renders byte
+	# values that are not cleanly divisible by 1024 as a bare integer
+	# (e.g. "9033465344"), so a suffix-less plain number is a byte count.
+	case "${input}" in
+	'' | *[!0-9.]*)
+		echo 0
+		return 1
+		;;
+	esac
+	awk "BEGIN { printf \"%.0f\", ${input} }"
 }
 
 # ---------- pod log collection ----------
@@ -2043,6 +2051,18 @@ get_pv_from_pvc() {
 get_msvol_field() {
 	local vol_name="$1" jsonpath="$2"
 	kubectl get msvol "${vol_name}" -o jsonpath="${jsonpath}" 2>/dev/null || true
+}
+
+# msvol_capacity_bytes prints a volume's spec.capacity (a resource.Quantity)
+# normalized to a byte count. Prints nothing when the field is absent. It always
+# succeeds, so callers can assign it under `set -e` and then test the result
+# (die on empty, compare as bytes, etc.). Centralizing the spec.capacity jsonpath
+# here keeps a future field rename a one-line change rather than a fleet-wide hunt.
+msvol_capacity_bytes() {
+	local raw
+	raw=$(get_msvol_field "$1" '{.spec.capacity}')
+	[ -z "${raw}" ] && return 0
+	parse_human_size "${raw}" || true
 }
 
 # wait_msvol_phase polls until the MeshStorVolume CR reaches the expected phase.
