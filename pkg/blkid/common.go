@@ -185,7 +185,7 @@ func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
 // member carrying the replacement role (an interrupted/abandoned --replace
 // target). Matched on the human-readable "Device Role : Replacement ..." line.
 func parseReplacementRole(examineOutput []byte) bool {
-	for _, line := range strings.Split(string(examineOutput), "\n") {
+	for line := range strings.SplitSeq(string(examineOutput), "\n") {
 		key, value, found := strings.Cut(line, ":")
 		if !found {
 			continue

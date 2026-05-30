@@ -1,7 +1,7 @@
 // Copyright 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package blkid
+package blkid //nolint:testpackage // tests unexported resolveIdleSpare
 
 import (
 	"os"
@@ -28,7 +28,8 @@ func TestResolveIdleSparePreservesReplacement(t *testing.T) {
 	t.Parallel()
 
 	memberDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(memberDir, "slot"), []byte("none\n"), 0o600); err != nil {
+	err := os.WriteFile(filepath.Join(memberDir, "slot"), []byte("none\n"), 0o600)
+	if err != nil {
 		t.Fatalf("stage slot file: %v", err)
 	}
 
@@ -50,7 +51,8 @@ func TestResolveIdleSpareGenuineSpare(t *testing.T) {
 	t.Parallel()
 
 	memberDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(memberDir, "slot"), []byte("none\n"), 0o600); err != nil {
+	err := os.WriteFile(filepath.Join(memberDir, "slot"), []byte("none\n"), 0o600)
+	if err != nil {
 		t.Fatalf("stage slot file: %v", err)
 	}
 
