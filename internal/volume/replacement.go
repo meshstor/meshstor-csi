@@ -5,6 +5,7 @@ package volume
 
 import (
 	"context"
+	"slices"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -12,8 +13,10 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 // ProcessPartitionReplacement drives the idempotent partition replacement
@@ -228,6 +231,31 @@ func isPartitionInArray(mdMembers map[string]string, deviceByName map[string]blk
 			continue
 		}
 		if device.PartitionUUID == partitionUUID {
+			return true
+		}
+	}
+
+	return false
+}
+
+// hostHasInArrayMemberForStripe reports whether the workload host already has a
+// partition for the given stripe slot (NVMEoFNamespaceID) that is a live member
+// of the MD array. Used to preserve fault isolation: a stripe must never have two
+// replicas on the same node, so a host orphan is only revived when its stripe slot
+// has no in-array local member.
+func hostHasInArrayMemberForStripe(
+	volumeCR *meshstorv1.MeshStorVolume,
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+	nsid uint32,
+) bool {
+	host := volumeCR.Status.NodeName
+	for i := range volumeCR.Status.Partitions {
+		partition := &volumeCR.Status.Partitions[i]
+		if partition.NodeID != host || partition.NVMEoFNamespaceID != nsid {
+			continue
+		}
+		if isPartitionInArray(mdDevice.MDMembers, deviceByName, partition.PartitionUUID) {
 			return true
 		}
 	}
@@ -606,22 +634,180 @@ func completeFailRemove(
 	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
 }
 
-// initiateRetireOrphan retires CR partitions that exist in
-// volumeCR.Status.Partitions but have no kernel member. Such "orphans"
-// arise when a workload migrates from a partition-host node to a
-// non-partition node: the new local partition auto-fills the slot of
-// the disconnected previous host, leaving the old CR entry with no
-// kernel representation. The existing replacement state machine cannot
-// retire these entries (no excess kernel members; no idle spare).
+// findRevivableHostOrphan returns the first CR-only orphan on the workload host
+// eligible for in-place revival: StateMissing/StateFaulty, not a kernel member,
+// and whose stripe slot (NVMEoFNamespaceID) has no in-array local member (fault
+// isolation). Returns nil when none qualifies.
+func findRevivableHostOrphan(
+	volumeCR *meshstorv1.MeshStorVolume,
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+) *meshstorv1.MeshStorVolumePartition {
+	host := volumeCR.Status.NodeName
+	for i := range volumeCR.Status.Partitions {
+		partition := &volumeCR.Status.Partitions[i]
+		if partition.NodeID != host {
+			continue
+		}
+		if partition.State != k8s.StateMissing && partition.State != k8s.StateFaulty {
+			continue
+		}
+		if isPartitionInArray(mdDevice.MDMembers, deviceByName, partition.PartitionUUID) {
+			continue
+		}
+		if hostHasInArrayMemberForStripe(volumeCR, mdDevice, deviceByName, partition.NVMEoFNamespaceID) {
+			continue // fault isolation: stripe already has a live member on the host
+		}
+
+		return partition
+	}
+
+	return nil
+}
+
+// reviveHostLocalOrphan re-establishes a local replica on the workload host by
+// reusing its stale local partition in place. The caller (initiateRetireOrphan)
+// guarantees the array is fully synced and every kernel member is resolvable.
 //
-// Safety: retirement never proceeds while sync is in progress, so a
-// partial-sync survivor is never deleted before its data has been
-// fully replicated to a different InSync member. See
-// AreDeviceMembersSynced for the precise condition.
+// It finds a CR-only orphan on the host (StateMissing/StateFaulty, not a kernel
+// member) whose physical partition still exists on disk and whose stripe slot
+// (NVMEoFNamespaceID) has no in-array local member, zeroes the partition's stale
+// superblock, and adds it back as an idle spare. The existing initiateReplaceMember
+// then relocates a remote member onto it (mdadm --replace keeps the remote until the
+// spare is in_sync), and completeReplaceMember retires the evicted remote.
 //
-// Returns (true, err) when a CR mutation was issued, (false, nil)
-// otherwise. The caller short-circuits the rest of the replacement
-// dispatch when acted is true so each Probe advances at most one step.
+// Data safety: the array holds its full in-sync complement (caller's gate), so the
+// orphan is surplus and zeroing it cannot lose data; redundancy never drops below
+// replicaCount during the subsequent --replace. Restricted to StripeWidth == 1
+// (fail closed) because the follow-on relocation is not yet stripe-paired, and a
+// partition that still has a holder is never wiped.
+//
+// Returns (true, err) when it acted (one Probe step), (false, nil) otherwise. A
+// missed CR state update self-heals: once the partition is a kernel idle spare,
+// NodeGetVolumeStats reconciles its observed state, and initiateReplaceMember
+// consumes it regardless of the CR state value.
+func reviveHostLocalOrphan(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+) (bool, error) {
+	host := volumeCR.Status.NodeName
+	if host == "" {
+		return false, nil
+	}
+
+	// Fail closed for StripeWidth > 1: the follow-on relocation
+	// (initiateReplaceMember via FindFaultyOrSlowestPartition) is not stripe-paired,
+	// so reviving a host spare for a wide-stripe array could let mdadm --replace
+	// target a different stripe's member. ZeroSuperblock is destructive, so restrict
+	// revival to the verified single-stripe case until wide-stripe pairing exists.
+	if max(volumeCR.Spec.StripeWidth, 1) != 1 { //nolint:mnd // revival is limited to stripeWidth 1
+		return false, nil
+	}
+
+	orphan := findRevivableHostOrphan(volumeCR, mdDevice, deviceByName)
+	if orphan == nil {
+		return false, nil
+	}
+
+	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to find local partitions for orphan revival")
+		return false, nil // non-fatal: retry next Probe
+	}
+	var device *blkid.DeviceInfo
+	for i := range localPartitions {
+		if localPartitions[i].PartitionUUID == orphan.PartitionUUID {
+			device = &localPartitions[i]
+
+			break
+		}
+	}
+	if device == nil {
+		return false, nil // no on-disk partition — leave to the Missing-timeout path
+	}
+
+	// Never wipe a partition that still has a holder. The orphan was removed from
+	// the array, so it should be unheld; a lingering holder means it may still be
+	// live storage — fail closed rather than risk a destructive wipe.
+	if len(device.Holders) > 0 {
+		csilog.LogWarningS(ctx, "skipping orphan revival: partition still has holders",
+			"partition", nvmeof.NicePartitionName(*device, host), "holders", device.Holders)
+
+		return false, nil
+	}
+
+	if !zeroAndAddSpare(ctx, host, mdDevice.Name, volumeid.GetMDDeviceUUID(volumeCR.Name), *device) {
+		return false, nil
+	}
+
+	csilog.LogInfoS(ctx, "revived host-local orphan as idle spare for relocation",
+		"partition", nvmeof.NicePartitionName(*device, host))
+
+	return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, orphan.PartitionUUID, k8s.StateIdleSpare)
+}
+
+// zeroAndAddSpare wipes a partition's stale superblock and adds it to the MD array
+// as a fresh spare, returning true only once the partition is confirmed to be a
+// live kernel member. AddPartitionsToMDDevice skips a partition with holders or a
+// mismatched MD superblock and still returns nil, so the post-add membership check
+// prevents the caller from recording (and logging) a spare that never joined —
+// which would otherwise stall the volume and emit a misleading audit log.
+func zeroAndAddSpare(ctx context.Context, localNodeID, mdDeviceName, mdDeviceUUID string, device blkid.DeviceInfo) bool {
+	err := goparted.ZeroSuperblock(ctx, device.Name, device.ParentName)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to zero superblock for orphan revival",
+			"partition", nvmeof.NicePartitionName(device, localNodeID))
+
+		return false // non-fatal: retry next Probe
+	}
+	devicecache.Invalidate(ctx)
+
+	err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDeviceName, true, []blkid.DeviceInfo{device}, nil)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to add revived orphan as spare",
+			"partition", nvmeof.NicePartitionName(device, localNodeID))
+
+		return false // non-fatal: retry next Probe
+	}
+
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to read devices to confirm orphan revival",
+			"partition", nvmeof.NicePartitionName(device, localNodeID))
+
+		return false // non-fatal: retry next Probe
+	}
+	for _, d := range devices {
+		if d.Name == device.Name && slices.Contains(d.Holders, mdDeviceName) {
+			return true
+		}
+	}
+	csilog.LogWarningS(ctx, "revived orphan was not added to the array (skipped); will retry",
+		"partition", nvmeof.NicePartitionName(device, localNodeID))
+
+	return false
+}
+
+// initiateRetireOrphan reconciles CR-only orphan partitions — entries in
+// volumeCR.Status.Partitions with no kernel member — once the array is fully
+// synced. It branches by node: a remote orphan is retired (StateDeleting), while
+// an orphan on the workload host is revived in place (reviveHostLocalOrphan) to
+// re-establish locality after a round-trip migration. Such orphans arise when a
+// workload migrates between nodes and the new local partition auto-fills the slot
+// of the disconnected previous host, leaving the old CR entry with no kernel
+// representation.
+//
+// Safety: neither branch proceeds while sync is in progress, so a partial-sync
+// survivor is never deleted or wiped before its data has been fully replicated to
+// a different InSync member. See AreDeviceMembersSynced for the precise condition.
+//
+// Returns (true, err) when a CR mutation was issued, (false, nil) otherwise. The
+// caller short-circuits the rest of the replacement dispatch when acted is true so
+// each Probe advances at most one step.
+
 func initiateRetireOrphan(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -655,14 +841,23 @@ func initiateRetireOrphan(
 		}
 	}
 
-	// Guard 3: pick a candidate that is in CR but not in the kernel
-	// array, and not on the workload host. Only StateMissing and
-	// StateFaulty are eligible — they are the two CR states that mean
-	// "kernel decided this member is gone." Other states (Synced,
-	// Created, Syncing, IdleSpare) on a partition that is absent from
-	// the kernel array indicate a transient mismatch between observed
-	// and intent — wait for the next observation pass rather than
-	// retiring something that may be about to re-appear.
+	// A CR-only orphan on the workload host means the host lost its local
+	// replica (round-trip migration: the stale local member went faulty and was
+	// removed; the array healed on remote members). Revive it in place to
+	// re-establish locality before falling back to retiring remote orphans.
+	revived, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	if err != nil || revived {
+		return revived, err
+	}
+
+	// Guard 3: pick a remote candidate that is in CR but not in the kernel
+	// array. Only StateMissing and StateFaulty are eligible — they are the two
+	// CR states that mean "kernel decided this member is gone." Other states
+	// (Synced, Created, Syncing, IdleSpare) on a partition that is absent from
+	// the kernel array indicate a transient mismatch between observed and intent
+	// — wait for the next observation pass rather than retiring something that
+	// may be about to re-appear. Host orphans are handled above by
+	// reviveHostLocalOrphan.
 	//
 	// Prefer Missing first (strongest signal of disconnection);
 	// deterministic tiebreak by NodeID then PartitionUUID so concurrent
@@ -674,7 +869,7 @@ func initiateRetireOrphan(
 			continue
 		}
 		if partition.NodeID == volumeCR.Status.NodeName {
-			continue
+			continue // host orphans are handled by reviveHostLocalOrphan
 		}
 		if isPartitionInArray(mdDevice.MDMembers, deviceByName, partition.PartitionUUID) {
 			continue
