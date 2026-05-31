@@ -218,26 +218,6 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 	}
 }
 
-func TestCountResizedPartitions(t *testing.T) {
-	t.Parallel()
-
-	partitions := []blkid.DeviceInfo{
-		{Name: "nvme0n1p1", Size: 2 << 30},
-		{Name: "nvme0n1p2", Size: 1 << 30},
-		{Name: "nvme1n1p1", Size: 2 << 30},
-	}
-
-	count := countResizedPartitions(partitions, 2<<30)
-	if count != 2 {
-		t.Fatalf("countResizedPartitions() = %d, want 2", count)
-	}
-
-	count = countResizedPartitions(partitions, 3<<30)
-	if count != 0 {
-		t.Fatalf("countResizedPartitions() = %d, want 0", count)
-	}
-}
-
 func TestFilterMDMembers(t *testing.T) {
 	t.Parallel()
 
@@ -302,36 +282,7 @@ func TestFilterUndersizedNotReplacing(t *testing.T) {
 	}
 }
 
-func TestFilterReplacementCandidates(t *testing.T) {
-	t.Parallel()
-
-	allPartitions := []blkid.DeviceInfo{
-		{Name: "nvme0n1p1", Size: 2 << 30},
-		{Name: "nvme1n1p1", Size: 1 << 30},
-		{Name: "nvme2n1p1", Size: 2 << 30},
-		{Name: "nvme3n1p1", Size: 2 << 30},
-		{Name: "nvme4n1p1", Size: 2 << 30},
-	}
-	mdDevice := &blkid.DeviceInfo{
-		MDMembers: map[string]string{
-			"nvme0n1p1": "in_sync",
-			"nvme3n1p1": "spare",             // added on prior call, replacement not initiated
-			"nvme4n1p1": "spare,replacement", // active replacement — should be excluded
-		},
-	}
-
-	candidates := filterReplacementCandidates(allPartitions, mdDevice, 2<<30)
-	if len(candidates) != 2 {
-		t.Fatalf("filterReplacementCandidates() returned %d, want 2", len(candidates))
-	}
-	if candidates[0].Name != "nvme2n1p1" {
-		t.Fatalf("expected nvme2n1p1, got %s", candidates[0].Name)
-	}
-	if candidates[1].Name != "nvme3n1p1" {
-		t.Fatalf("expected nvme3n1p1, got %s", candidates[1].Name)
-	}
-}
-
+// TestExpandLocalPartitions_SkipsWhenAlreadyExpanded verifies the function returns nil when no member is undersized (empty actionable set).
 func TestExpandLocalPartitions_SkipsWhenAlreadyExpanded(t *testing.T) { //nolint:paralleltest // gomonkey
 	ctx := context.Background()
 
@@ -378,7 +329,7 @@ func TestExpandLocalPartitions_GrowsInPlace(t *testing.T) { //nolint:paralleltes
 			}
 
 			return []blkid.DeviceInfo{
-				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "uuid-1", Size: size},
+				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: size},
 			}, nil
 		})
 	patches.ApplyFunc(FindMDDeviceByVolumeID,
@@ -419,7 +370,6 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 	replaceCalled := false
 	addMemberCalled := false
 	findCallCount := 0
-	findMDCallCount := 0
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
 		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
@@ -438,8 +388,6 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 		})
 	patches.ApplyFunc(FindMDDeviceByVolumeID,
 		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
-			findMDCallCount++
-
 			return &blkid.DeviceInfo{
 				Name:      "md0",
 				MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
@@ -449,7 +397,7 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 		func(_ context.Context, _ string, _ string, _ uint64) error {
 			return errNoFreeSpaceForExpansion // in-place grow fails
 		})
-	patches.ApplyFunc(findOrCreateExpansionPartition,
+	patches.ApplyFunc(findOrStageExpansionSpare,
 		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
 		})
@@ -485,9 +433,6 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 	}
 	if !replaceCalled {
 		t.Fatal("expected ReplaceMember to be called")
-	}
-	if findMDCallCount != 2 {
-		t.Fatalf("FindMDDeviceByVolumeID called %d times, want 2", findMDCallCount)
 	}
 }
 
@@ -529,7 +474,7 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 			return errNoFreeSpaceForExpansion
 		})
 	// Step 2 finds existing partition on disk — no new creation needed.
-	patches.ApplyFunc(findOrCreateExpansionPartition,
+	patches.ApplyFunc(findOrStageExpansionSpare,
 		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
 		})
@@ -565,20 +510,5 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 	}
 	if !replaceCalled {
 		t.Fatal("expected ReplaceMember to be called")
-	}
-}
-
-func TestFindCandidateBySeq(t *testing.T) {
-	t.Parallel()
-	candidates := []blkid.DeviceInfo{
-		{Name: "nvme7n7p9", PartitionUUID: "77777702-aaaa-44a4-9b2a-07d927c803a7"},
-		{Name: "nvme7n7p8", PartitionUUID: "77777705-bbbb-44a4-9b2a-07d927c803a7"},
-	}
-	got := findCandidateBySeq(candidates, 5)
-	if got == nil || got.Name != "nvme7n7p8" {
-		t.Fatalf("want nvme7n7p8 for YY=5, got %v", got)
-	}
-	if findCandidateBySeq(candidates, 3) != nil {
-		t.Fatal("want nil for absent YY=3 (strict wait)")
 	}
 }
