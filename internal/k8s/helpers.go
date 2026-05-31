@@ -143,7 +143,7 @@ func GetNodesFromVolumeCRPartitions(partitions []meshstorv1.MeshStorVolumePartit
 
 // ParseVolumeContextValue parses an integer value from the volume context with defaults.
 func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) (int, error) {
-	var defaultValue, minimumValue int
+	var defaultValue, minimumValue, maximumValue int
 
 	switch fieldName {
 	case ReplicaCountContextKey:
@@ -152,6 +152,7 @@ func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) 
 	case StripeWidthContextKey:
 		defaultValue = StripeWidthDefaultValue
 		minimumValue = StripeWidthMinimumValue
+		maximumValue = StripeWidthMaximumValue
 	case MemberMissingTimeoutContextKey:
 		defaultValue = MemberMissingTimeoutDefaultValue
 		minimumValue = MemberMissingTimeoutMinimumValue
@@ -169,6 +170,9 @@ func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) 
 		return defaultValue, fmt.Errorf("%w: %w", ErrInvalidVolumeValue, err)
 	}
 	if value < minimumValue {
+		return defaultValue, fmt.Errorf("%w: %d", ErrInvalidVolumeValue, value)
+	}
+	if maximumValue > 0 && value > maximumValue {
 		return defaultValue, fmt.Errorf("%w: %d", ErrInvalidVolumeValue, value)
 	}
 

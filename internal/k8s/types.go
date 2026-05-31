@@ -77,6 +77,7 @@ const (
 	StripeWidthContextKey            = "stripeWidth"
 	StripeWidthDefaultValue          = 1
 	StripeWidthMinimumValue          = 1
+	StripeWidthMaximumValue          = 99
 	MemberMissingTimeoutContextKey   = "memberMissingTimeout"
 	MemberMissingTimeoutDefaultValue = 900 // seconds (15 minutes)
 	MemberMissingTimeoutMinimumValue = 60  // seconds (1 minute)

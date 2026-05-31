@@ -527,3 +527,15 @@ func TestAnnotationMatchesRDMAAddresses(t *testing.T) {
 		})
 	}
 }
+
+func TestParseVolumeContextValue_StripeWidthMax(t *testing.T) {
+	t.Parallel()
+	_, err := k8s.ParseVolumeContextValue(map[string]string{"stripeWidth": "100"}, k8s.StripeWidthContextKey)
+	if err == nil {
+		t.Fatal("stripeWidth=100 must be rejected")
+	}
+	got, err := k8s.ParseVolumeContextValue(map[string]string{"stripeWidth": "99"}, k8s.StripeWidthContextKey)
+	if err != nil || got != 99 {
+		t.Fatalf("stripeWidth=99 got (%d,%v), want (99,nil)", got, err)
+	}
+}
