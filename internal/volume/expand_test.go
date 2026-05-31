@@ -419,3 +419,61 @@ func TestTryGrowPartition_PartitionNotOnDisk(t *testing.T) { //nolint:parallelte
 		t.Fatal("expected grown=false when partition not found on disk")
 	}
 }
+
+// TestExpandRemotePartitions_RegistersUnregisteredAtTarget proves the
+// provision/register split: an at-target partition that exists on disk but is
+// NOT yet in the CR must be registered by Pass 2, even though Pass 1's
+// slotsNeedingExpansion sees the slot as already satisfied (so no second create).
+func TestExpandRemotePartitions_RegistersUnregisteredAtTarget(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-test-register"
+	volumeCR.Spec.CapacityBytes = 2 << 30
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	volumeCR.Status.Phase = k8s.PhaseExpanding
+	// CR still only knows the old undersized partition.
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, SizeBytes: 1 << 30, NVMEoFNamespaceID: 1},
+	}
+
+	patches := gomonkey.NewPatches()
+	// Disk shows old undersized + a NEW at-target spare not yet in the CR.
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, ParentName: "nvme0n1"},
+				{Name: "nvme0n1p5", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30, ParentName: "nvme0n1"},
+			}, nil
+		})
+	createCalled := false
+	patches.ApplyFunc(createExpansionPartition,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ []blkid.DeviceInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			createCalled = true
+			return nil, nil //nolint:nilnil // test stub
+		})
+	var capturedUUID string
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeLocalPartition",
+		func(_ context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error) {
+			capturedUUID = partitionUUID
+			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+				NodeID: nodeID, PartitionUUID: partitionUUID, State: state, SizeBytes: sizeBytes,
+			})
+
+			return volumeCR, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandRemotePartitions(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if createCalled {
+		t.Fatal("no create expected: an at-target partition for the slot already exists on disk")
+	}
+	if capturedUUID != "77777701-bbbb-44a4-9b2a-07d927c803a7" {
+		t.Fatalf("expected the unregistered at-target partition to be registered, got %q", capturedUUID)
+	}
+}
