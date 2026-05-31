@@ -804,7 +804,7 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 			"phase", volumeCR.Status.Phase)
 
 		return &csi.NodeExpandVolumeResponse{
-			CapacityBytes: volumeCR.Spec.CapacityBytes,
+			CapacityBytes: volumeCR.Spec.Capacity.Value(),
 		}, nil
 	}
 
@@ -863,10 +863,10 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	volumeCR.Status.Phase = k8s.PhaseSynced
 
 	csilog.LogInfoS(ctx, "volume expansion complete",
-		"capacityBytes", volumeCR.Spec.CapacityBytes)
+		"capacityBytes", volumeCR.Spec.Capacity.Value())
 
 	return &csi.NodeExpandVolumeResponse{
-		CapacityBytes: volumeCR.Spec.CapacityBytes,
+		CapacityBytes: volumeCR.Spec.Capacity.Value(),
 	}, nil
 }
 

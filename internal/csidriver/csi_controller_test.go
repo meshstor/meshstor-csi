@@ -10,6 +10,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -55,9 +56,9 @@ func TestDeleteVolume_WithPartitions_ReturnsUnavailableAndMarksDeleting(t *testi
 	vol := &meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-1"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes: 1 << 30,
-			ReplicaCount:  2,
-			StripeWidth:   1,
+			Capacity:     *resource.NewQuantity(1<<30, resource.BinarySI),
+			ReplicaCount: 2,
+			StripeWidth:  1,
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			Partitions: []meshstorv1.MeshStorVolumePartition{
@@ -91,7 +92,7 @@ func TestCreateVolume_SectorSizeImmutable(t *testing.T) {
 	existing := &meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-ss"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes: 1 << 30, ReplicaCount: 2, StripeWidth: 1, SectorSize: 512,
+			Capacity: *resource.NewQuantity(1<<30, resource.BinarySI), ReplicaCount: 2, StripeWidth: 1, SectorSize: 512,
 		},
 	}
 	driver := csidriver.NewDriverForTest(newTestK8sClient(t, existing))
@@ -118,7 +119,7 @@ func TestCreateVolume_LegacyZeroSectorSizeIsCompatible(t *testing.T) {
 	existing := &meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-legacy"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes: 1 << 30, ReplicaCount: 2, StripeWidth: 1, SectorSize: 0,
+			Capacity: *resource.NewQuantity(1<<30, resource.BinarySI), ReplicaCount: 2, StripeWidth: 1, SectorSize: 0,
 		},
 	}
 	driver := csidriver.NewDriverForTest(newTestK8sClient(t, existing))

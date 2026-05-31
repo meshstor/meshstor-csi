@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/samber/lo"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -71,7 +72,7 @@ func (n NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64) 
 					UsedAlias:  deviceAlias,
 					Model:      device.Model,
 					Serial:     device.Serial,
-					Size:       k8s.GetHumanReadableSize(device.Size),
+					Size:       *resource.NewQuantity(int64(device.Size), resource.BinarySI), //nolint:gosec // device size fits int64
 					MultiQueue: device.MultiQueue,
 					SectorSize: device.LogicalSectorSize,
 				},
@@ -101,7 +102,7 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(
 		}
 		local, remote, unknown := countCSIPartitionsByLocality(ctx, deviceCR.Spec.Device, n.NodeID, volumeCRs, lockedSuffixes)
 		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{
-			BiggestUsableFreeSpace: k8s.GetHumanReadableSize(biggestUsableFreeSpace),
+			BiggestUsableFreeSpace: *resource.NewQuantity(int64(biggestUsableFreeSpace), resource.BinarySI), //nolint:gosec // free space fits int64
 			LocalPartitions:        local,
 			RemotePartitions:       remote,
 			UnknownPartitions:      unknown,

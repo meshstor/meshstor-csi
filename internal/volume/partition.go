@@ -4,7 +4,6 @@
 package volume
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -131,14 +130,14 @@ func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshst
 
 // sortDevicesByFreeSpace sorts the slice in place by Status.BiggestUsableFreeSpace
 // descending. Stable sort means equal-free drives keep their input order, which
-// makes selection deterministic given the same MSND snapshot. Drives with an
-// unparseable free-space value sort last (treated as 0 free).
+// makes selection deterministic given the same MSND snapshot. Drives with a
+// zero/unset free-space value sort last (treated as 0 free).
 func sortDevicesByFreeSpace(devices []meshstorv1.MeshStorNodeDevice) {
 	slices.SortStableFunc(devices, func(a, b meshstorv1.MeshStorNodeDevice) int {
-		freeA, _ := k8s.ParseHumanReadableSize(a.Status.BiggestUsableFreeSpace)
-		freeB, _ := k8s.ParseHumanReadableSize(b.Status.BiggestUsableFreeSpace)
-
-		return cmp.Compare(freeB, freeA)
+		// Descending by free space. Quantity.Cmp returns -1 when the receiver
+		// is smaller, so b.Cmp(a) puts the larger-free drive first — matching
+		// the previous cmp.Compare(freeB, freeA).
+		return b.Status.BiggestUsableFreeSpace.Cmp(a.Status.BiggestUsableFreeSpace)
 	})
 }
 

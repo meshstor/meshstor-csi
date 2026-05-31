@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -33,7 +34,7 @@ func TestCreateLocalPartitions_ConsumerNoStateRequestedSkipsCreation(t *testing.
 	volumeCR.Name = "vol-relocating"
 	volumeCR.Spec.StripeWidth = 2
 	volumeCR.Spec.ReplicaCount = 1
-	volumeCR.Spec.CapacityBytes = 2 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI)
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.NodeName = gateOwnerNode
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -90,7 +91,7 @@ func TestCreateLocalPartitions_ConsumerStateRequestedTriggersCreation(t *testing
 	volumeCR.Name = "vol-fresh"
 	volumeCR.Spec.StripeWidth = 2
 	volumeCR.Spec.ReplicaCount = 1
-	volumeCR.Spec.CapacityBytes = 2 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI)
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.NodeName = gateOwnerNode
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -150,7 +151,7 @@ func TestCreateLocalPartitions_OwnerGapFill(t *testing.T) {
 	volumeCR.Name = "vol-fresh-owner"
 	volumeCR.Spec.StripeWidth = 2
 	volumeCR.Spec.ReplicaCount = 1
-	volumeCR.Spec.CapacityBytes = 2 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI)
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.NodeName = gateOwnerNode
 

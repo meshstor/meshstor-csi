@@ -137,7 +137,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 			csilog.LogErrorS(ctx, err, "failed to create volume CR")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)
 		}
-	} else if volumeCR.Spec.CapacityBytes != alignedCapacityBytes {
+	} else if volumeCR.Spec.Capacity.Value() != alignedCapacityBytes {
 		csilog.LogErrorS(ctx, nil, "Volume with the same name exists but with different capacity")
 		return nil, status.Errorf(codes.AlreadyExists, "Volume with the same name exists but with different capacity")
 	} else if !blkid.SectorSizeMatches(volumeCR.Spec.SectorSize, sectorSize) {
@@ -261,7 +261,7 @@ func (d *controllerServer) ListVolumes(ctx context.Context, req *csi.ListVolumes
 		entries = append(entries, &csi.ListVolumesResponse_Entry{
 			Volume: &csi.Volume{
 				VolumeId:      volumeList[index].Name,
-				CapacityBytes: volumeList[index].Spec.CapacityBytes,
+				CapacityBytes: volumeList[index].Spec.Capacity.Value(),
 			},
 			Status: &csi.ListVolumesResponse_VolumeStatus{
 				PublishedNodeIds: []string{volumeList[index].Status.NodeName},
@@ -366,15 +366,15 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	alignedPartitionSize := k8s.AlignToMiB(requiredBytes / int64(stripeWidth))
 	alignedCapacityBytes := alignedPartitionSize * int64(stripeWidth)
 
-	if alignedCapacityBytes < volumeCR.Spec.CapacityBytes {
+	if alignedCapacityBytes < volumeCR.Spec.Capacity.Value() {
 		csilog.LogErrorS(ctx, nil, "volume shrinking is not supported")
 		return nil, status.Error(codes.InvalidArgument, "Volume shrinking is not supported")
 	}
 
 	// idempotent: already at or above requested size
-	if alignedCapacityBytes <= volumeCR.Spec.CapacityBytes {
+	if alignedCapacityBytes <= volumeCR.Spec.Capacity.Value() {
 		return &csi.ControllerExpandVolumeResponse{
-			CapacityBytes:         volumeCR.Spec.CapacityBytes,
+			CapacityBytes:         volumeCR.Spec.Capacity.Value(),
 			NodeExpansionRequired: true,
 		}, nil
 	}
@@ -420,7 +420,7 @@ func (d *controllerServer) ControllerGetVolume(ctx context.Context, req *csi.Con
 	return &csi.ControllerGetVolumeResponse{
 		Volume: &csi.Volume{
 			VolumeId:      volumeCR.Name,
-			CapacityBytes: volumeCR.Spec.CapacityBytes,
+			CapacityBytes: volumeCR.Spec.Capacity.Value(),
 		},
 		Status: &csi.ControllerGetVolumeResponse_VolumeStatus{
 			PublishedNodeIds: []string{volumeCR.Status.NodeName},

@@ -7,7 +7,7 @@ kind: MeshStorVolume
 metadata:
   name: pvc-97a91b98-9a83-4d5f-90a6-faa08301a3a5
 spec:
-  capacityBytes: 1073741824
+  capacity: 1Gi
   partitions:
     - nodeID: server1
       partitionUUID: 77777777-b5cc-48cf-8004-8b9cb3e25a74

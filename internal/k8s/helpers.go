@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,87 +49,12 @@ func PartitionSizeBytes(totalCapacityBytes int64, stripeWidth int) int64 {
 // by dividing the total capacity by stripeWidth. Returns an error if the
 // total capacity is negative.
 func GetPartitionCapacityBytes(volumeCR *meshstorv1.MeshStorVolume) (uint64, error) {
-	if volumeCR.Spec.CapacityBytes < 0 {
-		return 0, fmt.Errorf("%w: %d", ErrInvalidVolumeCapacityBytes, volumeCR.Spec.CapacityBytes)
+	capacityBytes := volumeCR.Spec.Capacity.Value()
+	if capacityBytes < 0 {
+		return 0, fmt.Errorf("%w: %d", ErrInvalidVolumeCapacityBytes, capacityBytes)
 	}
 
-	return uint64(PartitionSizeBytes(volumeCR.Spec.CapacityBytes, volumeCR.Spec.StripeWidth)), nil //nolint:gosec // we checked value above
-}
-
-// GetHumanReadableSize converts a byte value to a human-readable string (e.g., "1.5Gi").
-func GetHumanReadableSize(valueBytes uint64) string {
-	if valueBytes < 1024 { //nolint:mnd // yes, magic number
-		return fmt.Sprintf("%dB", valueBytes)
-	}
-
-	value := float64(valueBytes)
-	units := []string{"Ki", "Mi", "Gi", "Ti", "Pi", "Ei"}
-
-	valueUnit := value / 1024 //nolint:mnd // yes, magic number here too
-	unitIndex := 0
-	for unitIndex < len(units)-1 && valueUnit >= 1024 {
-		valueUnit /= 1024
-		unitIndex++
-	}
-
-	// Keep this stable and readable: 1 decimal, no trailing zeros.
-	rounded := math.Round(valueUnit*10) / 10 //nolint:mnd // yes, 1 decimal is still magic number
-	if rounded == math.Trunc(rounded) {
-		return fmt.Sprintf("%.0f%s", rounded, units[unitIndex])
-	}
-
-	return fmt.Sprintf("%.1f%s", rounded, units[unitIndex])
-}
-
-// ParseHumanReadableSize parses a human-readable size string (e.g., "1.5Gi") to bytes.
-func ParseHumanReadableSize(value string) (int64, error) {
-	trimmedValue := strings.TrimSpace(value)
-	if trimmedValue == "" {
-		return 0, nil
-	}
-
-	//nolint:mnd // yes, magic numbers here too
-	unitMultipliers := []struct {
-		suffix     string
-		multiplier float64
-	}{
-		{suffix: "Ei", multiplier: float64(1 << 60)},
-		{suffix: "Pi", multiplier: float64(1 << 50)},
-		{suffix: "Ti", multiplier: float64(1 << 40)},
-		{suffix: "Gi", multiplier: float64(1 << 30)},
-		{suffix: "Mi", multiplier: float64(1 << 20)},
-		{suffix: "Ki", multiplier: float64(1 << 10)},
-		{suffix: "B", multiplier: 1},
-	}
-
-	for _, unitMultiplier := range unitMultipliers {
-		if !strings.HasSuffix(trimmedValue, unitMultiplier.suffix) {
-			continue
-		}
-
-		numberText := strings.TrimSpace(strings.TrimSuffix(trimmedValue, unitMultiplier.suffix))
-		if numberText == "" {
-			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeValue, value)
-		}
-
-		numberValue, err := strconv.ParseFloat(numberText, 64)
-		if err != nil {
-			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeValue, value)
-		}
-		if numberValue < 0 {
-			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeValue, value)
-		}
-
-		bytesValue := numberValue * unitMultiplier.multiplier
-		maximumSignedInteger64 := float64(math.MaxInt64)
-		if bytesValue > maximumSignedInteger64 {
-			return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeOverflow, value)
-		}
-
-		return int64(math.Round(bytesValue)), nil
-	}
-
-	return 0, fmt.Errorf("%w: %q", ErrInvalidVolumeUnit, value)
+	return uint64(PartitionSizeBytes(capacityBytes, volumeCR.Spec.StripeWidth)), nil //nolint:gosec // we checked value above
 }
 
 // GetNodeNetworkAddress returns the TCP and RDMA addresses for a node.

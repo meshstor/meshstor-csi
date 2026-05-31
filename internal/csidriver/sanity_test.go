@@ -15,6 +15,7 @@ import (
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/kubernetes-csi/csi-test/v5/pkg/sanity"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -108,7 +109,7 @@ func TestSanity(t *testing.T) {
 			SectorSize: loopSectorSize,
 		},
 		Status: meshstorv1.MeshStorNodeDeviceStatus{
-			BiggestUsableFreeSpace: "11Gi",
+			BiggestUsableFreeSpace: resource.MustParse("11Gi"),
 		},
 	}
 	nodeCR := &corev1.Node{
@@ -172,7 +173,7 @@ func TestSanity(t *testing.T) {
 		t.Fatalf("create node device CR: %v", err)
 	}
 	// Status is stripped on Create; populate BiggestUsableFreeSpace explicitly.
-	nodeDeviceCR.Status.BiggestUsableFreeSpace = "11Gi"
+	nodeDeviceCR.Status.BiggestUsableFreeSpace = resource.MustParse("11Gi")
 	err = cli.Status().Update(context.Background(), nodeDeviceCR)
 	if err != nil {
 		t.Fatalf("set node device status: %v", err)

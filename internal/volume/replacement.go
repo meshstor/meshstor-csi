@@ -352,7 +352,7 @@ func findExpansionReplacementPair(
 			continue
 		}
 
-		if partition.SizeBytes > 0 && uint64(partition.SizeBytes) >= targetSize { //nolint:gosec // negative SizeBytes treated as undersized
+		if partition.Size.Value() > 0 && uint64(partition.Size.Value()) >= targetSize { //nolint:gosec // negative Size treated as undersized
 			continue // not undersized
 		}
 
@@ -431,7 +431,7 @@ func matchExpansionMember(
 		return ""
 	}
 
-	if partition.SizeBytes > 0 && uint64(partition.SizeBytes) >= targetSize { //nolint:gosec // negative SizeBytes treated as undersized
+	if partition.Size.Value() > 0 && uint64(partition.Size.Value()) >= targetSize { //nolint:gosec // negative Size treated as undersized
 		return memberName
 	}
 

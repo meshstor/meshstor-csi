@@ -8,11 +8,22 @@ import (
 	"slices"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 )
+
+// mustQuantity parses a human-readable size, treating "" as the zero
+// Quantity (resource.MustParse panics on an empty string).
+func mustQuantity(s string) resource.Quantity {
+	if s == "" {
+		return resource.Quantity{}
+	}
+
+	return resource.MustParse(s)
+}
 
 //nolint:funlen,gocognit // test function with many cases
 func TestScoreNodes(t *testing.T) {
@@ -35,12 +46,12 @@ func TestScoreNodes(t *testing.T) {
 				{
 					ObjectMeta: metav1.ObjectMeta{Name: "rdma-node-nvme0n1"},
 					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Node: "rdma-node"},
-					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("10Gi")},
 				},
 				{
 					ObjectMeta: metav1.ObjectMeta{Name: "rdma-node-nvme1n1"},
 					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme1n1", Node: "rdma-node"},
-					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("10Gi")},
 				},
 			},
 		},
@@ -53,7 +64,7 @@ func TestScoreNodes(t *testing.T) {
 				{
 					ObjectMeta: metav1.ObjectMeta{Name: "tcp-node-nvme0n1"},
 					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Node: "tcp-node"},
-					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("10Gi")},
 				},
 			},
 		},
@@ -66,7 +77,7 @@ func TestScoreNodes(t *testing.T) {
 				{
 					ObjectMeta: metav1.ObjectMeta{Name: "small-node-nvme0n1"},
 					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Node: "small-node"},
-					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "100Mi"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("100Mi")},
 				},
 			},
 		},
@@ -86,7 +97,7 @@ func TestScoreNodes(t *testing.T) {
 				{
 					ObjectMeta: metav1.ObjectMeta{Name: "cordoned-node-nvme0n1"},
 					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Node: "cordoned-node"},
-					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("10Gi")},
 				},
 			},
 		},
@@ -99,7 +110,7 @@ func TestScoreNodes(t *testing.T) {
 				{
 					ObjectMeta: metav1.ObjectMeta{Name: "notready-node-nvme0n1"},
 					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Node: "notready-node"},
-					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("10Gi")},
 				},
 			},
 		},
@@ -252,8 +263,8 @@ func TestCountPlaceableDrives(t *testing.T) {
 	makeDrive := func(name, size, free string) meshstorv1.MeshStorNodeDevice {
 		return meshstorv1.MeshStorNodeDevice{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: name, Size: size},
-			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: free},
+			Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: name, Size: mustQuantity(size)},
+			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: mustQuantity(free)},
 		}
 	}
 	makeDriveSS := func(name, size, free string, sectorSize uint16) meshstorv1.MeshStorNodeDevice {
@@ -394,25 +405,25 @@ func TestCountPlaceableDrives(t *testing.T) {
 			wantPlaceable: 1,
 		},
 		{
-			name:          "unparseable_free_not_enough",
-			node:          nodeinfo.NodeInfo{RelocationReservePercent: 10, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "1Ti", "garbage")}},
+			name:          "zero_free_not_enough",
+			node:          nodeinfo.NodeInfo{RelocationReservePercent: 10, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "1Ti", "")}},
 			capacityBytes: oneGi,
 			wantNotEnough: 1,
-			comment:       "unparseable free space excludes just this drive",
+			comment:       "zero/unset free space (Value()==0) excludes just this drive",
 		},
 		{
-			name:          "unparseable_size_with_reserve_not_enough",
-			node:          nodeinfo.NodeInfo{RelocationReservePercent: 10, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "garbage", "100Gi")}},
+			name:          "zero_size_with_reserve_not_enough",
+			node:          nodeinfo.NodeInfo{RelocationReservePercent: 10, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "", "100Gi")}},
 			capacityBytes: oneGi,
 			wantNotEnough: 1,
-			comment:       "P>0 but size unparseable: can't verify reserve, exclude drive",
+			comment:       "P>0 but size is zero/unset: can't verify reserve, exclude drive",
 		},
 		{
-			name:          "unparseable_size_with_p0_placeable",
-			node:          nodeinfo.NodeInfo{RelocationReservePercent: 0, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "garbage", "100Gi")}},
+			name:          "zero_size_with_p0_placeable",
+			node:          nodeinfo.NodeInfo{RelocationReservePercent: 0, PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{makeDrive("a", "", "100Gi")}},
 			capacityBytes: oneGi,
 			wantPlaceable: 1,
-			comment:       "P=0: size is never needed, so an unparseable size is harmless",
+			comment:       "P=0: size is never needed, so a zero/unset size is harmless",
 		},
 	}
 
@@ -449,8 +460,8 @@ func TestScoreNodesRespectsRelocationReserve(t *testing.T) {
 			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
 				{
 					ObjectMeta: metav1.ObjectMeta{Name: "good-node-nvme0n1"},
-					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Size: "1Ti"},
-					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "500Gi"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Size: resource.MustParse("1Ti")},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("500Gi")},
 				},
 			},
 		},
@@ -464,8 +475,8 @@ func TestScoreNodesRespectsRelocationReserve(t *testing.T) {
 			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
 				{
 					ObjectMeta: metav1.ObjectMeta{Name: "low-reserve-node-nvme0n1"},
-					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Size: "1Ti"},
-					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "100Gi"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Size: resource.MustParse("1Ti")},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("100Gi")},
 				},
 			},
 		},
@@ -478,8 +489,8 @@ func TestScoreNodesRespectsRelocationReserve(t *testing.T) {
 			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
 				{
 					ObjectMeta: metav1.ObjectMeta{Name: "reserve-disabled-node-nvme0n1"},
-					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Size: "1Ti"},
-					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "50Gi"},
+					Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", Size: resource.MustParse("1Ti")},
+					Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("50Gi")},
 				},
 			},
 		},
@@ -512,7 +523,7 @@ func TestScoreNodesFiltersBySectorSize(t *testing.T) {
 		return meshstorv1.MeshStorNodeDevice{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1", SectorSize: size},
-			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "10Gi"},
+			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("10Gi")},
 		}
 	}
 	nodes := map[string]nodeinfo.NodeInfo{

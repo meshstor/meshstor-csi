@@ -33,6 +33,9 @@ spec:
     - jsonPath: .status.ready
       name: Ready
       type: string
+    - jsonPath: .spec.capacity
+      name: Capacity
+      type: string
     - jsonPath: .status.degraded
       name: Degraded
       type: integer
@@ -92,9 +95,12 @@ spec:
                   "internal", or "lockless"). Legacy CRs may be empty; read via
                   k8s.EffectiveBitmap which coerces to "auto". Immutable after creation.
                 type: string
-              capacityBytes:
-                format: int64
-                type: integer
+              capacity:
+                anyOf:
+                - type: integer
+                - type: string
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
               formattedAt:
                 format: date-time
                 type: string
@@ -125,7 +131,7 @@ spec:
                   coerces to "auto". Immutable after creation.
                 type: string
             required:
-            - capacityBytes
+            - capacity
             - memberMissingTimeout
             - nvmeofNamespaceIDs
             - replicaCount
@@ -162,9 +168,12 @@ spec:
                       type: integer
                     partitionUUID:
                       type: string
-                    sizeBytes:
-                      format: int64
-                      type: integer
+                    size:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
                     state:
                       type: string
                     updatedAt:

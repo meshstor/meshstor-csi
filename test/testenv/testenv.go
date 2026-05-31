@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
@@ -78,7 +79,7 @@ func SeedVolume(t *testing.T, cli client.Client, name string) {
 	vol := &meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes:      oneGiB,
+			Capacity:           *resource.NewQuantity(oneGiB, resource.BinarySI),
 			ReplicaCount:       replicaCount,
 			StripeWidth:        1,
 			NVMEoFNamespaceIDs: []uint32{1, 2},

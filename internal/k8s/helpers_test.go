@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -135,8 +136,8 @@ func TestGetPartitionCapacityBytes(t *testing.T) {
 
 	volumeResource := &meshstorv1.MeshStorVolume{
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes: 2048,
-			StripeWidth:   1,
+			Capacity:    *resource.NewQuantity(2048, resource.BinarySI),
+			StripeWidth: 1,
 		},
 	}
 	partitionBytes, err := k8s.GetPartitionCapacityBytes(volumeResource)
@@ -149,8 +150,8 @@ func TestGetPartitionCapacityBytes(t *testing.T) {
 
 	stripedVolume := &meshstorv1.MeshStorVolume{
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes: 4096,
-			StripeWidth:   2,
+			Capacity:    *resource.NewQuantity(4096, resource.BinarySI),
+			StripeWidth: 2,
 		},
 	}
 	partitionBytes, err = k8s.GetPartitionCapacityBytes(stripedVolume)
@@ -163,7 +164,7 @@ func TestGetPartitionCapacityBytes(t *testing.T) {
 
 	negativeVolumeResource := &meshstorv1.MeshStorVolume{
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes: -1,
+			Capacity: *resource.NewQuantity(-1, resource.BinarySI),
 		},
 	}
 	partitionBytes, err = k8s.GetPartitionCapacityBytes(negativeVolumeResource)
@@ -175,81 +176,6 @@ func TestGetPartitionCapacityBytes(t *testing.T) {
 	}
 	if partitionBytes != 0 {
 		t.Fatalf("partitionBytes=%d, want %d", partitionBytes, 0)
-	}
-}
-
-func TestGetHumanReadableSize(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name       string
-		valueBytes uint64
-		expected   string
-	}{
-		{name: "bytes", valueBytes: 1, expected: "1B"},
-		{name: "kilobytes_exact", valueBytes: 1024, expected: "1Ki"},
-		{name: "kilobytes_fraction", valueBytes: 1536, expected: "1.5Ki"},
-		{name: "mebibytes", valueBytes: 1024 * 1024, expected: "1Mi"},
-		{name: "gibibytes", valueBytes: 5 * 1024 * 1024 * 1024, expected: "5Gi"},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			actual := k8s.GetHumanReadableSize(testCase.valueBytes)
-			if actual != testCase.expected {
-				t.Fatalf("GetHumanReadableSize(%d)=%q, want %q", testCase.valueBytes, actual, testCase.expected)
-			}
-		})
-	}
-}
-
-func TestParseHumanReadableSize(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name          string
-		value         string
-		expectedBytes int64
-	}{
-		{name: "nil", value: "", expectedBytes: 0},
-		{name: "bytes", value: "1B", expectedBytes: 1},
-		{name: "kilobytes_exact", value: "1Ki", expectedBytes: 1024},
-		{name: "kilobytes_fraction", value: "1.5Ki", expectedBytes: 1536},
-		{name: "mebibytes", value: "2Mi", expectedBytes: 2 * 1024 * 1024},
-		{name: "trim_spaces", value: " 1Gi ", expectedBytes: 1024 * 1024 * 1024},
-		{name: "zero_bytes", value: "0B", expectedBytes: 0},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			actualBytes, err := k8s.ParseHumanReadableSize(testCase.value)
-			if err != nil {
-				t.Fatalf("ParseHumanReadableSize(%q) returned error: %v", testCase.value, err)
-			}
-			if actualBytes != testCase.expectedBytes {
-				t.Fatalf("ParseHumanReadableSize(%q)=%d, want %d", testCase.value, actualBytes, testCase.expectedBytes)
-			}
-		})
-	}
-
-	errorValues := []string{"1Zi", "-1Gi", "Gi"}
-	for _, value := range errorValues {
-		t.Run("invalid_"+value, func(t *testing.T) {
-			t.Parallel()
-
-			_, err := k8s.ParseHumanReadableSize(value)
-			if err == nil {
-				t.Fatalf("ParseHumanReadableSize(%q) expected error, got nil", value)
-			}
-
-			if !errors.Is(err, k8s.ErrInvalidVolumeValue) && !errors.Is(err, k8s.ErrInvalidVolumeUnit) {
-				t.Fatalf("error=%v, want ErrInvalidVolumeValue or ErrInvalidVolumeUnit", err)
-			}
-		})
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -81,7 +82,7 @@ func TestCreateLocalPartitions_InvalidNode(t *testing.T) {
 	volumeCR := &meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "vol-1"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes: 1024 * 1024 * 1024,
+			Capacity: *resource.NewQuantity(1024*1024*1024, resource.BinarySI),
 		},
 	}
 
@@ -120,9 +121,9 @@ func TestCleanupLocalVolumeCR_RemovesOnlyListedUUIDs(t *testing.T) {
 		return &meshstorv1.MeshStorVolume{
 			ObjectMeta: metav1.ObjectMeta{Name: volName},
 			Spec: meshstorv1.MeshStorVolumeSpec{
-				CapacityBytes: 1 << 30,
-				ReplicaCount:  1,
-				StripeWidth:   1,
+				Capacity:     *resource.NewQuantity(1<<30, resource.BinarySI),
+				ReplicaCount: 1,
+				StripeWidth:  1,
 			},
 			Status: meshstorv1.MeshStorVolumeStatus{
 				Partitions: append([]meshstorv1.MeshStorVolumePartition{}, parts...),

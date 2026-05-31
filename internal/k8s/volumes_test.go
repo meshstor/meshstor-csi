@@ -10,7 +10,9 @@ import (
 	"github.com/prometheus/procfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -47,7 +49,7 @@ func makeVolume(partitions ...meshstorv1.MeshStorVolumePartition) *meshstorv1.Me
 	vol := &meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: testVolumeName},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes:      1 << 30,
+			Capacity:           *resource.NewQuantity(1<<30, resource.BinarySI),
 			ReplicaCount:       2,
 			StripeWidth:        1,
 			NVMEoFNamespaceIDs: []uint32{1, 2},
@@ -109,7 +111,7 @@ func TestApplyVolumeIntentPartition_CreatesNewEntry(t *testing.T) {
 		NVMEoFNamespaceID: 1,
 		PartitionUUID:     "uuid-1",
 		State:             k8s.StateCreated,
-		SizeBytes:         1024,
+		Size:              *resource.NewQuantity(1024, resource.BinarySI),
 	}
 	err := cli.ApplyVolumeIntentPartition(context.Background(), testVolumeName, partition)
 	require.NoError(t, err)
@@ -120,7 +122,7 @@ func TestApplyVolumeIntentPartition_CreatesNewEntry(t *testing.T) {
 	assert.Equal(t, uint32(1), got.Status.Partitions[0].NVMEoFNamespaceID)
 	assert.Equal(t, k8s.StateCreated, got.Status.Partitions[0].State)
 	assert.Equal(t, "uuid-1", got.Status.Partitions[0].PartitionUUID)
-	assert.Equal(t, int64(1024), got.Status.Partitions[0].SizeBytes)
+	assert.Equal(t, int64(1024), got.Status.Partitions[0].Size.Value())
 	assert.NotNil(t, got.Status.Partitions[0].UpdatedAt)
 }
 
@@ -139,7 +141,7 @@ func TestApplyVolumeIntentPartition_UpdatesExistingEntryByKey(t *testing.T) {
 		NVMEoFNamespaceID: 1,
 		PartitionUUID:     "uuid-1",
 		State:             k8s.StateCreated,
-		SizeBytes:         2048,
+		Size:              *resource.NewQuantity(2048, resource.BinarySI),
 	}
 	err := cli.ApplyVolumeIntentPartition(context.Background(), testVolumeName, partition)
 	require.NoError(t, err)
@@ -148,7 +150,7 @@ func TestApplyVolumeIntentPartition_UpdatesExistingEntryByKey(t *testing.T) {
 	require.Len(t, got.Status.Partitions, 1, "Apply should merge by key, not append")
 	assert.Equal(t, k8s.StateCreated, got.Status.Partitions[0].State)
 	assert.Equal(t, "uuid-1", got.Status.Partitions[0].PartitionUUID)
-	assert.Equal(t, int64(2048), got.Status.Partitions[0].SizeBytes)
+	assert.Equal(t, int64(2048), got.Status.Partitions[0].Size.Value())
 }
 
 // NOTE: sibling preservation across separate Apply calls is a property of the
@@ -271,14 +273,14 @@ func TestUpdateVolumeMDStats_PatchesReadyAndDegraded(t *testing.T) {
 func TestUpdateVolumeCapacity_PatchesSpecAndPhase(t *testing.T) {
 	t.Parallel()
 	vol := makeVolume()
-	vol.Spec.CapacityBytes = 1 << 30
+	vol.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
 	cli := newFakeClientWithVolume(t, vol)
 
 	err := cli.UpdateVolumeCapacity(context.Background(), vol, 2<<30)
 	require.NoError(t, err)
 
 	got := getVolume(t, cli)
-	assert.Equal(t, int64(2<<30), got.Spec.CapacityBytes)
+	assert.Equal(t, int64(2<<30), got.Spec.Capacity.Value())
 	assert.Equal(t, k8s.PhaseExpanding, got.Status.Phase)
 }
 
@@ -311,7 +313,7 @@ func TestUpdateVolumeLocalPartition_UpsertsByUUID(t *testing.T) {
 	require.Len(t, got.Status.Partitions, 1)
 	assert.Equal(t, "u-new", got.Status.Partitions[0].PartitionUUID)
 	assert.Equal(t, k8s.StateCreated, got.Status.Partitions[0].State)
-	assert.Equal(t, int64(2048), got.Status.Partitions[0].SizeBytes)
+	assert.Equal(t, int64(2048), got.Status.Partitions[0].Size.Value())
 	assert.Equal(t, uint32(1), got.Status.Partitions[0].NVMEoFNamespaceID)
 }
 
@@ -333,8 +335,8 @@ func TestUpdateVolumeLocalPartition_AllocatesNewNSIDForBrandNewNode(t *testing.T
 func TestUpdatePartitionSize_PatchesOnlyTarget(t *testing.T) {
 	t.Parallel()
 	existing := []meshstorv1.MeshStorVolumePartition{
-		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-1", State: k8s.StateSynced, SizeBytes: 1024},
-		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-2", State: k8s.StateSynced, SizeBytes: 1024},
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-1", State: k8s.StateSynced, Size: *resource.NewQuantity(1024, resource.BinarySI)},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-2", State: k8s.StateSynced, Size: *resource.NewQuantity(1024, resource.BinarySI)},
 	}
 	vol := makeVolume(existing...)
 	cli := newFakeClientWithVolume(t, vol)
@@ -346,7 +348,7 @@ func TestUpdatePartitionSize_PatchesOnlyTarget(t *testing.T) {
 	sizeByUUID := map[string]int64{}
 	stateByUUID := map[string]string{}
 	for _, p := range got.Status.Partitions {
-		sizeByUUID[p.PartitionUUID] = p.SizeBytes
+		sizeByUUID[p.PartitionUUID] = p.Size.Value()
 		stateByUUID[p.PartitionUUID] = p.State
 	}
 	assert.Equal(t, int64(4096), sizeByUUID["u-1"])
@@ -358,8 +360,8 @@ func TestUpdatePartitionSize_PatchesOnlyTarget(t *testing.T) {
 func TestRequestVolumePartitionStateUpdate_PatchesOnlyTargetPartition(t *testing.T) {
 	t.Parallel()
 	existing := []meshstorv1.MeshStorVolumePartition{
-		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-1", State: k8s.StateSynced, SizeBytes: 1024},
-		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-2", State: k8s.StateSynced, SizeBytes: 1024},
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-1", State: k8s.StateSynced, Size: *resource.NewQuantity(1024, resource.BinarySI)},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-2", State: k8s.StateSynced, Size: *resource.NewQuantity(1024, resource.BinarySI)},
 	}
 	vol := makeVolume(existing...)
 	cli := newFakeClientWithVolume(t, vol)
@@ -372,7 +374,7 @@ func TestRequestVolumePartitionStateUpdate_PatchesOnlyTargetPartition(t *testing
 	sizeByUUID := map[string]int64{}
 	for _, p := range got.Status.Partitions {
 		stateByUUID[p.PartitionUUID] = p.State
-		sizeByUUID[p.PartitionUUID] = p.SizeBytes
+		sizeByUUID[p.PartitionUUID] = p.Size.Value()
 	}
 	assert.Equal(t, k8s.StateDeleting, stateByUUID["u-1"])
 	assert.Equal(t, int64(1024), sizeByUUID["u-1"], "SizeBytes must be preserved")
@@ -536,4 +538,30 @@ func TestCreateVolumeStoresSectorSize(t *testing.T) {
 	vol, err := cli.GetVolume(context.Background(), "pvc-ss")
 	require.NoError(t, err)
 	assert.Equal(t, uint16(4096), vol.Spec.SectorSize)
+}
+
+// TestNewVolumeStatusApplyObjSizeIsString pins the contract that the partition
+// Size is emitted as a string in the unstructured apply payload. A resource.Quantity
+// struct cannot live in an unstructured object: SetNestedSlice deep-copies via
+// runtime.DeepCopyJSONValue, which panics on non-JSON-primitive types and never
+// calls MarshalJSON. This test would panic (not just fail) on a regression.
+func TestNewVolumeStatusApplyObjSizeIsString(t *testing.T) {
+	t.Parallel()
+
+	parts := []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, Size: *resource.NewQuantity(6*1024*1024*1024, resource.BinarySI)},
+	}
+	obj := k8s.NewVolumeStatusApplyObj("vol-1", parts)
+
+	items, found, err := unstructured.NestedSlice(obj.Object, "status", "partitions")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Len(t, items, 1)
+
+	entry, ok := items[0].(map[string]any)
+	require.True(t, ok, "partition entry is %T, want map[string]any", items[0])
+
+	size, ok := entry["size"].(string)
+	require.True(t, ok, "size entry is %T, want string (unstructured rejects Quantity structs)", entry["size"])
+	assert.Equal(t, "6Gi", size)
 }

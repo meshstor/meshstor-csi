@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -99,7 +100,7 @@ func (c *Client) CreateVolume(
 			Name: volumeID,
 		},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes:        capacityBytes,
+			Capacity:             *resource.NewQuantity(capacityBytes, resource.BinarySI),
 			NVMEoFNamespaceIDs:   nvmeofNamespaceIDs,
 			ReplicaCount:         replicaCount,
 			StripeWidth:          stripeWidth,
@@ -506,7 +507,7 @@ func (c *Client) UpdateVolumeLocalPartition(
 	}
 
 	target.State = state
-	target.SizeBytes = sizeBytes
+	target.Size = *resource.NewQuantity(sizeBytes, resource.BinarySI)
 	target.UpdatedAt = &metav1.Time{Time: time.Now()}
 
 	err = c.ApplyVolumeIntentPartition(ctx, volumeCR.Name, target)
@@ -549,7 +550,7 @@ func (c *Client) RequestVolumePartitions(
 				NodeID:            nodeID,
 				PartitionUUID:     localPartition.PartitionUUID,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
-				SizeBytes:         int64(localPartition.Size), //nolint:gosec // size is always positive
+				Size:              *resource.NewQuantity(int64(localPartition.Size), resource.BinarySI), //nolint:gosec // size is always positive
 				State:             StateCreated,
 			})
 		}
@@ -668,11 +669,11 @@ func (c *Client) RequestVolumePartitionStateUpdate(
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) UpdateVolumeCapacity(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, newCapacityBytes int64) error {
 	specBase := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: volumeCR.Name}}
-	specBase.Spec.CapacityBytes = volumeCR.Spec.CapacityBytes
+	specBase.Spec.Capacity = volumeCR.Spec.Capacity
 	specPatch := client.MergeFrom(specBase.DeepCopy())
 
 	specUpdated := specBase.DeepCopy()
-	specUpdated.Spec.CapacityBytes = newCapacityBytes
+	specUpdated.Spec.Capacity = *resource.NewQuantity(newCapacityBytes, resource.BinarySI)
 
 	err := c.inner.Patch(ctx, specUpdated, specPatch, client.FieldOwner(FieldManagerNonPartition))
 	if err != nil {
@@ -692,7 +693,7 @@ func (c *Client) UpdatePartitionSize(ctx context.Context, volumeCR *meshstorv1.M
 		return nil
 	}
 
-	target.SizeBytes = sizeBytes
+	target.Size = *resource.NewQuantity(sizeBytes, resource.BinarySI)
 	target.UpdatedAt = &metav1.Time{Time: time.Now()}
 
 	return c.ApplyVolumeIntentPartition(ctx, volumeCR.Name, target)
@@ -862,8 +863,11 @@ func NewVolumeStatusApplyObj(name string, partitions []meshstorv1.MeshStorVolume
 		if partition.State != "" {
 			entry["state"] = partition.State
 		}
-		if partition.SizeBytes != 0 {
-			entry["sizeBytes"] = partition.SizeBytes
+		if !partition.Size.IsZero() {
+			// unstructured.SetNestedSlice deep-copies via runtime.DeepCopyJSONValue,
+			// which accepts only JSON primitives and would panic on a resource.Quantity
+			// struct (it does not invoke MarshalJSON). Reduce to the string form.
+			entry["size"] = partition.Size.String()
 		}
 		if partition.UpdatedAt != nil {
 			entry["updatedAt"] = partition.UpdatedAt.UTC().Format(time.RFC3339)

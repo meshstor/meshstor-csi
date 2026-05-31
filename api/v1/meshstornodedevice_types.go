@@ -4,6 +4,7 @@
 package v1 //nolint:revive // it is expected to have that much struct declarations in the file
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -11,23 +12,23 @@ import (
 
 // MeshStorNodeDeviceSpec defines the desired state of MeshStorNodeDevice.
 type MeshStorNodeDeviceSpec struct {
-	Node       string `json:"node,omitempty"`
-	Device     string `json:"device,omitempty"`
-	UsedAlias  string `json:"usedAlias,omitempty"`
-	Model      string `json:"model,omitempty"`
-	Serial     string `json:"serial,omitempty"`
-	Size       string `json:"size,omitempty"`
-	MultiQueue uint16 `json:"multiQueue,omitempty"`
-	SectorSize uint16 `json:"sectorSize,omitempty"`
+	Node       string            `json:"node,omitempty"`
+	Device     string            `json:"device,omitempty"`
+	UsedAlias  string            `json:"usedAlias,omitempty"`
+	Model      string            `json:"model,omitempty"`
+	Serial     string            `json:"serial,omitempty"`
+	Size       resource.Quantity `json:"size,omitempty"`
+	MultiQueue uint16            `json:"multiQueue,omitempty"`
+	SectorSize uint16            `json:"sectorSize,omitempty"`
 }
 
 // MeshStorNodeDeviceStatus defines the observed state of MeshStorNodeDevice.
 type MeshStorNodeDeviceStatus struct {
-	BiggestUsableFreeSpace string       `json:"biggestUsableFreeSpace,omitempty"`
-	LocalPartitions        uint16       `json:"localPartitions,omitempty"`
-	RemotePartitions       uint16       `json:"remotePartitions,omitempty"`
-	UnknownPartitions      uint16       `json:"unknownPartitions,omitempty"`
-	UpdatedAt              *metav1.Time `json:"updatedAt,omitempty"`
+	BiggestUsableFreeSpace resource.Quantity `json:"biggestUsableFreeSpace,omitempty"`
+	LocalPartitions        uint16            `json:"localPartitions,omitempty"`
+	RemotePartitions       uint16            `json:"remotePartitions,omitempty"`
+	UnknownPartitions      uint16            `json:"unknownPartitions,omitempty"`
+	UpdatedAt              *metav1.Time      `json:"updatedAt,omitempty"`
 }
 
 // +kubebuilder:resource:scope=Cluster,shortName=msnd

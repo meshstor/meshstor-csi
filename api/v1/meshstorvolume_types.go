@@ -4,6 +4,7 @@
 package v1 //nolint:revive // it is expected to have that much struct declarations in the file
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -11,10 +12,10 @@ import (
 
 // MeshStorVolumeSpec defines the desired state of MeshStorVolume.
 type MeshStorVolumeSpec struct {
-	CapacityBytes        int64 `json:"capacityBytes"`
-	ReplicaCount         int   `json:"replicaCount"`
-	StripeWidth          int   `json:"stripeWidth"`
-	MemberMissingTimeout int   `json:"memberMissingTimeout"`
+	Capacity             resource.Quantity `json:"capacity"`
+	ReplicaCount         int               `json:"replicaCount"`
+	StripeWidth          int               `json:"stripeWidth"`
+	MemberMissingTimeout int               `json:"memberMissingTimeout"`
 	// Subsystem pins the kernel RAID subsystem ("auto", "md", or "ms").
 	// Legacy CRs may be empty; read via k8s.EffectiveSubsystem which
 	// coerces to "auto". Immutable after creation.
@@ -54,18 +55,19 @@ type MeshStorVolumeStatus struct {
 
 // MeshStorVolumePartition defines the status of a particular partition of the volume.
 type MeshStorVolumePartition struct {
-	NodeID            string       `json:"nodeID"`                  //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
-	PartitionUUID     string       `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
-	NVMEoFNamespaceID uint32       `json:"nvmeofNamespaceID"`       //nolint:tagliatelle // CRD renders as int32 (OpenAPI limit, values in [1,8192])
-	State             string       `json:"state,omitempty"`
-	SizeBytes         int64        `json:"sizeBytes,omitempty"`
-	UpdatedAt         *metav1.Time `json:"updatedAt,omitempty"`
+	NodeID            string            `json:"nodeID"`                  //nolint:tagliatelle // Kubernetes core API consistently preserves "ID" as uppercase at the end of field names
+	PartitionUUID     string            `json:"partitionUUID,omitempty"` //nolint:tagliatelle // Kubernetes core API consistently preserves "UUID" as uppercase at the end of field names
+	NVMEoFNamespaceID uint32            `json:"nvmeofNamespaceID"`       //nolint:tagliatelle // CRD renders as int32 (OpenAPI limit, values in [1,8192])
+	State             string            `json:"state,omitempty"`
+	Size              resource.Quantity `json:"size,omitempty"`
+	UpdatedAt         *metav1.Time      `json:"updatedAt,omitempty"`
 }
 
 // +kubebuilder:resource:scope=Cluster,shortName=msvol
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="MDState",type=string,JSONPath=".status.mdState"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.ready"
+// +kubebuilder:printcolumn:name="Capacity",type=string,JSONPath=".spec.capacity"
 // +kubebuilder:printcolumn:name="Degraded",type=integer,JSONPath=".status.degraded"
 // +kubebuilder:printcolumn:name="Sync",type=string,JSONPath=".status.syncPercentage"
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=".status.nodeName"

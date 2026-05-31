@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -30,7 +31,7 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Spec.ReplicaCount = 2
 	volumeCR.Spec.StripeWidth = 1
-	volumeCR.Spec.CapacityBytes = 1 << 30 // 1 GiB
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI) // 1 GiB
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -84,7 +85,7 @@ func TestRequestMissingPartitions_ReplicaCountIncreased(t *testing.T) {
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Spec.ReplicaCount = 3 // increased from 2
 	volumeCR.Spec.StripeWidth = 1
-	volumeCR.Spec.CapacityBytes = 1 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -183,7 +184,7 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Spec.ReplicaCount = 2
 	volumeCR.Spec.StripeWidth = 1
-	volumeCR.Spec.CapacityBytes = 1 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -263,7 +264,7 @@ func TestRequestMissingPartitions_DeletingOnLiveNode_NoAppend(t *testing.T) {
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Spec.ReplicaCount = 2
 	volumeCR.Spec.StripeWidth = 1
-	volumeCR.Spec.CapacityBytes = 1 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.NodeName = testNodeA
@@ -308,7 +309,7 @@ func TestRequestMissingPartitions_DeletingOnStaleNode_Appends(t *testing.T) {
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Spec.ReplicaCount = 2
 	volumeCR.Spec.StripeWidth = 1
-	volumeCR.Spec.CapacityBytes = 1 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.NodeName = testNodeA
@@ -357,7 +358,7 @@ func TestRequestMissingPartitions_DeletingOnAbsentNode_Appends(t *testing.T) {
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Spec.ReplicaCount = 2
 	volumeCR.Spec.StripeWidth = 1
-	volumeCR.Spec.CapacityBytes = 1 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.NodeName = testNodeA

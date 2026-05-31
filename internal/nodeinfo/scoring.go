@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
@@ -179,8 +178,8 @@ func CountPlaceableDrives(node NodeInfo, capacityBytes uint64, sectorSize uint16
 			continue
 		}
 
-		freeSpaceBytes, err := k8s.ParseHumanReadableSize(device.Status.BiggestUsableFreeSpace)
-		if err != nil || freeSpaceBytes <= 0 {
+		freeSpaceBytes := device.Status.BiggestUsableFreeSpace.Value()
+		if freeSpaceBytes <= 0 {
 			notEnoughSpace++
 
 			continue
@@ -188,13 +187,13 @@ func CountPlaceableDrives(node NodeInfo, capacityBytes uint64, sectorSize uint16
 
 		var reserve uint64
 		if node.RelocationReservePercent > 0 {
-			size, sizeErr := k8s.ParseHumanReadableSize(device.Spec.Size)
-			if sizeErr != nil || size <= 0 {
+			size := device.Spec.Size.Value()
+			if size <= 0 {
 				notEnoughSpace++
 
 				continue
 			}
-			reserve = (uint64(node.RelocationReservePercent) * uint64(size)) / 100 //nolint:mnd // 100 is the percent denominator
+			reserve = (uint64(node.RelocationReservePercent) * uint64(size)) / 100 //nolint:gosec,mnd // size > 0 checked above; 100 is the percent denominator
 		}
 
 		if uint64(freeSpaceBytes) < capacityBytes+reserve {

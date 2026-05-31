@@ -7,12 +7,23 @@ import (
 	"context"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
+
+// mustQuantity parses a human-readable size, treating "" as the zero
+// Quantity (resource.MustParse panics on an empty string).
+func mustQuantity(s string) resource.Quantity {
+	if s == "" {
+		return resource.Quantity{}
+	}
+
+	return resource.MustParse(s)
+}
 
 //nolint:funlen // table-driven tests
 func TestSortDevicesByFreeSpace(t *testing.T) {
@@ -22,7 +33,7 @@ func TestSortDevicesByFreeSpace(t *testing.T) {
 		return meshstorv1.MeshStorNodeDevice{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec:       meshstorv1.MeshStorNodeDeviceSpec{Device: name},
-			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: free},
+			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: mustQuantity(free)},
 		}
 	}
 
@@ -59,9 +70,9 @@ func TestSortDevicesByFreeSpace(t *testing.T) {
 			want: []string{"nvme0n1", "nvme1n1", "nvme2n1"},
 		},
 		{
-			name: "unparseable_sorts_last",
+			name: "zero_free_sorts_last",
 			input: []meshstorv1.MeshStorNodeDevice{
-				makeDevice("nvme0n1", "garbage"),
+				makeDevice("nvme0n1", ""),
 				makeDevice("nvme1n1", "100Gi"),
 				makeDevice("nvme2n1", "500Gi"),
 			},

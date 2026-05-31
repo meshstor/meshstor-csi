@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -42,7 +43,7 @@ func TestListNodes_AnyExpandsToAllRemoteDrives(t *testing.T) {
 			Spec: meshstorv1.MeshStorNodeDeviceSpec{
 				Node: "remote-a", Device: device, UsedAlias: "any", SectorSize: size,
 			},
-			Status: meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "100Gi", UpdatedAt: fresh},
+			Status: meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("100Gi"), UpdatedAt: fresh},
 		}
 	}
 	cli := k8s.NewClient(fake.NewClientBuilder().WithScheme(scheme).
@@ -82,7 +83,7 @@ func TestListNodes_ByIDLabelRemoteUsesAllCRs(t *testing.T) {
 			Spec: meshstorv1.MeshStorNodeDeviceSpec{
 				Node: "remote-b", Device: device, UsedAlias: alias, SectorSize: size,
 			},
-			Status: meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "100Gi", UpdatedAt: fresh},
+			Status: meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("100Gi"), UpdatedAt: fresh},
 		}
 	}
 	cli := k8s.NewClient(fake.NewClientBuilder().WithScheme(scheme).

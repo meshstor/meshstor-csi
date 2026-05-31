@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -35,13 +36,13 @@ func TestExpandRemotePartitions_SkipsWhenExpansionInFlight(t *testing.T) {
 	ctx := context.Background()
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-volume"
-	volumeCR.Spec.CapacityBytes = 2 << 30 // 2 GiB target
+	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI) // 2 GiB target
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-old", State: k8s.StateSynced, SizeBytes: 1 << 30},
-		{NodeID: "node-a", PartitionUUID: "uuid-new", State: k8s.StateCreated, SizeBytes: 2 << 30},
+		{NodeID: "node-a", PartitionUUID: "uuid-old", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+		{NodeID: "node-a", PartitionUUID: "uuid-new", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
 	}
 
 	// nonDeletingCount for node-a = 2, StripeWidth = 1 → 2 > 1 → skip
@@ -66,12 +67,12 @@ func TestExpandRemotePartitions_SkipsWhenPartitionAlreadyCorrectSize(t *testing.
 	ctx := context.Background()
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-volume"
-	volumeCR.Spec.CapacityBytes = 1 << 30 // 1 GiB target
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI) // 1 GiB target
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, SizeBytes: 1 << 30},
+		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
 	}
 
 	err := ExpandRemotePartitions(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
@@ -95,13 +96,13 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-expand"
-	volumeCR.Spec.CapacityBytes = 2 << 30 // 2 GiB target
+	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI) // 2 GiB target
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.SectorSize = 4096
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-old", State: k8s.StateSynced, SizeBytes: 1 << 30, NVMEoFNamespaceID: 1},
+		{NodeID: "node-a", PartitionUUID: "uuid-old", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -154,7 +155,7 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 				NodeID:        nodeID,
 				PartitionUUID: partitionUUID,
 				State:         state,
-				SizeBytes:     sizeBytes,
+				Size:          *resource.NewQuantity(sizeBytes, resource.BinarySI),
 			})
 
 			return volumeCR, nil
@@ -183,12 +184,12 @@ func TestExpandRemotePartitions_FindsExistingPartitionOnDisk(t *testing.T) { //n
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-findorcreate"
-	volumeCR.Spec.CapacityBytes = 2 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI)
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-old", State: k8s.StateSynced, SizeBytes: 1 << 30, NVMEoFNamespaceID: 1},
+		{NodeID: "node-a", PartitionUUID: "uuid-old", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -216,7 +217,7 @@ func TestExpandRemotePartitions_FindsExistingPartitionOnDisk(t *testing.T) { //n
 				NodeID:        nodeID,
 				PartitionUUID: partitionUUID,
 				State:         state,
-				SizeBytes:     sizeBytes,
+				Size:          *resource.NewQuantity(sizeBytes, resource.BinarySI),
 			})
 
 			return volumeCR, nil
@@ -289,7 +290,7 @@ func TestTryGrowPartition_GrowSucceeds(t *testing.T) { //nolint:paralleltest,fun
 		NodeID:            "node-a",
 		PartitionUUID:     "uuid-old",
 		State:             k8s.StateSynced,
-		SizeBytes:         1 << 30,
+		Size:              *resource.NewQuantity(1<<30, resource.BinarySI),
 		NVMEoFNamespaceID: 1,
 	}
 
@@ -380,7 +381,7 @@ func TestTryGrowPartition_GrowFails(t *testing.T) { //nolint:paralleltest // gom
 		NodeID:        "node-a",
 		PartitionUUID: "uuid-old",
 		State:         k8s.StateSynced,
-		SizeBytes:     1 << 30,
+		Size:          *resource.NewQuantity(1<<30, resource.BinarySI),
 	}
 
 	patches := gomonkey.NewPatches()
@@ -418,7 +419,7 @@ func TestTryGrowPartition_PartitionNotOnDisk(t *testing.T) { //nolint:parallelte
 		NodeID:        "node-a",
 		PartitionUUID: "uuid-missing",
 		State:         k8s.StateSynced,
-		SizeBytes:     1 << 30,
+		Size:          *resource.NewQuantity(1<<30, resource.BinarySI),
 	}
 
 	patches := gomonkey.NewPatches()

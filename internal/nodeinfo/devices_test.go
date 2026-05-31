@@ -361,9 +361,9 @@ func TestGetSelectedBlockDevicesWithStatus_TolerateNoGPT(t *testing.T) {
 	if got[0].Spec.Device != "nvme0n1" {
 		t.Fatalf("GetSelectedBlockDevicesWithStatus: device = %q, want nvme0n1", got[0].Spec.Device)
 	}
-	if got[0].Status.BiggestUsableFreeSpace != "0B" {
-		t.Fatalf("GetSelectedBlockDevicesWithStatus: BiggestUsableFreeSpace = %q, want %q",
-			got[0].Status.BiggestUsableFreeSpace, "0B")
+	if !got[0].Status.BiggestUsableFreeSpace.IsZero() {
+		t.Fatalf("GetSelectedBlockDevicesWithStatus: BiggestUsableFreeSpace = %q, want zero",
+			got[0].Status.BiggestUsableFreeSpace.String())
 	}
 }
 

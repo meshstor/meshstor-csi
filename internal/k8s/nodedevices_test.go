@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -84,7 +85,7 @@ func TestUpdateDeviceStats_ClearsPartitionCountsOnZero(t *testing.T) {
 			LocalPartitions:        0,
 			RemotePartitions:       0,
 			UnknownPartitions:      0,
-			BiggestUsableFreeSpace: "100Gi",
+			BiggestUsableFreeSpace: resource.MustParse("100Gi"),
 			UpdatedAt:              &metav1.Time{Time: metav1.Now().Time},
 		},
 	}
@@ -98,7 +99,7 @@ func TestUpdateDeviceStats_ClearsPartitionCountsOnZero(t *testing.T) {
 		"remotePartitions must be reset to 0 after all volumes deleted")
 	assert.Equal(t, uint16(0), got.Status.UnknownPartitions,
 		"unknownPartitions must be reset to 0 after all volumes deleted")
-	assert.Equal(t, "100Gi", got.Status.BiggestUsableFreeSpace)
+	assert.Equal(t, int64(100)*1024*1024*1024, got.Status.BiggestUsableFreeSpace.Value())
 }
 
 func TestCheckCapacity_FiltersBySectorSize(t *testing.T) {
@@ -108,7 +109,7 @@ func TestCheckCapacity_FiltersBySectorSize(t *testing.T) {
 		return &meshstorv1.MeshStorNodeDevice{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec:       meshstorv1.MeshStorNodeDeviceSpec{Node: node, Device: "nvme0n1", SectorSize: size},
-			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: "100Gi"},
+			Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("100Gi")},
 		}
 	}
 	build := func(devs ...*meshstorv1.MeshStorNodeDevice) *k8s.Client {

@@ -21,7 +21,6 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
-	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 // NodeDevices defines operations on MeshStorNodeDevice custom resources.
@@ -58,12 +57,7 @@ func (c *Client) GetDeviceCapacity(ctx context.Context, replicaCount int, stripe
 
 	nodeAllCapacities := make(map[string][]int64)
 	for _, nodeDevice := range nodeDeviceList.Items {
-		freeSpaceBytes, err := ParseHumanReadableSize(nodeDevice.Status.BiggestUsableFreeSpace)
-		if err != nil {
-			csilog.LogWarningS(ctx, "failed to parse node device free space", "nodeDevice", nodeDevice.Name, "error", err)
-			continue
-		}
-
+		freeSpaceBytes := nodeDevice.Status.BiggestUsableFreeSpace.Value()
 		if freeSpaceBytes < minVolumeSize {
 			continue
 		}
@@ -125,8 +119,7 @@ func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, replicaC
 	// at CreateVolume instead of binding and then stranding at NodeStage.
 	nodeDrivesWithSpace := make(map[string]int)
 	for _, nodeDevice := range nodeDeviceList.Items {
-		freeSpaceBytes, parseErr := ParseHumanReadableSize(nodeDevice.Status.BiggestUsableFreeSpace)
-		if parseErr != nil || freeSpaceBytes < partitionSize {
+		if nodeDevice.Status.BiggestUsableFreeSpace.Value() < partitionSize {
 			continue
 		}
 		if !blkid.SectorSizeMatches(sectorSize, nodeDevice.Spec.SectorSize) {

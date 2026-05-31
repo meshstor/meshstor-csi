@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -94,7 +95,7 @@ func TestIntegrateEmptyPartitions_AddsSparesWhenMemberUndersized(t *testing.T) {
 	volumeCR := meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-expand-test"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes:      2 << 30,
+			Capacity:           *resource.NewQuantity(2<<30, resource.BinarySI),
 			ReplicaCount:       2,
 			StripeWidth:        1,
 			NVMEoFNamespaceIDs: []uint32{1, 2, 3, 4},
@@ -169,7 +170,7 @@ func TestIntegrateEmptyPartitions_SkipsWhenAllMembersAtTarget(t *testing.T) { //
 	volumeCR := meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-synced-test"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes:      2 << 30,
+			Capacity:           *resource.NewQuantity(2<<30, resource.BinarySI),
 			ReplicaCount:       2,
 			StripeWidth:        1,
 			NVMEoFNamespaceIDs: []uint32{1, 2},
@@ -240,7 +241,7 @@ func TestIntegrateEmptyPartitions_SelfHealsAfterPhaseFlip(t *testing.T) { //noli
 	volumeCR := meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-phase-flip-test"},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			CapacityBytes:      2 << 30,
+			Capacity:           *resource.NewQuantity(2<<30, resource.BinarySI),
 			ReplicaCount:       2,
 			StripeWidth:        1,
 			NVMEoFNamespaceIDs: []uint32{1, 2},

@@ -132,8 +132,6 @@ var (
 
 	ErrInvalidVolumeCapacityBytes = errors.New("invalid volume capacity bytes")
 	ErrInvalidVolumeValue         = errors.New("invalid volume value")
-	ErrInvalidVolumeOverflow      = errors.New("invalid volume overflow")
-	ErrInvalidVolumeUnit          = errors.New("invalid volume unit")
 	ErrInvalidFieldName           = errors.New("invalid field name")
 
 	ErrGetNodeLabelFromName = errors.New("failed to get node label from name")
