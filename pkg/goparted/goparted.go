@@ -708,7 +708,25 @@ func GrowPartition(ctx context.Context, deviceName string, partitionUUID string,
 	partition := gptTable.Partitions[partIndex]
 	currentSizeSectors := partition.End - partition.Start + 1
 	if newSizeSectors <= currentSizeSectors {
-		return nil // already large enough
+		// The on-disk GPT already reflects the target size. A prior call may
+		// have crashed after writing the table but before the kernel re-read
+		// the new size: disk.Partition tolerates the BLKRRPART-busy error for
+		// in-use members, so the GPT can be grown on disk while the kernel
+		// partition keeps the old (smaller) size. Re-run the partx update +
+		// settle so the kernel view converges to the table instead of leaving
+		// the grow half-applied. Cheap when already in sync (partx -u is a
+		// no-op that just re-reads the current size).
+		partitionNumber := partition.GetIndex()
+		closeErr := disk.Close()
+		if closeErr != nil {
+			return closeErr
+		}
+		err = ProbeResizePartition(ctx, deviceName, partitionNumber)
+		if err != nil {
+			return err
+		}
+
+		return UdevSettle(ctx)
 	}
 
 	// Check that the new end sector doesn't overlap the next partition or exceed disk bounds

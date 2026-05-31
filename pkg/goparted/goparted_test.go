@@ -116,10 +116,17 @@ func TestGrowPartition(t *testing.T) {
 	})
 
 	t.Run("already_large_enough", func(t *testing.T) {
-		// Requesting the original (smaller) size should be a no-op.
+		// Requesting the original (smaller) size is a no-op on the GPT, but
+		// still re-runs the partx update + settle so a crash between the table
+		// write and the kernel re-read converges. Calling it twice at the
+		// already-grown size must remain error-free (idempotent).
 		err := goparted.GrowPartition(ctx, deviceName, partitionUUID, minPartitionSize)
 		if err != nil {
 			t.Fatalf("GrowPartition() with smaller size should succeed: %v", err)
+		}
+		err = goparted.GrowPartition(ctx, deviceName, partitionUUID, minPartitionSize*2)
+		if err != nil {
+			t.Fatalf("GrowPartition() repeated at current size should be a no-op: %v", err)
 		}
 	})
 
