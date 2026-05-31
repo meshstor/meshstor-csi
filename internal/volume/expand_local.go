@@ -224,6 +224,16 @@ func ExpandLocalPartitions(
 			return fmt.Errorf("failed to find or stage expansion spare: %w", stageErr)
 		}
 
+		// If the staged spare is already an in_sync array member, the replacement
+		// for this slot has already completed and the old (now faulty) member is
+		// pending removal by the reconciler. Re-issuing --replace against a faulty
+		// source errors, so skip — the slot is effectively done. (Restores the
+		// in_sync exclusion the deleted filterReplacementCandidates provided.)
+		spareState, spareIsMember := mdDevice.MDMembers[spare.Name]
+		if spareIsMember && mdraid.HasMemberStateFlag(spareState, mdraid.MemberStateInSync) {
+			continue
+		}
+
 		// Register the spare in the CR (idempotent: matched by UUID).
 		updatedCR, updateErr := k8sClient.UpdateVolumeLocalPartition(
 			ctx, volumeCR, localNode.NodeID,

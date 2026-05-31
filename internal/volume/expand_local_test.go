@@ -566,3 +566,64 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 		t.Fatal("expected ReplaceMember to be called")
 	}
 }
+
+// TestExpandLocalPartitions_PostReplaceFaultyIsNoOp verifies the window AFTER an
+// --replace completes: the old member is faulty+undersized (want_replacement
+// cleared), the spare is in_sync at target. ExpandLocalPartitions must NOT
+// re-issue ReplaceMember against the faulty source (which would error); the slot
+// is effectively done and the reconciler will remove the faulty member.
+func TestExpandLocalPartitions_PostReplaceFaultyIsNoOp(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-post-replace-faulty"
+	volumeCR.Spec.StripeWidth = 1
+
+	replaceCalled := false
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, MDState: "faulty"},
+				{Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30, MDState: "in_sync"},
+			}, nil
+		})
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name: "md0",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "faulty",
+					"nvme1n1p1": "in_sync",
+				},
+			}, nil
+		})
+	// In-place grow fails (no free space) so the loop would otherwise reach ReplaceMember.
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			return errNoFreeSpaceForExpansion
+		})
+	patches.ApplyFunc(findOrStageExpansionSpare,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
+		})
+	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
+		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+			return volumeCR, nil
+		})
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, _ string, _ string) error {
+			replaceCalled = true
+			return nil
+		})
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if replaceCalled {
+		t.Fatal("ReplaceMember must NOT be called against a faulty source when the in_sync spare already covers the slot")
+	}
+}
