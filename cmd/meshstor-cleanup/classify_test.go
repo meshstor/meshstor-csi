@@ -35,7 +35,7 @@ func TestClassify(t *testing.T) {
 	}{
 		{
 			name:      "claimed_in_default_mode",
-			partition: mkPartition("77777770-1111-aaaa-bbbb-deadbeef0001", "meshstor-0001-pvc-deadbeef-0001"),
+			partition: mkPartition("77777770-1111-aaaa-bbbb-deadbeef0001", "meshstor-01-1111-pvc-deadbeef-0001"),
 			claims: map[claimKey]struct{}{
 				{nodeID: localNode, partitionUUID: "77777770-1111-aaaa-bbbb-deadbeef0001"}: {},
 			},
@@ -45,7 +45,7 @@ func TestClassify(t *testing.T) {
 		},
 		{
 			name:      "claimed_in_force_mode",
-			partition: mkPartition("77777770-1111-aaaa-bbbb-deadbeef0001", "meshstor-0001-pvc-deadbeef-0001"),
+			partition: mkPartition("77777770-1111-aaaa-bbbb-deadbeef0001", "meshstor-01-1111-pvc-deadbeef-0001"),
 			claims: map[claimKey]struct{}{
 				{nodeID: localNode, partitionUUID: "77777770-1111-aaaa-bbbb-deadbeef0001"}: {},
 			},
@@ -55,7 +55,7 @@ func TestClassify(t *testing.T) {
 		},
 		{
 			name:           "unknown_volume_cr_gone",
-			partition:      mkPartition("77777770-1111-aaaa-bbbb-deadbeef0002", "meshstor-0001-pvc-deadbeef-0002"),
+			partition:      mkPartition("77777770-1111-aaaa-bbbb-deadbeef0002", "meshstor-01-1111-pvc-deadbeef-0002"),
 			claims:         map[claimKey]struct{}{},
 			volumePrefixes: map[string]struct{}{},
 			force:          false,
@@ -63,7 +63,7 @@ func TestClassify(t *testing.T) {
 		},
 		{
 			name:      "stale_default_skipped",
-			partition: mkPartition("77777770-1111-aaaa-bbbb-deadbeef0003", "meshstor-0001-pvc-deadbeef-0003"),
+			partition: mkPartition("77777770-1111-aaaa-bbbb-deadbeef0003", "meshstor-01-1111-pvc-deadbeef-0003"),
 			claims: map[claimKey]struct{}{
 				{nodeID: "node-9", partitionUUID: "77777770-1111-aaaa-bbbb-deadbeef0003"}: {},
 			},
@@ -73,7 +73,7 @@ func TestClassify(t *testing.T) {
 		},
 		{
 			name:      "stale_force_retires",
-			partition: mkPartition("77777770-1111-aaaa-bbbb-deadbeef0003", "meshstor-0001-pvc-deadbeef-0003"),
+			partition: mkPartition("77777770-1111-aaaa-bbbb-deadbeef0003", "meshstor-01-1111-pvc-deadbeef-0003"),
 			claims: map[claimKey]struct{}{
 				{nodeID: "node-9", partitionUUID: "77777770-1111-aaaa-bbbb-deadbeef0003"}: {},
 			},

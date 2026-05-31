@@ -24,6 +24,7 @@ linters:
         - tt # typical name in golang tests
         - a  # used for sorting function
         - b  # used for sorting function
+        - yy # per-node slot index in the partition UUID/label (777777YY / meshstor-YY)
     revive:
       enable-all-rules: true
       rules:

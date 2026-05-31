@@ -15,16 +15,23 @@ import (
 )
 
 var (
-	ErrInvalidVolumeID = errors.New("invalid volume ID")
-	ErrDeviceNotFound  = errors.New("failed to find device by UUID")
+	ErrInvalidVolumeID     = errors.New("invalid volume ID")
+	ErrDeviceNotFound      = errors.New("failed to find device by UUID")
+	ErrNoFreePartitionSlot = errors.New("no free partition slot index")
 )
 
-//nolint:gochecknoglobals // it is constant, needed for mocking in tests
+//nolint:gochecknoglobals // constants, kept as vars for test overrides
 var (
 	VolumeIDRegex   = regexp.MustCompile(`^pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	PartitionPrefix = "77777770-"
-	MDPrefix        = "77777771-"
-	FSPrefix        = "77777772-"
+	labelRegex      = regexp.MustCompile(`^meshstor-[0-9]{2}-[0-9a-f]{4}-(pvc-[0-9a-f]{8}-[0-9a-f]{4})$`)
+	PartitionPrefix = "777777"    // 6-char partition family; full first group is PartitionPrefix+YY
+	MDPrefix        = "77777801-" // MD UUID family (index 5 == '8')
+	FSPrefix        = "77777901-" // filesystem UUID family (index 5 == '9')
+)
+
+const (
+	minPartitionSeq = 1
+	maxPartitionSeq = 99
 )
 
 // IsValidVolumeID checks if volumeID matches Kubernetes PV naming produced by the provisioner:
@@ -39,7 +46,7 @@ func GetVolumeIDSuffix(volumeID string, offset int, end int) string {
 }
 
 // GetFilesystemUUID returns the filesystem UUID for the volume.
-// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777772-6223-44a4-9b2a-07d927c803a7.
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777901-6223-44a4-9b2a-07d927c803a7.
 func GetFilesystemUUID(volumeID string) string {
 	if !IsValidVolumeID(volumeID) {
 		return ""
@@ -48,112 +55,89 @@ func GetFilesystemUUID(volumeID string) string {
 	return FSPrefix + GetVolumeIDSuffix(volumeID, 13, 40) //nolint:mnd // yes, magic numbers
 }
 
-// GetPartitionUUID returns the partition UUID for the volume.
-// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777770-ab73-44a4-9b2a-07d927c803a7.
-func GetPartitionUUID(volumeID string) string {
+// buildPartitionIdentity builds the partition UUID and GPT label for per-node
+// slot index yy, sharing one freshly generated random XXXX. Returns ("", "")
+// if volumeID is invalid or yy is outside [1,99].
+//
+//	UUID:  <PartitionPrefix><YY>-<XXXX>-<volumeID[18:40]>
+//	Label: meshstor-<YY>-<XXXX>-<volumeID[0:17]>
+func buildPartitionIdentity(volumeID string, yy int) (string, string) {
 	if !IsValidVolumeID(volumeID) {
-		return ""
+		return "", ""
 	}
+	if yy < minPartitionSeq || yy > maxPartitionSeq {
+		return "", ""
+	}
+
 	randomHexSegment := fmt.Sprintf("%04x", rand.Uint32()&0xffff) //nolint:gosec,mnd // no safe random needed here
 
-	// "pvc-" (4) + 8 hex chars + "-" (1) + 4 hex chars + "-" (1) = 18 bytes to skip
-	return PartitionPrefix + randomHexSegment + "-" + GetVolumeIDSuffix(volumeID, 18, 40) //nolint:mnd // yes, magic numbers
+	uuid := fmt.Sprintf("%s%02d-%s-%s", PartitionPrefix, yy, randomHexSegment, GetVolumeIDSuffix(volumeID, 18, 40)) //nolint:mnd // 18,40 per scheme
+	label := fmt.Sprintf("meshstor-%02d-%s-%s", yy, randomHexSegment, GetVolumeIDSuffix(volumeID, 0, 17))           //nolint:mnd // 0,17 per scheme
+
+	return uuid, label
 }
 
-// GetPartitionLabel returns a unique partition label for the volume.
-// It scans existingLabels for sequence numbers already in use and returns
-// the label with the minimal unused number (starting at 1).
-// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> meshstor-0001-pvc-00b37c01-6223.
-// Format: "meshstor-" (9) + "NNNN-" (5) + 17 bytes (volume ID prefix) = 31 bytes length.
-func GetPartitionLabel(volumeID string, existingLabels []string) string {
+// NewPartitionIdentity returns the UUID + label for a freshly created local
+// partition, choosing the minimal-unused per-node slot index by scanning the YY
+// of existing local partitions (gap-fill from 1). Errors on invalid volumeID or
+// when no free slot index <= 99 remains.
+func NewPartitionIdentity(volumeID string, existing []blkid.DeviceInfo) (string, string, error) {
 	if !IsValidVolumeID(volumeID) {
-		return ""
+		return "", "", fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
 	}
 
-	// "meshstor-" (9) + "NNNN-" (5) + 17 bytes (volume ID prefix) = 31 bytes length
-	volumeSuffix := GetVolumeIDSuffix(volumeID, 0, 17) //nolint:mnd // yes, magic numbers
-
-	// Collect used sequence numbers from existing labels matching this volume.
-	usedNumbers := make(map[int]bool)
-	for _, label := range existingLabels {
-		num := parsePartitionLabelNumber(label, volumeSuffix)
-		if num > 0 {
-			usedNumbers[num] = true
+	used := make(map[int]bool, len(existing))
+	for _, device := range existing {
+		seq, ok := PartitionUUIDSeq(device.PartitionUUID)
+		if ok {
+			used[seq] = true
 		}
 	}
 
-	// Find the minimal unused sequence number starting at 1.
-	seqNum := 1
-	for usedNumbers[seqNum] {
-		seqNum++
+	yy := minPartitionSeq
+	for used[yy] {
+		yy++
+	}
+	if yy > maxPartitionSeq {
+		return "", "", fmt.Errorf("%w for %s", ErrNoFreePartitionSlot, volumeID)
 	}
 
-	return fmt.Sprintf("meshstor-%04d-%s", seqNum, volumeSuffix) //nolint:mnd // yes, magic numbers
+	uuid, label := buildPartitionIdentity(volumeID, yy)
+
+	return uuid, label, nil
 }
 
-// parsePartitionLabelNumber extracts the sequence number from a partition label
-// if it matches the format "meshstor-NNNN-<volumeSuffix>". Returns 0 if no match.
-func parsePartitionLabelNumber(label string, volumeSuffix string) int {
-	// Expected format: "meshstor-NNNN-<volumeSuffix>"
-	prefix := "meshstor-"
-	if !strings.HasPrefix(label, prefix) {
-		return 0
+// NewReplacementPartitionIdentity returns the UUID + label for a same-node
+// expansion replacement that must preserve the superseded member's slot index
+// yy (with a fresh XXXX). Errors on invalid volumeID or yy outside [1,99].
+func NewReplacementPartitionIdentity(volumeID string, yy int) (string, string, error) {
+	if !IsValidVolumeID(volumeID) {
+		return "", "", fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
+	}
+	if yy < minPartitionSeq || yy > maxPartitionSeq {
+		return "", "", fmt.Errorf("%w: slot index %d out of range", ErrInvalidVolumeID, yy)
 	}
 
-	rest := label[len(prefix):]
-	// rest should be "NNNN-<volumeSuffix>"
-	if len(rest) < 5 || rest[4] != '-' { //nolint:mnd // "NNNN-" is 5 chars
-		return 0
-	}
+	uuid, label := buildPartitionIdentity(volumeID, yy)
 
-	numStr := rest[:4] //nolint:mnd // 4-digit sequence number
-	if !strings.HasSuffix(rest, volumeSuffix) {
-		return 0
-	}
-
-	num, err := strconv.Atoi(numStr)
-	if err != nil || num <= 0 {
-		return 0
-	}
-
-	return num
+	return uuid, label, nil
 }
 
-// ParseLabelVolumePrefix extracts the 17-byte volume-ID prefix
+// ParseLabelVolumePrefix extracts the 17-char volume-ID prefix
 // (e.g. "pvc-00b37c01-6223") from a partition label produced by
-// GetPartitionLabel. Returns ok=false if the label does not match the
-// "meshstor-NNNN-<17-byte prefix starting with pvc->" shape.
+// buildPartitionIdentity: "meshstor-YY-XXXX-<pvc-XXXXXXXX-YYYY>". Returns
+// ok=false if the label does not match that shape.
 func ParseLabelVolumePrefix(label string) (string, bool) {
-	prefix := "meshstor-"
-	if !strings.HasPrefix(label, prefix) {
+	matches := labelRegex.FindStringSubmatch(label)
+	if matches == nil {
 		return "", false
 	}
 
-	rest := label[len(prefix):]
-	// rest should be "NNNN-<17-byte prefix>"
-	if len(rest) < 5 || rest[4] != '-' { //nolint:mnd // "NNNN-" is 5 chars
-		return "", false
-	}
-
-	numStr := rest[:4] //nolint:mnd // 4-digit sequence
-	num, err := strconv.Atoi(numStr)
-	if err != nil || num <= 0 {
-		return "", false
-	}
-
-	volumePrefix := rest[5:]
-	if len(volumePrefix) != 17 { //nolint:mnd // 17-byte volume prefix
-		return "", false
-	}
-	if !strings.HasPrefix(volumePrefix, "pvc-") {
-		return "", false
-	}
-
-	return volumePrefix, true
+	return matches[1], true
 }
 
 // GetMDDeviceUUID returns the MD UUID for the software RAID device.
-// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777771-622344a49b2a07d927c803a7.
+// Example: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7 -> 77777801-6223-44a4-9b2a-07d927c803a7.
 func GetMDDeviceUUID(volumeID string) string {
 	if !IsValidVolumeID(volumeID) {
 		return ""
@@ -173,9 +157,36 @@ func IsMDUUIDMismatch(partitionMDUUID string, expectedMDUUID string) bool {
 	return IsMeshstorMDUUID(partitionMDUUID) && partitionMDUUID != expectedMDUUID
 }
 
+// PartitionUUIDSeq extracts the per-node slot index YY from a meshstor partition
+// UUID "<PartitionPrefix>YY-XXXX-...". Returns (yy, true) for a well-formed
+// meshstor partition UUID with yy in [1,99]; (0, false) otherwise.
+func PartitionUUIDSeq(partitionUUID string) (int, bool) {
+	if len(partitionUUID) != 36 { //nolint:mnd // 36 = full UUID length
+		return 0, false
+	}
+	if !strings.HasPrefix(partitionUUID, PartitionPrefix) {
+		return 0, false
+	}
+	yyStart := len(PartitionPrefix)
+	if partitionUUID[yyStart+2] != '-' { //nolint:mnd // YY occupies 2 chars
+		return 0, false
+	}
+	yy, err := strconv.Atoi(partitionUUID[yyStart : yyStart+2]) //nolint:mnd // YY occupies 2 chars
+	if err != nil || yy < minPartitionSeq || yy > maxPartitionSeq {
+		return 0, false
+	}
+
+	return yy, true
+}
+
 // IsMeshstorPartition returns true if the device is a partition managed by meshstor.
 func IsMeshstorPartition(device blkid.DeviceInfo) bool {
-	return device.DeviceType == blkid.TypePartition && strings.HasPrefix(device.PartitionUUID, PartitionPrefix)
+	if device.DeviceType != blkid.TypePartition {
+		return false
+	}
+	_, ok := PartitionUUIDSeq(device.PartitionUUID)
+
+	return ok
 }
 
 func IsMeshstorRemotePartition(partition blkid.DeviceInfo) bool {
@@ -184,17 +195,15 @@ func IsMeshstorRemotePartition(partition blkid.DeviceInfo) bool {
 
 // PartitionUUIDSuffix returns the 22-character volume tail embedded in a
 // meshstor partition UUID. A meshstor partition UUID has the form
-// "77777770-XXXX-<22 chars derived from the volume ID>". Returns "" if
+// "777777YY-XXXX-<22 chars derived from the volume ID>". Returns "" if
 // the UUID is not a meshstor partition UUID.
 func PartitionUUIDSuffix(partitionUUID string) string {
-	if len(partitionUUID) != 36 { //nolint:mnd // 36 = full UUID length
+	if _, ok := PartitionUUIDSeq(partitionUUID); !ok {
 		return ""
 	}
-	if !strings.HasPrefix(partitionUUID, PartitionPrefix) {
-		return ""
-	}
+	suffixStart := len(PartitionPrefix) + 8 //nolint:mnd // YY(2)+"-"(1)+XXXX(4)+"-"(1)
 
-	return partitionUUID[14:36] //nolint:mnd // 14 = len("77777770-XXXX-"), 36 = full UUID length
+	return partitionUUID[suffixStart:36] //nolint:mnd // 36 = full UUID length
 }
 
 // LockedSuffixSet maps each valid volume ID in ids to the suffix that
@@ -206,7 +215,7 @@ func LockedSuffixSet(ids []string) map[string]struct{} {
 		if !IsValidVolumeID(id) {
 			continue
 		}
-		set[GetVolumeIDSuffix(id, 18, 40)] = struct{}{} //nolint:mnd // matches GetPartitionUUID encoding
+		set[GetVolumeIDSuffix(id, 18, 40)] = struct{}{} //nolint:mnd // matches partition UUID suffix encoding
 	}
 
 	return set

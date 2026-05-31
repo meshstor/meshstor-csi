@@ -578,15 +578,15 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 	deviceTransport := getDeviceTransport(deviceName)
 	if deviceTransport == TransportNVMEoF { //nolint:gocritic // it is intentionally if-else for readability
 		// remote NVMe-oF device has no PART_ENTRY_UUID in blkid output
-		// /dev/nvme2n1: UUID="77777771-3f1b-437d-a954-8235423f6c49"
-		// /sys/class/block/nvme2n1/nguid:77777770-f7ff-437d-a954-8235423f6c49
+		// /dev/nvme2n1: UUID="77777801-3f1b-437d-a954-8235423f6c49"
+		// /sys/class/block/nvme2n1/nguid:77777701-f7ff-437d-a954-8235423f6c49
 		partitionUUID = getNVMEoFGlobalID(deviceName)
 		mdUUID = fsUUID
 		fsUUID = ""
 	} else if deviceType == TypeMD || deviceType == TypeMD0 || deviceType == TypeMD1 || deviceType == TypeMD10 {
 		// md device has no PART_ENTRY_UUID in blkid output
-		// /dev/md101: UUID="77777772-3f1b-437d-a954-8235423f6c49"
-		// /sys/class/block/md101/md/uuid:77777771-3f1b-437d-a954-8235423f6c49
+		// /dev/md101: UUID="77777901-3f1b-437d-a954-8235423f6c49"
+		// /sys/class/block/md101/md/uuid:77777801-3f1b-437d-a954-8235423f6c49
 		partitionUUID = ""
 		mdUUID = getMDDeviceUUID(ctx, deviceName)
 		// fsUUID = fsUUID
@@ -594,8 +594,8 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		mdAction = getMDDeviceAction(deviceName)
 	} else {
 		// regular partition
-		// /dev/nvme1n1p1: UUID="77777771-3f1b-437d-a954-8235423f6c49" PART_ENTRY_UUID="77777770-f9ea-437d-a954-8235423f6c49"
-		// /sys/class/block/nvme1n1p1/uevent:PARTUUID=77777770-f9ea-437d-a954-8235423f6c49
+		// /dev/nvme1n1p1: UUID="77777801-3f1b-437d-a954-8235423f6c49" PART_ENTRY_UUID="77777701-f9ea-437d-a954-8235423f6c49"
+		// /sys/class/block/nvme1n1p1/uevent:PARTUUID=77777701-f9ea-437d-a954-8235423f6c49
 		// partitionUUID = partitionUUID
 		mdUUID = fsUUID
 		fsUUID = ""

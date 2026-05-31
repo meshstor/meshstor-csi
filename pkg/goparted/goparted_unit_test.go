@@ -289,7 +289,7 @@ func TestEnsurePartitionDevNode_ReturnsPostWipeDeviceInfo(t *testing.T) {
 		parentName           = "loop0"
 		partitionName        = "loop0p1"
 		partitionUUID        = "77777770-f4bc-4070-98ec-64eef6e9f4ad"
-		stalePartitionMDUUID = "77777771-4cf8-4c78-a4ca-bc39aaedf312"
+		stalePartitionMDUUID = "77777801-4cf8-4c78-a4ca-bc39aaedf312"
 	)
 
 	patches := gomonkey.NewPatches()

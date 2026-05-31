@@ -286,7 +286,7 @@ for node in ${all_nodes}; do
 done
 
 # Verify no MD device with this specific volume's UUID remains on any
-# node. Using the test's derived UUID — not the 77777771 prefix —
+# node. Using the test's derived UUID — not the 77777801 prefix —
 # avoids flagging unrelated active meshstor volumes (e.g. a shared
 # workload held by the orchestrator) as leaks.
 expected_md_uuid=$(derive_md_uuid "${vol_name}")

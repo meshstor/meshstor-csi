@@ -12,7 +12,7 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-// volumePrefixLength is the prefix length used by GetPartitionLabel.
+// volumePrefixLength is the volume-ID prefix length embedded in a partition label.
 // "pvc-" (4) + 8 hex + "-" (1) + 4 hex = 17.
 const volumePrefixLength = 17
 

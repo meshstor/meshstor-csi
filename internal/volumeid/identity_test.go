@@ -5,11 +5,11 @@ package volumeid_test
 
 import (
 	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 func TestIsValidVolumeID(t *testing.T) {
@@ -87,155 +87,96 @@ func TestGetFilesystemUUID(t *testing.T) {
 	}
 }
 
-//nolint:funlen // it is just long, not complex
-func TestGetPartitionUUID(t *testing.T) {
+func TestNewPartitionIdentity(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		in         string
-		wantPrefix string
-		wantSuffix string
-		wantValid  bool
-	}{
-		{
-			name:       "valid_example",
-			in:         "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			wantPrefix: volumeid.PartitionPrefix,
-			wantSuffix: "-44a4-9b2a-07d927c803a7",
-			wantValid:  true,
-		},
-		{
-			name:       "valid_another",
-			in:         "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
-			wantPrefix: volumeid.PartitionPrefix,
-			wantSuffix: "-4f9d-a2b2-d0ce6d8497fb",
-			wantValid:  true,
-		},
-		{
-			name:      "invalid_empty",
-			in:        "",
-			wantValid: false,
-		},
-		{
-			name:      "invalid_format",
-			in:        "pvc-invalid",
-			wantValid: false,
-		},
-	}
+	const vid = "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := volumeid.GetPartitionUUID(tt.in)
-			if !tt.wantValid {
-				if got != "" {
-					t.Fatalf("GetPartitionUUID(%q)=%q, want empty string", tt.in, got)
-				}
+	t.Run("first_partition_yy_01", func(t *testing.T) {
+		t.Parallel()
+		uuid, label, err := volumeid.NewPartitionIdentity(vid, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.HasPrefix(uuid, "77777701-") {
+			t.Errorf("uuid %q: want YY=01 prefix 77777701-", uuid)
+		}
+		if !strings.HasSuffix(uuid, "-44a4-9b2a-07d927c803a7") {
+			t.Errorf("uuid %q: want volume suffix", uuid)
+		}
+		if len(uuid) != 36 {
+			t.Errorf("uuid %q len=%d, want 36", uuid, len(uuid))
+		}
+		if !strings.HasPrefix(label, "meshstor-01-") {
+			t.Errorf("label %q: want meshstor-01- prefix", label)
+		}
+		if !strings.HasSuffix(label, "-pvc-00b37c01-6223") {
+			t.Errorf("label %q: want -pvc-00b37c01-6223 suffix", label)
+		}
+		if len(label) != 34 {
+			t.Errorf("label %q len=%d, want 34", label, len(label))
+		}
+		// YY and XXXX shared between uuid and label.
+		if uuid[6:8] != label[9:11] {
+			t.Errorf("YY mismatch: uuid %q vs label %q", uuid, label)
+		}
+		if uuid[9:13] != label[12:16] {
+			t.Errorf("XXXX mismatch: uuid %q vs label %q", uuid, label)
+		}
+	})
 
-				return
-			}
+	t.Run("gap_fill_minimal_unused", func(t *testing.T) {
+		t.Parallel()
+		existing := []blkid.DeviceInfo{
+			{PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+			{PartitionUUID: "77777703-bbbb-44a4-9b2a-07d927c803a7"},
+		}
+		uuid, _, err := volumeid.NewPartitionIdentity(vid, existing)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if uuid[6:8] != "02" {
+			t.Errorf("uuid %q: want gap-filled YY=02", uuid)
+		}
+	})
 
-			if !strings.HasPrefix(got, tt.wantPrefix) {
-				t.Errorf("GetPartitionUUID(%q) prefix mismatch: got %q, want prefix %q", tt.in, got, tt.wantPrefix)
-			}
-			if !strings.HasSuffix(got, tt.wantSuffix) {
-				t.Errorf("GetPartitionUUID(%q) suffix mismatch: got %q, want suffix %q", tt.in, got, tt.wantSuffix)
-			}
-			if len(got) != 36 {
-				t.Errorf("GetPartitionUUID(%q) length=%d, want 36", tt.in, len(got))
-			}
-
-			// Validate format with regex
-			match, err := regexp.MatchString(`^`+volumeid.PartitionPrefix+`[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, got)
-			if err != nil {
-				t.Fatalf("regex error: %v", err)
-			}
-			if !match {
-				t.Errorf("GetPartitionUUID(%q)=%q does not match expected UUID format", tt.in, got)
-			}
-		})
-	}
+	t.Run("invalid_volume_id", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := volumeid.NewPartitionIdentity("pvc-invalid", nil)
+		if err == nil {
+			t.Fatal("want error for invalid volume ID")
+		}
+	})
 }
 
-//nolint:funlen // it is just long, not complex
-func TestGetPartitionLabel(t *testing.T) {
+func TestNewReplacementPartitionIdentity(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name           string
-		in             string
-		existingLabels []string
-		want           string
-	}{
-		{
-			name:           "valid_first_partition",
-			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			existingLabels: nil,
-			want:           "meshstor-0001-pvc-00b37c01-6223",
-		},
-		{
-			name:           "valid_second_partition",
-			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			existingLabels: []string{"meshstor-0001-pvc-00b37c01-6223"},
-			want:           "meshstor-0002-pvc-00b37c01-6223",
-		},
-		{
-			name:           "valid_gap_fills_first",
-			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			existingLabels: []string{"meshstor-0002-pvc-00b37c01-6223", "meshstor-0003-pvc-00b37c01-6223"},
-			want:           "meshstor-0001-pvc-00b37c01-6223",
-		},
-		{
-			name:           "valid_gap_in_middle",
-			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			existingLabels: []string{"meshstor-0001-pvc-00b37c01-6223", "meshstor-0003-pvc-00b37c01-6223"},
-			want:           "meshstor-0002-pvc-00b37c01-6223",
-		},
-		{
-			name:           "valid_another_volume",
-			in:             "pvc-f8ed0ca4-7ec5-4f9d-a2b2-d0ce6d8497fb",
-			existingLabels: nil,
-			want:           "meshstor-0001-pvc-f8ed0ca4-7ec5",
-		},
-		{
-			name:           "ignores_labels_from_different_volume",
-			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			existingLabels: []string{"meshstor-0001-pvc-f8ed0ca4-7ec5"},
-			want:           "meshstor-0001-pvc-00b37c01-6223",
-		},
-		{
-			name:           "label_is_31_bytes",
-			in:             "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7",
-			existingLabels: nil,
-			want:           "meshstor-0001-pvc-00b37c01-6223",
-		},
-		{
-			name:           "invalid_empty",
-			in:             "",
-			existingLabels: nil,
-			want:           "",
-		},
-		{
-			name:           "invalid_format",
-			in:             "pvc-invalid",
-			existingLabels: nil,
-			want:           "",
-		},
-	}
+	const vid = "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := volumeid.GetPartitionLabel(tt.in, tt.existingLabels)
-			if got != tt.want {
-				t.Errorf("GetPartitionLabel(%q)=%q, want %q", tt.in, got, tt.want)
+	t.Run("pins_yy", func(t *testing.T) {
+		t.Parallel()
+		uuid, label, err := volumeid.NewReplacementPartitionIdentity(vid, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if uuid[6:8] != "07" {
+			t.Errorf("uuid %q: want pinned YY=07", uuid)
+		}
+		if label[9:11] != "07" {
+			t.Errorf("label %q: want pinned YY=07", label)
+		}
+	})
+
+	t.Run("rejects_out_of_range", func(t *testing.T) {
+		t.Parallel()
+		for _, yy := range []int{0, 100} {
+			_, _, err := volumeid.NewReplacementPartitionIdentity(vid, yy)
+			if err == nil {
+				t.Errorf("yy=%d: want error", yy)
 			}
-			if tt.want != "" && len(got) != 31 {
-				t.Errorf("GetPartitionLabel(%q) length=%d, want 31", tt.in, len(got))
-			}
-		})
-	}
+		}
+	})
 }
 
 func TestGetMDDeviceUUID(t *testing.T) {
@@ -325,77 +266,74 @@ func TestIsMDUUIDMismatch(t *testing.T) {
 	}
 }
 
-//nolint:funlen // it is just long, not complex
+func TestPartitionUUIDSeq(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in     string
+		wantN  int
+		wantOK bool
+	}{
+		{"77777701-ab73-44a4-9b2a-07d927c803a7", 1, true},
+		{"77777799-ab73-44a4-9b2a-07d927c803a7", 99, true},
+		{"77777700-ab73-44a4-9b2a-07d927c803a7", 0, false}, // YY=00 invalid
+		{"77777801-6223-44a4-9b2a-07d927c803a7", 0, false}, // MD family
+		{"77777901-6223-44a4-9b2a-07d927c803a7", 0, false}, // FS family
+		{"7777770a-ab73-44a4-9b2a-07d927c803a7", 0, false}, // non-decimal YY
+		{"12345678-ab73-44a4-9b2a-07d927c803a7", 0, false}, // foreign
+		{"77777701-ab73-44a4-9b2a", 0, false},              // too short
+		{"", 0, false},
+	}
+	for _, c := range cases {
+		gotN, gotOK := volumeid.PartitionUUIDSeq(c.in)
+		if gotN != c.wantN || gotOK != c.wantOK {
+			t.Errorf("PartitionUUIDSeq(%q)=(%d,%v), want (%d,%v)", c.in, gotN, gotOK, c.wantN, c.wantOK)
+		}
+	}
+}
+
 func TestParseLabelVolumePrefix(t *testing.T) {
 	t.Parallel()
-
-	tests := []struct {
-		name     string
+	cases := []struct {
 		in       string
 		wantPref string
 		wantOK   bool
 	}{
-		{
-			name:     "valid_seq_1",
-			in:       "meshstor-0001-pvc-00b37c01-6223",
-			wantPref: "pvc-00b37c01-6223",
-			wantOK:   true,
-		},
-		{
-			name:     "valid_seq_42",
-			in:       "meshstor-0042-pvc-deadbeef-0000",
-			wantPref: "pvc-deadbeef-0000",
-			wantOK:   true,
-		},
-		{
-			name:     "missing_meshstor_prefix",
-			in:       "other-0001-pvc-00b37c01-6223",
-			wantPref: "",
-			wantOK:   false,
-		},
-		{
-			name:     "missing_seq_dash",
-			in:       "meshstor-0001pvc-00b37c01-6223",
-			wantPref: "",
-			wantOK:   false,
-		},
-		{
-			name:     "non_numeric_seq",
-			in:       "meshstor-abcd-pvc-00b37c01-6223",
-			wantPref: "",
-			wantOK:   false,
-		},
-		{
-			name:     "wrong_prefix_length",
-			in:       "meshstor-0001-pvc-short",
-			wantPref: "",
-			wantOK:   false,
-		},
-		{
-			name:     "no_pvc_prefix_in_suffix",
-			in:       "meshstor-0001-xxx-00b37c01-6223",
-			wantPref: "",
-			wantOK:   false,
-		},
-		{
-			name:     "empty",
-			in:       "",
-			wantPref: "",
-			wantOK:   false,
-		},
+		{"meshstor-01-ab73-pvc-00b37c01-6223", "pvc-00b37c01-6223", true},
+		{"meshstor-42-dead-pvc-deadbeef-0000", "pvc-deadbeef-0000", true},
+		{"meshstor-0001-pvc-00b37c01-6223", "", false}, // old format rejected
+		{"other-01-ab73-pvc-00b37c01-6223", "", false},
+		{"meshstor-01-XXXX-pvc-00b37c01-6223", "", false}, // non-hex XXXX
+		{"meshstor-01-ab73-xxx-00b37c01-6223", "", false}, // not pvc-
+		{"", "", false},
 	}
+	for _, c := range cases {
+		gotPref, gotOK := volumeid.ParseLabelVolumePrefix(c.in)
+		if gotPref != c.wantPref || gotOK != c.wantOK {
+			t.Errorf("ParseLabelVolumePrefix(%q)=(%q,%v), want (%q,%v)", c.in, gotPref, gotOK, c.wantPref, c.wantOK)
+		}
+	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			gotPref, gotOK := volumeid.ParseLabelVolumePrefix(tt.in)
-			if gotOK != tt.wantOK {
-				t.Fatalf("ParseLabelVolumePrefix(%q) ok=%v, want %v", tt.in, gotOK, tt.wantOK)
-			}
-			if gotPref != tt.wantPref {
-				t.Fatalf("ParseLabelVolumePrefix(%q) prefix=%q, want %q", tt.in, gotPref, tt.wantPref)
-			}
-		})
+func TestDetectorsMutuallyExclusive(t *testing.T) {
+	t.Parallel()
+	part := volumeid.PartitionPrefix + "01-ab73-44a4-9b2a-07d927c803a7"
+	mdUUID := volumeid.MDPrefix + "6223-44a4-9b2a-07d927c803a7"
+	fsUUID := volumeid.FSPrefix + "6223-44a4-9b2a-07d927c803a7"
+
+	if _, ok := volumeid.PartitionUUIDSeq(part); !ok {
+		t.Error("partition UUID should parse as partition")
+	}
+	if _, ok := volumeid.PartitionUUIDSeq(mdUUID); ok {
+		t.Error("MD UUID must not parse as partition")
+	}
+	if _, ok := volumeid.PartitionUUIDSeq(fsUUID); ok {
+		t.Error("FS UUID must not parse as partition")
+	}
+	if volumeid.IsMeshstorMDUUID(part) {
+		t.Error("partition UUID must not be detected as MD")
+	}
+	if !volumeid.IsMeshstorMDUUID(mdUUID) {
+		t.Error("MD UUID must be detected as MD")
 	}
 }
 

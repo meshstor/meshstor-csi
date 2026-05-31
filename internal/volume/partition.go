@@ -206,12 +206,7 @@ func createPartitionsOnDevices(
 	maxCount int,
 	tolerateErrors bool,
 ) ([]blkid.DeviceInfo, error) {
-	existingLabels := make([]string, 0, len(existingPartitions))
-	for _, p := range existingPartitions {
-		if p.PartitionLabel != "" {
-			existingLabels = append(existingLabels, p.PartitionLabel)
-		}
-	}
+	working := slices.Clone(existingPartitions)
 
 	created := make([]blkid.DeviceInfo, 0, maxCount)
 	for _, device := range devices {
@@ -219,10 +214,9 @@ func createPartitionsOnDevices(
 			break
 		}
 
-		partitionUUID := volumeid.GetPartitionUUID(volumeName)
-		partitionLabel := volumeid.GetPartitionLabel(volumeName, existingLabels)
-		if partitionUUID == "" || partitionLabel == "" {
-			return nil, fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, volumeName)
+		partitionUUID, partitionLabel, err := volumeid.NewPartitionIdentity(volumeName, working)
+		if err != nil {
+			return nil, err
 		}
 
 		partition, err := goparted.CreatePartition(ctx, device.Spec.Device, partitionUUID, partitionLabel, partitionSize)
@@ -236,7 +230,7 @@ func createPartitionsOnDevices(
 
 			return nil, err
 		}
-		existingLabels = append(existingLabels, partitionLabel)
+		working = append(working, *partition)
 		devicecache.Invalidate(ctx)
 		csilog.LogInfoS(ctx, "created new partition", "partition", nvmeof.NicePartitionName(*partition, localNodeID))
 		created = append(created, *partition)

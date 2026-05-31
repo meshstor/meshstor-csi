@@ -32,7 +32,7 @@ func TestIsMeshstorPartition(t *testing.T) {
 			name: "meshstor_partition",
 			device: blkid.DeviceInfo{
 				DeviceType:    blkid.TypePartition,
-				PartitionUUID: volumeid.PartitionPrefix + "abcd-44a4-9b2a-07d927c803a7",
+				PartitionUUID: volumeid.PartitionPrefix + "01-abcd-44a4-9b2a-07d927c803a7",
 			},
 			want: true,
 		},
@@ -40,7 +40,7 @@ func TestIsMeshstorPartition(t *testing.T) {
 			name: "disk_not_partition",
 			device: blkid.DeviceInfo{
 				DeviceType:    blkid.TypeDisk,
-				PartitionUUID: volumeid.PartitionPrefix + "abcd-44a4-9b2a-07d927c803a7",
+				PartitionUUID: volumeid.PartitionPrefix + "01-abcd-44a4-9b2a-07d927c803a7",
 			},
 			want: false,
 		},
@@ -79,9 +79,9 @@ func TestFindPartitionsByVolumeID(t *testing.T) {
 
 	// Volume ID: pvc-00b37c01-6223-44a4-9b2a-07d927c803a7
 	// Suffix (from offset 18): 44a4-9b2a-07d927c803a7
-	// PartitionUUID: 77777770-XXXX-44a4-9b2a-07d927c803a7
+	// PartitionUUID: 777777YY-XXXX-44a4-9b2a-07d927c803a7
 	theVolumeID := "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
-	matchingPartUUID := volumeid.PartitionPrefix + "ab73-44a4-9b2a-07d927c803a7"
+	matchingPartUUID := volumeid.PartitionPrefix + "01-ab73-44a4-9b2a-07d927c803a7"
 
 	t.Run("found_single", func(t *testing.T) {
 		t.Parallel()
@@ -138,7 +138,7 @@ func TestFindPartitionsByVolumeID(t *testing.T) {
 			{
 				Name:          "nvme1n1p1",
 				DeviceType:    blkid.TypePartition,
-				PartitionUUID: volumeid.PartitionPrefix + "ff99-44a4-9b2a-07d927c803a7",
+				PartitionUUID: volumeid.PartitionPrefix + "02-ff99-44a4-9b2a-07d927c803a7",
 			},
 		})
 

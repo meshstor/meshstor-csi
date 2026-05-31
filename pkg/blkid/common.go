@@ -92,8 +92,8 @@ func findKeyValue(output []byte, key string) string {
 }
 
 // normalizeMDUUID rewrites mdadm's colon-separated MD_UUID
-// ("77777771:ddf34198:b1486db2:53f5016e") into the dash-separated 8-4-4-4-12
-// form sysfs and volumeid use ("77777771-ddf3-4198-b148-6db253f5016e"), so
+// ("77777801:ddf34198:b1486db2:53f5016e") into the dash-separated 8-4-4-4-12
+// form sysfs and volumeid use ("77777801-ddf3-4198-b148-6db253f5016e"), so
 // callers can compare a fallback-derived MDUUID against
 // volumeid.GetMDDeviceUUID(volumeName) without a format mismatch. Without
 // this, a transient empty md/uuid sysfs read after mdadm Create makes the

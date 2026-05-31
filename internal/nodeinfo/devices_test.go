@@ -15,7 +15,6 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
-	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
@@ -175,11 +174,11 @@ func TestCountCSIPartitionsByLocality(t *testing.T) {
 		uuidNotMSPart = "non-matching-prefix"
 	)
 	var (
-		uuidLocal     = volumeid.PartitionPrefix + "local-partition"
-		uuidRemote    = volumeid.PartitionPrefix + "remote-partition"
-		uuidTransient = volumeid.PartitionPrefix + "transient-partition"
-		uuidOrphan    = volumeid.PartitionPrefix + "orphan-partition"
-		uuidWrongDev  = volumeid.PartitionPrefix + "wrong-device"
+		uuidLocal     = "77777701-aaaa-44a4-9b2a-07d927c803a7"
+		uuidRemote    = "77777702-bbbb-44a4-9b2a-07d927c803a7"
+		uuidTransient = "77777703-cccc-44a4-9b2a-07d927c803a7"
+		uuidOrphan    = "77777704-dddd-44a4-9b2a-07d927c803a7"
+		uuidWrongDev  = "77777705-eeee-44a4-9b2a-07d927c803a7"
 	)
 
 	volumeResources := []meshstorv1.MeshStorVolume{
@@ -229,7 +228,7 @@ func TestCountCSIPartitionsByLocality(t *testing.T) {
 		{Name: "device1p4", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidOrphan},
 		{Name: "device1p5", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: uuidNotMSPart},
 		{Name: "device2p1", ParentName: "device2", DeviceType: blkid.TypePartition, PartitionUUID: uuidWrongDev},
-		{Name: "device1", ParentName: "", DeviceType: blkid.TypeDisk, PartitionUUID: volumeid.PartitionPrefix + "not-a-partition"},
+		{Name: "device1", ParentName: "", DeviceType: blkid.TypeDisk, PartitionUUID: "77777706-ffff-44a4-9b2a-07d927c803a7"},
 	})
 
 	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, nil)
@@ -245,9 +244,9 @@ func TestCountCSIPartitionsByLocality_LockedSkip(t *testing.T) {
 
 	const thisNode = "node-a"
 	var (
-		uuidLocal     = volumeid.PartitionPrefix + "0000-492c-addd-e06455a5c2bd"
-		uuidInflight  = volumeid.PartitionPrefix + "4cd7-492c-addd-e06455a5c2bd"
-		uuidUnrelated = volumeid.PartitionPrefix + "0000-1111-2222-333333333333"
+		uuidLocal     = "77777701-0000-492c-addd-e06455a5c2bd"
+		uuidInflight  = "77777702-4cd7-492c-addd-e06455a5c2bd"
+		uuidUnrelated = "77777703-0000-1111-2222-333333333333"
 	)
 
 	volumeResources := []meshstorv1.MeshStorVolume{
@@ -289,7 +288,7 @@ func TestCountCSIPartitionsByLocality_LockedDoesNotOverrideCRMatch(t *testing.T)
 		thisNode  = "node-a"
 		otherNode = "node-b"
 	)
-	uuidRemote := volumeid.PartitionPrefix + "0000-492c-addd-e06455a5c2bd"
+	uuidRemote := "77777701-0000-492c-addd-e06455a5c2bd"
 
 	volumeResources := []meshstorv1.MeshStorVolume{
 		{

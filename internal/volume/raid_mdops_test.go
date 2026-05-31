@@ -142,11 +142,11 @@ func TestInterleaveMDPartitions(t *testing.T) {
 			stripeWidth:  2,
 			localPartitions: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", PartitionUUID: "aaa"},
-				{Name: "nvme1n1p1", PartitionUUID: "bbb", MDUUID: "77777771-wrong-uuid"},
+				{Name: "nvme1n1p1", PartitionUUID: "bbb", MDUUID: "77777801-wrong-uuid"},
 			},
 			connectedPartitions: []blkid.DeviceInfo{
 				{Name: "nvme2c0n1p1", NVMEoFNamespaceID: 1},
-				{Name: "nvme2c0n2p1", NVMEoFNamespaceID: 2, MDUUID: "77777771-wrong-uuid"},
+				{Name: "nvme2c0n2p1", NVMEoFNamespaceID: 2, MDUUID: "77777801-wrong-uuid"},
 			},
 			expectedPaths: []string{
 				"/dev/nvme0n1p1", "/dev/nvme2c0n1p1",

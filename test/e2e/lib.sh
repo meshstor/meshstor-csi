@@ -589,12 +589,12 @@ snapshot_unknown_partitions_baseline() {
 # assert_no_pre_existing_orphans refuses to start a test run if any
 # MeshStorNodeDevice already reports unknownPartitions > 0. The reconciler
 # has no autonomous orphan-partition cleanup (a kernel partition with a
-# 77777770-* UUID but no MeshStorVolume claim persists across pod restarts
+# 777777*-* UUID but no MeshStorVolume claim persists across pod restarts
 # and redeploys), and downstream absolute-zero orphan assertions
 # (e.g. 2c1d-csi-restart during-create) would mis-attribute the stale orphan
 # to the current test. Waits up to ${timeout}s (default 30) for MSND status
 # to populate after CSI start before judging. Dies on detection so the
-# operator wipes the stale 77777770-* partitions before continuing.
+# operator wipes the stale 777777*-* partitions before continuing.
 assert_no_pre_existing_orphans() {
 	local timeout="${1:-30}"
 	local elapsed=0
@@ -613,7 +613,7 @@ assert_no_pre_existing_orphans() {
 			log "Pre-existing orphan partition distribution:"
 			kubectl get msnd -o jsonpath='{range .items[*]}{.spec.node}{" "}{.spec.device}{" "}{.status.unknownPartitions}{"\n"}{end}' \
 				| awk '$3 > 0 {printf "  %s %s: %s unknown partitions\n", $1, $2, $3}'
-			die "Cluster carries ${total} pre-existing orphan partition(s); refusing to run tests. Wipe stale 77777770-* partitions on the listed devices and retry."
+			die "Cluster carries ${total} pre-existing orphan partition(s); refusing to run tests. Wipe stale 777777*-* partitions on the listed devices and retry."
 		fi
 		sleep 5
 		elapsed=$((elapsed + 5))
@@ -2030,14 +2030,24 @@ write_count() {
 
 # derive_md_uuid: compute the expected MD device UUID for a PVC.
 # Mirrors internal/volumeid/identity.go GetMDDeviceUUID:
-#   MDPrefix ("77777771-") + volumeID[13:40]
+#   MDPrefix ("77777801-") + volumeID[13:40]
 # The prefix replaces the "pvc-XXXXXXXX" head of the volume ID (13 chars)
 # and preserves the remaining 27 characters (4-4-4-12 uuid tail).
 # Input:  pvc-3b953d47-1a44-48d7-81dd-8e11629195fe
-# Output: 77777771-1a44-48d7-81dd-8e11629195fe
+# Output: 77777801-1a44-48d7-81dd-8e11629195fe
 derive_md_uuid() {
 	local volume_id="$1"
-	printf '77777771-%s\n' "${volume_id:13:27}"
+	printf '77777801-%s\n' "${volume_id:13:27}"
+}
+
+# derive_fs_uuid: compute the expected filesystem UUID for a PVC.
+# Mirrors internal/volumeid/identity.go GetFilesystemUUID:
+#   FSPrefix ("77777901-") + volumeID[13:40]
+# Input:  pvc-3b953d47-1a44-48d7-81dd-8e11629195fe
+# Output: 77777901-1a44-48d7-81dd-8e11629195fe
+derive_fs_uuid() {
+	local volume_id="$1"
+	printf '77777901-%s\n' "${volume_id:13:27}"
 }
 
 # get_pv_from_pvc retrieves the PV name bound to a PVC.

@@ -43,9 +43,9 @@ func TestSanity(t *testing.T) {
 
 	// Prepare constants to avoid interference with real workload
 	nodeinfo.AllowedDeviceTypes = []string{blkid.TypeLoop}
-	volumeid.PartitionPrefix = "87777770-"
-	volumeid.MDPrefix = "87777771-"
-	volumeid.FSPrefix = "87777772-"
+	volumeid.PartitionPrefix = "887777"
+	volumeid.MDPrefix = "88777801-"
+	volumeid.FSPrefix = "88777901-"
 
 	patches := gomonkey.NewPatches()
 	// force only one replica of the volume
