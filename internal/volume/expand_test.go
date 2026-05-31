@@ -477,3 +477,102 @@ func TestExpandRemotePartitions_RegistersUnregisteredAtTarget(t *testing.T) { //
 		t.Fatalf("expected the unregistered at-target partition to be registered, got %q", capturedUUID)
 	}
 }
+
+// TestExpandRemotePartitions_DoesNotReviveDeletingPartition proves the
+// register sweep never flips a StateDeleting partition back to StateCreated:
+// an at-target on-disk partition whose only CR entry is StateDeleting must be
+// left alone (the reconciler is removing it), not revived/re-exported.
+func TestExpandRemotePartitions_DoesNotReviveDeletingPartition(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+
+	const deletingUUID = "77777701-aaaa-44a4-9b2a-07d927c803a7"
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-test-no-revive"
+	volumeCR.Spec.CapacityBytes = 2 << 30
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	volumeCR.Status.Phase = k8s.PhaseExpanding
+	// The slot's only CR entry is StateDeleting (at target size).
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", PartitionUUID: deletingUUID, State: k8s.StateDeleting, SizeBytes: 2 << 30, NVMEoFNamespaceID: 1},
+	}
+
+	patches := gomonkey.NewPatches()
+	// Disk still shows the at-target partition (physical removal not done yet).
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: deletingUUID, Size: 2 << 30, ParentName: "nvme0n1"},
+			}, nil
+		})
+	// Stub staging so we isolate the revival concern (the slot will look
+	// "needing" once the deleting partition is filtered out of Pass 1).
+	patches.ApplyFunc(findOrStageExpansionSpare,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			return nil, nil //nolint:nilnil // test stub: do not create in this test
+		})
+	revived := false
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeLocalPartition",
+		func(_ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, partitionUUID string, state string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+			if partitionUUID == deletingUUID && state == k8s.StateCreated {
+				revived = true
+			}
+
+			return volumeCR, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandRemotePartitions(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if revived {
+		t.Fatal("StateDeleting partition was revived to StateCreated — must never happen")
+	}
+}
+
+// TestFindOrStageExpansionSpare_SkipsDeletingCandidate proves the shared spare
+// finder never reuses an on-disk partition whose CR entry is StateDeleting — it
+// creates a fresh one instead. Otherwise the owner would AddMember a being-
+// deleted partition into the live array.
+func TestFindOrStageExpansionSpare_SkipsDeletingCandidate(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+
+	const deletingUUID = "77777701-aaaa-44a4-9b2a-07d927c803a7"
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-test-skip-deleting"
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", PartitionUUID: deletingUUID, State: k8s.StateDeleting, SizeBytes: 2 << 30, NVMEoFNamespaceID: 1},
+	}
+
+	patches := gomonkey.NewPatches()
+	// Disk shows the at-target same-YY (01) partition that is being deleted.
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: deletingUUID, Size: 2 << 30, ParentName: "nvme0n1"},
+			}, nil
+		})
+	createCalled := false
+	patches.ApplyFunc(createExpansionPartition,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ []blkid.DeviceInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			createCalled = true
+
+			return &blkid.DeviceInfo{Name: "nvme0n1p5", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	spare, err := findOrStageExpansionSpare(ctx, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, 2<<30, 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !createCalled {
+		t.Fatal("expected createExpansionPartition to be called — the deleting candidate must not be reused")
+	}
+	if spare == nil || spare.PartitionUUID == deletingUUID {
+		t.Fatalf("findOrStageExpansionSpare returned the deleting candidate %v — must create a fresh one", spare)
+	}
+}

@@ -69,6 +69,10 @@ func ExpandRemotePartitions(
 		return fmt.Errorf("failed to find partitions by volume ID: %w", err)
 	}
 
+	// Exclude partitions the system is deleting so neither the provisioning
+	// guard (slotsNeedingExpansion) nor the register sweep below acts on them.
+	localPartitions, _ = FilterFreshLocalPartitions(ctx, localPartitions, volumeCR, localNode.NodeID)
+
 	// Pass 1 — PROVISION each slot that lacks an at-target partition on disk.
 	for _, yy := range slotsNeedingExpansion(localPartitions, targetSize, stripeWidth) {
 		grown, growErr := tryGrowProviderSlot(ctx, k8sClient, volumeCR, yy, targetSize, localNode, remoteNode)
@@ -90,6 +94,8 @@ func ExpandRemotePartitions(
 	if err != nil {
 		return fmt.Errorf("failed to re-read partitions before register: %w", err)
 	}
+
+	localPartitions, _ = FilterFreshLocalPartitions(ctx, localPartitions, volumeCR, localNode.NodeID)
 
 	// Pass 2 — REGISTER every at-target on-disk partition not yet at-target in the CR.
 	for i := range localPartitions {
@@ -262,6 +268,11 @@ func findOrStageExpansionSpare(
 	if err != nil {
 		return nil, fmt.Errorf("failed to find partitions by volume ID: %w", err)
 	}
+
+	// Never reuse (or feed to create-placement) a partition the system is
+	// deleting: reviving it would re-export retired data and race the
+	// reconciler's physical removal. Drop StateDeleting on-disk partitions.
+	localPartitions, _ = FilterFreshLocalPartitions(ctx, localPartitions, volumeCR, localNode.NodeID)
 
 	// Reuse ANY same-YY partition at or above target size. No !crUUIDs filter:
 	// a registered-but-not-yet-replaced spare must be reused, not duplicated.
