@@ -436,6 +436,60 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 	}
 }
 
+// TestExpandLocalPartitions_MidReplaceIsNoOp verifies that when a slot is
+// already mid-replace (old member want_replacement, new spare spare,replacement),
+// the actionable set is empty: no spare is created, no ReplaceMember(nil,…).
+func TestExpandLocalPartitions_MidReplaceIsNoOp(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-mid-replace"
+	volumeCR.Spec.StripeWidth = 1
+
+	stageCalled := false
+	replaceCalled := false
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, MDState: "in_sync,want_replacement"},
+				{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30, MDState: "spare,replacement"},
+			}, nil
+		})
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name: "md0",
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync,want_replacement",
+					"nvme1n1p1": "spare,replacement",
+				},
+			}, nil
+		})
+	patches.ApplyFunc(findOrStageExpansionSpare,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			stageCalled = true
+			return nil, nil //nolint:nilnil // test stub
+		})
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, _ string, _ string) error {
+			replaceCalled = true
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stageCalled {
+		t.Fatal("findOrStageExpansionSpare must NOT be called for a mid-replace slot")
+	}
+	if replaceCalled {
+		t.Fatal("ReplaceMember must NOT be called for a mid-replace slot")
+	}
+}
+
 // TestExpandLocalPartitions_RetryAfterAddMemberSucceeded simulates a retry
 // where AddMember succeeded on a prior call but ReplaceMember was not reached.
 // The replacement partition is now a spare member. The function must skip
