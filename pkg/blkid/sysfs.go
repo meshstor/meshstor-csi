@@ -440,9 +440,13 @@ func readMemberState(memberDir string) string {
 	return state
 }
 
-func getMDDeviceState(deviceName string, holders []string) string {
+// memberSysfsDir returns the sysfs dev-<member> directory for deviceName as a
+// member of its MD holder array, or "" if deviceName is an array itself or has
+// no MD holder. Pure string construction shared by getMDDeviceState and
+// getMDMemberSlot; locked by an exact-path unit test.
+func memberSysfsDir(deviceName string, holders []string) string {
 	if IsMDArrayName(deviceName) {
-		return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName), "array_state"))
+		return ""
 	}
 
 	mdDeviceName := ""
@@ -456,9 +460,37 @@ func getMDDeviceState(deviceName string, holders []string) string {
 		return ""
 	}
 
-	memberDir := filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, MDSysfsSubdir(mdDeviceName), "dev-"+filepath.Base(deviceName))
+	return filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, MDSysfsSubdir(mdDeviceName), "dev-"+filepath.Base(deviceName))
+}
+
+func getMDDeviceState(deviceName string, holders []string) string {
+	if IsMDArrayName(deviceName) {
+		return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName), "array_state"))
+	}
+
+	memberDir := memberSysfsDir(deviceName, holders)
+	if memberDir == "" {
+		return ""
+	}
 
 	return readMemberState(memberDir)
+}
+
+// getMDMemberSlot returns deviceName's slot within its MD holder array, or -1
+// when it has no positioned slot (array itself, no MD holder, or absent/none
+// slot). Path-builder paralleling getMDDeviceState.
+func getMDMemberSlot(deviceName string, holders []string) int {
+	memberDir := memberSysfsDir(deviceName, holders)
+	if memberDir == "" {
+		return -1
+	}
+
+	slot, err := strconv.Atoi(readSysfsFile(filepath.Join(memberDir, "slot")))
+	if err != nil {
+		return -1
+	}
+
+	return slot
 }
 
 func getMDDeviceAction(mdDeviceName string) string {
@@ -581,6 +613,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		DeviceType:             deviceType,
 		MDMembers:              mdMembers,
 		Holders:                holders,
+		Slot:                   getMDMemberSlot(deviceName, holders),
 		Size:                   GetDeviceSize(deviceName),
 		Model:                  getDeviceModel(deviceName),
 		Serial:                 getDeviceSerial(deviceName),

@@ -46,6 +46,7 @@ type DeviceInfo struct {
 	MDMembers              map[string]string
 	LogicalSectorSize      uint16
 	Holders                []string
+	Slot                   int
 }
 
 const (

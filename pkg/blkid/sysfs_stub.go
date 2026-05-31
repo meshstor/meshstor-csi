@@ -98,6 +98,10 @@ func getMDDeviceState(deviceName string, holders []string) string {
 	return ""
 }
 
+func getMDMemberSlot(deviceName string, holders []string) int {
+	return -1
+}
+
 func getMDDeviceAction(mdDeviceName string) string {
 	return ""
 }
