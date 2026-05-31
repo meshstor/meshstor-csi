@@ -309,6 +309,7 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 	observed := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
 	for _, entry := range FilterObservedPartitions(latest.Status.Partitions) {
 		partitionFound := false
+		partitionSlot := -1
 		var newState string
 		for _, device := range devices {
 			if !slices.Contains(device.Holders, mdDeviceName) {
@@ -318,6 +319,7 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 				continue
 			}
 			partitionFound = true
+			partitionSlot = device.Slot
 
 			// valid states from https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L2984-L3024
 			switch {
@@ -372,10 +374,12 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 				"state", newState)
 		}
 
+		slot := partitionSlot
 		observed = append(observed, meshstorv1.MeshStorVolumePartition{
 			NodeID:            entry.NodeID,
 			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
 			State:             newState,
+			Slot:              &slot,
 			UpdatedAt:         updatedAt,
 		})
 	}
@@ -776,6 +780,13 @@ func (c *Client) ApplyVolumeIntentPartition(
 	name string,
 	partition meshstorv1.MeshStorVolumePartition,
 ) error {
+	// Slot is observed-only; intent must never claim it. Callers that re-apply a
+	// partition read from the CR (RequestVolumePartitionStateUpdate,
+	// UpdatePartitionSize, reconciler re-adds) would otherwise carry the
+	// observed-written slot into the intent apply body and force-seize .slot
+	// ownership, breaking the intent/observed split.
+	partition.Slot = nil
+
 	if partition.UpdatedAt == nil {
 		now := metav1.Time{Time: time.Now()}
 		partition.UpdatedAt = &now
@@ -868,6 +879,9 @@ func NewVolumeStatusApplyObj(name string, partitions []meshstorv1.MeshStorVolume
 			// which accepts only JSON primitives and would panic on a resource.Quantity
 			// struct (it does not invoke MarshalJSON). Reduce to the string form.
 			entry["size"] = partition.Size.String()
+		}
+		if partition.Slot != nil {
+			entry["slot"] = int64(*partition.Slot)
 		}
 		if partition.UpdatedAt != nil {
 			entry["updatedAt"] = partition.UpdatedAt.UTC().Format(time.RFC3339)

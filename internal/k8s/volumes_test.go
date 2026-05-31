@@ -565,3 +565,33 @@ func TestNewVolumeStatusApplyObjSizeIsString(t *testing.T) {
 	require.True(t, ok, "size entry is %T, want string (unstructured rejects Quantity structs)", entry["size"])
 	assert.Equal(t, "6Gi", size)
 }
+
+// TestNewVolumeStatusApplyObjSlot pins that Slot is emitted into the apply
+// payload as an int64 only when the pointer is set, and omitted when nil. The
+// guard is what keeps a nil-Slot (intent) partition from claiming .slot.
+func TestNewVolumeStatusApplyObjSlot(t *testing.T) {
+	t.Parallel()
+
+	slotZero := 0
+	parts := []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, Slot: &slotZero},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2}, // Slot nil
+	}
+	obj := k8s.NewVolumeStatusApplyObj("vol-1", parts)
+
+	items, found, err := unstructured.NestedSlice(obj.Object, "status", "partitions")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Len(t, items, 2)
+
+	withSlot, withSlotOK := items[0].(map[string]any)
+	require.True(t, withSlotOK, "entry is %T, want map[string]any", items[0])
+	slot, slotOK := withSlot["slot"].(int64)
+	require.True(t, slotOK, "slot entry is %T, want int64 (slot 0 must not be omitted)", withSlot["slot"])
+	assert.Equal(t, int64(0), slot)
+
+	withoutSlot, withoutSlotOK := items[1].(map[string]any)
+	require.True(t, withoutSlotOK, "entry is %T, want map[string]any", items[1])
+	_, present := withoutSlot["slot"]
+	assert.False(t, present, "nil Slot must not be serialized")
+}
