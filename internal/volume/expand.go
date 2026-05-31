@@ -29,15 +29,23 @@ var (
 	errNoTransportFound        = errors.New("no transport found")
 )
 
-// ExpandRemotePartitions creates expansion partitions on the local node for a
-// remote volume that is in PhaseExpanding. For each local partition that is
-// undersized relative to the target capacity, it creates a new partition of
-// the target size and adds it to the CR as StateCreated. The function
-// is idempotent: it uses a count-based guard (non-Deleting entries for this
-// node > StripeWidth) to detect expansion already in flight, and a
-// find-or-create pattern to recover from CR update failures.
+// ExpandRemotePartitions expands the provider's local partitions for a remote
+// volume in PhaseExpanding, in two separate passes:
 //
-//nolint:funlen // it is just long, not complex
+//  1. PROVISION — for each stripe slot with no at-target partition on disk
+//     (slotsNeedingExpansion), grow the undersized original in place (and
+//     re-export it) or stage an at-target same-YY spare.
+//  2. REGISTER — an idempotent sweep: every at-target on-disk partition whose
+//     CR entry is not yet at-target is registered via UpdateVolumeLocalPartition
+//     (matched by UUID, so re-registering is a no-op). The reconciler then
+//     exports it.
+//
+// The passes are separate on purpose: gating registration by "slot satisfied on
+// disk" would orphan a partition created on disk but not yet registered when a
+// crash interrupts — the findOrStageExpansionSpare reuse window. Pass 2 ensures
+// such a partition always reaches the CR on a later reconcile.
+//
+//nolint:funlen // two clearly-delimited passes
 func ExpandRemotePartitions(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -56,75 +64,111 @@ func ExpandRemotePartitions(
 
 	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
 
-	for _, partition := range volumeCR.Status.Partitions {
-		if partition.NodeID != localNode.NodeID || partition.State != k8s.StateSynced {
-			continue
-		}
+	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		return fmt.Errorf("failed to find partitions by volume ID: %w", err)
+	}
 
-		if partition.Size.Value() > 0 && uint64(partition.Size.Value()) >= targetSize { //nolint:gosec // negative Size treated as undersized
-			continue
-		}
-
-		// Count-based idempotency: if non-Deleting entries for this node
-		// exceed StripeWidth, expansion is already in flight.
-		if countNonDeletingPartitions(volumeCR.Status.Partitions, localNode.NodeID) > stripeWidth {
-			return nil
-		}
-
-		// Try in-place growth first
-		grown, err := tryGrowPartition(ctx, k8sClient, volumeCR, partition, targetSize, localNode, remoteNode)
-		if err != nil {
-			return err
+	// Pass 1 — PROVISION each slot that lacks an at-target partition on disk.
+	for _, yy := range slotsNeedingExpansion(localPartitions, targetSize, stripeWidth) {
+		grown, growErr := tryGrowProviderSlot(ctx, k8sClient, volumeCR, yy, targetSize, localNode, remoteNode)
+		if growErr != nil {
+			return growErr
 		}
 		if grown {
 			continue
 		}
 
-		// Find-or-create: check disk for existing expansion partition,
-		// preserving this member's per-node slot index.
-		oldYY, ok := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
-		if !ok {
-			return fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, partition.PartitionUUID)
+		_, stageErr := findOrStageExpansionSpare(ctx, volumeCR, localNode, targetSize, yy)
+		if stageErr != nil {
+			return fmt.Errorf("failed to find or stage expansion spare: %w", stageErr)
 		}
+	}
 
-		expansionPartition, err := findOrStageExpansionSpare(ctx, volumeCR, localNode, targetSize, oldYY)
-		if err != nil {
-			return fmt.Errorf("failed to find or create expansion partition: %w", err)
+	// Re-read disk so the register sweep sees partitions just provisioned.
+	localPartitions, err = volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		return fmt.Errorf("failed to re-read partitions before register: %w", err)
+	}
+
+	// Pass 2 — REGISTER every at-target on-disk partition not yet at-target in the CR.
+	for i := range localPartitions {
+		partition := &localPartitions[i]
+		if partition.Size < targetSize {
+			continue
 		}
-
-		// Add to CR as StateCreated — picks up spare NSID from pre-allocated 2x pool
-		updatedCR, err := k8sClient.UpdateVolumeLocalPartition(
+		if crHasAtTargetEntry(volumeCR, localNode.NodeID, partition.PartitionUUID, targetSize) {
+			continue
+		}
+		updatedCR, updateErr := k8sClient.UpdateVolumeLocalPartition(
 			ctx, volumeCR, localNode.NodeID,
-			expansionPartition.PartitionUUID,
+			partition.PartitionUUID,
 			k8s.StateCreated,
-			int64(expansionPartition.Size), //nolint:gosec // size is always positive
+			int64(partition.Size), //nolint:gosec // size is always positive
 		)
-		if err != nil {
-			return fmt.Errorf("failed to update volume CR with expansion partition: %w", err)
+		if updateErr != nil {
+			return fmt.Errorf("failed to update volume CR with expansion partition: %w", updateErr)
 		}
 		volumeCR = updatedCR
 		csilog.LogInfoS(ctx, "registered remote expansion partition in CR",
-			"partition", nvmeof.NicePartitionName(*expansionPartition, localNode.NodeID),
-			"sizeBytes", expansionPartition.Size,
+			"partition", nvmeof.NicePartitionName(*partition, localNode.NodeID),
+			"sizeBytes", partition.Size,
 		)
 	}
 
 	return nil
 }
 
-// countNonDeletingPartitions counts partition entries for a node that are not
-// in StateDeleting. Used for count-based idempotency — if the count exceeds
-// StripeWidth, an expansion is already in flight regardless of the exact
-// state (StateCreated may have transitioned to StateSyncing).
-func countNonDeletingPartitions(partitions []meshstorv1.MeshStorVolumePartition, nodeID string) int {
-	count := 0
-	for _, p := range partitions {
-		if p.NodeID == nodeID && p.State != k8s.StateDeleting {
-			count++
+// tryGrowProviderSlot grows the undersized original partition for stripe slot yy
+// in place (and re-exports it), if such a StateSynced original exists in the CR
+// for this node. Returns true when it grew (the slot is now satisfied), false
+// when there is no growable original for yy or the grow was not possible — the
+// caller then stages a spare.
+func tryGrowProviderSlot(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	yy int,
+	targetSize uint64,
+	localNode nodeinfo.NodeInfo,
+	remoteNode nodeinfo.NodeInfo,
+) (bool, error) {
+	var original *meshstorv1.MeshStorVolumePartition
+	for i := range volumeCR.Status.Partitions {
+		entry := &volumeCR.Status.Partitions[i]
+		if entry.NodeID != localNode.NodeID {
+			continue
+		}
+		seq, ok := volumeid.PartitionUUIDSeq(entry.PartitionUUID)
+		if ok && seq == yy && entry.State == k8s.StateSynced {
+			original = entry
+
+			break
+		}
+	}
+	if original == nil {
+		return false, nil
+	}
+
+	return tryGrowPartition(ctx, k8sClient, volumeCR, *original, targetSize, localNode, remoteNode)
+}
+
+// crHasAtTargetEntry reports whether the CR already records a non-deleting,
+// at-target partition with this UUID for nodeID.
+func crHasAtTargetEntry(volumeCR *meshstorv1.MeshStorVolume, nodeID, partitionUUID string, targetSize uint64) bool {
+	for _, entry := range volumeCR.Status.Partitions {
+		if entry.NodeID != nodeID || entry.PartitionUUID != partitionUUID {
+			continue
+		}
+		if entry.State == k8s.StateDeleting {
+			continue
+		}
+		if entry.Size.Value() > 0 && uint64(entry.Size.Value()) >= targetSize { //nolint:gosec // negative Size treated as undersized
+			return true
 		}
 	}
 
-	return count
+	return false
 }
 
 // tryGrowPartition attempts to grow an existing partition in place to the

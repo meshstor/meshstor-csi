@@ -31,39 +31,7 @@ func TestExpandRemotePartitions_SkipsWhenNotExpanding(t *testing.T) {
 	}
 }
 
-func TestExpandRemotePartitions_SkipsWhenExpansionInFlight(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Name = "pvc-test-volume"
-	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI) // 2 GiB target
-	volumeCR.Spec.StripeWidth = 1
-	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
-	volumeCR.Status.Phase = k8s.PhaseExpanding
-	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-old", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-		{NodeID: "node-a", PartitionUUID: "uuid-new", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
-	}
-
-	// nonDeletingCount for node-a = 2, StripeWidth = 1 → 2 > 1 → skip
-	err := ExpandRemotePartitions(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	// Verify no new partitions were added (count stays at 2)
-	count := 0
-	for _, p := range volumeCR.Status.Partitions {
-		if p.NodeID == "node-a" { //nolint:goconst // test value, not worth a constant
-			count++
-		}
-	}
-	if count != 2 {
-		t.Fatalf("expected 2 partitions for node-a, got %d", count)
-	}
-}
-
-func TestExpandRemotePartitions_SkipsWhenPartitionAlreadyCorrectSize(t *testing.T) {
-	t.Parallel()
+func TestExpandRemotePartitions_SkipsWhenSlotAtTargetOnDisk(t *testing.T) { //nolint:paralleltest // gomonkey
 	ctx := context.Background()
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-volume"
@@ -72,8 +40,55 @@ func TestExpandRemotePartitions_SkipsWhenPartitionAlreadyCorrectSize(t *testing.
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+		{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
 	}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, ParentName: "nvme0n1"},
+			}, nil
+		})
+	createCalled := false
+	patches.ApplyFunc(createExpansionPartition,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ []blkid.DeviceInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			createCalled = true
+			return nil, nil //nolint:nilnil // test stub
+		})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandRemotePartitions(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if createCalled {
+		t.Fatal("createExpansionPartition must NOT be called when the slot is at target on disk")
+	}
+}
+
+func TestExpandRemotePartitions_SkipsWhenPartitionAlreadyCorrectSize(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-test-volume"
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI) // 1 GiB target
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	volumeCR.Status.Phase = k8s.PhaseExpanding
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
+	}
+
+	// The single slot is already at target on disk, and the CR entry already
+	// records it at target with a matching UUID, so neither pass acts.
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, ParentName: "nvme0n1"},
+			}, nil
+		})
+	t.Cleanup(patches.Reset)
 
 	err := ExpandRemotePartitions(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
 	if err != nil {
@@ -107,12 +122,20 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 
 	patches := gomonkey.NewPatches()
 
-	// FindPartitionsByVolumeID: return only the old partition (no existing expansion on disk)
+	// FindPartitionsByVolumeID: before the create, only the undersized original
+	// is on disk; after createPartitionsOnDevices runs, the re-read (Pass 2)
+	// also sees the freshly staged at-target spare so it can be registered.
+	created := false
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
 		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
-			return []blkid.DeviceInfo{
+			disk := []blkid.DeviceInfo{
 				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, ParentName: "nvme0n1"},
-			}, nil
+			}
+			if created {
+				disk = append(disk, blkid.DeviceInfo{Name: "nvme0n1p5", PartitionUUID: "uuid-new", Size: 2 << 30, ParentName: "nvme0n1"})
+			}
+
+			return disk, nil
 		})
 
 	// selectAvailableDevices: return a device with enough space, and assert the
@@ -131,6 +154,8 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 	// createPartitionsOnDevices: return a new expansion partition
 	patches.ApplyFunc(createPartitionsOnDevices,
 		func(_ context.Context, _ string, _ string, _ []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, _ int, _ bool, _ int) ([]blkid.DeviceInfo, error) {
+			created = true
+
 			return []blkid.DeviceInfo{
 				{Name: "nvme0n1p5", PartitionUUID: "uuid-new", Size: 2 << 30, ParentName: "nvme0n1"},
 			}, nil
@@ -230,51 +255,6 @@ func TestExpandRemotePartitions_FindsExistingPartitionOnDisk(t *testing.T) { //n
 	}
 	if capturedUUID != "77777701-bbbb-44a4-9b2a-07d927c803a7" {
 		t.Fatalf("expected to reuse uuid-existing, got %s", capturedUUID)
-	}
-}
-
-func TestCountNonDeletingPartitions(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name       string
-		partitions []meshstorv1.MeshStorVolumePartition
-		nodeID     string
-		want       int
-	}{
-		{
-			name:       "empty",
-			partitions: nil,
-			nodeID:     "node-a",
-			want:       0,
-		},
-		{
-			name: "counts_non_deleting",
-			partitions: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: "node-a", State: k8s.StateSynced},
-				{NodeID: "node-a", State: k8s.StateCreated},
-				{NodeID: "node-a", State: k8s.StateDeleting},
-				{NodeID: "node-b", State: k8s.StateSynced},
-			},
-			nodeID: "node-a",
-			want:   2,
-		},
-		{
-			name: "all_deleting",
-			partitions: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: "node-a", State: k8s.StateDeleting},
-			},
-			nodeID: "node-a",
-			want:   0,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := countNonDeletingPartitions(tt.partitions, tt.nodeID)
-			if got != tt.want {
-				t.Fatalf("countNonDeletingPartitions()=%d, want %d", got, tt.want)
-			}
-		})
 	}
 }
 
