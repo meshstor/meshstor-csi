@@ -240,8 +240,8 @@ func growMembersInPlace(
 //     a replacement operation (WantReplacement or unsynced replacement) are
 //     skipped. GrowPartition returns nil if already at target size.
 //  2. Create replacement partitions for the deficit. Re-reads disk to count
-//     partitions at target size. Uses findOrCreateExpansionPartition (from
-//     expand.go) which reuses unregistered partitions found on disk.
+//     partitions at target size. Uses findOrStageExpansionSpare (from
+//     expand.go) which reuses any same-YY at-target partition found on disk.
 //  3. Initiate mdadm --replace for each undersized member that is not already
 //     being replaced. Pairs each with a non-member replacement partition.
 //
@@ -297,7 +297,7 @@ func ExpandLocalPartitions(
 			return fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, member.PartitionUUID)
 		}
 
-		expansionPartition, createErr := findOrCreateExpansionPartition(ctx, volumeCR, localNode, targetSize, oldYY)
+		expansionPartition, createErr := findOrStageExpansionSpare(ctx, volumeCR, localNode, targetSize, oldYY)
 		if createErr != nil {
 			return fmt.Errorf("failed to find or create expansion partition: %w", createErr)
 		}

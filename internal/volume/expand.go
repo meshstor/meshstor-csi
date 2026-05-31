@@ -87,7 +87,7 @@ func ExpandRemotePartitions(
 			return fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, partition.PartitionUUID)
 		}
 
-		expansionPartition, err := findOrCreateExpansionPartition(ctx, volumeCR, localNode, targetSize, oldYY)
+		expansionPartition, err := findOrStageExpansionSpare(ctx, volumeCR, localNode, targetSize, oldYY)
 		if err != nil {
 			return fmt.Errorf("failed to find or create expansion partition: %w", err)
 		}
@@ -200,10 +200,14 @@ func tryGrowPartition(
 	return true, nil
 }
 
-// findOrCreateExpansionPartition checks disk for an existing partition that
-// matches expansion criteria (correct volume, target size, UUID not in CR).
-// If not found, creates a new partition of the target size.
-func findOrCreateExpansionPartition(
+// findOrStageExpansionSpare returns an at-target same-YY partition for the slot,
+// reusing any on-disk same-YY partition at or above targetSize (registered in
+// the CR or not), else creating one with the pinned YY. Dropping the old
+// "not yet in CR" (!crUUIDs) filter is load-bearing for idempotency: a spare
+// created+registered but not yet replaced/exported must be REUSED on re-entry,
+// not skipped (which would mint a duplicate). The create branch is unchanged
+// (same-drive-preferred device selection, pinned YY).
+func findOrStageExpansionSpare(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 	localNode nodeinfo.NodeInfo,
@@ -215,20 +219,12 @@ func findOrCreateExpansionPartition(
 		return nil, fmt.Errorf("failed to find partitions by volume ID: %w", err)
 	}
 
-	// Check for existing expansion partition on disk that isn't in CR yet
-	crUUIDs := make(map[string]bool, len(volumeCR.Status.Partitions))
-	for _, p := range volumeCR.Status.Partitions {
-		if p.PartitionUUID != "" {
-			crUUIDs[p.PartitionUUID] = true
-		}
-	}
-
-	// Reuse a leftover spare only if its YY matches the member being expanded,
-	// so the preserved per-node slot index stays consistent across retries.
+	// Reuse ANY same-YY partition at or above target size. No !crUUIDs filter:
+	// a registered-but-not-yet-replaced spare must be reused, not duplicated.
 	for i := range localPartitions {
 		candidate := &localPartitions[i]
 		seq, ok := volumeid.PartitionUUIDSeq(candidate.PartitionUUID)
-		if candidate.Size >= targetSize && !crUUIDs[candidate.PartitionUUID] && ok && seq == oldYY {
+		if candidate.Size >= targetSize && ok && seq == oldYY {
 			csilog.LogInfoS(ctx, "found existing expansion partition on disk",
 				"partition", nvmeof.NicePartitionName(*candidate, localNode.NodeID))
 
@@ -236,7 +232,7 @@ func findOrCreateExpansionPartition(
 		}
 	}
 
-	// No existing expansion partition found — create one
+	// No existing expansion partition found — create one (pinned YY, same-drive preferred).
 	return createExpansionPartition(ctx, volumeCR, localNode, localPartitions, targetSize, oldYY)
 }
 
