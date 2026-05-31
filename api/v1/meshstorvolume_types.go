@@ -60,6 +60,7 @@ type MeshStorVolumePartition struct {
 	NVMEoFNamespaceID uint32            `json:"nvmeofNamespaceID"`       //nolint:tagliatelle // CRD renders as int32 (OpenAPI limit, values in [1,8192])
 	State             string            `json:"state,omitempty"`
 	Size              resource.Quantity `json:"size,omitempty"`
+	Slot              *int              `json:"slot,omitempty"`
 	UpdatedAt         *metav1.Time      `json:"updatedAt,omitempty"`
 }
 

@@ -169,6 +169,11 @@ func (in *MeshStorVolumeList) DeepCopyObject() runtime.Object {
 func (in *MeshStorVolumePartition) DeepCopyInto(out *MeshStorVolumePartition) {
 	*out = *in
 	out.Size = in.Size.DeepCopy()
+	if in.Slot != nil {
+		in, out := &in.Slot, &out.Slot
+		*out = new(int)
+		**out = **in
+	}
 	if in.UpdatedAt != nil {
 		in, out := &in.UpdatedAt, &out.UpdatedAt
 		*out = (*in).DeepCopy()
