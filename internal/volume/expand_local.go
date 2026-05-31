@@ -245,7 +245,7 @@ func growMembersInPlace(
 //  3. Initiate mdadm --replace for each undersized member that is not already
 //     being replaced. Pairs each with a non-member replacement partition.
 //
-//nolint:funlen,cyclop // orchestration function with clear sequential steps
+//nolint:funlen,cyclop,gocognit // orchestration function with clear sequential steps
 func ExpandLocalPartitions(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -288,11 +288,16 @@ func ExpandLocalPartitions(
 		return err
 	}
 
-	resizedCount := countResizedPartitions(allLocalPartitions, targetSize)
-	neededCount := stripeWidth - resizedCount
+	mdMembersForCreate := filterMDMembers(allLocalPartitions, mdDevice)
+	undersizedForCreate := filterUndersizedNotReplacing(mdMembersForCreate, targetSize)
 
-	for range neededCount {
-		expansionPartition, createErr := findOrCreateExpansionPartition(ctx, volumeCR, localNode, targetSize)
+	for _, member := range undersizedForCreate {
+		oldYY, ok := volumeid.PartitionUUIDSeq(member.PartitionUUID)
+		if !ok {
+			return fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, member.PartitionUUID)
+		}
+
+		expansionPartition, createErr := findOrCreateExpansionPartition(ctx, volumeCR, localNode, targetSize, oldYY)
 		if createErr != nil {
 			return fmt.Errorf("failed to find or create expansion partition: %w", createErr)
 		}
@@ -332,12 +337,18 @@ func ExpandLocalPartitions(
 	}
 
 	candidates := filterReplacementCandidates(allLocalPartitions, mdDevice, targetSize)
-	if len(candidates) < len(undersized) {
-		return fmt.Errorf("%w: have %d but need %d", ErrNotEnoughReplacements, len(candidates), len(undersized))
-	}
 
-	for i, member := range undersized {
-		replacement := candidates[i]
+	for _, member := range undersized {
+		memberYY, ok := volumeid.PartitionUUIDSeq(member.PartitionUUID)
+		if !ok {
+			return fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, member.PartitionUUID)
+		}
+
+		replacement := findCandidateBySeq(candidates, memberYY)
+		if replacement == nil {
+			// Strict: no same-YY spare ready yet — wait for the next reconcile.
+			continue
+		}
 
 		// Skip AddMember if already a member (e.g. added on a prior call
 		// that failed before ReplaceMember).
@@ -360,12 +371,25 @@ func ExpandLocalPartitions(
 		}
 		csilog.LogInfoS(ctx, "initiated expansion partition replacement",
 			"oldPartition", nvmeof.NicePartitionName(member, localNode.NodeID),
-			"newPartition", nvmeof.NicePartitionName(replacement, localNode.NodeID),
+			"newPartition", nvmeof.NicePartitionName(*replacement, localNode.NodeID),
 		)
 
 		err = k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, member.PartitionUUID, k8s.StateReplacing)
 		if err != nil {
 			return fmt.Errorf("failed to mark partition %s as Replacing: %w", member.PartitionUUID, err)
+		}
+	}
+
+	return nil
+}
+
+// findCandidateBySeq returns the replacement candidate whose partition UUID
+// carries slot index wantYY, or nil if none is present (strict YY matching).
+func findCandidateBySeq(candidates []blkid.DeviceInfo, wantYY int) *blkid.DeviceInfo {
+	for i := range candidates {
+		seq, ok := volumeid.PartitionUUIDSeq(candidates[i].PartitionUUID)
+		if ok && seq == wantYY {
+			return &candidates[i]
 		}
 	}
 

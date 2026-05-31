@@ -356,11 +356,16 @@ func findExpansionReplacementPair(
 			continue // not undersized
 		}
 
-		// Find expansion partition from the SAME node — either idle spare (replicaCount >= 2)
-		// or in_sync member that meets target size (replicaCount == 1, after rebuild)
-		spare := findExpansionMemberFromNode(mdDevice, deviceByName, partitionByUUID, partition.NodeID, targetSize, volumeCR.Spec.ReplicaCount)
+		// Find expansion partition from the SAME node with the SAME per-node
+		// slot index YY — either idle spare (replicaCount >= 2) or in_sync member
+		// that meets target size (replicaCount == 1, after rebuild).
+		wantYY, ok := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
+		if !ok {
+			continue
+		}
+		spare := findExpansionMemberFromNode(mdDevice, deviceByName, partitionByUUID, partition.NodeID, targetSize, volumeCR.Spec.ReplicaCount, wantYY)
 		if spare == "" {
-			continue // expansion partition not in MD yet for this node
+			continue // matching-YY expansion partition not in MD yet for this node
 		}
 
 		return partition, spare
@@ -380,6 +385,7 @@ func findExpansionMemberFromNode(
 	nodeID string,
 	targetSize uint64,
 	replicaCount int,
+	wantYY int,
 ) string {
 	// First pass: look for idle spare (pre-rebuild, replicaCount >= 2)
 	for memberName, memberState := range mdDevice.MDMembers {
@@ -387,7 +393,7 @@ func findExpansionMemberFromNode(
 			continue
 		}
 
-		if name := matchExpansionMember(memberName, deviceByName, partitionByUUID, nodeID, targetSize); name != "" {
+		if name := matchExpansionMember(memberName, deviceByName, partitionByUUID, nodeID, targetSize, wantYY); name != "" {
 			return name
 		}
 	}
@@ -403,7 +409,7 @@ func findExpansionMemberFromNode(
 				continue // already checked above
 			}
 
-			if name := matchExpansionMember(memberName, deviceByName, partitionByUUID, nodeID, targetSize); name != "" {
+			if name := matchExpansionMember(memberName, deviceByName, partitionByUUID, nodeID, targetSize, wantYY); name != "" {
 				return name
 			}
 		}
@@ -413,16 +419,22 @@ func findExpansionMemberFromNode(
 }
 
 // matchExpansionMember checks if a given MD member is an expansion partition
-// from the specified node that meets the target size.
+// from the specified node, with per-node slot index wantYY, that meets the
+// target size.
 func matchExpansionMember(
 	memberName string,
 	deviceByName map[string]blkid.DeviceInfo,
 	partitionByUUID map[string]*meshstorv1.MeshStorVolumePartition,
 	nodeID string,
 	targetSize uint64,
+	wantYY int,
 ) string {
 	device, found := deviceByName[memberName]
 	if !found {
+		return ""
+	}
+	seq, ok := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+	if !ok || seq != wantYY {
 		return ""
 	}
 

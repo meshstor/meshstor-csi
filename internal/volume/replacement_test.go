@@ -962,12 +962,12 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 				"nvme1n1":   "in_sync",
 			},
 			partitions: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+				{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+				{NodeID: "node-b", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
 			},
 			deviceByName: map[string]blkid.DeviceInfo{
-				"nvme0n1p3": {Name: "nvme0n1p3", PartitionUUID: "uuid-a"},
-				"nvme1n1":   {Name: "nvme1n1", PartitionUUID: "uuid-b"},
+				"nvme0n1p3": {Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				"nvme1n1":   {Name: "nvme1n1", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
 			},
 			wantOldUUID: "",
 			wantSpare:   "",
@@ -980,16 +980,16 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 				expansionSpare: "spare,idle-spare",
 			},
 			partitions: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-				{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
+				{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+				{NodeID: "node-b", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+				{NodeID: "node-a", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
 			},
 			deviceByName: map[string]blkid.DeviceInfo{
-				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "uuid-old-a"},
-				"nvme1n1":      {Name: "nvme1n1", PartitionUUID: "uuid-b"},
-				expansionSpare: {Name: expansionSpare, PartitionUUID: "uuid-new-a"},
+				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				"nvme1n1":      {Name: "nvme1n1", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+				expansionSpare: {Name: expansionSpare, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"},
 			},
-			wantOldUUID: "uuid-old-a",
+			wantOldUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7",
 			wantSpare:   expansionSpare,
 		},
 		{
@@ -1000,16 +1000,16 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 				expansionSpare: "spare,idle-spare",
 			},
 			partitions: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-				{NodeID: "node-b", PartitionUUID: "uuid-new-b", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
+				{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+				{NodeID: "node-b", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+				{NodeID: "node-b", PartitionUUID: "77777702-dddd-44a4-9b2a-07d927c803a7", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
 			},
 			deviceByName: map[string]blkid.DeviceInfo{
-				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "uuid-a"},
-				"nvme1n1":      {Name: "nvme1n1", PartitionUUID: "uuid-b"},
-				expansionSpare: {Name: expansionSpare, PartitionUUID: "uuid-new-b"},
+				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				"nvme1n1":      {Name: "nvme1n1", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+				expansionSpare: {Name: expansionSpare, PartitionUUID: "77777702-dddd-44a4-9b2a-07d927c803a7"},
 			},
-			wantOldUUID: "uuid-b",
+			wantOldUUID: "77777702-cccc-44a4-9b2a-07d927c803a7",
 			wantSpare:   expansionSpare,
 		},
 		{
@@ -1020,14 +1020,14 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 				expansionSpare: "in_sync",
 			},
 			partitions: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-				{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
+				{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+				{NodeID: "node-a", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
 			},
 			deviceByName: map[string]blkid.DeviceInfo{
-				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "uuid-old-a"},
-				expansionSpare: {Name: expansionSpare, PartitionUUID: "uuid-new-a"},
+				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				expansionSpare: {Name: expansionSpare, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"},
 			},
-			wantOldUUID: "uuid-old-a",
+			wantOldUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7",
 			wantSpare:   expansionSpare,
 		},
 		{
@@ -1039,14 +1039,14 @@ func TestFindExpansionReplacementPair(t *testing.T) {
 				expansionSpare: "in_sync",
 			},
 			partitions: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-				{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
+				{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+				{NodeID: "node-b", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+				{NodeID: "node-a", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
 			},
 			deviceByName: map[string]blkid.DeviceInfo{
-				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "uuid-old-a"},
-				"nvme1n1":      {Name: "nvme1n1", PartitionUUID: "uuid-b"},
-				expansionSpare: {Name: expansionSpare, PartitionUUID: "uuid-new-a"},
+				"nvme0n1p3":    {Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				"nvme1n1":      {Name: "nvme1n1", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+				expansionSpare: {Name: expansionSpare, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"},
 			},
 			wantOldUUID: "",
 			wantSpare:   "",
@@ -1098,9 +1098,9 @@ func TestProcessPartitionReplacement_ExpansionReplace(t *testing.T) { //nolint:p
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-old-a", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-		{NodeID: "node-b", PartitionUUID: "uuid-old-b", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-		{NodeID: "node-a", PartitionUUID: "uuid-new-a", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
+		{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+		{NodeID: "node-b", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+		{NodeID: "node-a", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
 	}
 
 	mdDevice := blkid.DeviceInfo{
@@ -1118,9 +1118,9 @@ func TestProcessPartitionReplacement_ExpansionReplace(t *testing.T) { //nolint:p
 	patches.ApplyFunc(devicecache.GetDevices,
 		func(_ context.Context) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{
-				{Name: "nvme0n1p3", PartitionUUID: "uuid-old-a"},
-				{Name: "nvme1n1", PartitionUUID: "uuid-old-b"},
-				{Name: testDevice2n1, PartitionUUID: "uuid-new-a"},
+				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+				{Name: testDevice2n1, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"},
 			}, nil
 		})
 
@@ -1156,7 +1156,7 @@ func TestProcessPartitionReplacement_ExpansionReplace(t *testing.T) { //nolint:p
 	if replacedWith != testDevice2n1 {
 		t.Fatalf("expected --with nvme2n1, got %s", replacedWith)
 	}
-	if updatedUUID != "uuid-old-a" {
+	if updatedUUID != "77777701-aaaa-44a4-9b2a-07d927c803a7" {
 		t.Fatalf("expected CR update for uuid-old-a, got %s", updatedUUID)
 	}
 	if updatedState != k8s.StateReplacing {
@@ -1178,8 +1178,8 @@ func TestProcessPartitionReplacement_ExpansionFailRemove(t *testing.T) { //nolin
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-small", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
-		{NodeID: "node-a", PartitionUUID: "uuid-large", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
+		{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+		{NodeID: "node-a", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
 	}
 
 	mdDevice := blkid.DeviceInfo{
@@ -1196,8 +1196,8 @@ func TestProcessPartitionReplacement_ExpansionFailRemove(t *testing.T) { //nolin
 	patches.ApplyFunc(devicecache.GetDevices,
 		func(_ context.Context) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{
-				{Name: "nvme0n1p3", PartitionUUID: "uuid-small"},
-				{Name: testDevice2n1, PartitionUUID: "uuid-large"},
+				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: testDevice2n1, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"},
 			}, nil
 		})
 
@@ -1217,7 +1217,7 @@ func TestProcessPartitionReplacement_ExpansionFailRemove(t *testing.T) { //nolin
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if updatedUUID != "uuid-small" {
+	if updatedUUID != "77777701-aaaa-44a4-9b2a-07d927c803a7" {
 		t.Fatalf("expected CR update for uuid-small, got %s", updatedUUID)
 	}
 	if updatedState != k8s.StateReplacing {

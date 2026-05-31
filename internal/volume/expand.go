@@ -80,8 +80,14 @@ func ExpandRemotePartitions(
 			continue
 		}
 
-		// Find-or-create: check disk for existing expansion partition
-		expansionPartition, err := findOrCreateExpansionPartition(ctx, volumeCR, localNode, targetSize)
+		// Find-or-create: check disk for existing expansion partition,
+		// preserving this member's per-node slot index.
+		oldYY, ok := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
+		if !ok {
+			return fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, partition.PartitionUUID)
+		}
+
+		expansionPartition, err := findOrCreateExpansionPartition(ctx, volumeCR, localNode, targetSize, oldYY)
 		if err != nil {
 			return fmt.Errorf("failed to find or create expansion partition: %w", err)
 		}
@@ -202,6 +208,7 @@ func findOrCreateExpansionPartition(
 	volumeCR *meshstorv1.MeshStorVolume,
 	localNode nodeinfo.NodeInfo,
 	targetSize uint64,
+	oldYY int,
 ) (*blkid.DeviceInfo, error) {
 	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
 	if err != nil {
@@ -216,27 +223,33 @@ func findOrCreateExpansionPartition(
 		}
 	}
 
+	// Reuse a leftover spare only if its YY matches the member being expanded,
+	// so the preserved per-node slot index stays consistent across retries.
 	for i := range localPartitions {
-		if localPartitions[i].Size >= targetSize && !crUUIDs[localPartitions[i].PartitionUUID] {
+		candidate := &localPartitions[i]
+		seq, ok := volumeid.PartitionUUIDSeq(candidate.PartitionUUID)
+		if candidate.Size >= targetSize && !crUUIDs[candidate.PartitionUUID] && ok && seq == oldYY {
 			csilog.LogInfoS(ctx, "found existing expansion partition on disk",
-				"partition", nvmeof.NicePartitionName(localPartitions[i], localNode.NodeID))
+				"partition", nvmeof.NicePartitionName(*candidate, localNode.NodeID))
 
-			return &localPartitions[i], nil
+			return candidate, nil
 		}
 	}
 
 	// No existing expansion partition found — create one
-	return createExpansionPartition(ctx, volumeCR, localNode, localPartitions, targetSize)
+	return createExpansionPartition(ctx, volumeCR, localNode, localPartitions, targetSize, oldYY)
 }
 
 // createExpansionPartition creates a new partition of the target size on a
-// local drive that has enough free space.
+// local drive that has enough free space, preserving the superseded member's
+// per-node slot index oldYY.
 func createExpansionPartition(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 	localNode nodeinfo.NodeInfo,
 	existingPartitions []blkid.DeviceInfo,
 	targetSize uint64,
+	oldYY int,
 ) (*blkid.DeviceInfo, error) {
 	// Find the drives that host existing partitions for this volume
 	existingDrives := make(map[string]bool, len(existingPartitions))
@@ -262,7 +275,7 @@ func createExpansionPartition(
 
 	devicesToTry := append(preferredDevices, otherDevices...) //nolint:gocritic // intentional append to new slice
 
-	newPartitions, err := createPartitionsOnDevices(ctx, volumeCR.Name, localNode.NodeID, devicesToTry, targetSize, existingPartitions, 1, true)
+	newPartitions, err := createPartitionsOnDevices(ctx, volumeCR.Name, localNode.NodeID, devicesToTry, targetSize, existingPartitions, 1, true, oldYY)
 	if err != nil {
 		return nil, err
 	}

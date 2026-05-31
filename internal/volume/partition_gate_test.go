@@ -58,7 +58,7 @@ func TestCreateLocalPartitions_ConsumerNoStateRequestedSkipsCreation(t *testing.
 		})
 	createCalls := 0
 	patches.ApplyFunc(createPartitionsOnDevices,
-		func(_ context.Context, _, _ string, _ []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, _ int, _ bool) ([]blkid.DeviceInfo, error) {
+		func(_ context.Context, _, _ string, _ []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, _ int, _ bool, _ int) ([]blkid.DeviceInfo, error) {
 			createCalls++
 
 			return nil, nil
@@ -113,7 +113,7 @@ func TestCreateLocalPartitions_ConsumerStateRequestedTriggersCreation(t *testing
 		})
 	var sawCount int
 	patches.ApplyFunc(createPartitionsOnDevices,
-		func(_ context.Context, _, _ string, devices []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, count int, _ bool) ([]blkid.DeviceInfo, error) {
+		func(_ context.Context, _, _ string, devices []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, count int, _ bool, _ int) ([]blkid.DeviceInfo, error) {
 			sawCount = count
 
 			created := make([]blkid.DeviceInfo, 0, len(devices))
@@ -167,7 +167,7 @@ func TestCreateLocalPartitions_OwnerGapFill(t *testing.T) {
 		})
 	var sawCount int
 	patches.ApplyFunc(createPartitionsOnDevices,
-		func(_ context.Context, _, _ string, devices []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, count int, _ bool) ([]blkid.DeviceInfo, error) {
+		func(_ context.Context, _, _ string, devices []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, count int, _ bool, _ int) ([]blkid.DeviceInfo, error) {
 			sawCount = count
 
 			created := make([]blkid.DeviceInfo, 0, len(devices))

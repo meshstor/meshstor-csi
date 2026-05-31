@@ -425,12 +425,12 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
 			findCallCount++
 			partitions := []blkid.DeviceInfo{
-				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "uuid-old", Size: 1 << 30},
+				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30},
 			}
 			// After step 2 creates the replacement, include it in subsequent reads
 			if findCallCount > 2 {
 				partitions = append(partitions, blkid.DeviceInfo{
-					Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: "uuid-new", Size: 2 << 30,
+					Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30,
 				})
 			}
 
@@ -450,8 +450,8 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 			return errNoFreeSpaceForExpansion // in-place grow fails
 		})
 	patches.ApplyFunc(findOrCreateExpansionPartition,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64) (*blkid.DeviceInfo, error) {
-			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "uuid-new", Size: 2 << 30}, nil
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
 		})
 	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
 		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
@@ -509,8 +509,8 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
 		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{
-				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "uuid-old", Size: 1 << 30},
-				{Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: "uuid-new", Size: 2 << 30},
+				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30},
+				{Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30},
 			}, nil
 		})
 	// MD device shows nvme1n1p1 as spare — it was added on the prior call.
@@ -530,8 +530,8 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 		})
 	// Step 2 finds existing partition on disk — no new creation needed.
 	patches.ApplyFunc(findOrCreateExpansionPartition,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64) (*blkid.DeviceInfo, error) {
-			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "uuid-new", Size: 2 << 30}, nil
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
 		})
 	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
 		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
@@ -565,5 +565,20 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 	}
 	if !replaceCalled {
 		t.Fatal("expected ReplaceMember to be called")
+	}
+}
+
+func TestFindCandidateBySeq(t *testing.T) {
+	t.Parallel()
+	candidates := []blkid.DeviceInfo{
+		{Name: "nvme7n7p9", PartitionUUID: "77777702-aaaa-44a4-9b2a-07d927c803a7"},
+		{Name: "nvme7n7p8", PartitionUUID: "77777705-bbbb-44a4-9b2a-07d927c803a7"},
+	}
+	got := findCandidateBySeq(candidates, 5)
+	if got == nil || got.Name != "nvme7n7p8" {
+		t.Fatalf("want nvme7n7p8 for YY=5, got %v", got)
+	}
+	if findCandidateBySeq(candidates, 3) != nil {
+		t.Fatal("want nil for absent YY=3 (strict wait)")
 	}
 }

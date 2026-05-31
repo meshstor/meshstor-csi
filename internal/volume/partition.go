@@ -205,6 +205,7 @@ func createPartitionsOnDevices(
 	existingPartitions []blkid.DeviceInfo,
 	maxCount int,
 	tolerateErrors bool,
+	pinnedYY int,
 ) ([]blkid.DeviceInfo, error) {
 	working := slices.Clone(existingPartitions)
 
@@ -214,7 +215,13 @@ func createPartitionsOnDevices(
 			break
 		}
 
-		partitionUUID, partitionLabel, err := volumeid.NewPartitionIdentity(volumeName, working)
+		var partitionUUID, partitionLabel string
+		var err error
+		if pinnedYY > 0 {
+			partitionUUID, partitionLabel, err = volumeid.NewReplacementPartitionIdentity(volumeName, pinnedYY)
+		} else {
+			partitionUUID, partitionLabel, err = volumeid.NewPartitionIdentity(volumeName, working)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -301,7 +308,7 @@ func CreateLocalPartitions(
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 
-	newPartitions, err := createPartitionsOnDevices(volCtx, volumeCR.Name, localNode.NodeID, availableDevices[:remainingCount], partitionSize, localPartitions, remainingCount, false)
+	newPartitions, err := createPartitionsOnDevices(volCtx, volumeCR.Name, localNode.NodeID, availableDevices[:remainingCount], partitionSize, localPartitions, remainingCount, false, 0)
 	if err != nil {
 		return nil, err
 	}

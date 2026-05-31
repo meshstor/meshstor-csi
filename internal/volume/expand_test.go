@@ -102,7 +102,7 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-old", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
+		{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -111,7 +111,7 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
 		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{
-				{Name: "nvme0n1p3", PartitionUUID: "uuid-old", Size: 1 << 30, ParentName: "nvme0n1"},
+				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, ParentName: "nvme0n1"},
 			}, nil
 		})
 
@@ -130,7 +130,7 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 
 	// createPartitionsOnDevices: return a new expansion partition
 	patches.ApplyFunc(createPartitionsOnDevices,
-		func(_ context.Context, _ string, _ string, _ []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, _ int, _ bool) ([]blkid.DeviceInfo, error) {
+		func(_ context.Context, _ string, _ string, _ []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, _ int, _ bool, _ int) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{
 				{Name: "nvme0n1p5", PartitionUUID: "uuid-new", Size: 2 << 30, ParentName: "nvme0n1"},
 			}, nil
@@ -189,7 +189,7 @@ func TestExpandRemotePartitions_FindsExistingPartitionOnDisk(t *testing.T) { //n
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "uuid-old", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
+		{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -198,8 +198,8 @@ func TestExpandRemotePartitions_FindsExistingPartitionOnDisk(t *testing.T) { //n
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
 		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{
-				{Name: "nvme0n1p3", PartitionUUID: "uuid-old", Size: 1 << 30, ParentName: "nvme0n1"},
-				{Name: "nvme0n1p5", PartitionUUID: "uuid-existing", Size: 2 << 30, ParentName: "nvme0n1"},
+				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, ParentName: "nvme0n1"},
+				{Name: "nvme0n1p5", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30, ParentName: "nvme0n1"},
 			}, nil
 		})
 
@@ -228,7 +228,7 @@ func TestExpandRemotePartitions_FindsExistingPartitionOnDisk(t *testing.T) { //n
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if capturedUUID != "uuid-existing" {
+	if capturedUUID != "77777701-bbbb-44a4-9b2a-07d927c803a7" {
 		t.Fatalf("expected to reuse uuid-existing, got %s", capturedUUID)
 	}
 }
