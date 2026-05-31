@@ -10,7 +10,7 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-func TestSlotsNeedingExpansion(t *testing.T) {
+func TestSlotsNeedingExpansion(t *testing.T) { //nolint:funlen // table-driven
 	t.Parallel()
 
 	const target = 2 << 30
