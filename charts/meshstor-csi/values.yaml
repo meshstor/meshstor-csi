@@ -412,13 +412,13 @@ storageClasses:
       # meshstor-md module loaded on every node hosting a member.
       subsystem: "auto"
       # -- mdadm write-intent bitmap mode: `"auto"`, `"internal"`, or
-      # `"lockless"` (default `"auto"`, immutable after creation).
+      # `"lockless"` (default `"internal"`, immutable after creation).
       # `"internal"` writes a portable v5 bitmap that assembles under any
       # md/ms kernel; `"lockless"` writes a v6 llbitmap that requires
       # meshstor-md kernel support and is NOT portable to stock md kernels;
       # `"auto"` lets mdadm choose and may write a lockless bitmap under the
       # `ms` subsystem.
-      bitmap: "auto"
+      bitmap: "internal"
   - name: meshstor-local-storage
     isDefault: false
     reclaimPolicy: Delete
@@ -433,7 +433,7 @@ storageClasses:
       memberMissingTimeout: "900"
       sectorSize: "4096"
       subsystem: "auto"
-      bitmap: "auto"
+      bitmap: "internal"
 
 # `helm test` resources for end-to-end smoke testing.
 tests:

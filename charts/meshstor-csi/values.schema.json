@@ -726,7 +726,7 @@
             "type": "object",
             "properties": {
               "bitmap": {
-                "description": "mdadm write-intent bitmap mode: `\"auto\"`, `\"internal\"`, or `\"lockless\"` (default `\"auto\"`, immutable after creation). `\"internal\"` writes a portable v5 bitmap that assembles under any md/ms kernel; `\"lockless\"` writes a v6 llbitmap that requires meshstor-md kernel support and is NOT portable to stock md kernels; `\"auto\"` lets mdadm choose and may write a lockless bitmap under the `ms` subsystem.",
+                "description": "mdadm write-intent bitmap mode: `\"auto\"`, `\"internal\"`, or `\"lockless\"` (default `\"internal\"`, immutable after creation). `\"internal\"` writes a portable v5 bitmap that assembles under any md/ms kernel; `\"lockless\"` writes a v6 llbitmap that requires meshstor-md kernel support and is NOT portable to stock md kernels; `\"auto\"` lets mdadm choose and may write a lockless bitmap under the `ms` subsystem.",
                 "type": "string"
               },
               "memberMissingTimeout": {

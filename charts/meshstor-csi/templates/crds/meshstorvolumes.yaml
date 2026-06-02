@@ -93,7 +93,7 @@ spec:
                 description: |-
                   Bitmap selects the mdadm write-intent bitmap mode ("auto",
                   "internal", or "lockless"). Legacy CRs may be empty; read via
-                  k8s.EffectiveBitmap which coerces to "auto". Immutable after creation.
+                  k8s.EffectiveBitmap which coerces to "internal". Immutable after creation.
                 type: string
               capacity:
                 anyOf:

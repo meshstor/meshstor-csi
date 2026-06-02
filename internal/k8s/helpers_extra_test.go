@@ -439,8 +439,8 @@ func TestParseVolumeContextString_Bitmap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("absent key: unexpected error: %v", err)
 	}
-	if val != "auto" {
-		t.Fatalf("absent key: got %q, want %q", val, "auto")
+	if val != "internal" {
+		t.Fatalf("absent key: got %q, want %q", val, "internal")
 	}
 
 	for _, value := range []string{"auto", "internal", "lockless"} {
@@ -497,7 +497,7 @@ func TestEffectiveBitmap(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"", "auto"},
+		{"", "internal"},
 		{"auto", "auto"},
 		{"internal", "internal"},
 		{"lockless", "lockless"},

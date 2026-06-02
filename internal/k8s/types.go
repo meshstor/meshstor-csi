@@ -84,7 +84,7 @@ const (
 	SubsystemContextKey              = "subsystem"
 	SubsystemDefaultValue            = "auto"
 	BitmapContextKey                 = "bitmap"
-	BitmapDefaultValue               = "auto"
+	BitmapDefaultValue               = "internal"
 	SectorSizeContextKey             = "sectorSize"
 	SectorSizeDefaultValue           = 4096 // bytes; logical_block_size when StorageClass omits sectorSize
 )
