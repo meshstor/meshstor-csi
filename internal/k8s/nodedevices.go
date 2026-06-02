@@ -183,6 +183,7 @@ func (c *Client) UpdateDeviceStats(ctx context.Context, nodeID string, selectedD
 			"localPartitions":        computedStatus.LocalPartitions,
 			"remotePartitions":       computedStatus.RemotePartitions,
 			"unknownPartitions":      computedStatus.UnknownPartitions,
+			"module":                 computedStatus.Module,
 			"updatedAt":              computedStatus.UpdatedAt,
 		}
 		raw, err := json.Marshal(map[string]any{"status": body})

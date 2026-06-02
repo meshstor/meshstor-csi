@@ -28,7 +28,11 @@ type MeshStorNodeDeviceStatus struct {
 	LocalPartitions        uint16            `json:"localPartitions,omitempty"`
 	RemotePartitions       uint16            `json:"remotePartitions,omitempty"`
 	UnknownPartitions      uint16            `json:"unknownPartitions,omitempty"`
-	UpdatedAt              *metav1.Time      `json:"updatedAt,omitempty"`
+	// Module is the loaded ms kernel module version, composed from
+	// /sys/module/ms_mod/{version,srcversion} as "version (srcversion)".
+	// Empty when the module is not loaded.
+	Module    string       `json:"module,omitempty"`
+	UpdatedAt *metav1.Time `json:"updatedAt,omitempty"`
 }
 
 // +kubebuilder:resource:scope=Cluster,shortName=msnd
@@ -40,6 +44,7 @@ type MeshStorNodeDeviceStatus struct {
 // +kubebuilder:printcolumn:name="Usable",type=string,JSONPath=".status.biggestUsableFreeSpace"
 // +kubebuilder:printcolumn:name="Size",type=string,JSONPath=".spec.size"
 // +kubebuilder:printcolumn:name="Sector",type=number,JSONPath=".spec.sectorSize"
+// +kubebuilder:printcolumn:name="Module",type=string,JSONPath=".status.module"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".status.updatedAt"
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

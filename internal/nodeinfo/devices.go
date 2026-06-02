@@ -18,6 +18,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -94,6 +95,7 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(
 	if err != nil {
 		return nil, err
 	}
+	moduleVersion := mdraid.ModuleVersion()
 	for index := range selectedDevices {
 		deviceCR := &selectedDevices[index]
 		biggestUsableFreeSpace, err := goparted.GetBiggestGap(deviceCR.Spec.Device)
@@ -106,6 +108,7 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(
 			LocalPartitions:        local,
 			RemotePartitions:       remote,
 			UnknownPartitions:      unknown,
+			Module:                 moduleVersion,
 			UpdatedAt:              &metav1.Time{Time: time.Now()},
 		}
 	}

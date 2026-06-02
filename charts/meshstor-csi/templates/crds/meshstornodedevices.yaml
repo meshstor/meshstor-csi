@@ -48,6 +48,9 @@ spec:
     - jsonPath: .spec.sectorSize
       name: Sector
       type: number
+    - jsonPath: .status.module
+      name: Module
+      type: string
     - jsonPath: .status.updatedAt
       name: Age
       type: date
@@ -109,6 +112,12 @@ spec:
                 x-kubernetes-int-or-string: true
               localPartitions:
                 type: integer
+              module:
+                description: |-
+                  Module is the loaded ms kernel module version, composed from
+                  /sys/module/ms_mod/{version,srcversion} as "version (srcversion)".
+                  Empty when the module is not loaded.
+                type: string
               remotePartitions:
                 type: integer
               unknownPartitions:

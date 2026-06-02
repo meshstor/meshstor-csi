@@ -102,6 +102,36 @@ func TestUpdateDeviceStats_ClearsPartitionCountsOnZero(t *testing.T) {
 	assert.Equal(t, int64(100)*1024*1024*1024, got.Status.BiggestUsableFreeSpace.Value())
 }
 
+func TestUpdateDeviceStats_PersistsAndClearsModule(t *testing.T) {
+	t.Parallel()
+
+	seeded := makeDevice(0)
+	seeded.Status.Module = "stale-version"
+	cli := newFakeClientWithDevice(t, seeded)
+
+	withModule := &meshstorv1.MeshStorNodeDevice{
+		ObjectMeta: metav1.ObjectMeta{Name: testDeviceName, Labels: seeded.Labels},
+		Spec:       seeded.Spec,
+		Status: meshstorv1.MeshStorNodeDeviceStatus{
+			Module:    "0.1.0-llbitmap-fixes (FF7BC187002FCC164D7301D)",
+			UpdatedAt: &metav1.Time{Time: metav1.Now().Time},
+		},
+	}
+	err := cli.UpdateDeviceStats(context.Background(), testNodeA, []meshstorv1.MeshStorNodeDevice{*withModule})
+	require.NoError(t, err)
+	assert.Equal(t, "0.1.0-llbitmap-fixes (FF7BC187002FCC164D7301D)",
+		getDevice(t, cli).Status.Module, "module must be written from computed status")
+
+	// Module unloaded on a later tick: an empty value must clear the stored
+	// string. RawPatch writes the key verbatim, so "" overwrites the old value.
+	cleared := withModule.DeepCopy()
+	cleared.Status.Module = ""
+	err = cli.UpdateDeviceStats(context.Background(), testNodeA, []meshstorv1.MeshStorNodeDevice{*cleared})
+	require.NoError(t, err)
+	assert.Empty(t, getDevice(t, cli).Status.Module,
+		"empty module must clear the previously stored value")
+}
+
 func TestCheckCapacity_FiltersBySectorSize(t *testing.T) {
 	t.Parallel()
 
