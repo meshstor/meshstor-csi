@@ -388,6 +388,52 @@ func TestPartitionUUIDSuffix(t *testing.T) {
 	}
 }
 
+func TestPartitionUUIDFragment(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "valid_meshstor_uuid",
+			in:   "77777770-4cd7-492c-addd-e06455a5c2bd",
+			want: "4cd7",
+		},
+		{
+			name: "valid_meshstor_uuid_other",
+			in:   "77777770-9db7-492c-addd-e06455a5c2bd",
+			want: "9db7",
+		},
+		{
+			name: "wrong_prefix",
+			in:   "12345678-4cd7-492c-addd-e06455a5c2bd",
+			want: "",
+		},
+		{
+			name: "too_short",
+			in:   "77777770-4cd7-492c-addd",
+			want: "",
+		},
+		{
+			name: "empty",
+			in:   "",
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := volumeid.PartitionUUIDFragment(tt.in)
+			if got != tt.want {
+				t.Fatalf("PartitionUUIDFragment(%q)=%q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestLockedSuffixSet(t *testing.T) {
 	t.Parallel()
 

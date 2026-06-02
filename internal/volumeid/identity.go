@@ -206,6 +206,20 @@ func PartitionUUIDSuffix(partitionUUID string) string {
 	return partitionUUID[suffixStart:36] //nolint:mnd // 36 = full UUID length
 }
 
+// PartitionUUIDFragment returns the 4-character random XXXX segment embedded in
+// a meshstor partition UUID "777777YY-XXXX-<22 chars from volume ID>". Two
+// partitions sharing a node and volume differ in this segment (and in YY), so it
+// is a compact, label-safe identifier. Returns "" if the UUID is not a meshstor
+// partition UUID.
+func PartitionUUIDFragment(partitionUUID string) string {
+	if _, ok := PartitionUUIDSeq(partitionUUID); !ok {
+		return ""
+	}
+	fragmentStart := len(PartitionPrefix) + 3 //nolint:mnd // YY(2)+"-"(1)
+
+	return partitionUUID[fragmentStart : fragmentStart+4] //nolint:mnd // XXXX occupies 4 chars
+}
+
 // LockedSuffixSet maps each valid volume ID in ids to the suffix that
 // appears in its partition UUIDs (GetVolumeIDSuffix(id, 18, 40)). Invalid
 // volume IDs are silently skipped. Always returns a non-nil map.

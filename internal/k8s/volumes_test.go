@@ -5,6 +5,7 @@ package k8s_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/procfs"
@@ -14,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -443,6 +445,54 @@ func TestRequestVolumePartitions_NotEnoughNodesReturnsError(t *testing.T) {
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not enough nodes")
+}
+
+// TestUpdateVolumeNodeLabels_StripeWidth2 reproduces the striped-volume staging
+// failure seen in the 2c2d-expand e2e run and pins the label-value format. At
+// stripeWidth=2 a remote node holds two Requested partitions whose PartitionUUID
+// is still empty. UpdateVolumeNodeLabels built the per-node label value by
+// joining full UUIDs with ".." -> "" + ".." + "" = "..", which the apiserver
+// rejects (a label value must start and end with an alphanumeric character). The
+// whole CR update is then rejected, RequestVolumePartitions fails, and
+// NodeStageVolume retries forever until the workload times out.
+//
+// The value now records the 4-char random XXXX fragment of each partition UUID
+// (777777YY-XXXX-...), so the local node carries a compact "00e5..bf54" while the
+// remote node -- whose partitions have no UUID yet -- carries a valid empty value
+// with its label KEY still present (reconciler discovery keys off the key).
+func TestUpdateVolumeNodeLabels_StripeWidth2(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume(
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, PartitionUUID: "77777701-00e5-4ae6-b0b2-3b7e1ddd7c36", NVMEoFNamespaceID: 1, State: k8s.StateCreated},
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, PartitionUUID: "77777702-bf54-4ae6-b0b2-3b7e1ddd7c36", NVMEoFNamespaceID: 2, State: k8s.StateCreated},
+		meshstorv1.MeshStorVolumePartition{NodeID: "node-b", PartitionUUID: "", NVMEoFNamespaceID: 1, State: k8s.StateRequested},
+		meshstorv1.MeshStorVolumePartition{NodeID: "node-b", PartitionUUID: "", NVMEoFNamespaceID: 2, State: k8s.StateRequested},
+	)
+	vol.Spec.StripeWidth = 2
+	vol.Status.NodeName = testNodeA
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.UpdateVolumeNodeLabels(context.Background(), vol)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	for key, value := range got.Labels {
+		if !strings.HasPrefix(key, k8s.NodeLabelPrefix) {
+			continue
+		}
+		errs := validation.IsValidLabelValue(value)
+		assert.Empty(t, errs, "node label %q has invalid value %q: %v", key, value, errs)
+	}
+
+	localKey, err := k8s.GetNodeLabelFromName(testNodeA)
+	require.NoError(t, err)
+	assert.Equal(t, "00e5..bf54", got.Labels[localKey], "local node value records the 4-char XXXX fragments")
+
+	remoteKey, err := k8s.GetNodeLabelFromName("node-b")
+	require.NoError(t, err)
+	value, ok := got.Labels[remoteKey]
+	assert.True(t, ok, "remote node label key must be present for reconciler discovery")
+	assert.Empty(t, value, "remote node has no partition UUID yet, so its value is empty")
 }
 
 func TestFilterObservedPartitions_DropsReplacingAndDeleting(t *testing.T) {

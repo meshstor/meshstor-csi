@@ -35,6 +35,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -421,27 +422,38 @@ func (c *Client) UpdateVolumeNodeLabels(
 		volumeCR.Labels[label] = ""
 	}
 
-	// With StripeWidth > 1, a node can have multiple partitions.
-	// Concatenate partition UUIDs with ".." separator (consistent with ParseSelectedBlockDevicesLabelValue).
-	// Truncate to maxLabelValueLength (Kubernetes label value limit is 63 characters).
-	nodePartitionUUIDs := make(map[string]string)
+	// With StripeWidth > 1, a node can have multiple partitions. Record each
+	// partition by the 4-char random XXXX fragment of its UUID (777777YY-XXXX-...),
+	// joined with ".." -- compact enough that the value never approaches the
+	// Kubernetes 63-char label limit. Skip partitions with no fragment: a remote
+	// replica starts life as a Requested partition with an empty PartitionUUID,
+	// and joining empties would yield ".." (or a leading/trailing ".."), which the
+	// apiserver rejects as a label value. The node still gets a registered key
+	// (possibly with an empty value) so reconciler discovery -- which keys off the
+	// label key, not its value -- finds the volume even before any partition UUID
+	// is known.
+	nodePartitionFragments := make(map[string][]string)
 	for _, partition := range volumeCR.Status.Partitions {
-		existing, found := nodePartitionUUIDs[partition.NodeID]
-		if found {
-			nodePartitionUUIDs[partition.NodeID] = existing + ".." + partition.PartitionUUID
-		} else {
-			nodePartitionUUIDs[partition.NodeID] = partition.PartitionUUID
+		_, registered := nodePartitionFragments[partition.NodeID]
+		if !registered {
+			nodePartitionFragments[partition.NodeID] = nil
 		}
+		fragment := volumeid.PartitionUUIDFragment(partition.PartitionUUID)
+		if fragment == "" {
+			continue
+		}
+		nodePartitionFragments[partition.NodeID] = append(nodePartitionFragments[partition.NodeID], fragment)
 	}
-	for nodeName, uuids := range nodePartitionUUIDs {
+	for nodeName, fragments := range nodePartitionFragments {
 		label, err := GetNodeLabelFromName(nodeName)
 		if err != nil {
 			return err
 		}
-		if len(uuids) > maxLabelValueLength {
-			uuids = uuids[:maxLabelValueLength]
+		value := strings.Join(fragments, "..")
+		if len(value) > maxLabelValueLength {
+			value = value[:maxLabelValueLength]
 		}
-		volumeCR.Labels[label] = uuids
+		volumeCR.Labels[label] = value
 	}
 
 	return c.inner.Update(ctx, volumeCR)
