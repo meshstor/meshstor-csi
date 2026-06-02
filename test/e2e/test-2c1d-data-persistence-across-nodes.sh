@@ -192,52 +192,28 @@ else
 	fail "${TEST_NAME}: writes.log lost - ${pre_writes} before, ${post_writes} after"
 fi
 
-# Verify the transient mid-migration shape before we trigger the round-
-# trip. After the new local on ${new_node} is added to the MD array as
-# an idle spare (raid_disks already at replicaCount=2), the next Probe
-# detects the excess member and runs initiateReplaceMember in
-# internal/volume/replacement.go: it issues mdadm --replace against the
-# slowest remote and sets that candidate's CR state to Replacing while
-# the kernel rebuilds the new local into the candidate's slot. So the
-# canonical observable shape during the rebuild is:
-#   1 x Replacing     (the candidate being replaced)
-#   N x Synced        (where N = EXPECTED_DEVICES - 1, the surviving
-#                      original holders)
-#   1 x Syncing       (the new local, kernel "spare with slot")
-# Sorted (Replacing < Synced < Syncing): "Replacing Synced... Syncing".
-# We deliberately do NOT wait_msvol_heal here -- leaving the rebuild in
-# flight is the whole point: the round-trip phase below runs against
+# Verify the replacement state machine fired before we trigger the round-
+# trip. After the new local on ${new_node} is added to the MD array as an
+# idle spare (raid_disks already at replicaCount=2), the next Probe detects
+# the excess member and runs initiateReplaceMember in
+# internal/volume/replacement.go: it issues `mdadm --replace` against the
+# slowest remote and logs "partition replacement initiated".
+#
+# We assert on that durable log line, NOT on the transient CR shape
+# "Replacing Synced Syncing". The new local's kernel "Syncing" state only
+# reaches the CR via NodeGetVolumeStats sampling, but on a fast NVMe-RDMA
+# cluster the member rebuilds Spare->Synced in ~2s -- between two NGV polls --
+# so "Syncing" is never observable even when the replacement provably ran.
+# The Probe loop writes the log line the instant `mdadm --replace` succeeds
+# and it persists, so it is a deterministic signal that the excess-member
+# replacement engaged. We deliberately do NOT wait_msvol_heal here -- leaving
+# the rebuild in flight is the point: the round-trip phase below runs against
 # the mid-replacement state.
-expected_transient="Replacing"
-i=1
-while [ "${i}" -lt "${EXPECTED_DEVICES}" ]; do
-	expected_transient="${expected_transient} Synced"
-	i=$((i + 1))
-done
-expected_transient="${expected_transient} Syncing"
-
-log "Verifying transient cross-node state (expect '${expected_transient}')..."
-elapsed=0
-saw_transient=false
-states=""
-# trigger_ngv before each sample: NodeGetVolumeStats is the only path that
-# pushes kernel MD state (Syncing/Synced) into the CR, and kubelet's polling
-# cadence (60-90s) is slower than a 12Gi rebuild — without this, the
-# transient Syncing slot never reaches the CR.
-while [ "${elapsed}" -lt 120 ]; do
-	trigger_ngv "${vol_name}" "${new_node}"
-	states=$(msvol_partition_states "${vol_name}")
-	if [ "${states}" = "${expected_transient}" ]; then
-		saw_transient=true
-		break
-	fi
-	sleep 2
-	elapsed=$((elapsed + 2))
-done
-if [ "${saw_transient}" = "true" ]; then
-	pass "${TEST_NAME}-cross-node: observed expected transient state '${states}'"
+log "Verifying cross-node replacement fired (log: 'partition replacement initiated' on ${new_node})..."
+if wait_replacement_initiated "${vol_name}" "${new_node}" 120; then
+	pass "${TEST_NAME}-cross-node: initiateReplaceMember fired for the new local on ${new_node}"
 else
-	fail "${TEST_NAME}-cross-node: expected '${expected_transient}' within 120s (last: '${states}')"
+	fail "${TEST_NAME}-cross-node: no 'partition replacement initiated' for ${vol_name} on ${new_node} within 120s"
 fi
 
 # ---------- round-trip: migrate back to original node ----------

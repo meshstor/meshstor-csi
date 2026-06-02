@@ -59,8 +59,8 @@ run_disruption() {
 	# driven and can lag the Ready transition. wait_msvol_heal +
 	# assert_msvol_healthy together fail closed on a degraded CR, which
 	# the previous log-only block silently allowed to pass.
-	wait_msvol_heal "${vol_local}" 120 \
-		|| fail "${scenario}: CR did not converge to Synced/active=${EXPECTED_DEVICES} within 120s after restart"
+	wait_msvol_heal "${vol_local}" 150 \
+		|| fail "${scenario}: CR did not converge to Synced/active=${EXPECTED_DEVICES} within 150s after restart"
 	assert_msvol_healthy "${scenario}" "${vol_local}"
 }
 
@@ -165,8 +165,8 @@ run_disruption_combined() {
 	assert_msvol_partitions_unchanged "combined" "${vol_local}" "${pre_snap}"
 	assert_no_interruption "combined" "${before}" "${after}"
 
-	wait_msvol_heal "${vol_local}" 120 \
-		|| fail "combined: CR did not converge to Synced/active=${EXPECTED_DEVICES} within 120s after combined restart"
+	wait_msvol_heal "${vol_local}" 150 \
+		|| fail "combined: CR did not converge to Synced/active=${EXPECTED_DEVICES} within 150s after combined restart"
 	assert_msvol_healthy "combined" "${vol_local}"
 }
 run_disruption_combined

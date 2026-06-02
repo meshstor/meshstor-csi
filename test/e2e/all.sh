@@ -32,7 +32,7 @@ wait_workload_ready "shared"
 # on_test_exit guard observes phase=Requested,active=0/2 on a freshly-staged
 # (and otherwise healthy) shared volume and reports a spurious WARNING.
 shared_pv=$(get_pv_from_pvc "e2e-pvc-shared")
-[ -n "${shared_pv}" ] && wait_msvol_phase "${shared_pv}" "Synced" 120
+[ -n "${shared_pv}" ] && wait_msvol_phase "${shared_pv}" "Synced" 150
 export E2E_ENV_READY=true E2E_WORKLOAD=shared
 
 # Collect the test scripts up front so the per-test header can report progress

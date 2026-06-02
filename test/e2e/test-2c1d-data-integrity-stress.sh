@@ -106,8 +106,8 @@ log "Partitioning ${node} -X-> ${remote_node} for degraded I/O"
 simulate_network_partition "${node}" "${remote_node}"
 
 # Hard gate: the degraded-window writes MUST land while active < EXPECTED.
-wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 120 \
-	|| die "${TEST_NAME}: array did not enter degraded state within 120s; degraded-window writes would land on a healthy array (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')/${EXPECTED_DEVICES})"
+wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 150 \
+	|| die "${TEST_NAME}: array did not enter degraded state within 150s; degraded-window writes would land on a healthy array (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')/${EXPECTED_DEVICES})"
 
 log "Writing 5 x 10MB checksum files during degraded state"
 pod=$(get_workload_pod "${wl}")

@@ -145,7 +145,7 @@ if [ -n "${site1_remote}" ]; then
 
 	# Hard gate: active must drop below 3. Threshold hardcoded (not
 	# EXPECTED_DEVICES) because lib.sh defaults REPLICA_COUNT to 2.
-	wait_msvol_active_devices_below "${vol_name}" 3 120 \
+	wait_msvol_active_devices_below "${vol_name}" 3 150 \
 		|| die "${TEST_NAME}: array did not degrade after partitioning 1 of 3 members (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')/3)"
 	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
 	log "Active devices after partition: ${active}/3"
@@ -193,7 +193,7 @@ if [ "${dc_count}" -ge 2 ]; then
 	# Hard gate: with 2 of 3 members partitioned, active must drop below 2
 	# (only the local member left). Without this gate the read check below
 	# trivially passes on a still-healthy 3-member array.
-	wait_msvol_active_devices_below "${vol_name}" 2 120 \
+	wait_msvol_active_devices_below "${vol_name}" 2 150 \
 		|| die "${TEST_NAME}: array did not degrade to 1 of 3 members after 2 partitions (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')/3)"
 	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
 	log "Active devices after 2 partitions: ${active}/3"

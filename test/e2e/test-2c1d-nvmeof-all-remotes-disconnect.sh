@@ -106,8 +106,8 @@ log "Partitioned ${disconnect_count} remote node(s)"
 #   2. Defensive exact-match: active must equal expected_disconnect — guards
 #      against a buggy driver that also drops the local member (active < expected).
 log "Waiting for RAID to report degraded state (≤${expected_disconnect} active)..."
-wait_msvol_active_devices_below "${vol_name}" "$((expected_disconnect + 1))" 120 \
-	|| die "${TEST_NAME}: array did not degrade within 120s of partitioning remotes (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}'), expected ≤${expected_disconnect})"
+wait_msvol_active_devices_below "${vol_name}" "$((expected_disconnect + 1))" 150 \
+	|| die "${TEST_NAME}: array did not degrade within 150s of partitioning remotes (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}'), expected ≤${expected_disconnect})"
 active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
 [ "${active:-0}" = "${expected_disconnect}" ] \
 	|| die "${TEST_NAME}: expected exactly ${expected_disconnect} active (local only), got ${active}"

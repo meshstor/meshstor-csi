@@ -66,12 +66,13 @@ log "Pre-disruption: ${before}"
 simulate_network_partition "${node}" "${remote_node}"
 
 # Hard gate on degradation. With ctrl-loss-tmo=3 MD fails the partitioned
-# member within a few seconds; kubelet's NodeGetVolumeStats poll (≤60s)
-# propagates it to status.activeDevices. die-on-timeout ensures the
-# "writes continue on surviving local member" assertion below cannot pass
-# trivially on a still-healthy array.
-wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 120 \
-	|| die "${TEST_NAME}: array did not degrade within 120s after network partition (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')/${EXPECTED_DEVICES})"
+# member within a few seconds; status.activeDevices is only refreshed by
+# kubelet's NodeGetVolumeStats poll (observed ~90-100s cadence), so gate at
+# 150s (~1.5 poll intervals). die-on-timeout ensures the "writes continue on
+# surviving local member" assertion below cannot pass trivially on a
+# still-healthy array.
+wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 150 \
+	|| die "${TEST_NAME}: array did not degrade within 150s after network partition (active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')/${EXPECTED_DEVICES})"
 log "RAID degraded: $(get_msvol_field "${vol_name}" '{.status.activeDevices}')/${EXPECTED_DEVICES}"
 
 # Verify writes continue on surviving local member.

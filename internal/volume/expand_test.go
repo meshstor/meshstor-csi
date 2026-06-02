@@ -430,13 +430,13 @@ func TestExpandRemotePartitions_RegistersUnregisteredAtTarget(t *testing.T) { //
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-register"
-	volumeCR.Spec.CapacityBytes = 2 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI)
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	// CR still only knows the old undersized partition.
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, SizeBytes: 1 << 30, NVMEoFNamespaceID: 1},
+		{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -459,7 +459,7 @@ func TestExpandRemotePartitions_RegistersUnregisteredAtTarget(t *testing.T) { //
 		func(_ context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error) {
 			capturedUUID = partitionUUID
 			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
-				NodeID: nodeID, PartitionUUID: partitionUUID, State: state, SizeBytes: sizeBytes,
+				NodeID: nodeID, PartitionUUID: partitionUUID, State: state, Size: *resource.NewQuantity(sizeBytes, resource.BinarySI),
 			})
 
 			return volumeCR, nil
@@ -489,13 +489,13 @@ func TestExpandRemotePartitions_DoesNotReviveDeletingPartition(t *testing.T) { /
 	const deletingUUID = "77777701-aaaa-44a4-9b2a-07d927c803a7"
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-test-no-revive"
-	volumeCR.Spec.CapacityBytes = 2 << 30
+	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI)
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Phase = k8s.PhaseExpanding
 	// The slot's only CR entry is StateDeleting (at target size).
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: deletingUUID, State: k8s.StateDeleting, SizeBytes: 2 << 30, NVMEoFNamespaceID: 1},
+		{NodeID: "node-a", PartitionUUID: deletingUUID, State: k8s.StateDeleting, Size: *resource.NewQuantity(2<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -545,7 +545,7 @@ func TestFindOrStageExpansionSpare_SkipsDeletingCandidate(t *testing.T) { //noli
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", PartitionUUID: deletingUUID, State: k8s.StateDeleting, SizeBytes: 2 << 30, NVMEoFNamespaceID: 1},
+		{NodeID: "node-a", PartitionUUID: deletingUUID, State: k8s.StateDeleting, Size: *resource.NewQuantity(2<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
 	}
 
 	patches := gomonkey.NewPatches()

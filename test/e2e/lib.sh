@@ -1545,6 +1545,33 @@ trigger_ngv() {
 		>/dev/null 2>&1 || true
 }
 
+# wait_replacement_initiated polls the csi-plugin log on ${node} for the
+# durable "partition replacement initiated" line that initiateReplaceMember
+# emits the moment it issues `mdadm --replace` (internal/volume/replacement.go).
+# This is a deterministic signal that the replacement state machine fired for
+# ${vol_name} with the new local on ${node}, unlike sampling the ephemeral
+# kernel "Syncing" member state which can rebuild away between
+# NodeGetVolumeStats polls on a fast NVMe-RDMA cluster. Returns 0 on match.
+wait_replacement_initiated() {
+	local vol_name="$1" node="$2" timeout="${3:-120}"
+	local pod elapsed=0
+	pod=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
+		--field-selector="spec.nodeName=${node}" \
+		-o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+	[ -z "${pod}" ] && return 1
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		if kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin 2>/dev/null \
+			| grep -F "partition replacement initiated" \
+			| grep -F "${vol_name}" \
+			| grep -qF "@${node}"; then
+			return 0
+		fi
+		sleep 2
+		elapsed=$((elapsed + 2))
+	done
+	return 1
+}
+
 # find_remote_member_nqn finds a remote NVMe-oF subsystem NQN for the volume.
 # Reads /sys/class/nvme/*/subsysnqn inside the CSI pod to find subsystems
 # connected from a remote node.

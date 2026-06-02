@@ -162,8 +162,9 @@ verify_expand() {
 	local expected_bytes
 	expected_bytes=$(parse_human_size "${expected_size}")
 	local capacity
-	capacity=$(get_msvol_field "${vol_name}" '{.spec.capacityBytes}')
-	check "spec.capacityBytes >= ${expected_bytes}" "${capacity}" \
+	capacity=$(msvol_capacity_bytes "${vol_name}")
+	capacity=${capacity:-0} # absent field -> 0 so this check fails locally (verify_expand aggregates)
+	check "spec.capacity >= ${expected_bytes}" "${capacity}" \
 		'[ "${capacity}" -ge "${expected_bytes}" ]'
 
 	# Verify filesystem grew inside pod. RAID10 n2 usable capacity is the full

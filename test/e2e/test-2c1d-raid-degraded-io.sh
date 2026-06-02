@@ -81,11 +81,14 @@ log "Pre-disruption: ${before}"
 simulate_network_partition "${node}" "${remote_node}"
 
 # Hard gate on degradation. ctrl-loss-tmo=3 + fast_io_fail_tmo=1 means MD
-# fails the member within ~3s, then the next kubelet NodeGetVolumeStats poll
-# (up to 60s) updates the CR. die-on-timeout is the whole reason this test
-# stopped being a no-op against a healthy array.
-wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 90 \
-	|| die "Array did not enter degraded state within 90s after network partition"
+# fails the member within ~3s, but Status.activeDevices is only refreshed by
+# NodeGetVolumeStats, driven by the kubelet volume-stats poll. That poll's
+# observed cadence is ~90-100s (not the nominal 60s), so the CR can lag the
+# real degradation by nearly a full poll interval. Gate at 150s to cover ~1.5
+# poll intervals; die-on-timeout is the whole reason this test stopped being a
+# no-op against a healthy array.
+wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 150 \
+	|| die "Array did not enter degraded state within 150s after network partition"
 log "Array is degraded; beginning degraded-window assertions"
 
 # ---------- verify I/O during degraded window ----------

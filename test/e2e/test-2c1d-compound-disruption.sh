@@ -79,7 +79,7 @@ simulate_network_partition "${node}" "${remote1}"
 
 # Gate 1: array must observe degradation. NVMe-oF kernel timeouts take
 # ~80s on this cluster (matches test-2c1d-network-partition.sh).
-wait_msvol_active_devices_below "${vol1}" "${EXPECTED_DEVICES}" 120 \
+wait_msvol_active_devices_below "${vol1}" "${EXPECTED_DEVICES}" 150 \
 	|| die "scenario 1: array did not degrade after network partition"
 
 # Restore network — auto-reconnect + mdadm re-add will start the rebuild.
@@ -87,8 +87,11 @@ restore_network "${node}" "${remote1}"
 
 # Gate 2: rebuild must observably start before we apply the second disruption.
 # This replaces the previous bare 'sleep 10' with a deterministic check.
-wait_msvol_rebuild_started "${vol1}" 60 \
-	|| die "scenario 1: rebuild did not start within 60s of network restore"
+# phase=Syncing / syncPercentage are pushed to the CR only by NodeGetVolumeStats
+# (kubelet poll, observed ~90-100s cadence), so allow 150s (~1.5 poll intervals)
+# to catch a poll landing inside the rebuild window.
+wait_msvol_rebuild_started "${vol1}" 150 \
+	|| die "scenario 1: rebuild did not start within 150s of network restore"
 
 # Restart CSI node while rebuilding.
 log "Restarting CSI node during rebuild"
