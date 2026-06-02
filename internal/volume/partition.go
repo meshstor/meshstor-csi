@@ -44,13 +44,15 @@ func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions 
 // The returned stale slice lets NodeStage defer (release the volume lock and
 // retry) while any stale partition is still physically present. Proceeding
 // would create a fresh local partition that reuses the stale partition's
-// (nodeID, nvmeofNamespaceID) CR list-map key — a key the fresh partition must
-// reuse, since the NSID encodes the stripe index shared across replicas — and
-// the SSA write would clobber the stale entry's StateDeleting bookkeeping,
-// stranding its kernel partition as an orphan on disk (the leak detected by
-// the e2e unknown-partition check). Deferring lets the reconciler complete
-// physical removal first, so the next attempt records the fresh partition
-// without overwriting any live record.
+// (nodeID, nvmeofNamespaceID) CR list-map key — the NSID is the transport
+// channel that doubles as the CR list-map key, assigned from the pool by
+// stripe-slot position at request time, so a fresh partition for the same slot
+// is assigned the same NSID (the stripe key itself is YY-from-UUID, not the
+// NSID) — and the SSA write would clobber the stale entry's StateDeleting
+// bookkeeping, stranding its kernel partition as an orphan on disk (the leak
+// detected by the e2e unknown-partition check). Deferring lets the reconciler
+// complete physical removal first, so the next attempt records the fresh
+// partition without overwriting any live record.
 func FilterFreshLocalPartitions(
 	ctx context.Context,
 	localPartitions []blkid.DeviceInfo,

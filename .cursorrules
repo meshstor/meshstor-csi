@@ -9,6 +9,7 @@ Style:
 - MUST avoid variable assignment/declaration inside an `if` initializer.
   - BAD: `if err := doThing(); err != nil { return err }`
   - GOOD: `err := doThing()` then `if err != nil { return err }`
+- MUST NOT create proxy/wrapper functions whose only job is to call another function with a fixed argument (e.g. `Foo()` that just calls `internalFoo(true)`). Export and call the underlying function instead (rename if too internal). MUST NOT extract a helper purely to satisfy a linter such as `nestif` — use `//nolint:nestif` or restructure.
 
 Standard variable names MUST use spellings:
 - prefix "device" for root disk name (not partition): deviceName (sample value: "nvme0n1"), devicePath (sample value: "/dev/nvme0n1"), deviceNames
