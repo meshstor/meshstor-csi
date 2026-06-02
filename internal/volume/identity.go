@@ -27,7 +27,7 @@ func FindMDDeviceByVolumeID(ctx context.Context, volumeID string) (*blkid.Device
 		if !device.IsMDDevice() {
 			continue
 		}
-		if device.MDUUID != mdDeviceUUID {
+		if !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) {
 			continue
 		}
 		if !mdraid.HasActiveMembers(device) {

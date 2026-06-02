@@ -36,7 +36,7 @@ func TestAddPartitionsToMDDevice_SkipsLocalPartitionAlreadyMember(t *testing.T) 
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)
 
-	patches.ApplyFunc(volumeid.IsMDUUIDMismatch, func(_ string, _ string) bool {
+	patches.ApplyFunc(volumeid.IsMeshstorMDUUID, func(_ string) bool {
 		return false
 	})
 	patches.ApplyFunc(nvmeof.NicePartitionName, func(d blkid.DeviceInfo, _ string) string {
@@ -95,7 +95,7 @@ func TestAddPartitionsToMDDevice_SkipsIncompleteReplacementLocalPartition(t *tes
 	t.Run("skips a replacement-role local partition", func(t *testing.T) {
 		patches := gomonkey.NewPatches()
 		t.Cleanup(patches.Reset)
-		patches.ApplyFunc(volumeid.IsMDUUIDMismatch, func(_ string, _ string) bool { return false })
+		patches.ApplyFunc(volumeid.IsMeshstorMDUUID, func(_ string) bool { return false })
 		patches.ApplyFunc(nvmeof.NicePartitionName, func(d blkid.DeviceInfo, _ string) string { return d.Name })
 		patches.ApplyFunc(blkid.GetDeviceHolders, func(_ string, _ bool) []string { return nil })
 		patches.ApplyMethodFunc(&blkid.DeviceInfo{}, "IsIncompleteReplacement", func(_ context.Context) bool { return true })
@@ -119,7 +119,7 @@ func TestAddPartitionsToMDDevice_SkipsIncompleteReplacementLocalPartition(t *tes
 	t.Run("adds a clean local partition", func(t *testing.T) {
 		patches := gomonkey.NewPatches()
 		t.Cleanup(patches.Reset)
-		patches.ApplyFunc(volumeid.IsMDUUIDMismatch, func(_ string, _ string) bool { return false })
+		patches.ApplyFunc(volumeid.IsMeshstorMDUUID, func(_ string) bool { return false })
 		patches.ApplyFunc(nvmeof.NicePartitionName, func(d blkid.DeviceInfo, _ string) string { return d.Name })
 		patches.ApplyFunc(blkid.GetDeviceHolders, func(_ string, _ bool) []string { return nil })
 		patches.ApplyMethodFunc(&blkid.DeviceInfo{}, "IsIncompleteReplacement", func(_ context.Context) bool { return false })

@@ -281,7 +281,8 @@ func TestIsPartitionTableRereadError(t *testing.T) {
 // freshly-created local partition that happened to land on disk sectors
 // carrying a stale MD superblock would surface to callers with a non-empty
 // MDUUID and be skipped by InterleaveMDPartitions / AddPartitionsToMDDevice
-// via IsMDUUIDMismatch, leaving the MD array permanently degraded.
+// via the IsMeshstorMDUUID + !IsMDUUIDMatch guard, leaving the MD array
+// permanently degraded.
 //
 //nolint:paralleltest // gomonkey patches are process-global
 func TestEnsurePartitionDevNode_ReturnsPostWipeDeviceInfo(t *testing.T) {

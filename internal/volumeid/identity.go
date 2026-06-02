@@ -151,10 +151,19 @@ func IsMeshstorMDUUID(mdUUID string) bool {
 	return strings.HasPrefix(mdUUID, MDPrefix)
 }
 
-// IsMDUUIDMismatch returns true if the partition's MD UUID belongs to meshstor but does not match
-// the expected UUID, indicating the partition was part of a different meshstor volume.
-func IsMDUUIDMismatch(partitionMDUUID string, expectedMDUUID string) bool {
-	return IsMeshstorMDUUID(partitionMDUUID) && partitionMDUUID != expectedMDUUID
+// IsMDUUIDMatch reports whether two MD UUIDs identify the same array. The same
+// array can surface in two representations — mdadm's colon-separated form
+// ("77777801:ddf34198:b1486db2:53f5016e") and the dash-separated 8-4-4-4-12 form
+// sysfs and volumeid use ("77777801-ddf3-4198-b148-6db253f5016e") — so both
+// operands are canonicalized via blkid.NormalizeMDUUID before comparison; a
+// caller need not know which form a device reported.
+//
+// This is strict equality: a foreign (non-meshstor) UUID matches only another
+// equal foreign UUID, never a meshstor one. Callers that must additionally treat
+// an empty or foreign MDUUID as "not yet ours" (e.g. a fresh partition with no
+// superblock, which must still be assembled) gate on IsMeshstorMDUUID first.
+func IsMDUUIDMatch(mdUUIDA string, mdUUIDB string) bool {
+	return blkid.NormalizeMDUUID(mdUUIDA) == blkid.NormalizeMDUUID(mdUUIDB)
 }
 
 // PartitionUUIDSeq extracts the per-node slot index YY from a meshstor partition

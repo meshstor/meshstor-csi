@@ -398,7 +398,7 @@ func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 		return "" // we intentionally ignore errors here
 	}
 
-	return normalizeMDUUID(findKeyValue(output, "MD_UUID"))
+	return NormalizeMDUUID(findKeyValue(output, "MD_UUID"))
 }
 
 // readMemberState computes one MD member's effective state from its sysfs

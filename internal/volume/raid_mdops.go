@@ -168,7 +168,7 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	for _, localPartition := range localPartitions {
 		holders := blkid.GetDeviceHolders(localPartition.Name, false)
 		switch {
-		case volumeid.IsMDUUIDMismatch(localPartition.MDUUID, mdDeviceUUID):
+		case localPartition.MDUUID != "" && !volumeid.IsMDUUIDMatch(localPartition.MDUUID, mdDeviceUUID):
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping local partition", "partitionMDUUID", localPartition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 		case len(holders) > 0:
 			csilog.LogErrorS(ctx, nil, "local partition has holders, skipping", "partition", nvmeof.NicePartitionName(localPartition, localNodeID), "holders", holders)
@@ -190,7 +190,7 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 			csilog.LogErrorS(ctx, nil, "remote partition has holders, skipping", "partition", nvmeof.NicePartitionName(partition, localNodeID), "holders", partition.Holders)
 			continue
 		}
-		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
+		if partition.MDUUID != "" && !volumeid.IsMDUUIDMatch(partition.MDUUID, mdDeviceUUID) {
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}
@@ -247,7 +247,7 @@ func StopMDDevicesForVolume(ctx context.Context, volumeID string) error {
 		if !device.IsMDDevice() {
 			continue
 		}
-		if device.MDUUID != mdDeviceUUID {
+		if !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) {
 			continue
 		}
 		err = UnmountMDDevice(ctx, device.Name)
@@ -311,7 +311,7 @@ func AssembleMDDevice(
 
 	// add remote partitions to assemble
 	for _, partition := range nonEmptyPartitions {
-		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
+		if partition.MDUUID != "" && !volumeid.IsMDUUIDMatch(partition.MDUUID, mdDeviceUUID) {
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}

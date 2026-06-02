@@ -110,9 +110,9 @@ func TestNormalizeMDUUID(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			result := normalizeMDUUID(testCase.input)
+			result := NormalizeMDUUID(testCase.input)
 			if result != testCase.expected {
-				t.Fatalf("normalizeMDUUID(%q)=%q, want %q", testCase.input, result, testCase.expected)
+				t.Fatalf("NormalizeMDUUID(%q)=%q, want %q", testCase.input, result, testCase.expected)
 			}
 		})
 	}

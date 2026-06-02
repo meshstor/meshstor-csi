@@ -91,15 +91,18 @@ func findKeyValue(output []byte, key string) string {
 	return ""
 }
 
-// normalizeMDUUID rewrites mdadm's colon-separated MD_UUID
+// NormalizeMDUUID rewrites mdadm's colon-separated MD_UUID
 // ("77777801:ddf34198:b1486db2:53f5016e") into the dash-separated 8-4-4-4-12
 // form sysfs and volumeid use ("77777801-ddf3-4198-b148-6db253f5016e"), so
 // callers can compare a fallback-derived MDUUID against
 // volumeid.GetMDDeviceUUID(volumeName) without a format mismatch. Without
 // this, a transient empty md/uuid sysfs read after mdadm Create makes the
 // reconciler's mdVolumeCR map miss the volume, skip the volume lock, and
-// stop the freshly-assembled MD out from under NodeStageVolume.
-func normalizeMDUUID(mdUUID string) string {
+// stop the freshly-assembled MD out from under NodeStageVolume. It is also the
+// canonicalizer behind volumeid.IsMDUUIDMatch, letting any MD-UUID comparison
+// stay representation-agnostic. Inputs already in dash form (or any string that
+// is not four 8-hex colon groups) are returned unchanged.
+func NormalizeMDUUID(mdUUID string) string {
 	parts := strings.Split(mdUUID, ":")
 	if len(parts) != 4 { //nolint:mnd // mdadm's MD_UUID is always four 8-hex groups
 		return mdUUID

@@ -235,32 +235,38 @@ func TestIsMeshstorMDUUID(t *testing.T) {
 	}
 }
 
-func TestIsMDUUIDMismatch(t *testing.T) {
+func TestIsMDUUIDMatch(t *testing.T) {
 	t.Parallel()
 
-	meshstorUUID1 := volumeid.MDPrefix + "6223-44a4-9b2a-07d927c803a7"
+	meshstorUUID1 := volumeid.MDPrefix + "6223-44a4-9b2a-07d927c803a7" // 77777801-6223-44a4-9b2a-07d927c803a7
+	meshstorUUID1Colon := "77777801:622344a4:9b2a07d9:27c803a7"        // mdadm --detail form of meshstorUUID1
 	meshstorUUID2 := volumeid.MDPrefix + "aaaa-bbbb-cccc-dddddddddddd"
 	foreignUUID := "12345678-1234-1234-1234-123456789abc"
 
 	tests := []struct {
-		name            string
-		partitionMDUUID string
-		expectedMDUUID  string
-		want            bool
+		name    string
+		mdUUIDA string
+		mdUUIDB string
+		want    bool
 	}{
-		{name: "matching_meshstor", partitionMDUUID: meshstorUUID1, expectedMDUUID: meshstorUUID1, want: false},
-		{name: "mismatched_meshstor", partitionMDUUID: meshstorUUID1, expectedMDUUID: meshstorUUID2, want: true},
-		{name: "foreign_uuid_ignored", partitionMDUUID: foreignUUID, expectedMDUUID: meshstorUUID1, want: false},
-		{name: "empty_partition_uuid", partitionMDUUID: "", expectedMDUUID: meshstorUUID1, want: false},
-		{name: "both_empty", partitionMDUUID: "", expectedMDUUID: "", want: false},
+		{name: "matching_meshstor", mdUUIDA: meshstorUUID1, mdUUIDB: meshstorUUID1, want: true},
+		{name: "mismatched_meshstor", mdUUIDA: meshstorUUID1, mdUUIDB: meshstorUUID2, want: false},
+		// Strict equality: a foreign UUID matches only itself, never a meshstor UUID.
+		{name: "foreign_matches_itself", mdUUIDA: foreignUUID, mdUUIDB: foreignUUID, want: true},
+		{name: "foreign_vs_meshstor", mdUUIDA: foreignUUID, mdUUIDB: meshstorUUID1, want: false},
+		{name: "empty_vs_meshstor", mdUUIDA: "", mdUUIDB: meshstorUUID1, want: false},
+		{name: "both_empty", mdUUIDA: "", mdUUIDB: "", want: true},
+		// Representation-agnostic: mdadm's colon form equals sysfs's dash form of the same array.
+		{name: "colon_vs_dash_same", mdUUIDA: meshstorUUID1Colon, mdUUIDB: meshstorUUID1, want: true},
+		{name: "colon_vs_dash_different", mdUUIDA: meshstorUUID1Colon, mdUUIDB: meshstorUUID2, want: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := volumeid.IsMDUUIDMismatch(tt.partitionMDUUID, tt.expectedMDUUID)
+			got := volumeid.IsMDUUIDMatch(tt.mdUUIDA, tt.mdUUIDB)
 			if got != tt.want {
-				t.Fatalf("IsMDUUIDMismatch(%q, %q)=%v, want %v", tt.partitionMDUUID, tt.expectedMDUUID, got, tt.want)
+				t.Fatalf("IsMDUUIDMatch(%q, %q)=%v, want %v", tt.mdUUIDA, tt.mdUUIDB, got, tt.want)
 			}
 		})
 	}

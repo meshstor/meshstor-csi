@@ -132,7 +132,7 @@ func TestAssembleMDDevice_ConcurrentCallsGetUniqueNames(t *testing.T) {
 	patches.ApplyFunc(volumeid.GetMDDeviceUUID, func(_ string) string {
 		return "test-md-uuid"
 	})
-	patches.ApplyFunc(volumeid.IsMDUUIDMismatch, func(_ string, _ string) bool {
+	patches.ApplyFunc(volumeid.IsMeshstorMDUUID, func(_ string) bool {
 		return false
 	})
 	patches.ApplyFunc(nvmeof.NicePartitionName, func(_ blkid.DeviceInfo, _ string) string {

@@ -384,7 +384,7 @@ func StopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, volumeLock *volu
 		if !device.IsMDDevice() {
 			continue
 		}
-		if device.MDUUID != mdDeviceUUID {
+		if !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) {
 			continue
 		}
 		if mdraid.HasActiveMembers(device) {
