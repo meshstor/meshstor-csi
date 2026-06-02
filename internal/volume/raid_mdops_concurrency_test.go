@@ -89,7 +89,7 @@ func TestCreateMDDevice_ConcurrentCallsGetUniqueNames(t *testing.T) {
 	patches.ApplyFunc(volumeid.GetMDDeviceUUID, func(_ string) string {
 		return "test-md-uuid"
 	})
-	patches.ApplyFunc(volume.InterleaveMDPartitions, func(_ context.Context, _ int, _ int, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo, _ string) []string {
+	patches.ApplyFunc(volume.InterleaveMDPartitions, func(_ context.Context, _ string, _ int, _ int, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) []string {
 		return []string{"/dev/test"}
 	})
 	patches.ApplyFunc(goparted.WaitForMDDevice, func(_ context.Context, _ string) error {

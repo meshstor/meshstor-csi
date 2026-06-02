@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -49,7 +50,7 @@ func CreateMDDevice(
 		return "", ErrGetMDUUIDFailed
 	}
 
-	allPartitionPaths := InterleaveMDPartitions(ctx, replicaCount, stripeWidth, localPartitions, connectedPartitions, mdDeviceUUID)
+	allPartitionPaths := InterleaveMDPartitions(ctx, volumeID, replicaCount, stripeWidth, localPartitions, connectedPartitions)
 	if len(allPartitionPaths) == 0 {
 		return "", ErrNoPartitionsFound
 	}
@@ -75,68 +76,83 @@ func CreateMDDevice(
 	return mdDeviceName, nil
 }
 
-// InterleaveMDPartitions orders partitions so that each RAID10 mirror group
-// contains drives from different nodes. For layout n{effectiveReplicaCount},
-// consecutive effectiveReplicaCount devices form a mirror group. Local partitions
-// are placed first in each group for lower read latency.
+// InterleaveMDPartitions orders partitions for `mdadm --create` so that RAID10
+// mirror group k holds exactly the YY=k+1 partition of every node. Members are
+// grouped by the stripe slot YY decoded from their PartitionUUID (NOT by NSID):
+// for layout n{effectiveReplicaCount}, consecutive effectiveReplicaCount devices
+// form one mirror group. Local partitions are placed first in each group for
+// lower read latency. Members not belonging to volumeID are skipped, using the
+// same rule as FindPartitionsByVolumeID; a member whose UUID does not decode to
+// a valid YY is skipped (fail-closed); a stripe slot with more than
+// effectiveReplicaCount members, or a member whose decoded YY falls outside
+// [1, stripeWidth], returns nil (fail-closed) rather than silently dropping a member.
 //
-// Without interleaving, all remote partitions come first followed by all local
-// ones, which puts same-node drives into the same mirror pair — losing an
-// entire mirror group if that node fails.
-func InterleaveMDPartitions(ctx context.Context, replicaCount int, stripeWidth int, localPartitions []blkid.DeviceInfo, connectedPartitions []blkid.DeviceInfo, mdDeviceUUID string) []string {
+// Only `mdadm --create` consumes this ordering (sole caller CreateMDDevice) on a
+// brand-new all-blank array, where the ordering *defines* the mirror layout.
+// --assemble/--add/--replace use superblock roles and never call this.
+func InterleaveMDPartitions(
+	ctx context.Context,
+	volumeID string,
+	replicaCount int,
+	stripeWidth int,
+	localPartitions []blkid.DeviceInfo,
+	connectedPartitions []blkid.DeviceInfo,
+) []string {
 	effectiveReplicaCount := max(replicaCount, 2) //nolint:mnd // match DetermineRAIDLevel: at least 2 replicas for resync support
 
-	// Filter and group connected partitions by NVMEoFNamespaceID (= drive index).
-	connectedByNSID := make(map[uint32][]string, stripeWidth)
-	for _, partition := range connectedPartitions {
-		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
-			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
+	// Group every member by its YY stripe slot, keeping only partitions that
+	// belong to this volume. Membership matches FindPartitionsByVolumeID: a
+	// meshstor partition whose UUID carries the volume's suffix. MD superblocks do
+	// not exist yet at --create, so the on-disk partition identity — not the MD
+	// UUID — decides membership. localPartitions lead connectedPartitions in the
+	// iteration and entries are appended, so each local sorts ahead of its remote
+	// mirrors within its group (lower read latency).
+	volumeIDSuffix := volumeid.GetVolumeIDSuffix(volumeID, 18, 40) //nolint:mnd // "pvc-" (4) + 8 hex + "-" (1) + 4 random hex + "-" (1) = 18 bytes to skip
+	byYY := make(map[int][]string, stripeWidth)
+	for _, partition := range slices.Concat(localPartitions, connectedPartitions) {
+		if !volumeid.IsMeshstorPartition(partition) || !strings.HasSuffix(partition.PartitionUUID, volumeIDSuffix) {
+			csilog.LogErrorS(ctx, nil, "partition does not belong to volume, skipping", "partition", partition.Name, "partitionUUID", partition.PartitionUUID)
+
 			continue
 		}
-		connectedByNSID[partition.NVMEoFNamespaceID] = append(connectedByNSID[partition.NVMEoFNamespaceID], filepath.Join("/dev", partition.Name))
-	}
+		yy, ok := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
+		if !ok {
+			csilog.LogErrorS(ctx, nil, "undecodable YY, skipping partition", "partition", partition.Name, "partitionUUID", partition.PartitionUUID)
 
-	// Collect and sort unique NSIDs to get a stable drive-index ordering.
-	nsids := make([]uint32, 0, len(connectedByNSID))
-	for nsid := range connectedByNSID {
-		nsids = append(nsids, nsid)
-	}
-	slices.Sort(nsids)
-
-	// Filter local partitions (sorted by PartitionUUID = positional drive index).
-	validLocalPaths := make([]string, 0, len(localPartitions))
-	for _, lp := range localPartitions {
-		if volumeid.IsMDUUIDMismatch(lp.MDUUID, mdDeviceUUID) {
-			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping local partition", "partitionMDUUID", lp.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}
-		validLocalPaths = append(validLocalPaths, filepath.Join("/dev", lp.Name))
+		byYY[yy] = append(byYY[yy], filepath.Join("/dev", partition.Name))
 	}
 
-	// Return early if no real partitions survived filtering.
-	if len(validLocalPaths) == 0 && len(connectedByNSID) == 0 {
+	if len(byYY) == 0 {
 		return nil
 	}
 
-	// Build interleaved list: for each drive index, local partition first,
-	// then connected partitions, padded with "missing" to effectiveReplicaCount.
-	raidDevices := effectiveReplicaCount * stripeWidth
-	allPaths := make([]string, 0, raidDevices)
-	for driveIndex := range stripeWidth {
-		group := make([]string, 0, effectiveReplicaCount)
+	// Any member decoding to a YY outside [1, stripeWidth] would be invisible to
+	// the YY=1..stripeWidth emit loop and silently dropped from --create. Fail
+	// closed (the SK invariant never assigns such a YY, so a hit means corruption).
+	for yy := range byYY {
+		if yy < 1 || yy > stripeWidth {
+			csilog.LogErrorS(ctx, nil, "stripe slot out of range; refusing to create",
+				"yy", yy, "stripeWidth", stripeWidth)
 
-		// Local partition first (position in sorted slice = drive index).
-		if driveIndex < len(validLocalPaths) {
-			group = append(group, validLocalPaths[driveIndex])
+			return nil
 		}
+	}
 
-		// Connected partitions for this drive index (by NSID).
-		if driveIndex < len(nsids) {
-			group = append(group, connectedByNSID[nsids[driveIndex]]...)
+	// Emit mirror groups in stripe order YY=1..stripeWidth, padded to
+	// effectiveReplicaCount with "missing". An over-populated slot fails closed.
+	allPaths := make([]string, 0, effectiveReplicaCount*stripeWidth)
+	for yy := 1; yy <= stripeWidth; yy++ {
+		group := byYY[yy]
+		if len(group) > effectiveReplicaCount {
+			csilog.LogErrorS(ctx, nil, "stripe slot over-populated; refusing to create",
+				"yy", yy, "members", len(group), "want", effectiveReplicaCount)
+
+			return nil
 		}
-
-		// Pad to effectiveReplicaCount with "missing" placeholders.
-		for len(group) < effectiveReplicaCount {
+		missingCount := effectiveReplicaCount - len(group)
+		for range missingCount {
 			group = append(group, "missing")
 		}
 		allPaths = append(allPaths, group...)
