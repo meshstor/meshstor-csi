@@ -189,10 +189,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 
 		if volumeCR.Spec.FormattedAt.IsZero() && len(nonEmptyPartitions) > 0 {
-			csilog.LogErrorS(ctx, nil, "non-empty remote partitions found, but PV was not formatted, wiping partitions")
-			emptyPartitions, nonEmptyPartitions, wrappedErr = volume.ZeroSuperblocks(ctx, n.nodeID, emptyPartitions, nonEmptyPartitions, req.GetVolumeId())
-			if wrappedErr != nil {
-				return nil, wrappedErr
+			for _, partition := range nonEmptyPartitions {
+				if partition.MDUUID != "" && !volumeid.IsMDUUIDMatch(partition.MDUUID, volumeid.GetMDDeviceUUID(req.GetVolumeId())) {
+					csilog.LogErrorS(ctx, nil, "non-empty remote partitions found, but PV was not formatted, retrying for metadata convergence")
+					return nil, status.Errorf(codes.Unavailable, "Non-empty remote partitions found, but PV was not formatted, retrying for metadata convergence")
+				}
 			}
 		}
 

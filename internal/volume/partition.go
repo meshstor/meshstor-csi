@@ -10,8 +10,6 @@ import (
 	"strings"
 
 	"github.com/samber/lo"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -421,30 +419,4 @@ func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, node
 	csilog.LogInfoS(volCtx, "local partition deleted", "partition", nvmeof.NicePartitionName(*partition, nodeID))
 
 	return nil
-}
-
-func ZeroSuperblocks(ctx context.Context, localNodeID string, emptyPartitions, nonEmptyPartitions []blkid.DeviceInfo, volumeID string) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
-	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
-	zeroedPartitions := []blkid.DeviceInfo{}
-	for _, partition := range nonEmptyPartitions {
-		if volumeid.IsMDUUIDMismatch(partition.MDUUID, mdDeviceUUID) {
-			err := goparted.ZeroSuperblock(ctx, partition.Name, partition.ParentName)
-			if err != nil {
-				csilog.LogErrorS(ctx, err, "failed to zero superblock", "partition", nvmeof.NicePartitionName(partition, localNodeID))
-				return nil, nil, status.Errorf(codes.Unavailable, "Failed to zero superblock: %v", err)
-			}
-			devicecache.Invalidate(ctx)
-			zeroedPartitions = append(zeroedPartitions, partition)
-			csilog.LogInfoS(ctx, "zeroed superblock", "partition", nvmeof.NicePartitionName(partition, localNodeID))
-		}
-	}
-
-	emptyPartitions = append(emptyPartitions, zeroedPartitions...)
-	nonEmptyPartitions = slices.DeleteFunc(nonEmptyPartitions, func(nonEmptyPartition blkid.DeviceInfo) bool {
-		return slices.ContainsFunc(zeroedPartitions, func(zeroedPartition blkid.DeviceInfo) bool {
-			return zeroedPartition.Name == nonEmptyPartition.Name
-		})
-	})
-
-	return emptyPartitions, nonEmptyPartitions, nil
 }
