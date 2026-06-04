@@ -10,6 +10,14 @@ This driver manages live user data on replicated block storage; data loss or cor
 - Account for interruption at every lifecycle stage (kernel panic, NVMe-oF transport drop, node/network loss during create, assemble, member add/remove, degraded operation, rebuild/resync, expand, stop, teardown).
 - Fail closed, verify live device/holder state before destructive actions, and never reduce redundancy without confirming it is safe.
 
+## High Availability (HA) Placement (MANDATORY)
+
+A volume is RAID 10 — a stripe (`stripeWidth` columns) of mirrors (`replicaCount` copies per column). Two hard placement invariants; any create/replace/heal/relocate/expand that cannot satisfy BOTH MUST fail closed. They are enforced in distinct homes: **mirror anti-affinity**, **full copy per node** (`stripeWidth` partitions per fresh node), and the **capacity** precondition:
+
+- **Mirror anti-affinity:** a node MUST NOT hold two members of the same mirror — co-locating both copies makes the node a single point of failure for that data.
+- **Full copy per node:** each participating node MUST hold one member of every mirror — a complete, independent copy — so any single survivor node can rebuild a degraded array.
+- **One column per drive:** each NVMe drive MUST hold at most one column of a given volume — so a node can serve a volume only when its `stripeWidth` does not exceed the node's NVMe drive count, with each column placed on a distinct drive.
+
 ## Idempotency (reconciliation-driven)
 
 Every operation MUST be safe to retry and re-run, converging to the same end state whether invoked once or many times. Check live state before acting; make destructive actions conditional on it; never assume a prior step ran exactly once. Rebuild/resync recovery MUST be robust (e.g. member selection for `AssembleMDDevice` in `NodeStageVolume`).
