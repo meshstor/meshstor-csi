@@ -5,7 +5,6 @@ package volume
 
 import (
 	"context"
-	"slices"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -785,22 +784,21 @@ func zeroAndAddSpare(ctx context.Context, localNodeID, mdDeviceName, mdDeviceUUI
 		return false // non-fatal: retry next Probe
 	}
 
-	devices, err := devicecache.GetDevices(ctx)
+	// Wait for the kernel to surface the new member before recording the spare.
+	// AddPartitionsToMDDevice skips a partition with holders or a mismatched MD
+	// superblock and still returns nil; a skipped partition never appears, so
+	// WaitForMember times out and we retry on the next Probe rather than record
+	// (and log) a spare that never joined.
+	err = mdraid.WaitForMember(ctx, mdDeviceName, device.Name)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to read devices to confirm orphan revival",
-			"partition", nvmeof.NicePartitionName(device, localNodeID))
+		csilog.LogWarningS(ctx, "revived orphan was not added to the array (skipped); will retry",
+			"partition", nvmeof.NicePartitionName(device, localNodeID), "err", err)
 
 		return false // non-fatal: retry next Probe
 	}
-	for _, d := range devices {
-		if d.Name == device.Name && slices.Contains(d.Holders, mdDeviceName) {
-			return true
-		}
-	}
-	csilog.LogWarningS(ctx, "revived orphan was not added to the array (skipped); will retry",
-		"partition", nvmeof.NicePartitionName(device, localNodeID))
+	devicecache.Invalidate(ctx)
 
-	return false
+	return true
 }
 
 // initiateRetireOrphan reconciles CR-only orphan partitions — entries in
