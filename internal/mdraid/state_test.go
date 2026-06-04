@@ -965,65 +965,6 @@ func TestFindIdleSpareMembers(t *testing.T) {
 	}
 }
 
-func TestFindIdleSpareMember(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name      string
-		mdMembers map[string]string
-		wantFound bool
-	}{
-		{
-			name:      "no_members",
-			mdMembers: map[string]string{},
-			wantFound: false,
-		},
-		{
-			name:      "all_in_sync",
-			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
-			wantFound: false,
-		},
-		{
-			name:      "idle_spare_member",
-			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "idle-spare"},
-			wantFound: true,
-		},
-		{
-			name:      "rebuilding_spare_not_idle",
-			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare"},
-			wantFound: false,
-		},
-		{
-			name:      "replacement_member_not_idle",
-			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare,replacement"},
-			wantFound: false,
-		},
-		{
-			name:      "idle_spare_among_others",
-			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare,replacement", "nvme2n1p1": "idle-spare"},
-			wantFound: true,
-		},
-		{
-			name:      "faulty_not_idle_spare",
-			mdMembers: map[string]string{"nvme0n1p1": "faulty", "nvme1n1p1": "in_sync"},
-			wantFound: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := mdraid.FindIdleSpareMember(tt.mdMembers)
-			if tt.wantFound && got == "" {
-				t.Fatal("FindIdleSpareMember() returned empty, want a member name")
-			}
-			if !tt.wantFound && got != "" {
-				t.Fatalf("FindIdleSpareMember() = %q, want empty", got)
-			}
-		})
-	}
-}
-
 //nolint:paralleltest,funlen // tests modify mdraid.MDStatPath/MSStatPath globals; covers md and ms cases
 func TestGetMDStat_DispatchesByPrefix(t *testing.T) {
 	mdContent := `Personalities : [raid1]

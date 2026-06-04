@@ -166,6 +166,11 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	allPartitionPaths := make([]string, 0, len(partitions)+len(localPartitions))
 	allPartitionUUIDs := make([]string, 0, len(partitions)+len(localPartitions))
 	for _, localPartition := range localPartitions {
+		// Read LIVE holders, not the snapshot field: NodeStageVolume captures the
+		// localPartitions snapshot before AssembleMDDevice, so its Holders is stale
+		// (empty) by the time we get here even though the assemble already made the
+		// partition a busy member. Re-adding it with `mdadm --add` would fail with
+		// "Resource busy" (the re-stage wedge).
 		holders := blkid.GetDeviceHolders(localPartition.Name, false)
 		switch {
 		case localPartition.MDUUID != "" && !volumeid.IsMDUUIDMatch(localPartition.MDUUID, mdDeviceUUID):
@@ -186,26 +191,18 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 		}
 	}
 	for _, partition := range partitions {
-		if len(partition.Holders) > 0 {
-			csilog.LogErrorS(ctx, nil, "remote partition has holders, skipping", "partition", nvmeof.NicePartitionName(partition, localNodeID), "holders", partition.Holders)
-			continue
-		}
-		if partition.MDUUID != "" && !volumeid.IsMDUUIDMatch(partition.MDUUID, mdDeviceUUID) {
+		holders := blkid.GetDeviceHolders(partition.Name, false)
+		switch {
+		case partition.MDUUID != "" && !volumeid.IsMDUUIDMatch(partition.MDUUID, mdDeviceUUID):
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
-			continue
-		}
-		// Refuse to re-add an interrupted relocation's abandoned replacement.
-		// mdadm --add re-adds it carrying its replacement role (spare,replacement),
-		// recreating the 3-member wedge. It holds only a subset of an in_sync
-		// source's data, so leaving it out cannot reduce redundancy; it stays a
-		// CR orphan, retired by initiateRetireOrphan (remote) or reclaimed by
-		// reviveHostLocalOrphan (host) once the array is fully synced.
-		if partition.IsIncompleteReplacement(ctx) {
+		case len(holders) > 0:
+			csilog.LogErrorS(ctx, nil, "remote partition has holders, skipping", "partition", nvmeof.NicePartitionName(partition, localNodeID), "holders", holders)
+		case partition.IsIncompleteReplacement(ctx):
 			csilog.LogWarningS(ctx, "skipping re-add of incomplete replacement partition", "partition", nvmeof.NicePartitionName(partition, localNodeID))
-			continue
+		default:
+			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
+			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(partition, localNodeID))
 		}
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
-		allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(partition, localNodeID))
 	}
 	if len(allPartitionPaths) == 0 {
 		return nil
@@ -219,6 +216,146 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 	csilog.LogInfoS(ctx, "added partitions to MD device", "partitions", allPartitionUUIDs)
 
 	return nil
+}
+
+// addFreshSpareSerialized adds at most ONE fresh (empty-superblock) spare to an
+// MD device per call, targeting the lowest missing raid slot and choosing the
+// spare whose YY matches that slot's stripe column. It is Probe-iterative: the
+// reconciler calls it once per tick, so the array heals one slot at a time.
+//
+// Data-safety (MD data path): the add is gated on the target stripe column still
+// holding a surviving member (presentSlotsByStripe). A fresh `mdadm --add` lets
+// the kernel rebuild the new member from its mirror; with no survivor in that
+// column there is no rebuild source, so seating a blank spare would mirror zeroed
+// data. When the column is empty we add NOTHING and let a later Probe retry. The
+// chosen spare's own on-disk YY must match the target column, so `--add` can
+// never seat a spare into the wrong stripe.
+//
+// While a rebuild/recovery is running (IsDeviceSyncInProgress) the function does
+// nothing this tick and lets the next Probe retry once the array is idle.
+func addFreshSpareSerialized(
+	ctx context.Context,
+	localNodeID string,
+	mdDevice blkid.DeviceInfo,
+	freshSpares []blkid.DeviceInfo,
+	replicaCount int,
+	stripeWidth int,
+) error {
+	effectiveReplicaCount := max(replicaCount, 2) //nolint:mnd // match DetermineRAIDLevel: at least 2 replicas for resync support
+
+	deviceByName, err := deviceInfoByName(ctx)
+	if err != nil {
+		return err
+	}
+
+	// Group occupied slots by stripe column so we can confirm the target column
+	// still holds a surviving member before seating a fresh spare into it.
+	presentSlots := presentSlotsByStripe(mdDevice, deviceByName, effectiveReplicaCount, stripeWidth)
+
+	// A rebuild in progress: do nothing this tick; next Probe retries when idle.
+	if mdraid.IsDeviceSyncInProgress(mdDevice) {
+		return nil
+	}
+
+	// effectiveReplicaCount*stripeWidth role-space at replicaCount=1 conceptually
+	// includes a relocation-placeholder role (effectiveReplicaCount bumps 1→2), but
+	// it is never reached here: IntegrateEmptyPartitions routes only NOT-full arrays
+	// (a genuine raid role missing) into this helper, and sends full arrays to the
+	// batch --replace staging path. The caller's routing is what bounds the role-space.
+	freeSlot := LowestMissingSlot(mdDevice, deviceByName, effectiveReplicaCount, stripeWidth)
+	if freeSlot == -1 {
+		// All slots occupied — nothing to add.
+		return nil
+	}
+	wantYY := freeSlot/effectiveReplicaCount + 1
+	// No surviving member in the target column means no rebuild source: a fresh
+	// `--add` would seat zeroed data with nothing to mirror from. Skip and let a
+	// later Probe retry once the column has a survivor.
+	if len(presentSlots[wantYY]) == 0 {
+		return nil
+	}
+
+	for _, spare := range freshSpares {
+		yy, decoded := volumeid.PartitionUUIDSeq(spare.PartitionUUID)
+		if !decoded || yy != wantYY {
+			continue
+		}
+		err = mdraid.AddMember(ctx, mdDevice.Name, filepath.Join("/dev", spare.Name), false)
+		if err != nil {
+			return err
+		}
+		csilog.LogInfoS(ctx, "added fresh spare to MD device for missing role",
+			"partition", nvmeof.NicePartitionName(spare, localNodeID), "slot", freeSlot, "yy", wantYY, "mdDevice", mdDevice.Name)
+
+		return nil
+	}
+
+	// No fresh spare for the wanted YY yet — its column is not provisioned this
+	// tick. Leave it for a later Probe.
+	return nil
+}
+
+// deviceInfoByName returns a name→DeviceInfo map built from the cached device
+// list, used to look up each MD member's on-disk PartitionUUID.
+func deviceInfoByName(ctx context.Context) (map[string]blkid.DeviceInfo, error) {
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byName := make(map[string]blkid.DeviceInfo, len(devices))
+	for _, device := range devices {
+		byName[device.Name] = device
+	}
+
+	return byName, nil
+}
+
+// presentSlotsByStripe groups in-sync in-array member's occupied raid slot by its
+// stripe column (YY = slot/effectiveReplicaCount + 1), reading each member's
+// kernel-assigned slot from the cached blkid DeviceInfo. Members absent from the
+// device map or carrying an out-of-range slot are skipped. addFreshSpareSerialized
+// uses it to confirm the target column still holds a surviving member — a rebuild
+// source — before seating a fresh spare into that column.
+func presentSlotsByStripe(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, effectiveReplicaCount int, stripeWidth int) map[int][]int {
+	presentSlots := make(map[int][]int, len(mdDevice.MDMembers))
+	for memberName, memberState := range mdDevice.MDMembers {
+		partition, found := deviceByName[memberName]
+		if !found {
+			continue
+		}
+		if partition.Slot < 0 || partition.Slot >= effectiveReplicaCount*stripeWidth {
+			continue
+		}
+		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
+			continue
+		}
+		stripe := partition.Slot/effectiveReplicaCount + 1
+		presentSlots[stripe] = append(presentSlots[stripe], partition.Slot)
+	}
+
+	return presentSlots
+}
+
+// LowestMissingSlot returns the lowest raid slot in [0, effectiveReplicaCount*stripeWidth)
+// not currently occupied by an in-array member, or -1 if every slot is present.
+// The Linux md kernel fills the lowest missing slot first on a single --add, so
+// this predicts where the next added spare will land.
+func LowestMissingSlot(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, effectiveReplicaCount int, stripeWidth int) int {
+	busy := make(map[int]bool)
+	for memberName := range mdDevice.MDMembers {
+		partition, found := deviceByName[memberName]
+		if !found || partition.Slot < 0 || partition.Slot >= effectiveReplicaCount*stripeWidth {
+			continue
+		}
+		busy[partition.Slot] = true
+	}
+	for slot := range effectiveReplicaCount * stripeWidth {
+		if !busy[slot] {
+			return slot
+		}
+	}
+
+	return -1
 }
 
 // StopMDDevicesForVolume unmounts and stops any MD device whose MDUUID

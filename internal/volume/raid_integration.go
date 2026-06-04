@@ -154,7 +154,23 @@ func IntegrateNonEmptyPartitions(
 }
 
 // IntegrateEmptyPartitions adds empty (fresh) remote partitions to existing
-// healthy MD devices.
+// healthy MD devices. Routing splits by array fullness:
+//
+//   - Array full (HasAllMembers) with at least one undersized member — the
+//     expansion-staging case. Each fresh partition is added directly via the
+//     batch AddPartitionsToMDDevice(..., empty=true, ...) so it becomes an idle
+//     spare for a later expansion `--replace`. This path is intentionally NOT
+//     serialized: the follow-on `--replace` inherits the replaced member's
+//     superblock role, so the stripe key (SK) is preserved without per-tick
+//     role verification.
+//   - Array NOT full (a genuine raid role is missing) — the HEAL case. Eligible
+//     fresh spares are accumulated per MD device and added one slot at a time
+//     via addFreshSpareSerialized, which gates each add on the target stripe
+//     column still holding a surviving member (a rebuild source) and seats only
+//     the spare whose on-disk YY matches that column, so a fresh `--add` can
+//     never silently seat a spare in the wrong stripe.
+//
+//nolint:funlen // cohesive routing: classify each partition then serialize the per-MD heal
 func IntegrateEmptyPartitions(
 	ctx context.Context,
 	emptyPartitions []blkid.DeviceInfo,
@@ -163,6 +179,15 @@ func IntegrateEmptyPartitions(
 	healthyMDDevices map[string]blkid.DeviceInfo,
 	devices []blkid.DeviceInfo,
 ) {
+	// Group fresh spares by their target MD device, carrying the resolved volume
+	// CR and MD device so the heal loop below never has to re-resolve them (and
+	// never has to swallow a lookup error).
+	type mdHealGroup struct {
+		volumeCR *meshstorv1.MeshStorVolume
+		mdDevice blkid.DeviceInfo
+		spares   []blkid.DeviceInfo
+	}
+	groups := make(map[string]*mdHealGroup)
 	for _, partition := range emptyPartitions {
 		volumeCR, err := FindVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
 		if err != nil {
@@ -180,10 +205,22 @@ func IntegrateEmptyPartitions(
 			csilog.LogErrorS(volCtx, nil, "no healthy MD device found", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
 		}
+		group, ok := groups[mdDeviceUUID]
+		if !ok {
+			group = &mdHealGroup{volumeCR: volumeCR, mdDevice: mdDevice}
+			groups[mdDeviceUUID] = group
+		}
+		group.spares = append(group.spares, partition)
+	}
+
+	for mdDeviceUUID, group := range groups {
+		volumeCR := group.volumeCR
+		mdDevice := group.mdDevice
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.GetName())
 		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 			targetSize, sizeErr := k8s.GetPartitionCapacityBytes(volumeCR)
 			if sizeErr != nil {
-				csilog.LogErrorS(volCtx, sizeErr, "failed to get target partition size", "partition", nvmeof.NicePartitionName(partition, localNodeID))
+				csilog.LogErrorS(volCtx, sizeErr, "failed to get target partition size")
 
 				continue
 			}
@@ -194,10 +231,18 @@ func IntegrateEmptyPartitions(
 				continue
 			}
 			// Array full but at least one member undersized — add as spare for expansion.
+			// Direct batch add: the follow-on `--replace` is SK-preserving via superblock roles.
+			err := AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, group.spares)
+			if err != nil {
+				csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "mdDevice", mdDevice.Name)
+			}
+
+			continue
 		}
-		err = AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, []blkid.DeviceInfo{partition})
+
+		err := addFreshSpareSerialized(volCtx, localNodeID, mdDevice, group.spares, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth)
 		if err != nil {
-			csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "partition", nvmeof.NicePartitionName(partition, localNodeID))
+			csilog.LogErrorS(volCtx, err, "failed to add fresh spare to MD device", "mdDevice", mdDevice.Name)
 			continue
 		}
 	}

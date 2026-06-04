@@ -28,7 +28,7 @@ func writeMemberFile(t *testing.T, dir, name, content string) {
 // floating replacement that reads "spare,replacement" with slot=none (verified
 // on mdadm v4.6 / loop devices). Collapsing ANY spare-flagged member with
 // slot=none to the synthetic idle-spare state would discard the "replacement"
-// flag, making mdraid.FindIdleSpareMember pick the leftover as a
+// flag, making mdraid.FindIdleSpareMembers pick the leftover as a
 // `--replace --with` target (the mdadm EEXIST spin) and
 // mdraid.IsUnsyncedReplacementMember blind to it.
 //
@@ -46,7 +46,7 @@ func TestReadMemberStatePreservesReplacement(t *testing.T) {
 
 	if got == MDMemberStateIdleSpare {
 		t.Fatalf("readMemberState masked the replacement flag: a re-added abandoned replacement "+
-			"(spare,replacement, slot=none) was collapsed to %q, which makes FindIdleSpareMember "+
+			"(spare,replacement, slot=none) was collapsed to %q, which makes FindIdleSpareMembers "+
 			"select it and IsUnsyncedReplacementMember miss it (the relocation wedge)", got)
 	}
 	if !strings.Contains(got, "replacement") {

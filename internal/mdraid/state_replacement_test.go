@@ -26,16 +26,16 @@ func TestLeftoverReplacementSelectionConsequence(t *testing.T) {
 	kernel := "spare,replacement"          // what the kernel actually reports
 
 	// Masked: wrongly selected as an idle spare, invisible to the guard.
-	if got := mdraid.FindIdleSpareMember(map[string]string{"leftover": masked}); got != "leftover" {
-		t.Fatalf("masked leftover not selected as idle spare: FindIdleSpareMember = %q, want %q", got, "leftover")
+	if got := mdraid.FindIdleSpareMembers(map[string]string{"leftover": masked}); len(got) != 1 || got[0] != "leftover" {
+		t.Fatalf("masked leftover not selected as idle spare: FindIdleSpareMembers = %v, want [leftover]", got)
 	}
 	if mdraid.IsUnsyncedReplacementMember(masked) {
 		t.Fatalf("masked leftover unexpectedly visible to IsUnsyncedReplacementMember(%q)", masked)
 	}
 
 	// Un-masked kernel state: correctly NOT an idle spare, and visible to the guard.
-	if got := mdraid.FindIdleSpareMember(map[string]string{"leftover": kernel}); got != "" {
-		t.Fatalf("kernel replacement state wrongly selected as idle spare: FindIdleSpareMember = %q, want \"\"", got)
+	if got := mdraid.FindIdleSpareMembers(map[string]string{"leftover": kernel}); len(got) != 0 {
+		t.Fatalf("kernel replacement state wrongly selected as idle spare: FindIdleSpareMembers = %v, want []", got)
 	}
 	if !mdraid.IsUnsyncedReplacementMember(kernel) {
 		t.Fatalf("IsUnsyncedReplacementMember(%q) = false, want true", kernel)

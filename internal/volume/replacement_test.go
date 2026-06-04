@@ -2611,13 +2611,13 @@ func TestIdleSpareIsRelocatableNotRetireEligible(t *testing.T) {
 	// A freshly added idle spare (sysfs resolves "spare" slot=none → idle-spare).
 	idleSpareState := blkid.MDMemberStateIdleSpare
 
-	// FindIdleSpareMember must pick it up so initiateReplaceMember can relocate onto it.
-	got := mdraid.FindIdleSpareMember(map[string]string{
+	// FindIdleSpareMembers must pick it up so initiateReplaceMember can relocate onto it.
+	got := mdraid.FindIdleSpareMembers(map[string]string{
 		"nvme0n1p1": "in_sync",
 		"nvme2n1p3": idleSpareState,
 	})
-	if got != "nvme2n1p3" {
-		t.Fatalf("expected FindIdleSpareMember to return the idle spare, got %q", got)
+	if len(got) != 1 || got[0] != "nvme2n1p3" {
+		t.Fatalf("expected FindIdleSpareMembers to return the idle spare, got %v", got)
 	}
 
 	// IsUnsyncedReplacementMember must NOT match it: the classification keeps a
@@ -2632,7 +2632,7 @@ func TestIdleSpareIsRelocatableNotRetireEligible(t *testing.T) {
 	if !mdraid.IsUnsyncedReplacementMember("spare,replacement") {
 		t.Fatal("expected spare,replacement to be an unsynced replacement member")
 	}
-	if mdraid.FindIdleSpareMember(map[string]string{"nvme2n1p3": "spare,replacement"}) != "" {
+	if len(mdraid.FindIdleSpareMembers(map[string]string{"nvme2n1p3": "spare,replacement"})) != 0 {
 		t.Fatal("a spare,replacement member must not be returned as an idle spare")
 	}
 }

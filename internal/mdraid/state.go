@@ -137,20 +137,6 @@ func HasExcessMembers(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth i
 	return len(mdDevice.MDMembers) > expectedMembers
 }
 
-// FindIdleSpareMember returns the device name of the first idle spare member
-// in the MD device, or empty string if none found. An idle spare has the
-// synthetic "idle-spare" state (spare flag + slot=none in sysfs), meaning it
-// is not rebuilding and is available for --replace operations.
-func FindIdleSpareMember(mdMembers map[string]string) string {
-	for memberName, memberState := range mdMembers {
-		if HasMemberStateFlag(memberState, MemberStateIdleSpare) {
-			return memberName
-		}
-	}
-
-	return ""
-}
-
 // FindIdleSpareMembers returns the device names of all idle spare members
 // (synthetic "idle-spare" state: spare flag + slot=none in sysfs), sorted for
 // deterministic selection. An idle spare is not rebuilding and is available for
