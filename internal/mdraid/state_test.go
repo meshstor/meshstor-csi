@@ -6,6 +6,7 @@ package mdraid_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/prometheus/procfs"
@@ -913,6 +914,52 @@ func TestHasExcessMembers(t *testing.T) {
 			got := mdraid.HasExcessMembers(tt.mdDevice, tt.replicaCount, tt.stripeWidth)
 			if got != tt.want {
 				t.Fatalf("HasExcessMembers() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFindIdleSpareMembers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		mdMembers map[string]string
+		want      []string
+	}{
+		{
+			name:      "no_members",
+			mdMembers: map[string]string{},
+			want:      nil,
+		},
+		{
+			name:      "all_in_sync",
+			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
+			want:      nil,
+		},
+		{
+			name:      "single_idle_spare",
+			mdMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "idle-spare"},
+			want:      []string{"nvme1n1p1"},
+		},
+		{
+			name:      "multiple_idle_spares_sorted",
+			mdMembers: map[string]string{"nvme2n1p1": "idle-spare", "nvme0n1p1": "in_sync", "nvme1n1p1": "idle-spare"},
+			want:      []string{"nvme1n1p1", "nvme2n1p1"},
+		},
+		{
+			name:      "rebuilding_and_replacement_excluded",
+			mdMembers: map[string]string{"nvme0n1p1": "spare", "nvme1n1p1": "spare,replacement", "nvme2n1p1": "idle-spare"},
+			want:      []string{"nvme2n1p1"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := mdraid.FindIdleSpareMembers(tt.mdMembers)
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("FindIdleSpareMembers() = %v, want %v", got, tt.want)
 			}
 		})
 	}

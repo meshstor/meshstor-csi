@@ -37,13 +37,14 @@ const keepAliveTimeout = 1 * time.Second
 //  3. Partition on a preferred-drain-source node (cordoned or unhealthy).
 //  4. Highest measured controller latency.
 //
-//nolint:funlen // it is long, but still readable
+//nolint:funlen,gocognit // four-tier candidate selection; each tier adds a per-stripe YY guard
 func FindFaultyOrSlowestPartition(
 	ctx context.Context,
 	localNodeID string,
 	mdDeviceName string,
 	nodes map[string]nodeinfo.NodeInfo,
 	volumeCR *meshstorv1.MeshStorVolume,
+	allowedYY map[int]bool,
 ) (*blkid.DeviceInfo, error) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
@@ -55,6 +56,10 @@ func FindFaultyOrSlowestPartition(
 		if !slices.Contains(device.Holders, mdDeviceName) {
 			continue
 		}
+		yy, yyOK := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+		if !yyOK || !allowedYY[yy] {
+			continue
+		}
 		if mdraid.IsMemberFaulty(device.MDState) {
 			d := device
 
@@ -64,7 +69,7 @@ func FindFaultyOrSlowestPartition(
 
 	// Priority 2: WantReplacement pre-pass — match by partition UUID against
 	// MD members. Skip local partitions (move target is always remote).
-	wantCandidate := findWantReplacementCandidate(devices, mdDeviceName, volumeCR)
+	wantCandidate := findWantReplacementCandidate(devices, mdDeviceName, volumeCR, allowedYY)
 	if wantCandidate != nil {
 		return wantCandidate, nil
 	}
@@ -77,6 +82,10 @@ func FindFaultyOrSlowestPartition(
 
 		// Only consider remote NVMe-oF partitions
 		if !volumeid.IsMeshstorRemotePartition(device) {
+			continue
+		}
+		yy, yyOK := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+		if !yyOK || !allowedYY[yy] {
 			continue
 		}
 
@@ -98,6 +107,10 @@ func FindFaultyOrSlowestPartition(
 
 		// Only consider remote NVMe-oF partitions
 		if !volumeid.IsMeshstorRemotePartition(device) {
+			continue
+		}
+		yy, yyOK := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+		if !yyOK || !allowedYY[yy] {
 			continue
 		}
 
@@ -127,6 +140,7 @@ func findWantReplacementCandidate(
 	devices []blkid.DeviceInfo,
 	mdDeviceName string,
 	volumeCR *meshstorv1.MeshStorVolume,
+	allowedYY map[int]bool,
 ) *blkid.DeviceInfo {
 	if volumeCR == nil {
 		return nil
@@ -157,6 +171,10 @@ func findWantReplacementCandidate(
 		}
 		want, ok := wantUUIDs[device.PartitionUUID]
 		if !ok {
+			continue
+		}
+		yy, yyOK := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+		if !yyOK || !allowedYY[yy] {
 			continue
 		}
 

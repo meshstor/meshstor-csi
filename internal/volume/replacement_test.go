@@ -46,7 +46,7 @@ const (
 
 // testHostOrphanUUID is the partition UUID of the workload host's stale local
 // orphan used by the host-local revival tests.
-const testHostOrphanUUID = "uuid-c-orphan"
+const testHostOrphanUUID = "77777701-c0c0-44a4-9b2a-07d927c803a7" // YY=1 (sw==1)
 
 //nolint:funlen // table-driven test
 func TestFindReplacingPartition(t *testing.T) {
@@ -363,6 +363,62 @@ func TestCompleteReplaceMemberAlreadyRemoved(t *testing.T) {
 	}
 }
 
+func TestOverProvisionedStripes(t *testing.T) {
+	t.Parallel()
+
+	const (
+		yy1a = "77777701-aaaa-44a4-9b2a-07d927c803a7"
+		yy1b = "77777701-bbbb-44a4-9b2a-07d927c803a7"
+		yy2a = "77777702-cccc-44a4-9b2a-07d927c803a7"
+	)
+
+	tests := []struct {
+		name         string
+		mdMembers    map[string]string
+		deviceByName map[string]blkid.DeviceInfo
+		replicaCount int
+		want         map[int]bool
+	}{
+		{
+			name:         "stripe_over_provisioned",
+			mdMembers:    map[string]string{"m0": "in_sync", "m1": "in_sync", "m2": "in_sync"},
+			deviceByName: map[string]blkid.DeviceInfo{"m0": {PartitionUUID: yy1a}, "m1": {PartitionUUID: yy1b}, "m2": {PartitionUUID: yy2a}},
+			replicaCount: 1,
+			want:         map[int]bool{1: true}, // YY=1 has 2 (>1); YY=2 has 1
+		},
+		{
+			name:         "exactly_replica_count_excluded",
+			mdMembers:    map[string]string{"m0": "in_sync", "m2": "in_sync"},
+			deviceByName: map[string]blkid.DeviceInfo{"m0": {PartitionUUID: yy1a}, "m2": {PartitionUUID: yy2a}},
+			replicaCount: 1,
+			want:         map[int]bool{},
+		},
+		{
+			name:         "undecodable_member_ignored",
+			mdMembers:    map[string]string{"m0": "in_sync", "m1": "in_sync", "bad": "in_sync"},
+			deviceByName: map[string]blkid.DeviceInfo{"m0": {PartitionUUID: yy1a}, "m1": {PartitionUUID: yy1b}, "bad": {PartitionUUID: "uuid-x"}},
+			replicaCount: 1,
+			want:         map[int]bool{1: true},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			mdDevice := blkid.DeviceInfo{MDMembers: tt.mdMembers}
+			got := overProvisionedStripes(mdDevice, tt.deviceByName, tt.replicaCount)
+			if len(got) != len(tt.want) {
+				t.Fatalf("overProvisionedStripes() = %v, want %v", got, tt.want)
+			}
+			for yy := range tt.want {
+				if !got[yy] {
+					t.Fatalf("overProvisionedStripes() missing YY=%d; got %v", yy, got)
+				}
+			}
+		})
+	}
+}
+
 func TestInitiateReplaceMemberNoSpare(t *testing.T) {
 	t.Parallel()
 
@@ -441,6 +497,66 @@ func TestInitiateReplaceMember_CandidateEqualsSpare(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateFailRemove_OnlyOverProvisionedStripe(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+	const (
+		yy1a = "77777701-aaaa-44a4-9b2a-07d927c803a7" // stripe 1, remote, in_sync
+		yy1b = "77777701-bbbb-44a4-9b2a-07d927c803a7" // stripe 1, remote, in_sync (excess)
+		yy2a = "77777702-cccc-44a4-9b2a-07d927c803a7" // stripe 2, the only stripe-2 member
+	)
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.ReplicaCount = 1
+	volumeCR.Spec.StripeWidth = 2
+
+	// Stripe 1 has 2 members (over-provisioned at replicaCount=1); stripe 2 has 1
+	// (correctly provisioned). Both a stripe-1 and the stripe-2 member are faulty,
+	// so only the per-stripe gate (not faultiness) decides: removal must target a
+	// stripe-1 member, never the lone stripe-2 member.
+	mdDevice := blkid.DeviceInfo{
+		Name:      "md0",
+		MDAction:  "idle",
+		MDState:   "active",
+		MDMembers: map[string]string{"m1a": "in_sync", "m1b": "faulty", "m2a": "faulty"},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"m1a": {Name: "m1a", PartitionUUID: yy1a, Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-a"},
+		"m1b": {Name: "m1b", PartitionUUID: yy1b, MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-b"},
+		"m2a": {Name: "m2a", PartitionUUID: yy2a, MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-c"},
+	}
+
+	var updatedUUID, updatedState string
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{deviceByName["m1a"], deviceByName["m1b"], deviceByName["m2a"]}, nil
+		})
+	patches.ApplyFunc(mdraid.AreDeviceMembersSynced,
+		func(_ blkid.DeviceInfo, _ int, _ int) bool { return true })
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumePhase",
+		func(_ context.Context, _ string, _ string) error { return nil })
+	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+			updatedUUID, updatedState = partitionUUID, state
+
+			return nil
+		})
+
+	err := initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, deviceByName, "local-node", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if updatedState != k8s.StateReplacing {
+		t.Fatalf("expected a removal (StateReplacing), got state %q", updatedState)
+	}
+	if updatedUUID != yy1a && updatedUUID != yy1b {
+		t.Fatalf("removal must target a stripe-1 member (%s/%s), got %q", yy1a, yy1b, updatedUUID)
+	}
+}
+
 func TestInitiateFailRemoveNoExcessMembers(t *testing.T) {
 	t.Parallel()
 
@@ -454,7 +570,7 @@ func TestInitiateFailRemoveNoExcessMembers(t *testing.T) {
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
 	}
 
-	err := initiateFailRemove(ctx, nil, volumeCR, mdDevice, "local-node", nil)
+	err := initiateFailRemove(ctx, nil, volumeCR, mdDevice, map[string]blkid.DeviceInfo{}, "local-node", nil)
 	if err != nil {
 		t.Fatalf("expected nil when no excess members, got: %v", err)
 	}
@@ -477,9 +593,113 @@ func TestInitiateFailRemoveWaitsForSync(t *testing.T) {
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "spare"},
 	}
 
-	err := initiateFailRemove(ctx, nil, volumeCR, mdDevice, "local-node", nil)
+	err := initiateFailRemove(ctx, nil, volumeCR, mdDevice, map[string]blkid.DeviceInfo{}, "local-node", nil)
 	if err != nil {
 		t.Fatalf("expected nil when sync in progress, got: %v", err)
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_NoCrossStripeReplace(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+	const (
+		yy1member = "77777701-aaaa-44a4-9b2a-07d927c803a7" // in-array, stripe 1
+		yy2member = "77777702-cccc-44a4-9b2a-07d927c803a7" // faulty, stripe 2
+		yy1spare  = "77777701-bbbb-44a4-9b2a-07d927c803a7" // idle spare, stripe 1
+	)
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 2
+
+	// Spare is for stripe 1; the only faulty member is stripe 2 → must NOT replace.
+	mdDevice := blkid.DeviceInfo{
+		Name:      "md0",
+		MDAction:  "idle",
+		MDState:   "active",
+		MDMembers: map[string]string{"m1": "in_sync", "m2": "faulty", "spare1": "idle-spare"},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"m1":     {Name: "m1", PartitionUUID: yy1member},
+		"m2":     {Name: "m2", PartitionUUID: yy2member, MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-b"},
+		"spare1": {Name: "spare1", PartitionUUID: yy1spare},
+	}
+
+	replaceCalled := false
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{deviceByName["m1"], deviceByName["m2"], deviceByName["spare1"]}, nil
+		})
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, _ string, _ string) error { replaceCalled = true; return nil })
+
+	err := initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, "local-node", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if replaceCalled {
+		t.Fatal("a stripe-1 spare must NOT --replace a stripe-2 member (cross-stripe replace)")
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_SameStripeReplaces(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+	const (
+		yy1good  = "77777701-aaaa-44a4-9b2a-07d927c803a7"
+		yy1bad   = "77777701-dddd-44a4-9b2a-07d927c803a7" // faulty, stripe 1, remote
+		yy1spare = "77777701-bbbb-44a4-9b2a-07d927c803a7" // idle spare, stripe 1
+	)
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 2
+
+	mdDevice := blkid.DeviceInfo{
+		Name:      "md0",
+		MDAction:  "idle",
+		MDState:   "active",
+		MDMembers: map[string]string{"good": "in_sync", "bad": "faulty", "spare1": "idle-spare"},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"good":   {Name: "good", PartitionUUID: yy1good},
+		"bad":    {Name: "bad", PartitionUUID: yy1bad, MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-b"},
+		"spare1": {Name: "spare1", PartitionUUID: yy1spare},
+	}
+
+	var replacedOld, replacedWith, updatedUUID, updatedState string
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{deviceByName["good"], deviceByName["bad"], deviceByName["spare1"]}, nil
+		})
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, old string, with string) error {
+			replacedOld, replacedWith = old, with
+
+			return nil
+		})
+	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+			updatedUUID, updatedState = partitionUUID, state
+
+			return nil
+		})
+
+	err := initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, "local-node", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if replacedOld != "bad" || replacedWith != "spare1" {
+		t.Fatalf("expected --replace bad --with spare1, got --replace %q --with %q", replacedOld, replacedWith)
+	}
+	if updatedUUID != yy1bad || updatedState != k8s.StateReplacing {
+		t.Fatalf("expected %s→StateReplacing, got %q→%q", yy1bad, updatedUUID, updatedState)
 	}
 }
 
@@ -503,8 +723,8 @@ func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
 		return []blkid.DeviceInfo{
-			{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "uuid-1"},
-			{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "idle-spare", NVMEoFQualifiedName: "", PartitionUUID: "uuid-2"},
+			{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+			{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "idle-spare", NVMEoFQualifiedName: "", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"},
 		}, nil
 	})
 	patches.ApplyFunc(volumeid.IsMeshstorRemotePartition, func(d blkid.DeviceInfo) bool {
@@ -536,8 +756,8 @@ func TestInitiateReplaceMemberFullFlow(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-1"},
-		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-2"},
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"},
 	}
 	nodes := map[string]nodeinfo.NodeInfo{"remote-node": {}}
 	err := initiateReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", nodes)
@@ -1156,7 +1376,7 @@ func TestProcessPartitionReplacement_ExpansionReplace(t *testing.T) { //nolint:p
 	if replacedWith != testDevice2n1 {
 		t.Fatalf("expected --with nvme2n1, got %s", replacedWith)
 	}
-	if updatedUUID != "77777701-aaaa-44a4-9b2a-07d927c803a7" {
+	if updatedUUID != "77777701-aaaa-44a4-9b2a-07d927c803a7" { //nolint:goconst // test fixture UUID
 		t.Fatalf("expected CR update for uuid-old-a, got %s", updatedUUID)
 	}
 	if updatedState != k8s.StateReplacing {
@@ -1267,7 +1487,7 @@ func TestInitiateRetireOrphan_RetiresMissingOrphan(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1318,7 +1538,7 @@ func TestInitiateRetireOrphan_RefusesDuringSync(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1364,7 +1584,7 @@ func TestInitiateRetireOrphan_NoSurplusNoAction(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1420,7 +1640,7 @@ func TestInitiateRetireOrphan_NeverRetiresHostOrphanToDeleting(t *testing.T) {
 			return nil
 		})
 
-	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1429,6 +1649,70 @@ func TestInitiateRetireOrphan_NeverRetiresHostOrphanToDeleting(t *testing.T) {
 	}
 	if retiredToDeleting {
 		t.Fatal("must never retire the workload host's CR entry to Deleting")
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateRetireOrphan_UsesLocalNodeIDNotStatusNodeName(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+
+	// Status.NodeName is stale — clobbered to a different node by a round-trip
+	// migration race (the relocation-wedge failure mode). The real local node,
+	// passed explicitly from the gRPC layer, is node-c. Host-orphan classification
+	// MUST key on the explicit localNodeID, never Status.NodeName; otherwise the
+	// host's own CR entry is mistaken for a remote orphan and retired to Deleting,
+	// destroying the in-place locality recovery.
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-stale-nodename"
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Status.NodeName = testNodeA // stale/clobbered, NOT the real local node
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "uuid-a", State: k8s.StateSynced},
+		{NodeID: testNodeB, NVMEoFNamespaceID: 1, PartitionUUID: "uuid-b", State: k8s.StateSynced},
+		{NodeID: testNodeC, NVMEoFNamespaceID: 1, PartitionUUID: testHostOrphanUUID, State: k8s.StateMissing},
+	}
+
+	mdDevice := blkid.DeviceInfo{
+		Name:      testMDName,
+		MDAction:  "idle",
+		MDState:   "active",
+		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-a"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-b"},
+	}
+
+	retiredToDeleting := false
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	// No on-disk partition for the orphan, so revival cannot proceed; the only
+	// remaining path is the remote-retire loop, which must skip it as host-local.
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return nil, nil
+		})
+	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, state string) error {
+			if state == k8s.StateDeleting {
+				retiredToDeleting = true
+			}
+
+			return nil
+		})
+
+	// Pass the real local node (node-c) explicitly, as the gRPC layer does.
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, testNodeC)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if acted {
+		t.Fatal("expected no action: the host orphan (node-c) must be skipped via localNodeID, not the stale Status.NodeName (node-a)")
+	}
+	if retiredToDeleting {
+		t.Fatal("regression: host-local orphan retired to Deleting because classification used Status.NodeName instead of localNodeID")
 	}
 }
 
@@ -1468,7 +1752,7 @@ func TestInitiateRetireOrphan_PrefersMissingThenLowestNodeID(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1518,11 +1802,11 @@ func TestProcessPartitionReplacement_RetiresOrphanInPreference(t *testing.T) {
 			return nil
 		})
 
-	// Patch FindIdleSpareMember to return "" so initiateReplaceMember would no-op
-	// even if reached. Test still proves orphan retirement fires by observing
-	// the StateDeleting transition.
-	patches.ApplyFunc(mdraid.FindIdleSpareMember,
-		func(_ map[string]string) string { return "" })
+	// Patch FindIdleSpareMembers to return none so initiateReplaceMember would
+	// no-op even if reached. Test still proves orphan retirement fires by
+	// observing the StateDeleting transition.
+	patches.ApplyFunc(mdraid.FindIdleSpareMembers,
+		func(_ map[string]string) []string { return nil })
 
 	t.Cleanup(patches.Reset)
 
@@ -1551,8 +1835,8 @@ func TestProcessPartitionReplacement_ReplicaCount1OverReplicated(t *testing.T) {
 	// 2 partitions, BOTH in kernel — kernel auto-filled the missing slot during
 	// migration; expected steady state is HasExcessMembers=true → initiateFailRemove.
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced},
-		{NodeID: testNodeB, PartitionUUID: "uuid-b", State: k8s.StateSynced},
+		{NodeID: testNodeA, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced},
+		{NodeID: testNodeB, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", State: k8s.StateSynced},
 	}
 
 	mdDevice := blkid.DeviceInfo{
@@ -1566,8 +1850,8 @@ func TestProcessPartitionReplacement_ReplicaCount1OverReplicated(t *testing.T) {
 	patches.ApplyFunc(devicecache.GetDevices,
 		func(_ context.Context) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{
-				{Name: "nvme0n1p1", PartitionUUID: "uuid-a"},
-				{Name: "nvme1n1p1", PartitionUUID: "uuid-b"},
+				{Name: "nvme0n1p1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"},
 			}, nil
 		})
 
@@ -1584,8 +1868,8 @@ func TestProcessPartitionReplacement_ReplicaCount1OverReplicated(t *testing.T) {
 
 	// Stub the slowest-finder to deterministically pick uuid-a (the remote).
 	patches.ApplyFunc(FindFaultyOrSlowestPartition,
-		func(_ context.Context, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ *meshstorv1.MeshStorVolume) (*blkid.DeviceInfo, error) {
-			return &blkid.DeviceInfo{Name: "nvme0n1p1", PartitionUUID: "uuid-a"}, nil
+		func(_ context.Context, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ *meshstorv1.MeshStorVolume, _ map[int]bool) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: "nvme0n1p1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"}, nil
 		})
 	t.Cleanup(patches.Reset)
 
@@ -1594,7 +1878,7 @@ func TestProcessPartitionReplacement_ReplicaCount1OverReplicated(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	// Expect fail+remove (StateReplacing), NOT orphan retire (StateDeleting).
-	if updatedUUID != "uuid-a" {
+	if updatedUUID != "77777701-aaaa-44a4-9b2a-07d927c803a7" {
 		t.Fatalf("expected uuid-a marked, got %q", updatedUUID)
 	}
 	if updatedState != k8s.StateReplacing {
@@ -1695,7 +1979,7 @@ func TestInitiateRetireOrphan_RefusesIncompleteDeviceCache(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1745,7 +2029,7 @@ func TestInitiateRetireOrphan_SkipsSyncedOrphan(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1793,7 +2077,7 @@ func TestInitiateRetireOrphan_RetiresFaultyOrphan(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1821,10 +2105,28 @@ func TestInitiateReplaceMember_PrefersWantReplacementOverLatency(t *testing.T) {
 	}
 
 	devices := []blkid.DeviceInfo{
-		{Name: testPartition0n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-local"},
-		{Name: testPartition1n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-want", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-want:local-node"},
-		{Name: testPartition2n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-slow", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-slow:local-node"},
-		{Name: testPartition3n1, Holders: []string{testMDName}, MDState: "idle-spare", PartitionUUID: "uuid-spare", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-spare:local-node"},
+		{Name: testPartition0n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "77777701-1111-44a4-9b2a-07d927c803a7"},
+		{
+			Name:                testPartition1n1,
+			Holders:             []string{testMDName},
+			MDState:             "in_sync",
+			PartitionUUID:       "77777701-2222-44a4-9b2a-07d927c803a7",
+			NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-want:local-node",
+		},
+		{
+			Name:                testPartition2n1,
+			Holders:             []string{testMDName},
+			MDState:             "in_sync",
+			PartitionUUID:       "77777701-3333-44a4-9b2a-07d927c803a7",
+			NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-slow:local-node",
+		},
+		{
+			Name:                testPartition3n1,
+			Holders:             []string{testMDName},
+			MDState:             "idle-spare",
+			PartitionUUID:       "77777701-4444-44a4-9b2a-07d927c803a7",
+			NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-spare:local-node",
+		},
 	}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
@@ -1832,10 +2134,10 @@ func TestInitiateReplaceMember_PrefersWantReplacementOverLatency(t *testing.T) {
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.Phase = k8s.PhaseSynced
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "local-node", PartitionUUID: "uuid-local", State: k8s.StateSynced},
-		{NodeID: "node-want", PartitionUUID: "uuid-want", State: k8s.StateWantReplacement},
-		{NodeID: "node-slow", PartitionUUID: "uuid-slow", State: k8s.StateSynced},
-		{NodeID: "node-spare", PartitionUUID: "uuid-spare", State: k8s.StateIdleSpare},
+		{NodeID: "local-node", PartitionUUID: "77777701-1111-44a4-9b2a-07d927c803a7", State: k8s.StateSynced},
+		{NodeID: "node-want", PartitionUUID: "77777701-2222-44a4-9b2a-07d927c803a7", State: k8s.StateWantReplacement},
+		{NodeID: "node-slow", PartitionUUID: "77777701-3333-44a4-9b2a-07d927c803a7", State: k8s.StateSynced},
+		{NodeID: "node-spare", PartitionUUID: "77777701-4444-44a4-9b2a-07d927c803a7", State: k8s.StateIdleSpare},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -1896,7 +2198,7 @@ func TestInitiateReplaceMember_PrefersWantReplacementOverLatency(t *testing.T) {
 	if capturedNew != testPartition3n1 {
 		t.Fatalf("expected --with spare %s, got %q", testPartition3n1, capturedNew)
 	}
-	if capturedUpdateUUID != "uuid-want" {
+	if capturedUpdateUUID != "77777701-2222-44a4-9b2a-07d927c803a7" {
 		t.Fatalf("expected CR update for uuid-want, got %q", capturedUpdateUUID)
 	}
 	if capturedUpdateState != k8s.StateReplacing {
@@ -1924,9 +2226,21 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 	}
 
 	devices := []blkid.DeviceInfo{
-		{Name: testPartition0n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-local"},
-		{Name: testPartition1n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-want", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-want:local-node"},
-		{Name: testPartition2n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "uuid-slow", NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-slow:local-node"},
+		{Name: testPartition0n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "77777701-1111-44a4-9b2a-07d927c803a7"},
+		{
+			Name:                testPartition1n1,
+			Holders:             []string{testMDName},
+			MDState:             "in_sync",
+			PartitionUUID:       "77777701-2222-44a4-9b2a-07d927c803a7",
+			NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-want:local-node",
+		},
+		{
+			Name:                testPartition2n1,
+			Holders:             []string{testMDName},
+			MDState:             "in_sync",
+			PartitionUUID:       "77777701-3333-44a4-9b2a-07d927c803a7",
+			NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-slow:local-node",
+		},
 	}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
@@ -1934,9 +2248,9 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.Phase = k8s.PhaseSynced
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "local-node", PartitionUUID: "uuid-local", State: k8s.StateSynced},
-		{NodeID: "node-want", PartitionUUID: "uuid-want", State: k8s.StateWantReplacement},
-		{NodeID: "node-slow", PartitionUUID: "uuid-slow", State: k8s.StateSynced},
+		{NodeID: "local-node", PartitionUUID: "77777701-1111-44a4-9b2a-07d927c803a7", State: k8s.StateSynced},
+		{NodeID: "node-want", PartitionUUID: "77777701-2222-44a4-9b2a-07d927c803a7", State: k8s.StateWantReplacement},
+		{NodeID: "node-slow", PartitionUUID: "77777701-3333-44a4-9b2a-07d927c803a7", State: k8s.StateSynced},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -1985,11 +2299,19 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 		"node-slow": {Ready: true},
 	}
 
-	err := initiateFailRemove(ctx, nil, volumeCR, mdDevice, "local-node", nodes)
+	// All three members are stripe YY=1; at replicaCount=1 that stripe is
+	// over-provisioned, so the per-stripe gate admits a removal.
+	deviceByName := map[string]blkid.DeviceInfo{
+		testPartition0n1: devices[0],
+		testPartition1n1: devices[1],
+		testPartition2n1: devices[2],
+	}
+
+	err := initiateFailRemove(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", nodes)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if capturedUpdateUUID != "uuid-want" {
+	if capturedUpdateUUID != "77777701-2222-44a4-9b2a-07d927c803a7" {
 		t.Fatalf("expected CR update for uuid-want, got %q", capturedUpdateUUID)
 	}
 	if capturedUpdateState != k8s.StateReplacing {
@@ -2006,29 +2328,36 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 func TestHostHasInArrayMemberForStripe(t *testing.T) {
 	t.Parallel()
 
+	// 36-char meshstor partition UUIDs; YY in the first group.
+	const (
+		uuidHostInArrayYY1 = "77777701-aaaa-44a4-9b2a-07d927c803a7" // YY=1, host, in array
+		uuidRemoteYY1      = "77777701-bbbb-44a4-9b2a-07d927c803a7" // YY=1, remote
+		uuidHostOrphanYY2  = "77777702-cccc-44a4-9b2a-07d927c803a7" // YY=2, host, NOT in array
+	)
+
 	mdDevice := blkid.DeviceInfo{
 		Name:      testMDName,
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-host-in-array"},
-		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-remote"},
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: uuidHostInArrayYY1},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: uuidRemoteYY1},
 	}
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Status.NodeName = testNodeC
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: testNodeC, NVMEoFNamespaceID: 1, PartitionUUID: "uuid-host-in-array", State: k8s.StateSynced},
-		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "uuid-remote", State: k8s.StateSynced},
-		{NodeID: testNodeC, NVMEoFNamespaceID: 2, PartitionUUID: "uuid-host-orphan", State: k8s.StateMissing},
+		{NodeID: testNodeC, PartitionUUID: uuidHostInArrayYY1, State: k8s.StateSynced},
+		{NodeID: testNodeA, PartitionUUID: uuidRemoteYY1, State: k8s.StateSynced},
+		{NodeID: testNodeC, PartitionUUID: uuidHostOrphanYY2, State: k8s.StateMissing},
 	}
 
-	// nsid=1: host node-c has uuid-host-in-array as a live member → true.
-	if !hostHasInArrayMemberForStripe(volumeCR, mdDevice, deviceByName, 1) {
-		t.Fatal("expected true for stripe 1 (host has an in-array member)")
+	// YY=1: host node-c has an in-array member (uuidHostInArrayYY1) → true.
+	if !hostHasInArrayMemberForStripe(volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName, 1) {
+		t.Fatal("expected true for stripe YY=1 (host has an in-array member)")
 	}
-	// nsid=2: host node-c's only stripe-2 partition is the orphan, not in array → false.
-	if hostHasInArrayMemberForStripe(volumeCR, mdDevice, deviceByName, 2) {
-		t.Fatal("expected false for stripe 2 (host orphan is not in the array)")
+	// YY=2: host node-c's only stripe-2 partition is the orphan, not in array → false.
+	if hostHasInArrayMemberForStripe(volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName, 2) {
+		t.Fatal("expected false for stripe YY=2 (host orphan is not in the array)")
 	}
 }
 
@@ -2079,10 +2408,8 @@ func TestReviveHostLocalOrphan_RevivesEligibleOrphan(t *testing.T) {
 			return nil
 		})
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
-	// Post-add membership confirmation: the partition is now held by the MD device.
-	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-		return []blkid.DeviceInfo{{Name: "nvme2n1p3", Holders: []string{testMDName}}}, nil
-	})
+	// Post-add membership confirmation: the new member surfaces in the array.
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(AddPartitionsToMDDevice,
 		func(_ context.Context, _ string, _ string, _ string, empty bool, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			addedEmpty = empty
@@ -2098,14 +2425,14 @@ func TestReviveHostLocalOrphan_RevivesEligibleOrphan(t *testing.T) {
 			return nil
 		})
 
-	acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !acted {
 		t.Fatal("expected acted=true for an eligible host orphan")
 	}
-	if zeroedName != "nvme2n1p3" || zeroedParent != testDevice2n1 {
+	if zeroedName != "nvme2n1p3" || zeroedParent != testDevice2n1 { //nolint:goconst // test device name
 		t.Fatalf("expected ZeroSuperblock(nvme2n1p3, nvme2n1), got (%q, %q)", zeroedName, zeroedParent)
 	}
 	if !addedEmpty {
@@ -2154,7 +2481,7 @@ func TestReviveHostLocalOrphan_SkipsWhenNoDiskBacking(t *testing.T) {
 	patches.ApplyFunc(goparted.ZeroSuperblock,
 		func(_ context.Context, _ string, _ string) error { zeroed = true; return nil })
 
-	acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2177,17 +2504,17 @@ func TestReviveHostLocalOrphan_SkipsWhenHostHasStripeMember(t *testing.T) {
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.NodeName = testNodeC
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: testNodeC, NVMEoFNamespaceID: 1, PartitionUUID: "uuid-c-live", State: k8s.StateSynced},
+		{NodeID: testNodeC, NVMEoFNamespaceID: 1, PartitionUUID: "77777701-1111-44a4-9b2a-07d927c803a7", State: k8s.StateSynced},
 		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "uuid-a", State: k8s.StateSynced},
 		{NodeID: testNodeC, NVMEoFNamespaceID: 1, PartitionUUID: testHostOrphanUUID, State: k8s.StateMissing},
 	}
-	// Host node-c already has a live array member (uuid-c-live) for stripe 1.
+	// Host node-c already has a live array member (YY=1) for the orphan's stripe.
 	mdDevice := blkid.DeviceInfo{
 		Name:      testMDName,
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-c-live"},
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "77777701-1111-44a4-9b2a-07d927c803a7"},
 		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-a"},
 	}
 
@@ -2197,7 +2524,7 @@ func TestReviveHostLocalOrphan_SkipsWhenHostHasStripeMember(t *testing.T) {
 	patches.ApplyFunc(goparted.ZeroSuperblock,
 		func(_ context.Context, _ string, _ string) error { called = true; return nil })
 
-	acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2249,10 +2576,8 @@ func TestInitiateRetireOrphan_RevivesHostOrphan(t *testing.T) {
 	patches.ApplyFunc(goparted.ZeroSuperblock,
 		func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
-	// Post-add membership confirmation: the partition is now held by the MD device.
-	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-		return []blkid.DeviceInfo{{Name: "nvme2n1p3", Holders: []string{testMDName}}}, nil
-	})
+	// Post-add membership confirmation: the new member surfaces in the array.
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(AddPartitionsToMDDevice,
 		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			addCalled = true
@@ -2264,7 +2589,7 @@ func TestInitiateRetireOrphan_RevivesHostOrphan(t *testing.T) {
 			return nil
 		})
 
-	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2340,25 +2665,59 @@ func reviveScenario(stripeWidth int) (*meshstorv1.MeshStorVolume, blkid.DeviceIn
 }
 
 //nolint:paralleltest // gomonkey patches global functions
-func TestReviveHostLocalOrphan_SkipsWideStripe(t *testing.T) {
+func TestReviveHostLocalOrphan_RevivesWideStripeOrphan(t *testing.T) {
 	ctx := context.Background()
-	volumeCR, mdDevice, deviceByName := reviveScenario(2) // StripeWidth > 1 → fail closed
+	k8sClient := &k8s.Client{}
+	volumeCR, mdDevice, deviceByName := reviveScenario(2) // StripeWidth>1 now allowed
 
-	zeroed := false
+	var zeroedName string
+	var addedEmpty bool
+	var addedUUIDs []string
+	var updatedUUID, updatedState string
+
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme2n1p3", ParentName: testDevice2n1, PartitionUUID: testHostOrphanUUID},
+			}, nil
+		})
 	patches.ApplyFunc(goparted.ZeroSuperblock,
-		func(_ context.Context, _ string, _ string) error { zeroed = true; return nil })
+		func(_ context.Context, partitionName string, _ string) error { zeroedName = partitionName; return nil })
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
+	patches.ApplyFunc(AddPartitionsToMDDevice,
+		func(_ context.Context, _ string, _ string, _ string, empty bool, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+			addedEmpty = empty
+			for _, p := range localPartitions {
+				addedUUIDs = append(addedUUIDs, p.PartitionUUID)
+			}
 
-	acted, err := reviveHostLocalOrphan(ctx, &k8s.Client{}, volumeCR, mdDevice, deviceByName)
+			return nil
+		})
+	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+			updatedUUID, updatedState = partitionUUID, state
+
+			return nil
+		})
+
+	acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if acted {
-		t.Fatal("expected acted=false for StripeWidth > 1 (relocation is not stripe-paired)")
+	if !acted {
+		t.Fatal("expected revival to proceed at StripeWidth>1 after gate removal")
 	}
-	if zeroed {
-		t.Fatal("must not wipe a partition for a wide-stripe array")
+	if zeroedName != "nvme2n1p3" {
+		t.Fatalf("expected ZeroSuperblock(nvme2n1p3), got %q", zeroedName)
+	}
+	if !addedEmpty || len(addedUUIDs) != 1 || addedUUIDs[0] != testHostOrphanUUID {
+		t.Fatalf("expected the orphan re-added as a fresh idle spare, got empty=%v uuids=%v", addedEmpty, addedUUIDs)
+	}
+	if updatedUUID != testHostOrphanUUID || updatedState != k8s.StateIdleSpare {
+		t.Fatalf("expected %s→%s, got %q→%q", testHostOrphanUUID, k8s.StateIdleSpare, updatedUUID, updatedState)
 	}
 }
 
@@ -2380,7 +2739,7 @@ func TestReviveHostLocalOrphan_SkipsPartitionWithHolders(t *testing.T) {
 	patches.ApplyFunc(goparted.ZeroSuperblock,
 		func(_ context.Context, _ string, _ string) error { zeroed = true; return nil })
 
-	acted, err := reviveHostLocalOrphan(ctx, &k8s.Client{}, volumeCR, mdDevice, deviceByName)
+	acted, err := reviveHostLocalOrphan(ctx, &k8s.Client{}, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2411,13 +2770,13 @@ func TestReviveHostLocalOrphan_SkipsWhenAddSilentlySkipped(t *testing.T) {
 		func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	// AddPartitionsToMDDevice silently skipped the add (returns nil), so the
-	// partition never joined: GetDevices shows it with no MD holder.
+	// partition never joins: WaitForMember times out and the revival aborts.
 	patches.ApplyFunc(AddPartitionsToMDDevice,
 		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			return nil
 		})
-	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-		return []blkid.DeviceInfo{{Name: "nvme2n1p3", Holders: nil}}, nil
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error {
+		return errors.New("member did not appear") //nolint:err113 // test error-injection sentinel
 	})
 	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
 		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
@@ -2425,7 +2784,7 @@ func TestReviveHostLocalOrphan_SkipsWhenAddSilentlySkipped(t *testing.T) {
 			return nil
 		})
 
-	acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

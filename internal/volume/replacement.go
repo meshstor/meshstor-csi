@@ -75,14 +75,14 @@ func ProcessPartitionReplacement(
 	// true and the candidate has no kernel representation, so it cannot race
 	// with the mdadm-driven flows below. When it acts, return immediately so
 	// the Probe advances only one step.
-	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID)
 	if err != nil || acted {
 		return err
 	}
 
 	// No replacement in progress — check if we should start one
 	if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
-		return initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, localNodeID, nodes)
+		return initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, nodes)
 	}
 
 	return initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, nodes)
@@ -237,21 +237,58 @@ func isPartitionInArray(mdMembers map[string]string, deviceByName map[string]blk
 	return false
 }
 
-// hostHasInArrayMemberForStripe reports whether the workload host already has a
-// partition for the given stripe slot (NVMEoFNamespaceID) that is a live member
-// of the MD array. Used to preserve fault isolation: a stripe must never have two
-// replicas on the same node, so a host orphan is only revived when its stripe slot
-// has no in-array local member.
+// overProvisionedStripes returns the set of YY stripe slots that have more than
+// replicaCount in-array members, decoding each member's PartitionUUID via
+// volumeid.PartitionUUIDSeq. Members whose UUID does not decode are ignored —
+// they cannot be safely classified into a stripe, so they never make a stripe
+// look over-provisioned. Keys on YY-from-UUID only; never reads .Slot.
+func overProvisionedStripes(
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+	replicaCount int,
+) map[int]bool {
+	counts := make(map[int]int)
+	for memberName := range mdDevice.MDMembers {
+		device, found := deviceByName[memberName]
+		if !found {
+			continue
+		}
+		yy, ok := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+		if !ok {
+			continue
+		}
+		counts[yy]++
+	}
+
+	over := make(map[int]bool)
+	for yy, count := range counts {
+		if count > replicaCount {
+			over[yy] = true
+		}
+	}
+
+	return over
+}
+
+// hostHasInArrayMemberForStripe reports whether the workload host already has an
+// in-array member for stripe slot wantYY (decoded from each candidate partition's
+// PartitionUUID). Per-node one-member-per-stripe fault isolation: a stripe must
+// never have two replicas on the same node. Keys on YY, not NSID — under the
+// stripe-key invariant YY is the consistent cross-node stripe identity.
 func hostHasInArrayMemberForStripe(
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
-	nsid uint32,
+	localNodeID string,
+	wantYY int,
 ) bool {
-	host := volumeCR.Status.NodeName
 	for i := range volumeCR.Status.Partitions {
 		partition := &volumeCR.Status.Partitions[i]
-		if partition.NodeID != host || partition.NVMEoFNamespaceID != nsid {
+		if partition.NodeID != localNodeID {
+			continue
+		}
+		seq, ok := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
+		if !ok || seq != wantYY {
 			continue
 		}
 		if isPartitionInArray(mdDevice.MDMembers, deviceByName, partition.PartitionUUID) {
@@ -450,7 +487,10 @@ func matchExpansionMember(
 }
 
 // initiateReplaceMember starts a --replace operation for replicaCount >= 2.
-// Finds a spare member and a replacement candidate, then calls mdadm --replace.
+// Iterates idle spares and, for each, finds a replacement candidate in the
+// SAME stripe (YY decoded from the partition UUID); acts on the first matching
+// (spare, candidate) pair via mdadm --replace. A spare for stripe YY can only
+// evict a member of stripe YY — never a member of another stripe.
 func initiateReplaceMember(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -470,50 +510,56 @@ func initiateReplaceMember(
 		return nil
 	}
 
-	spare := mdraid.FindIdleSpareMember(mdDevice.MDMembers)
-	if spare == "" {
-		return nil // no spare available, skip
-	}
-	sparePartition, found := deviceByName[spare]
-	if !found {
-		csilog.LogErrorS(ctx, nil, "spare member not found in device cache", "memberName", spare)
-		return nil // non-fatal: retry on next Probe
+	// Iterate idle spares: for each, find a candidate in the SAME stripe (YY).
+	// Iterating (not first-only) avoids a livelock when the first spare's stripe
+	// has no replaceable member — service another stripe's spare instead. Still
+	// one --replace per Probe; just the right one.
+	for _, spare := range mdraid.FindIdleSpareMembers(mdDevice.MDMembers) {
+		sparePartition, found := deviceByName[spare]
+		if !found {
+			csilog.LogErrorS(ctx, nil, "spare member not found in device cache", "memberName", spare)
+
+			continue
+		}
+		spareYY, ok := volumeid.PartitionUUIDSeq(sparePartition.PartitionUUID)
+		if !ok {
+			continue // spare's UUID does not decode to a stripe — never act on it
+		}
+
+		candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR, map[int]bool{spareYY: true})
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to find replacement candidate")
+
+			return nil // non-fatal: retry on next Probe
+		}
+		if candidate == nil || candidate.Name == spare {
+			// This spare's stripe has nothing to replace, or the only candidate is
+			// the spare itself (the disappeared-block-device fallback, where
+			// FindFaultyOrSlowestPartition cannot see an MD slot whose underlying
+			// device vanished and falls back to the slowest remote — possibly the
+			// spare). Try the next spare's stripe; ProcessMDDevice handles a truly
+			// stuck array via evict + stop + reassemble.
+			continue
+		}
+
+		err = mdraid.ReplaceMember(ctx, mdDevice.Name, candidate.Name, spare)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to initiate member replacement",
+				"oldMember", candidate.Name, "newMember", spare)
+
+			return nil // non-fatal: retry on next Probe
+		}
+		csilog.LogInfoS(ctx, "partition replacement initiated",
+			"oldPartition", nvmeof.NicePartitionName(*candidate, localNodeID),
+			"newPartition", nvmeof.NicePartitionName(sparePartition, localNodeID),
+		)
+
+		volumeCR.Status.Phase = k8s.PhaseReplacing
+
+		return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, candidate.PartitionUUID, k8s.StateReplacing)
 	}
 
-	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to find replacement candidate")
-		return nil // non-fatal: retry on next Probe
-	}
-	if candidate == nil {
-		return nil // no candidate to replace
-	}
-	if candidate.Name == spare {
-		// FindFaultyOrSlowestPartition iterates the device cache and so cannot
-		// see MD slots whose underlying block device has disappeared (e.g.
-		// after an NVMe-oF disconnect). When that happens it falls back to the
-		// slowest remote partition, which can be the spare itself — at which
-		// point mdadm --replace X --with X errors. The broken-MD recovery path
-		// in ProcessMDDevice (evict + stop + reassemble) handles the stuck
-		// state instead.
-		return nil
-	}
-
-	err = mdraid.ReplaceMember(ctx, mdDevice.Name, candidate.Name, spare)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to initiate member replacement",
-			"oldMember", candidate.Name, "newMember", spare)
-
-		return nil // non-fatal: retry on next Probe
-	}
-	csilog.LogInfoS(ctx, "partition replacement initiated",
-		"oldPartition", nvmeof.NicePartitionName(*candidate, localNodeID),
-		"newPartition", nvmeof.NicePartitionName(sparePartition, localNodeID),
-	)
-
-	volumeCR.Status.Phase = k8s.PhaseReplacing
-
-	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, candidate.PartitionUUID, k8s.StateReplacing)
+	return nil
 }
 
 // completeReplaceMember finishes a --replace operation by removing the old
@@ -554,12 +600,16 @@ func completeReplaceMember(
 }
 
 // initiateFailRemove starts the fail+remove path for replicaCount = 1.
-// Waits for all members to sync, then marks the old remote partition StateReplacing.
+// Waits for all members to sync, then marks an excess remote partition
+// StateReplacing — but only from a stripe that is over-provisioned (more than
+// replicaCount members), so the last member of a correctly-provisioned stripe
+// is never removed.
 func initiateFailRemove(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) error {
@@ -571,13 +621,21 @@ func initiateFailRemove(
 		return nil // rebuild still in progress, wait
 	}
 
-	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR)
+	// Only remove from a stripe that has more than replicaCount members. This
+	// guarantees the last member of a correctly-provisioned stripe is never
+	// fail-removed (the stripeWidth>1 data-loss path). Keys on YY-from-UUID.
+	overProvisioned := overProvisionedStripes(mdDevice, deviceByName, volumeCR.Spec.ReplicaCount)
+	if len(overProvisioned) == 0 {
+		return nil // excess total count, but no single stripe is over-provisioned
+	}
+
+	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR, overProvisioned)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to find excess member to remove")
 		return nil // non-fatal: retry on next Probe
 	}
 	if candidate == nil {
-		return nil // no remote candidate found
+		return nil // no removable candidate in an over-provisioned stripe
 	}
 
 	csilog.LogInfoS(ctx, "marking excess member for removal",
@@ -647,17 +705,18 @@ func completeFailRemove(
 
 // findRevivableHostOrphan returns the first CR-only orphan on the workload host
 // eligible for in-place revival: StateMissing/StateFaulty, not a kernel member,
-// and whose stripe slot (NVMEoFNamespaceID) has no in-array local member (fault
-// isolation). Returns nil when none qualifies.
+// and whose stripe slot (YY, decoded from the PartitionUUID) has no in-array
+// local member. This preserves per-node fault isolation: a stripe must never have
+// two replicas on the same node. Returns nil when none qualifies.
 func findRevivableHostOrphan(
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
+	localNodeID string,
 ) *meshstorv1.MeshStorVolumePartition {
-	host := volumeCR.Status.NodeName
 	for i := range volumeCR.Status.Partitions {
 		partition := &volumeCR.Status.Partitions[i]
-		if partition.NodeID != host {
+		if partition.NodeID != localNodeID {
 			continue
 		}
 		if partition.State != k8s.StateMissing && partition.State != k8s.StateFaulty {
@@ -666,7 +725,11 @@ func findRevivableHostOrphan(
 		if isPartitionInArray(mdDevice.MDMembers, deviceByName, partition.PartitionUUID) {
 			continue
 		}
-		if hostHasInArrayMemberForStripe(volumeCR, mdDevice, deviceByName, partition.NVMEoFNamespaceID) {
+		orphanYY, ok := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
+		if !ok {
+			continue // undecodable YY — cannot safely re-slot this orphan
+		}
+		if hostHasInArrayMemberForStripe(volumeCR, mdDevice, deviceByName, localNodeID, orphanYY) {
 			continue // fault isolation: stripe already has a live member on the host
 		}
 
@@ -682,15 +745,17 @@ func findRevivableHostOrphan(
 //
 // It finds a CR-only orphan on the host (StateMissing/StateFaulty, not a kernel
 // member) whose physical partition still exists on disk and whose stripe slot
-// (NVMEoFNamespaceID) has no in-array local member, zeroes the partition's stale
-// superblock, and adds it back as an idle spare. The existing initiateReplaceMember
-// then relocates a remote member onto it (mdadm --replace keeps the remote until the
-// spare is in_sync), and completeReplaceMember retires the evicted remote.
+// (YY, decoded from the PartitionUUID) has no in-array local member, zeroes the
+// partition's stale superblock, and adds it back as an idle spare. The existing
+// initiateReplaceMember then relocates a remote member onto it (mdadm --replace
+// keeps the remote until the spare is in_sync), and completeReplaceMember retires
+// the evicted remote.
 //
 // Data safety: the array holds its full in-sync complement (caller's gate), so the
 // orphan is surplus and zeroing it cannot lose data; redundancy never drops below
-// replicaCount during the subsequent --replace. Restricted to StripeWidth == 1
-// (fail closed) because the follow-on relocation is not yet stripe-paired, and a
+// replicaCount during the subsequent --replace. Safe at any StripeWidth: the
+// follow-on relocation (initiateReplaceMember) is strictly same-YY, so a revived
+// stripe-YY spare can only drive a --replace against a stripe-YY member. A
 // partition that still has a holder is never wiped.
 //
 // Returns (true, err) when it acted (one Probe step), (false, nil) otherwise. A
@@ -703,22 +768,9 @@ func reviveHostLocalOrphan(
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
+	localNodeID string,
 ) (bool, error) {
-	host := volumeCR.Status.NodeName
-	if host == "" {
-		return false, nil
-	}
-
-	// Fail closed for StripeWidth > 1: the follow-on relocation
-	// (initiateReplaceMember via FindFaultyOrSlowestPartition) is not stripe-paired,
-	// so reviving a host spare for a wide-stripe array could let mdadm --replace
-	// target a different stripe's member. ZeroSuperblock is destructive, so restrict
-	// revival to the verified single-stripe case until wide-stripe pairing exists.
-	if max(volumeCR.Spec.StripeWidth, 1) != 1 { //nolint:mnd // revival is limited to stripeWidth 1
-		return false, nil
-	}
-
-	orphan := findRevivableHostOrphan(volumeCR, mdDevice, deviceByName)
+	orphan := findRevivableHostOrphan(volumeCR, mdDevice, deviceByName, localNodeID)
 	if orphan == nil {
 		return false, nil
 	}
@@ -745,17 +797,17 @@ func reviveHostLocalOrphan(
 	// live storage — fail closed rather than risk a destructive wipe.
 	if len(device.Holders) > 0 {
 		csilog.LogWarningS(ctx, "skipping orphan revival: partition still has holders",
-			"partition", nvmeof.NicePartitionName(*device, host), "holders", device.Holders)
+			"partition", nvmeof.NicePartitionName(*device, localNodeID), "holders", device.Holders)
 
 		return false, nil
 	}
 
-	if !zeroAndAddSpare(ctx, host, mdDevice.Name, volumeid.GetMDDeviceUUID(volumeCR.Name), *device) {
+	if !zeroAndAddSpare(ctx, localNodeID, mdDevice.Name, volumeid.GetMDDeviceUUID(volumeCR.Name), *device) {
 		return false, nil
 	}
 
 	csilog.LogInfoS(ctx, "revived host-local orphan as idle spare for relocation",
-		"partition", nvmeof.NicePartitionName(*device, host))
+		"partition", nvmeof.NicePartitionName(*device, localNodeID))
 
 	return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, orphan.PartitionUUID, k8s.StateIdleSpare)
 }
@@ -824,6 +876,7 @@ func initiateRetireOrphan(
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
+	localNodeID string,
 ) (bool, error) {
 	replicaCount := volumeCR.Spec.ReplicaCount
 	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
@@ -855,7 +908,7 @@ func initiateRetireOrphan(
 	// replica (round-trip migration: the stale local member went faulty and was
 	// removed; the array healed on remote members). Revive it in place to
 	// re-establish locality before falling back to retiring remote orphans.
-	revived, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName)
+	revived, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID)
 	if err != nil || revived {
 		return revived, err
 	}
@@ -878,7 +931,7 @@ func initiateRetireOrphan(
 		if partition.State != k8s.StateMissing && partition.State != k8s.StateFaulty {
 			continue
 		}
-		if partition.NodeID == volumeCR.Status.NodeName {
+		if partition.NodeID == localNodeID {
 			continue // host orphans are handled by reviveHostLocalOrphan
 		}
 		if isPartitionInArray(mdDevice.MDMembers, deviceByName, partition.PartitionUUID) {
