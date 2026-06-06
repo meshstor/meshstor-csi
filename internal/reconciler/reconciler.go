@@ -532,12 +532,12 @@ func RequestMissingPartitions(
 	}
 }
 
-//nolint:cyclop,funlen // state machine with clear linear steps
+//nolint:cyclop,funlen,gocognit // state machine with clear linear steps
 func requestMissingPartitionsForVolume(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
-	nodeID string,
+	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) error {
 	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
@@ -566,22 +566,61 @@ func requestMissingPartitionsForVolume(
 	}
 
 	// Step 2: Count active partitions (not Deleting, not Replacing)
-	activeCount := 0
+	activePerNode := make(map[string]map[int]string, 0)
+	requestsPerNode := make(map[string]int, 0)
 	hasReplacing := false
-	for _, p := range volumeCR.Status.Partitions {
-		if p.State == k8s.StateDeleting {
+	for _, partition := range volumeCR.Status.Partitions {
+		if partition.State == k8s.StateDeleting {
 			continue
 		}
-		if p.State == k8s.StateReplacing {
+		if partition.State == k8s.StateReplacing {
 			hasReplacing = true
 			continue
 		}
-		activeCount++
+		if partition.State == k8s.StateRequested {
+			requestsPerNode[partition.NodeID]++
+		}
+
+		// volumes in any state except Requested with non-parsable
+		// or empty UUID are genuarly broken and must be ignored
+		yy, yyOK := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
+		if !yyOK {
+			continue
+		}
+		if activePerNode[partition.NodeID] == nil {
+			activePerNode[partition.NodeID] = make(map[int]string)
+		}
+		activePerNode[partition.NodeID][yy] = partition.State
 	}
 
 	// Step 3: Compute deficit
-	expected := volumeCR.Spec.ReplicaCount * volumeCR.Spec.StripeWidth
-	deficit := expected - activeCount
+	nodesWithFullCopy := 0
+	deficitNode := make(map[string]bool, 0)
+	for nodeID := range activePerNode {
+		missing := 0
+		// YY (PartitionUUIDSeq) is 1-based: a complete copy holds one member for
+		// every stripe column yy in [1, stripeWidth]. A node is a full copy only
+		// when it covers all of them.
+		for yy := 1; yy <= volumeCR.Spec.StripeWidth; yy++ {
+			_, found := activePerNode[nodeID][yy]
+			if !found {
+				missing++
+			}
+		}
+
+		missing -= requestsPerNode[nodeID]
+		if missing <= 0 {
+			nodesWithFullCopy++
+			continue
+		}
+
+		deficitNode[nodeID] = true
+
+		if nodeID == localNodeID {
+			csilog.LogErrorS(volCtx, nil, "local node lacks a full copy; please evict the pod to another node")
+		}
+	}
+	deficit := volumeCR.Spec.ReplicaCount - nodesWithFullCopy
 	if deficit <= 0 {
 		return nil
 	}
@@ -613,22 +652,24 @@ func requestMissingPartitionsForVolume(
 	}
 
 	// Steps 5-7: Select nodes and append StateRequested entries
-	return selectAndRequestPartitions(volCtx, k8sClient, volumeCR, nodeID, nodes, deficit, now)
+	return selectAndRequestPartitions(volCtx, k8sClient, volumeCR, localNodeID, nodes, deficit, deficitNode, now)
 }
 
 //nolint:funlen // state machine steps 5-7 with clear linear structure
 func selectAndRequestPartitions(
-	ctx context.Context,
+	volCtx context.Context,
 	k8sClient *k8s.Client,
 	volumeCR *meshstorv1.MeshStorVolume,
-	nodeID string,
+	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 	deficit int,
+	deficitNode map[string]bool,
 	now time.Time,
 ) error {
-	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
-	// Step 5: Score and select nodes, excluding nodes with existing partitions
-	excludedNodes := make(map[string]bool)
+	// Step 5: Score and select nodes, excluding every node that already holds a
+	// member of this volume (mirror anti-affinity). This covers pre-mount entries
+	// too (empty/undecodable UUID), so an in-flight node is never re-selected.
+	excludedNodes := make(map[string]bool, len(volumeCR.Status.Partitions))
 	for _, p := range volumeCR.Status.Partitions {
 		excludedNodes[p.NodeID] = true
 	}
@@ -638,7 +679,7 @@ func selectAndRequestPartitions(
 		return err
 	}
 
-	nodeScores := nodeinfo.ScoreNodes(volCtx, nodes, nodeID, partitionSize, volumeCR.Spec.StripeWidth, volumeCR.Spec.SectorSize)
+	nodeScores := nodeinfo.ScoreNodes(volCtx, nodes, localNodeID, partitionSize, volumeCR.Spec.StripeWidth, volumeCR.Spec.SectorSize)
 	rankedNodeIDs := make([]string, 0, len(nodeScores))
 	for _, score := range nodeScores {
 		if !excludedNodes[score.NodeID] {
@@ -655,16 +696,16 @@ func selectAndRequestPartitions(
 
 	// Step 6-7: Append and apply each new StateRequested entry via
 	// intent-owner SSA so ownership is scoped to the new list-map keys.
-	stripeWidth := volumeCR.Spec.StripeWidth
-	requested := 0
+	// Full copy per node: a fresh node always gets one member of every stripe
+	// column (a complete, stripe-key-aligned copy), never a partial subset, so a
+	// single survivor node can rebuild a degraded array (HA invariant). Open one
+	// fresh node per missing copy (deficit).
+	requestedNodes := 0
 	for _, selectedNode := range rankedNodeIDs {
-		if requested >= deficit {
+		if requestedNodes >= deficit {
 			break
 		}
-		for driveIndex := range stripeWidth {
-			if requested >= deficit {
-				break
-			}
+		for driveIndex := range volumeCR.Spec.StripeWidth {
 			newPartition := meshstorv1.MeshStorVolumePartition{
 				NodeID:            selectedNode,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
@@ -676,11 +717,38 @@ func selectAndRequestPartitions(
 				return err
 			}
 			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, newPartition)
-			requested++
+		}
+		requestedNodes++
+	}
+	csilog.LogInfoS(volCtx, "requested missing partition columns",
+		"deficit", deficit, "columns", requestedNodes)
+
+	// Mark the surviving members of doomed copies for eviction, after the fresh
+	// replacement copies are provisioned above. Only data-bearing members
+	// ({Syncing, Synced, Faulty}) of a deficit node are markable: a pre-mount or
+	// empty-UUID entry has no kernel member to evict, and a Spare must not be
+	// steered (it is not a real copy). Both remote and local survivors are
+	// marked: a doomed-local copy cannot be healed in place, so its survivor is
+	// relocated onto the fresh remote copy (the operator is asked to reschedule
+	// the pod, see the deficit log above), and the WantReplacement pre-pass now
+	// matches local members too. Marking is intent only; the kernel keeps the
+	// old member until its replacement is in-sync, so redundancy never drops.
+	markable := []string{k8s.StateSyncing, k8s.StateSynced, k8s.StateFaulty}
+	for _, partition := range volumeCR.Status.Partitions {
+		if !deficitNode[partition.NodeID] {
+			continue
+		}
+		if partition.PartitionUUID == "" {
+			continue
+		}
+		if !slices.Contains(markable, partition.State) {
+			continue
+		}
+		err := k8sClient.RequestVolumePartitionStateUpdate(volCtx, volumeCR, partition.PartitionUUID, k8s.StateWantReplacement)
+		if err != nil {
+			return err
 		}
 	}
-	csilog.LogInfoS(volCtx, "requested missing partitions",
-		"deficit", deficit, "requested", requested)
 
 	return nil
 }

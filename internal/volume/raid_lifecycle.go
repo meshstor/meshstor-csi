@@ -145,9 +145,11 @@ func FindFaultyOrSlowestPartition(
 }
 
 // findWantReplacementCandidate scans the volume CR for partitions in
-// StateWantReplacement and returns the matching kernel member, or nil if
-// none match. Local partitions are excluded because moves only apply to
-// remote members. Tiebreak: NodeID asc, then PartitionUUID asc.
+// StateWantReplacement and returns the matching kernel member, or nil if none
+// match. Both local and remote members are eligible: a doomed-local copy is
+// relocated onto a fresh remote copy by marking its survivor WantReplacement, so
+// this pre-pass must be able to select that local member (the latency/drain
+// tiers remain remote-only). Tiebreak: NodeID asc, then PartitionUUID asc.
 func findWantReplacementCandidate(
 	devices []blkid.DeviceInfo,
 	mdDeviceName string,
@@ -176,9 +178,6 @@ func findWantReplacementCandidate(
 	var bestPartition meshstorv1.MeshStorVolumePartition
 	for _, device := range devices {
 		if !slices.Contains(device.Holders, mdDeviceName) {
-			continue
-		}
-		if !volumeid.IsMeshstorRemotePartition(device) {
 			continue
 		}
 		want, ok := wantUUIDs[device.PartitionUUID]
