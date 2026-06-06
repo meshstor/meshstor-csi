@@ -280,7 +280,7 @@ func addFreshSpareSerialized(
 		if !decoded || yy != wantYY {
 			continue
 		}
-		err = mdraid.AddMember(ctx, mdDevice.Name, filepath.Join("/dev", spare.Name), false)
+		err = mdraid.AddMember(ctx, mdDevice.Name, filepath.Join("/dev", spare.Name), false, freeSlot)
 		if err != nil {
 			return err
 		}

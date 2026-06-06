@@ -297,16 +297,14 @@ func Grow(ctx context.Context, deviceName string) error {
 }
 
 // AddMember runs `mdadm --manage --add` (or --re-add) to add a single
-// partition to an existing MD device.
+// partition to an existing MD device. When slot >= 0 it pins the added member
+// into that raid role via `--add --slot N`; mdadm fails closed if the slot is
+// occupied or out of range. slot == -1 lets the kernel pick the lowest free
+// slot (the legacy behavior, byte-for-byte unchanged argv).
 //
 //nolint:revive // yes, reAdd is control flag
-func AddMember(ctx context.Context, deviceName string, partitionPath string, reAdd bool) error {
-	mdDevicePath := filepath.Join("/dev", deviceName)
-	addFlag := "--add"
-	if reAdd {
-		addFlag = "--re-add"
-	}
-	commandArgs := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", "--manage", addFlag, mdDevicePath, partitionPath}
+func AddMember(ctx context.Context, deviceName string, partitionPath string, reAdd bool, slot int) error {
+	commandArgs := buildAddArgs(deviceName, partitionPath, reAdd, slot)
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -315,6 +313,27 @@ func AddMember(ctx context.Context, deviceName string, partitionPath string, reA
 	devicecache.Invalidate(ctx)
 
 	return nil
+}
+
+// buildAddArgs constructs the argv for `mdadm --manage --add`/`--re-add`. Pure
+// function for testability — AddMember wraps it and execs the result. When
+// slot >= 0 it inserts `--slot N` immediately before partitionPath: mdadm binds
+// --slot to the next device and requires it to precede that device.
+//
+//nolint:revive // yes, reAdd is control flag
+func buildAddArgs(deviceName, partitionPath string, reAdd bool, slot int) []string {
+	mdDevicePath := filepath.Join("/dev", deviceName)
+	addFlag := "--add"
+	if reAdd {
+		addFlag = "--re-add"
+	}
+	args := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", "--manage", addFlag, mdDevicePath}
+	if slot >= 0 {
+		args = append(args, "--slot", strconv.Itoa(slot))
+	}
+	args = append(args, partitionPath)
+
+	return args
 }
 
 var errMemberDidNotAppear = errors.New("member did not appear in MD device within timeout")
@@ -355,7 +374,7 @@ func WaitForMember(ctx context.Context, mdDeviceName string, memberName string) 
 // AddMembers adds multiple partitions to an MD device, one at a time.
 func AddMembers(ctx context.Context, deviceName string, partitionPaths []string, reAdd bool) error {
 	for _, partitionPath := range partitionPaths {
-		err := AddMember(ctx, deviceName, partitionPath, reAdd)
+		err := AddMember(ctx, deviceName, partitionPath, reAdd, -1)
 		if err != nil {
 			return err
 		}

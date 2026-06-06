@@ -60,9 +60,11 @@ func TestAddFreshSpareSerialized_HappyPath(t *testing.T) { //nolint:paralleltest
 
 	var addedPaths []string
 	var addedReAdd []bool
-	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, reAdd bool) error {
+	var addedSlots []int
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, reAdd bool, slot int) error {
 		addedPaths = append(addedPaths, partitionPath)
 		addedReAdd = append(addedReAdd, reAdd)
+		addedSlots = append(addedSlots, slot)
 
 		return nil
 	})
@@ -79,6 +81,9 @@ func TestAddFreshSpareSerialized_HappyPath(t *testing.T) { //nolint:paralleltest
 	}
 	if addedReAdd[0] {
 		t.Fatal("expected reAdd=false (fresh --add), got reAdd=true")
+	}
+	if addedSlots[0] != 1 {
+		t.Fatalf("expected fresh spare pinned to slot 1 (column 1), got slot %d", addedSlots[0])
 	}
 }
 
@@ -118,7 +123,7 @@ func TestAddFreshSpareSerialized_SkipsColumnWithoutSurvivor(t *testing.T) { //no
 	})
 
 	addCalled := false
-	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool) error {
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, _ int) error {
 		addCalled = true
 
 		return nil

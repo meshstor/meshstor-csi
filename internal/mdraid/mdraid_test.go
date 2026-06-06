@@ -122,3 +122,51 @@ func TestBuildCreateArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildAddArgs(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		deviceName    string
+		partitionPath string
+		reAdd         bool
+		slot          int
+		want          []string
+	}{
+		{
+			name:          "add without slot omits --slot",
+			deviceName:    "md0",
+			partitionPath: "/dev/nvme2n1",
+			reAdd:         false,
+			slot:          -1,
+			want:          []string{"mdadm", "--subsys=md", "--verbose", "--manage", "--add", "/dev/md0", "/dev/nvme2n1"},
+		},
+		{
+			name:          "add with slot inserts --slot before the partition",
+			deviceName:    "md0",
+			partitionPath: "/dev/nvme2n1",
+			reAdd:         false,
+			slot:          1,
+			want:          []string{"mdadm", "--subsys=md", "--verbose", "--manage", "--add", "/dev/md0", "--slot", "1", "/dev/nvme2n1"},
+		},
+		{
+			name:          "re-add without slot uses --re-add",
+			deviceName:    "ms0",
+			partitionPath: "/dev/nvme2n1",
+			reAdd:         true,
+			slot:          -1,
+			want:          []string{"mdadm", "--subsys=ms", "--verbose", "--manage", "--re-add", "/dev/ms0", "/dev/nvme2n1"},
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			got := buildAddArgs(testCase.deviceName, testCase.partitionPath, testCase.reAdd, testCase.slot)
+			if !slices.Equal(got, testCase.want) {
+				t.Fatalf("buildAddArgs = %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}

@@ -405,7 +405,7 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
 			return volumeCR, nil
 		})
-	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool) error {
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, _ int) error {
 		addMemberCalled = true
 
 		return nil
@@ -536,7 +536,7 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
 			return volumeCR, nil
 		})
-	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool) error {
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, _ int) error {
 		addMemberCalled = true
 
 		return nil

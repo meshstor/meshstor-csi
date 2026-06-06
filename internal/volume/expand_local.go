@@ -251,7 +251,7 @@ func ExpandLocalPartitions(
 		_, alreadyMember := mdDevice.MDMembers[spare.Name]
 		if !alreadyMember {
 			sparePath := filepath.Join("/dev", spare.Name)
-			err = mdraid.AddMember(ctx, mdDevice.Name, sparePath, false)
+			err = mdraid.AddMember(ctx, mdDevice.Name, sparePath, false, -1)
 			if err != nil {
 				return fmt.Errorf("failed to add replacement %s to MD device %s: %w", spare.Name, mdDevice.Name, err)
 			}
