@@ -49,7 +49,7 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 			return nil
 		})
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
-		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
 		})
 	t.Cleanup(patches.Reset)
@@ -103,7 +103,7 @@ func TestRequestMissingPartitions_ReplicaCountIncreased(t *testing.T) {
 			return nil
 		})
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
-		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
 		})
 	t.Cleanup(patches.Reset)
@@ -145,8 +145,8 @@ func TestRequestMissingPartitions_SkipsWhenReplacing(t *testing.T) {
 		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateReplacing, UpdatedAt: &expired},
 	}
 
-	// hasReplacing=true, deficit=0 (only Deleting/Replacing excluded from active count,
-	// and no partitions transitioned to Deleting), so function returns early with no update.
+	// hasReplacing=true: a replacement is already in progress, so the function
+	// returns early without error and makes no API calls (nil client is safe here).
 	err := requestMissingPartitionsForVolume(ctx, nil, volumeCR, testNodeA, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -204,7 +204,7 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 	// ScoreNodes returns node-b (the missing one) and node-c
 	// Only node-c should be selected because node-b has an existing partition
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
-		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{
 				{NodeID: "node-b", HasEnoughSpace: true},
 				{NodeID: testNodeC, HasEnoughSpace: true},
@@ -282,7 +282,7 @@ func TestRequestMissingPartitions_DeletingOnLiveNode_NoAppend(t *testing.T) {
 			return nil
 		})
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
-		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
 		})
 	t.Cleanup(patches.Reset)
@@ -327,7 +327,7 @@ func TestRequestMissingPartitions_DeletingOnStaleNode_Appends(t *testing.T) {
 			return nil
 		})
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
-		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
 		})
 	t.Cleanup(patches.Reset)
@@ -376,7 +376,7 @@ func TestRequestMissingPartitions_DeletingOnAbsentNode_Appends(t *testing.T) {
 			return nil
 		})
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
-		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int) []nodeinfo.NodeScore {
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
 		})
 	t.Cleanup(patches.Reset)
