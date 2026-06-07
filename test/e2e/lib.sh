@@ -1797,6 +1797,47 @@ snapshot_msvol_partitions() {
 		| sort
 }
 
+# partition_uuid_for_column resolves the GPT partition UUID backing stripe column
+# <yy> of <vol> on <node>, from the msvol CR. Echoes the UUID (rc 0) or nothing
+# (rc 1) if no such column exists on that node.
+partition_uuid_for_column() {
+	local vol_name="$1" node="$2" yy="$3"
+	local n2 u2 seq
+	while read -r n2 u2; do
+		[ "${n2}" = "${node}" ] || continue
+		[ -n "${u2}" ] || continue
+		seq=$(partition_uuid_seq "${u2}")
+		if [ "${seq}" = "${yy}" ]; then
+			echo "${u2}"
+			return 0
+		fi
+	done <<EOF
+$(snapshot_msvol_partitions "${vol_name}")
+EOF
+	return 1
+}
+
+# assert_members_unchanged_except asserts every node NOT in <changed_nodes>
+# (space-separated) holds the exact same set of partition UUIDs in <after> as in
+# <before> (both are snapshot_msvol_partitions output: "<node> <uuid>" lines).
+# Proves no healthy member was churned by a surplus spare.
+assert_members_unchanged_except() {
+	local test_name="$1" before="$2" after="$3" changed_nodes="$4"
+	local node before_set after_set all_before_nodes
+	all_before_nodes=$(echo "${before}" | awk 'NF>=1 {print $1}' | sort -u)
+	for node in ${all_before_nodes}; do
+		case " ${changed_nodes} " in *" ${node} "*) continue ;; esac
+		before_set=$(echo "${before}" | awk -v n="${node}" '$1==n {print $2}' | sort)
+		after_set=$(echo "${after}" | awk -v n="${node}" '$1==n {print $2}' | sort)
+		if [ "${before_set}" != "${after_set}" ]; then
+			fail "${test_name}: healthy node ${node} churned (before: $(echo "${before_set}" | tr '\n' ',') after: $(echo "${after_set}" | tr '\n' ','))"
+			return 1
+		fi
+	done
+	pass "${test_name}: no churn of healthy members (changed nodes allowed: ${changed_nodes})"
+	return 0
+}
+
 # wait_msvol_partition_nodes polls until snapshot_msvol_partition_nodes
 # matches the expected sorted whitespace-separated node list. Returns 0
 # on match, 1 on timeout.
@@ -2031,6 +2072,120 @@ assert_msvol_partition_set_consistent() {
 	return 0
 }
 
+# _node_aligned_copies_ok is a quiet predicate: rc 0 iff exactly <n> nodes each
+# hold a COMPLETE copy of <vol> (one member per stripe column 1..stripeWidth) and
+# NO node is a partial/fragment (or holds a duplicate column). stripeWidth is read
+# from the volume spec.
+_node_aligned_copies_ok() {
+	local vol_name="$1" n="$2"
+	local stripe_width snap nodes node seq full fragments
+	stripe_width=$(get_msvol_field "${vol_name}" '{.spec.stripeWidth}')
+	[ -z "${stripe_width}" ] && return 1
+	snap=$(snapshot_msvol_partitions "${vol_name}")
+	nodes=$(echo "${snap}" | awk 'NF>=1 {print $1}' | sort -u)
+	full=0
+	fragments=0
+	for node in ${nodes}; do
+		local cols="" covered distinct n2 u2
+		while read -r n2 u2; do
+			[ "${n2}" = "${node}" ] || continue
+			[ -n "${u2}" ] || continue
+			seq=$(partition_uuid_seq "${u2}")
+			cols="${cols} ${seq}"
+		done <<EOF
+${snap}
+EOF
+		covered=$(echo "${cols}" | tr ' ' '\n' | grep -c '[0-9]' || true)
+		distinct=$(echo "${cols}" | tr ' ' '\n' | grep '[0-9]' | sort -u | wc -l)
+		if [ "${distinct}" = "${stripe_width}" ] && [ "${covered}" = "${stripe_width}" ]; then
+			full=$((full + 1))
+		else
+			fragments=$((fragments + 1))
+		fi
+	done
+	[ "${fragments}" -eq 0 ] && [ "${full}" = "${n}" ]
+}
+
+# assert_node_aligned_copies asserts exactly <n> clean node-aligned complete
+# copies of <vol>, no fragments. Emits pass/fail.
+assert_node_aligned_copies() {
+	local test_name="$1" vol_name="$2" n="$3"
+	if _node_aligned_copies_ok "${vol_name}" "${n}"; then
+		pass "${test_name}: ${n} node-aligned complete copies, no fragments"
+		return 0
+	fi
+	fail "${test_name}: not ${n} clean node-aligned copies (partitions: $(snapshot_msvol_partitions "${vol_name}" | tr '\n' ';'))"
+	return 1
+}
+
+# wait_node_aligned_copies polls until phase=Synced AND exactly <n> clean
+# node-aligned copies, up to <timeout> seconds (default 300). rc 1 on timeout.
+wait_node_aligned_copies() {
+	local vol_name="$1" n="$2" timeout="${3:-300}"
+	local elapsed=0 phase
+	log "Waiting up to ${timeout}s for ${vol_name} to converge to ${n} node-aligned copies..."
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
+		if [ "${phase}" = "Synced" ] && _node_aligned_copies_ok "${vol_name}" "${n}"; then
+			log "Volume ${vol_name} converged to ${n} node-aligned copies"
+			return 0
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	return 1
+}
+
+# wait_relocated polls until <vol> reaches the RELOCATED end state: phase=Synced,
+# <include_node> holds a copy, <exclude_node> holds none, and exactly <ncopies>
+# node-aligned copies. Polling the specific relocated topology (not just "<n>
+# copies") avoids racing the pre-disruption converged state, which still shows the
+# original two copies for a tick or two after the trigger fires.
+wait_relocated() {
+	local vol_name="$1" timeout="$2" exclude_node="$3" include_node="$4" ncopies="$5"
+	local elapsed=0 nodes phase
+	log "Waiting up to ${timeout}s for ${vol_name} to relocate (drop ${exclude_node}, gain ${include_node}, ${ncopies} aligned copies)..."
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
+		nodes=" $(snapshot_msvol_partition_nodes "${vol_name}" | tr '\n' ' ')"
+		if [ "${phase}" = "Synced" ] \
+			&& printf '%s' "${nodes}" | grep -q " ${include_node} " \
+			&& ! printf '%s' "${nodes}" | grep -q " ${exclude_node} " \
+			&& _node_aligned_copies_ok "${vol_name}" "${ncopies}"; then
+			log "Volume ${vol_name} relocated (${exclude_node} dropped, ${include_node} gained)"
+			return 0
+		fi
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	return 1
+}
+
+# wait_replacement_logged polls the csi-plugin log on <owner> (the array owner) for
+# the durable "partition replacement initiated" line for <vol> -- the slot/SK
+# preserving relocate-seat --replace. Unlike wait_replacement_initiated, it does
+# NOT constrain which node the replaced member sits on: in a doomed-copy
+# relocation the replaced survivor is on the DRAINED node, not the owner, so the
+# log line's "@<node>" is the drained node.
+wait_replacement_logged() {
+	local vol_name="$1" owner="$2" timeout="${3:-120}"
+	local pod elapsed=0
+	pod=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
+		--field-selector="spec.nodeName=${owner}" \
+		-o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+	[ -z "${pod}" ] && return 1
+	while [ "${elapsed}" -lt "${timeout}" ]; do
+		if kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin 2>/dev/null \
+			| grep -F "partition replacement initiated" \
+			| grep -qF "${vol_name}"; then
+			return 0
+		fi
+		sleep 3
+		elapsed=$((elapsed + 3))
+	done
+	return 1
+}
+
 # get_cluster_nodes returns all worker node names, space-separated.
 get_cluster_nodes() {
 	kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null
@@ -2076,6 +2231,146 @@ derive_md_uuid() {
 derive_fs_uuid() {
 	local volume_id="$1"
 	printf '77777901-%s\n' "${volume_id:13:27}"
+}
+
+# partition_uuid_seq decodes the stripe column (YY / PartitionUUIDSeq) encoded in
+# a partition UUID's first group "777777YY". Echoes the integer YY (hex-decoded).
+partition_uuid_seq() {
+	local uuid="$1"
+	printf '%d\n' "$((16#${uuid:6:2}))"
+}
+
+# find_volume_md_on_node echoes the MD/MS device basename (e.g. md0 or ms0) that
+# backs <vol> on <node>, by matching the derived MD UUID against each array's
+# sysfs uuid. Echoes empty (rc 0) if the array is not assembled on that node.
+find_volume_md_on_node() {
+	local node="$1" vol_name="$2"
+	local expected_md_uuid
+	expected_md_uuid=$(derive_md_uuid "${vol_name}")
+	exec_on_csi_pod "${node}" sh -c "for md in /sys/block/m[ds][0-9]*; do
+		name=\$(basename \"\$md\")
+		case \"\$name\" in ms*) sub=ms ;; *) sub=md ;; esac
+		uuid=\$(cat \"\$md/\$sub/uuid\" 2>/dev/null || true)
+		if [ \"\$uuid\" = \"${expected_md_uuid}\" ]; then echo \"\$name\"; exit 0; fi
+	done" 2>/dev/null
+}
+
+# resolve_md_member_device echoes the kernel device name (e.g. nvme3n1) of the MD
+# member of array <md_name> on <node> that backs partition <partition_uuid>.
+# It only considers CURRENT holders of the array (/sys/block/<md>/<sub>/dev-*,
+# sub = ms or md), and
+# matches each holder by its NVMe nguid (which carries the partition UUID for both
+# local namespaces and remote NVMe-oF imports) with a /dev/disk/by-partuuid
+# fallback for raw-partition members. It FAILS CLOSED (empty output, rc 1) unless
+# exactly one current holder matches -- never guess a member to fail/remove.
+resolve_md_member_device() {
+	local node="$1" md_name="$2" partition_uuid="$3"
+	exec_on_csi_pod "${node}" sh -c '
+		md_name="$1"; uuid="$2"
+		# Member info lives under the subsystem subdir: ms* arrays (meshstor
+		# namespace) use /ms, standard arrays use /md.
+		case "${md_name}" in ms*) sub=ms ;; *) sub=md ;; esac
+		holders="/sys/block/${md_name}/${sub}"
+		[ -d "${holders}" ] || exit 1
+		match=""; count=0
+		real=$(readlink -f "/dev/disk/by-partuuid/${uuid}" 2>/dev/null || true)
+		for dev in "${holders}"/dev-*; do
+			[ -e "${dev}" ] || continue
+			d=$(basename "${dev}"); d="${d#dev-}"
+			nguid=$(cat "/sys/class/block/${d}/nguid" 2>/dev/null || true)
+			if [ "${nguid}" = "${uuid}" ]; then
+				match="${match} ${d}"; count=$((count + 1)); continue
+			fi
+			if [ -n "${real}" ] && [ "$(basename "${real}")" = "${d}" ]; then
+				match="${match} ${d}"; count=$((count + 1))
+			fi
+		done
+		[ "${count}" -eq 1 ] || exit 1
+		echo "${match# }"
+	' _ "${md_name}" "${partition_uuid}"
+}
+
+# wipe_one_column is the deterministic doomed-copy trigger. It removes stripe
+# column <yy> of <vol> contributed by <member_node> from the live array, tears
+# down that partition's NVMe-oF export, and DELETES its backing GPT partition, so
+# the node genuinely cannot host the column. A mere wipefs is NOT enough: the
+# driver re-imports a still-present partition (empty superblock), classifies it as
+# an empty spare, and re-seats it in place via addFreshSpareSerialized within the
+# grace, healing the copy without relocation. Fully removing the partition forces
+# Missing->Deleting->doomed once the SC's memberMissingTimeout elapses, so the
+# volume relocates the copy onto a fresh node.
+#
+# Two hosts: the array owner is the workload node (status.nodeName); the backing
+# partition physically lives on <member_node>. When <member_node> IS the owner
+# (doomed-local case) both operations collapse onto one host.
+#
+# DATA SAFETY: at replicaCount>=2 the other copy of column <yy> keeps the array
+# readable; the member to fail is resolved by exact UUID via the fail-closed
+# resolve_md_member_device, so the wrong member is never failed.
+wipe_one_column() {
+	local member_node="$1" vol_name="$2" yy="$3"
+	local owner uuid md_name dev subsys
+
+	owner=$(get_msvol_field "${vol_name}" '{.status.nodeName}')
+	[ -z "${owner}" ] && die "wipe_one_column: cannot resolve volume owner (status.nodeName) for ${vol_name}"
+
+	uuid=$(partition_uuid_for_column "${vol_name}" "${member_node}" "${yy}") || true
+	[ -z "${uuid}" ] && die "wipe_one_column: no partition for column YY=${yy} on node ${member_node} in ${vol_name}"
+
+	md_name=$(find_volume_md_on_node "${owner}" "${vol_name}")
+	[ -z "${md_name}" ] && die "wipe_one_column: array for ${vol_name} not assembled on owner ${owner}"
+
+	dev=$(resolve_md_member_device "${owner}" "${md_name}" "${uuid}") || true
+	[ -z "${dev}" ] && die "wipe_one_column: could not uniquely resolve the MD member for ${uuid} on ${owner} (refusing to guess)"
+
+	case "${md_name}" in ms*) subsys=ms ;; *) subsys=md ;; esac
+	log "wipe_one_column: failing column YY=${yy} (node ${member_node}, partition ${uuid}, member /dev/${dev}) from /dev/${md_name} on owner ${owner}"
+	# Fail + remove are best-effort and idempotent: the driver's faulty-member
+	# handling may auto-remove the failed member before our --remove runs (a race),
+	# so tolerate failure and verify the end state -- the member must no longer be a
+	# holder of the array.
+	exec_on_csi_pod "${owner}" mdadm "--subsys=${subsys}" --manage "/dev/${md_name}" --fail "/dev/${dev}" >/dev/null 2>&1 || true
+	exec_on_csi_pod "${owner}" mdadm "--subsys=${subsys}" --manage "/dev/${md_name}" --remove "/dev/${dev}" >/dev/null 2>&1 || true
+	if exec_on_csi_pod "${owner}" sh -c "[ -e /sys/block/${md_name}/${subsys}/dev-${dev} ]"; then
+		die "wipe_one_column: member /dev/${dev} still in array /dev/${md_name} after fail/remove"
+	fi
+
+	log "wipe_one_column: removing NVMe-oF export and GPT partition for ${uuid} on ${member_node}"
+	if ! exec_on_csi_pod "${member_node}" sh -c '
+		uuid="$1"
+		dev=$(readlink -f "/dev/disk/by-partuuid/${uuid}" 2>/dev/null || true)
+		[ -n "${dev}" ] || { echo "by-partuuid/${uuid} already absent"; exit 0; }
+		cur=$(blkid -o value -s PARTUUID "${dev}" 2>/dev/null || true)
+		[ -z "${cur}" ] || [ "${cur}" = "${uuid}" ] || { echo "UUID mismatch on ${dev}: have ${cur} want ${uuid}" >&2; exit 1; }
+		case "${dev}" in
+			*[0-9]p[0-9]*) partnum="${dev##*p}"; disk="${dev%p*}" ;;
+			*) echo "cannot parse nvme partition ${dev}" >&2; exit 1 ;;
+		esac
+		# Tear down only this column nvmet namespace (matched by nguid==uuid) so the
+		# kernel releases the block device and the owner cannot re-import and heal it
+		# in place. Other namespaces (other columns/volumes) are left untouched.
+		for ns in /sys/kernel/config/nvmet/subsystems/*/namespaces/*; do
+			[ -d "${ns}" ] || continue
+			ng=$(cat "${ns}/device_nguid" 2>/dev/null || true)
+			dp=$(cat "${ns}/device_path" 2>/dev/null || true)
+			if [ "${ng}" = "${uuid}" ] || [ "${dp}" = "/dev/disk/by-partuuid/${uuid}" ] || [ "${dp}" = "${dev}" ]; then
+				echo 0 > "${ns}/enable" 2>/dev/null || true
+				rmdir "${ns}" 2>/dev/null || true
+				echo "tore down nvmet namespace ${ns}"
+			fi
+		done
+		wipefs -a "${dev}" 2>/dev/null || true
+		parted -s "${disk}" rm "${partnum}" >/dev/null 2>&1 || true
+		partprobe "${disk}" 2>/dev/null || true
+		sleep 1
+		if [ -e "/dev/disk/by-partuuid/${uuid}" ]; then
+			echo "partition ${uuid} still present after removal (export may still hold it)" >&2
+			exit 2
+		fi
+		echo "removed ${disk} partition ${partnum} and its export (was ${uuid})"
+	' _ "${uuid}"; then
+		die "wipe_one_column: failed to remove backing partition ${uuid} on ${member_node}"
+	fi
 }
 
 # get_pv_from_pvc retrieves the PV name bound to a PVC.
