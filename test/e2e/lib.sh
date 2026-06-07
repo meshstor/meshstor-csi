@@ -741,6 +741,7 @@ EOF
 		[ -n "${SUBSYSTEM:-}" ] && printf '  subsystem: "%s"\n' "${SUBSYSTEM}"
 		[ -n "${BITMAP:-}" ] && printf '  bitmap: "%s"\n' "${BITMAP}"
 		[ -n "${SECTOR_SIZE:-}" ] && printf '  sectorSize: "%s"\n' "${SECTOR_SIZE}"
+		[ -n "${MEMBER_MISSING_TIMEOUT:-}" ] && printf '  memberMissingTimeout: "%s"\n' "${MEMBER_MISSING_TIMEOUT}"
 	} | kubectl apply -f -
 }
 
@@ -2252,7 +2253,8 @@ delete_pvc() {
 create_storageclass() {
 	local name="$1" replica_count="$2" stripe_width="${3:-1}"
 	local subsystem="${4:-${SUBSYSTEM:-}}" bitmap="${5:-${BITMAP:-}}" sector_size="${6:-${SECTOR_SIZE:-}}"
-	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width}, subsystem=${subsystem:-<default>}, bitmap=${bitmap:-<default>}, sector_size=${sector_size:-<default>})"
+	local member_missing_timeout="${7:-${MEMBER_MISSING_TIMEOUT:-}}"
+	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width}, subsystem=${subsystem:-<default>}, bitmap=${bitmap:-<default>}, sector_size=${sector_size:-<default>}, member_missing_timeout=${member_missing_timeout:-<default>})"
 	# StorageClass parameters are immutable, so kubectl apply over a stale
 	# same-named SC left by an interrupted run fails with "updates to parameters
 	# are forbidden". Delete first; the SC is test-owned and created before the
@@ -2277,6 +2279,7 @@ EOF
 		[ -n "${subsystem}" ] && printf '  subsystem: "%s"\n' "${subsystem}"
 		[ -n "${bitmap}" ] && printf '  bitmap: "%s"\n' "${bitmap}"
 		[ -n "${sector_size}" ] && printf '  sectorSize: "%s"\n' "${sector_size}"
+		[ -n "${member_missing_timeout}" ] && printf '  memberMissingTimeout: "%s"\n' "${member_missing_timeout}"
 	} | kubectl apply -f -
 }
 
