@@ -526,13 +526,13 @@ func initiateReplaceMember(
 			continue // spare's UUID does not decode to a stripe — never act on it
 		}
 
-		candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR, map[int]bool{spareYY: true})
+		candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR, spare, map[int]bool{spareYY: true})
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to find replacement candidate")
 
 			return nil // non-fatal: retry on next Probe
 		}
-		if candidate == nil || candidate.Name == spare {
+		if candidate == nil {
 			// This spare's stripe has nothing to replace, or the only candidate is
 			// the spare itself (the disappeared-block-device fallback, where
 			// FindFaultyOrSlowestPartition cannot see an MD slot whose underlying
@@ -629,7 +629,7 @@ func initiateFailRemove(
 		return nil // excess total count, but no single stripe is over-provisioned
 	}
 
-	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR, overProvisioned)
+	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR, "", overProvisioned)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to find excess member to remove")
 		return nil // non-fatal: retry on next Probe

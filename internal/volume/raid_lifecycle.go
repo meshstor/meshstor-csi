@@ -44,6 +44,7 @@ func FindFaultyOrSlowestPartition(
 	mdDeviceName string,
 	nodes map[string]nodeinfo.NodeInfo,
 	volumeCR *meshstorv1.MeshStorVolume,
+	spareName string,
 	allowedYY map[int]bool,
 ) (*blkid.DeviceInfo, error) {
 	devices, err := devicecache.GetDevices(ctx)
@@ -53,6 +54,9 @@ func FindFaultyOrSlowestPartition(
 
 	// Priority 1: faulty kernel member wins outright.
 	for _, device := range devices {
+		if spareName != "" && spareName == device.Name {
+			continue
+		}
 		if !slices.Contains(device.Holders, mdDeviceName) {
 			continue
 		}
@@ -76,6 +80,10 @@ func FindFaultyOrSlowestPartition(
 
 	// Priority 3: drain-source partitions
 	for _, device := range devices {
+		if spareName != "" && spareName == device.Name {
+			continue
+		}
+
 		if !slices.Contains(device.Holders, mdDeviceName) {
 			continue
 		}
@@ -101,6 +109,10 @@ func FindFaultyOrSlowestPartition(
 	var slowestPartition *blkid.DeviceInfo
 	var maxLatency time.Duration
 	for _, device := range devices {
+		if spareName != "" && spareName == device.Name {
+			continue
+		}
+
 		if !slices.Contains(device.Holders, mdDeviceName) {
 			continue
 		}

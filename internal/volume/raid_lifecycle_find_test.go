@@ -288,7 +288,7 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 					Partitions: tt.volumePartitions,
 				},
 			}
-			got, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDeviceName, tt.nodes, volumeCR, map[int]bool{1: true, 2: true})
+			got, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDeviceName, tt.nodes, volumeCR, "", map[int]bool{1: true, 2: true})
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -341,7 +341,7 @@ func TestFindFaultyOrSlowestPartition_AllowedYYFilter(t *testing.T) {
 			patches.ApplyFunc(devicecache.GetDevices,
 				func(_ context.Context) ([]blkid.DeviceInfo, error) { return devices, nil })
 
-			got, err := FindFaultyOrSlowestPartition(ctx, "local-node", "md0", nil, &meshstorv1.MeshStorVolume{}, tt.allowedYY)
+			got, err := FindFaultyOrSlowestPartition(ctx, "local-node", "md0", nil, &meshstorv1.MeshStorVolume{}, "", tt.allowedYY)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
