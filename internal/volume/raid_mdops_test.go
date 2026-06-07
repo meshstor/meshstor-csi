@@ -44,13 +44,21 @@ func TestInterleaveMDPartitions(t *testing.T) {
 		}
 	}
 
-	// local is a partition on this node (no NVMe-oF namespace); remote is one
-	// imported over NVMe-oF. Both belong to volumeID.
+	// local is a GPT partition on this node (DeviceType=part, no NVMe-oF identity).
 	local := func(name string, yy int, disc string) blkid.DeviceInfo {
 		return part(name, volumeID, yy, disc, 0)
 	}
+	// remote is a member imported over NVMe-oF. A real import surfaces as a whole
+	// namespace, so DeviceType is "disk" (NOT "part") and the meshstor partition
+	// UUID is recovered from the namespace nguid (see pkg/blkid sysfs.go). The
+	// membership filter must therefore admit it by NVMe-oF identity, not by
+	// DeviceType==part — modelling it as TypePartition hid a --create regression.
 	remote := func(name string, yy int, disc string, nsid uint32) blkid.DeviceInfo {
-		return part(name, volumeID, yy, disc, nsid)
+		di := part(name, volumeID, yy, disc, nsid)
+		di.DeviceType = blkid.TypeDisk
+		di.NVMEoFQualifiedName = blkid.NVMEoFSubsystemPrefix + ":node:" + name
+
+		return di
 	}
 
 	testCases := []struct {

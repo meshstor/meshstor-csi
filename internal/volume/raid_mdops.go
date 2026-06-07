@@ -81,11 +81,13 @@ func CreateMDDevice(
 // grouped by the stripe slot YY decoded from their PartitionUUID (NOT by NSID):
 // for layout n{effectiveReplicaCount}, consecutive effectiveReplicaCount devices
 // form one mirror group. Local partitions are placed first in each group for
-// lower read latency. Members not belonging to volumeID are skipped, using the
-// same rule as FindPartitionsByVolumeID; a member whose UUID does not decode to
-// a valid YY is skipped (fail-closed); a stripe slot with more than
-// effectiveReplicaCount members, or a member whose decoded YY falls outside
-// [1, stripeWidth], returns nil (fail-closed) rather than silently dropping a member.
+// lower read latency. Members are kept when they belong to volumeID as either a
+// local meshstor partition or a remote NVMe-oF import (FindPartitionsByVolumeID is
+// local-only and must NOT be used here — a remote-only node has only imports); a
+// member whose UUID does not decode to a valid YY is skipped (fail-closed); a
+// stripe slot with more than effectiveReplicaCount members, or a member whose
+// decoded YY falls outside [1, stripeWidth], returns nil (fail-closed) rather than
+// silently dropping a member.
 //
 // Only `mdadm --create` consumes this ordering (sole caller CreateMDDevice) on a
 // brand-new all-blank array, where the ordering *defines* the mirror layout.
@@ -100,17 +102,23 @@ func InterleaveMDPartitions(
 ) []string {
 	effectiveReplicaCount := max(replicaCount, 2) //nolint:mnd // match DetermineRAIDLevel: at least 2 replicas for resync support
 
-	// Group every member by its YY stripe slot, keeping only partitions that
-	// belong to this volume. Membership matches FindPartitionsByVolumeID: a
-	// meshstor partition whose UUID carries the volume's suffix. MD superblocks do
-	// not exist yet at --create, so the on-disk partition identity — not the MD
-	// UUID — decides membership. localPartitions lead connectedPartitions in the
-	// iteration and entries are appended, so each local sorts ahead of its remote
-	// mirrors within its group (lower read latency).
+	// Group every member by its YY stripe slot, keeping only members that belong
+	// to this volume: a local meshstor GPT partition (IsMeshstorPartition) OR a
+	// remote member imported over NVMe-oF (IsMeshstorRemotePartition), whose UUID
+	// carries the volume's suffix. Unlike FindPartitionsByVolumeID — which is
+	// local-only and excludes remotes — --create must admit remote imports: a
+	// workload pinned to a node holding no local partition has ONLY remote members,
+	// and they surface as whole namespaces (DeviceType=disk, not part), so a
+	// TypePartition-gated filter would reject every member and create nothing. MD
+	// superblocks do not exist yet at --create, so the on-disk partition identity —
+	// not the MD UUID — decides membership. localPartitions lead connectedPartitions
+	// in the iteration and entries are appended, so each local sorts ahead of its
+	// remote mirrors within its group (lower read latency).
 	volumeIDSuffix := volumeid.GetVolumeIDSuffix(volumeID, 18, 40) //nolint:mnd // "pvc-" (4) + 8 hex + "-" (1) + 4 random hex + "-" (1) = 18 bytes to skip
 	byYY := make(map[int][]string, stripeWidth)
 	for _, partition := range slices.Concat(localPartitions, connectedPartitions) {
-		if !volumeid.IsMeshstorPartition(partition) || !strings.HasSuffix(partition.PartitionUUID, volumeIDSuffix) {
+		isMeshstorMember := volumeid.IsMeshstorPartition(partition) || volumeid.IsMeshstorRemotePartition(partition)
+		if !isMeshstorMember || !strings.HasSuffix(partition.PartitionUUID, volumeIDSuffix) {
 			csilog.LogErrorS(ctx, nil, "partition does not belong to volume, skipping", "partition", partition.Name, "partitionUUID", partition.PartitionUUID)
 
 			continue
