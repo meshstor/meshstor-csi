@@ -37,7 +37,7 @@ func AddImportedPartitions(
 
 	healthyMDDevices, unhealthyMDDevices := ClassifyMDDevices(ctx, devices)
 	assembleMDDevices := IntegrateNonEmptyPartitions(ctx, nonEmptyPartitions, localNodeID, volumeCRs, healthyMDDevices, unhealthyMDDevices)
-	IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices, devices)
+	IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
 
 	for volumeID, partitions := range assembleMDDevices {
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeID)
@@ -177,7 +177,6 @@ func IntegrateEmptyPartitions(
 	localNodeID string,
 	volumeCRs []meshstorv1.MeshStorVolume,
 	healthyMDDevices map[string]blkid.DeviceInfo,
-	devices []blkid.DeviceInfo,
 ) {
 	// Group fresh spares by their target MD device, carrying the resolved volume
 	// CR and MD device so the heal loop below never has to re-resolve them (and
@@ -218,19 +217,6 @@ func IntegrateEmptyPartitions(
 		mdDevice := group.mdDevice
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.GetName())
 		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
-			targetSize, sizeErr := k8s.GetPartitionCapacityBytes(volumeCR)
-			if sizeErr != nil {
-				csilog.LogErrorS(volCtx, sizeErr, "failed to get target partition size")
-
-				continue
-			}
-			expectedMembers := volumeCR.Spec.ReplicaCount * max(volumeCR.Spec.StripeWidth, 1)
-			members := filterMDMembers(devices, &mdDevice)
-			if countResizedInSyncMembers(members, targetSize) >= expectedMembers {
-				// Array full and all members at target — nothing to add.
-				continue
-			}
-			// Array full but at least one member undersized — add as spare for expansion.
 			// Direct batch add: the follow-on `--replace` is SK-preserving via superblock roles.
 			err := AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, group.spares)
 			if err != nil {
