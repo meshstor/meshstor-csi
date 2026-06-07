@@ -62,19 +62,6 @@ func AllMDMembersExpanded(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 	return true, nil
 }
 
-// countResizedInSyncMembers returns how many MD members are both at target
-// size and in_sync. Spare members awaiting replacement don't count.
-func countResizedInSyncMembers(members []blkid.DeviceInfo, targetSize uint64) int {
-	count := 0
-	for _, m := range members {
-		if m.Size >= targetSize && mdraid.HasMemberStateFlag(m.MDState, mdraid.MemberStateInSync) {
-			count++
-		}
-	}
-
-	return count
-}
-
 // filterMDMembers returns the subset of partitions that are members of the
 // given MD device (present in mdDevice.MDMembers by name).
 func filterMDMembers(partitions []blkid.DeviceInfo, mdDevice *blkid.DeviceInfo) []blkid.DeviceInfo {
