@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/samber/lo"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -346,6 +348,14 @@ func CleanupLocalVolumeCR(
 	// was read at the start of the reconcile loop and may be stale by now because
 	// other operations (e.g. NodeUnstageVolume) could have updated it concurrently.
 	volumeCR, err := k8sClient.GetVolume(volCtx, volumeID)
+	if status.Code(err) == codes.NotFound {
+		// Another node's reconciler already deleted the CR between this node's
+		// list snapshot and now. The desired end state — no CR — is reached, so
+		// report success rather than churning an error on every concurrent tick.
+		csilog.LogInfoS(volCtx, "volume CR already deleted")
+
+		return true, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("failed to get fresh volume CR: %w", err)
 	}

@@ -385,6 +385,34 @@ func ExpandRemotePartitions(
 // 1c1d-pod-recycle race exposed by the e2e suite.
 const crOnlyDeleteSettleDelay = 30 * time.Second
 
+// garbageCollectEmptyDeletingCR deletes a CR wedged in Phase=Deleting with no
+// partition entries on any node (e.g. provisioned but never staged). Such a CR
+// never reaches the partition-driven cleanup in ProcessDeletingPartitions, so
+// without this its CR — and the PV whose DeleteVolume RPC polls for the CR to
+// vanish — would linger forever. This is the only GC path for that case.
+//
+// Safe: an empty partition list means no kernel partition was ever recorded for
+// this volume, so nothing on disk is orphaned, and CleanupLocalVolumeCR
+// re-reads the CR and deletes it only while it is still empty. The global
+// emptiness check (not the per-node deletingUpdatedAt) leaves volumes whose
+// partitions live on other nodes to those nodes' reconcilers.
+func garbageCollectEmptyDeletingCR(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCR *meshstorv1.MeshStorVolume) {
+	if volumeCR.Status.Phase != k8s.PhaseDeleting || len(volumeCR.Status.Partitions) != 0 {
+		return
+	}
+
+	err := volumeLock.Lock(volumeCR.Name)
+	if err != nil {
+		return
+	}
+	defer volumeLock.Unlock(volumeCR.Name)
+
+	_, err = volume.CleanupLocalVolumeCR(ctx, k8sClient, volumeCR.Name, nodeID, volumeCR, nil)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to garbage-collect empty Deleting volume CR")
+	}
+}
+
 //nolint:gocognit,funlen // single-volume cleanup orchestration; splitting hurts readability
 func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) {
 	for index := range volumeCRs {
@@ -401,6 +429,8 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			}
 		}
 		if len(deletingUpdatedAt) == 0 {
+			garbageCollectEmptyDeletingCR(volCtx, k8sClient, nodeID, volumeLock, volumeCR)
+
 			continue
 		}
 

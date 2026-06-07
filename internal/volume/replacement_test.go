@@ -877,7 +877,7 @@ func TestRecoverMissedCRUpdateAfterCompletion(t *testing.T) {
 	if !stateUpdated {
 		t.Error("expected CR update to StateReplacing for faulty leftover member")
 	}
-	if updatedUUID != "uuid-old" {
+	if updatedUUID != "uuid-old" { //nolint:goconst // test value, not worth a constant
 		t.Errorf("expected recovered UUID = %q, got %q", "uuid-old", updatedUUID)
 	}
 	if volumeCR.Status.Phase != k8s.PhaseReplacing {

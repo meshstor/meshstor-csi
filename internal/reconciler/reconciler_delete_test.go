@@ -158,3 +158,83 @@ func TestProcessDeletingPartitions(t *testing.T) {
 		})
 	}
 }
+
+// TestProcessDeletingPartitionsEmptyCR covers garbage-collection of a CR that
+// reached Phase=Deleting with no partition entries on any node (e.g.
+// provisioned but never staged). Such a CR is never reached by the
+// partition-driven cleanup, so without an explicit GC path its CR — and the
+// PV whose DeleteVolume RPC polls for the CR to vanish — lingers forever.
+//
+//nolint:paralleltest,funlen // gomonkey patches package-level functions; table-driven test is inherently long
+func TestProcessDeletingPartitionsEmptyCR(t *testing.T) {
+	const nodeID = "node-a"
+	const volName = "vol-empty"
+
+	tests := []struct {
+		name            string
+		phase           string
+		partitions      []meshstorv1.MeshStorVolumePartition
+		wantCleanupCall bool
+	}{
+		{
+			name:            "deleting_empty_cr_is_garbage_collected",
+			phase:           k8s.PhaseDeleting,
+			partitions:      nil,
+			wantCleanupCall: true,
+		},
+		{
+			name:            "non_deleting_empty_cr_is_left_alone",
+			phase:           "",
+			partitions:      nil,
+			wantCleanupCall: false,
+		},
+		{
+			name:  "deleting_with_remote_partition_is_left_to_owning_node",
+			phase: k8s.PhaseDeleting,
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "node-b", PartitionUUID: "uuid-B", State: k8s.StateDeleting},
+			},
+			wantCleanupCall: false,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			vol := meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{
+					Phase:      testCase.phase,
+					Partitions: testCase.partitions,
+				},
+			}
+			vol.Name = volName
+
+			patches := gomonkey.NewPatches()
+			t.Cleanup(patches.Reset)
+
+			patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+				func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+					return nil, nil
+				})
+
+			cleanupCalls := 0
+			var capturedRemoved []blkid.DeviceInfo
+			patches.ApplyFunc(volume.CleanupLocalVolumeCR,
+				func(_ context.Context, _ *k8s.Client, _ string, _ string, _ *meshstorv1.MeshStorVolume, removed []blkid.DeviceInfo) (bool, error) {
+					cleanupCalls++
+					capturedRemoved = append([]blkid.DeviceInfo(nil), removed...)
+
+					return true, nil
+				})
+
+			volumeCRs := []meshstorv1.MeshStorVolume{vol}
+			reconciler.ProcessDeletingPartitions(context.Background(), nil, nodeID, &volumelock.Map{}, volumeCRs)
+
+			if testCase.wantCleanupCall {
+				assert.Equal(t, 1, cleanupCalls, "CleanupLocalVolumeCR must garbage-collect the empty Deleting CR")
+				assert.Empty(t, capturedRemoved, "no partitions to remove when the CR is already empty")
+			} else {
+				assert.Equal(t, 0, cleanupCalls, "CleanupLocalVolumeCR must not touch this CR")
+			}
+		})
+	}
+}

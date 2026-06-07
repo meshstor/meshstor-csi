@@ -110,6 +110,29 @@ func newFakeK8sClientWithVolume(t *testing.T, vol *meshstorv1.MeshStorVolume) *k
 	return k8s.NewClient(builder.Build())
 }
 
+// TestCleanupLocalVolumeCR_AlreadyDeleted asserts the cleanup is idempotent
+// across the per-node reconcilers: when another node already deleted the CR
+// between this node's list snapshot and its cleanup, the re-fetch sees
+// NotFound and reports success rather than an error.
+func TestCleanupLocalVolumeCR_AlreadyDeleted(t *testing.T) {
+	t.Parallel()
+
+	const volName = "vol-gone"
+	staleVol := &meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: volName},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			Phase: k8s.PhaseDeleting,
+		},
+	}
+	cli := newFakeK8sClientWithVolume(t, nil) // CR does not exist in the API
+
+	deleted, err := volume.CleanupLocalVolumeCR(
+		context.Background(), cli, volName, "node-a", staleVol, nil,
+	)
+	require.NoError(t, err, "an already-deleted CR is the desired end state, not an error")
+	assert.True(t, deleted, "already-deleted CR reports deleted=true")
+}
+
 //nolint:funlen // table-driven test
 func TestCleanupLocalVolumeCR_RemovesOnlyListedUUIDs(t *testing.T) {
 	t.Parallel()
