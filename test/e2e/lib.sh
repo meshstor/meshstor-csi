@@ -856,8 +856,8 @@ assert_shared_volume_healed() {
 			log "WARNING: post-test shared volume auto-healed after ${elapsed}s — previous test left it degraded"
 			return 0
 		fi
-		sleep 10
-		elapsed=$((elapsed + 10))
+		sleep 2
+		elapsed=$((elapsed + 2))
 	done
 
 	log "FAIL: post-test shared volume ${shared_vol} did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${partitions}/${EXPECTED_DEVICES})"
@@ -1679,8 +1679,8 @@ wait_msvol_active_devices() {
 			log "Volume ${vol_name} has ${active}/${EXPECTED_DEVICES} active devices"
 			return 0
 		fi
-		sleep 10
-		elapsed=$((elapsed + 10))
+		sleep 2
+		elapsed=$((elapsed + 2))
 	done
 	local active
 	active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
@@ -1774,8 +1774,8 @@ wait_msvol_heal() {
 			log "Volume ${vol_name} healed in ${elapsed}s"
 			return 0
 		fi
-		sleep 10
-		elapsed=$((elapsed + 10))
+		sleep 2
+		elapsed=$((elapsed + 2))
 	done
 	log "Timed out: ${vol_name} did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${current_count}/${EXPECTED_DEVICES})"
 	return 1
@@ -2159,8 +2159,8 @@ wait_node_aligned_copies() {
 			log "Volume ${vol_name} converged to ${n} node-aligned copies"
 			return 0
 		fi
-		sleep 5
-		elapsed=$((elapsed + 5))
+		sleep 2
+		elapsed=$((elapsed + 2))
 	done
 	return 1
 }
@@ -2185,8 +2185,8 @@ wait_relocated() {
 			log "Volume ${vol_name} relocated (${exclude_node} dropped, ${include_node} gained)"
 			return 0
 		fi
-		sleep 5
-		elapsed=$((elapsed + 5))
+		sleep 2
+		elapsed=$((elapsed + 2))
 	done
 	return 1
 }
@@ -2442,8 +2442,8 @@ wait_msvol_phase() {
 			log "Volume ${vol_name} reached phase ${phase} (${elapsed}s)"
 			return 0
 		fi
-		sleep 5
-		elapsed=$((elapsed + 5))
+		sleep 2
+		elapsed=$((elapsed + 2))
 	done
 	local current
 	current=$(get_msvol_field "${vol_name}" '{.status.phase}')
@@ -2465,8 +2465,8 @@ wait_msvol_sync() {
 			log "Volume ${vol_name} sync at ${percentage}% (${elapsed}s)"
 			return 0
 		fi
-		sleep 5
-		elapsed=$((elapsed + 5))
+		sleep 2
+		elapsed=$((elapsed + 2))
 	done
 	local current
 	current=$(get_msvol_field "${vol_name}" '{.status.syncPercentage}')
