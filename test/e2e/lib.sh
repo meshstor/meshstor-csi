@@ -722,6 +722,9 @@ setup_namespace() {
 
 setup_storageclass() {
 	log "Creating StorageClass ${STORAGE_CLASS}"
+	log "subsystem: ${SUBSYSTEM:-omitted}"
+	log "bitmap: ${BITMAP:-omitted}"
+	log "sector: ${SECTOR_SIZE:-omitted}"
 	{
 		cat <<EOF
 apiVersion: storage.k8s.io/v1
@@ -751,7 +754,6 @@ EOF
 # default happening to match the hardware. An explicit SECTOR_SIZE is respected.
 detect_sector_size() {
 	if [ -n "${SECTOR_SIZE:-}" ]; then
-		log "Using SECTOR_SIZE=${SECTOR_SIZE} (explicit)"
 		return 0
 	fi
 	local best="" elapsed=0
@@ -766,8 +768,6 @@ detect_sector_size() {
 	if [ -n "${best}" ]; then
 		export SECTOR_SIZE="${best}"
 		log "Auto-detected SECTOR_SIZE=${SECTOR_SIZE} (logical_block_size available on the most nodes)"
-	else
-		log "Could not detect a node-device sector size; using the driver default (sectorSize omitted)"
 	fi
 }
 
