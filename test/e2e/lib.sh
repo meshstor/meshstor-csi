@@ -825,6 +825,7 @@ assert_shared_volume_healed() {
 		return 0
 	fi
 
+	force_ngv "${shared_vol}"
 	local phase active partitions
 	phase=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
 	active=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
@@ -842,8 +843,7 @@ assert_shared_volume_healed() {
 
 	local elapsed=0
 	while [ "${elapsed}" -lt "${timeout}" ]; do
-		sleep 10
-		elapsed=$((elapsed + 10))
+		force_ngv "${shared_vol}"
 		phase=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
 		active=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
 		active="${active:-0}"
@@ -856,6 +856,8 @@ assert_shared_volume_healed() {
 			log "WARNING: post-test shared volume auto-healed after ${elapsed}s — previous test left it degraded"
 			return 0
 		fi
+		sleep 10
+		elapsed=$((elapsed + 10))
 	done
 
 	log "FAIL: post-test shared volume ${shared_vol} did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${partitions}/${EXPECTED_DEVICES})"
@@ -1546,6 +1548,27 @@ trigger_ngv() {
 		>/dev/null 2>&1 || true
 }
 
+# force_ngv is the bulk form of trigger_ngv for the steady-state CR-wait
+# helpers. It triggers NodeGetVolumeStats on every node that holds a member of
+# the volume so a wait loop no longer has to sit through the kubelet stats-poll
+# cadence (~60s, jittered) before the CR's phase/activeDevices/syncPercentage/
+# partition states catch up to the live kernel MD state. The node set is derived
+# from status.partitions[*].nodeID (deduplicated) — the array owner, the only
+# node where the call does real work, is always among them; on every other node
+# the volume is not mounted and the call is a swallowed no-op.
+# Same data-safety as trigger_ngv: this is the exact RPC kubelet already issues
+# autonomously, just sooner. A pure read of /proc/mdstat+sysfs patched into the
+# CR status — no GPT/partition edit, no MD member add/remove, no NVMe-oF
+# export/import, no mount/format. It cannot fabricate state: phase=Synced,
+# active<N, or Syncing only appear when the kernel genuinely reports them.
+force_ngv() {
+	local vol_name="$1" node
+	for node in $(get_msvol_partition_nodes "${vol_name}" | tr ' ' '\n' | sort -u); do
+		[ -z "${node}" ] && continue
+		trigger_ngv "${vol_name}" "${node}"
+	done
+}
+
 # wait_replacement_initiated polls the csi-plugin log on ${node} for the
 # durable "partition replacement initiated" line that initiateReplaceMember
 # emits the moment it issues `mdadm --replace` (internal/volume/replacement.go).
@@ -1649,6 +1672,7 @@ wait_msvol_active_devices() {
 
 	local elapsed=0
 	while [ "${elapsed}" -lt "${timeout}" ]; do
+		force_ngv "${vol_name}"
 		local active
 		active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
 		if [ "${active}" = "${EXPECTED_DEVICES}" ]; then
@@ -1674,6 +1698,7 @@ wait_msvol_active_devices_below() {
 
 	local elapsed=0
 	while [ "${elapsed}" -lt "${timeout}" ]; do
+		force_ngv "${vol_name}"
 		local active
 		active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
 		active="${active:-0}"
@@ -1702,6 +1727,7 @@ wait_msvol_rebuild_started() {
 
 	local elapsed=0
 	while [ "${elapsed}" -lt "${timeout}" ]; do
+		force_ngv "${vol_name}"
 		local phase sync_pct
 		phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
 		sync_pct=$(get_msvol_field "${vol_name}" '{.status.syncPercentage}')
@@ -1737,8 +1763,7 @@ wait_msvol_heal() {
 	local elapsed=0
 	local phase="" active=0 current_count=0
 	while [ "${elapsed}" -lt "${timeout}" ]; do
-		sleep 10
-		elapsed=$((elapsed + 10))
+		force_ngv "${vol_name}"
 		phase=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
 		active=$(kubectl get msvol "${vol_name}" -o jsonpath='{.status.activeDevices}' 2>/dev/null) || active=0
 		active="${active:-0}"
@@ -1749,6 +1774,8 @@ wait_msvol_heal() {
 			log "Volume ${vol_name} healed in ${elapsed}s"
 			return 0
 		fi
+		sleep 10
+		elapsed=$((elapsed + 10))
 	done
 	log "Timed out: ${vol_name} did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${current_count}/${EXPECTED_DEVICES})"
 	return 1
@@ -1914,6 +1941,7 @@ assert_single_msvol_for_pvc() {
 # Arguments: $1 = test_name, $2 = vol_name
 assert_msvol_healthy() {
 	local test_name="$1" vol_name="$2"
+	force_ngv "${vol_name}"
 	local phase active total failed
 	phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
 	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
@@ -2125,6 +2153,7 @@ wait_node_aligned_copies() {
 	local elapsed=0 phase
 	log "Waiting up to ${timeout}s for ${vol_name} to converge to ${n} node-aligned copies..."
 	while [ "${elapsed}" -lt "${timeout}" ]; do
+		force_ngv "${vol_name}"
 		phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
 		if [ "${phase}" = "Synced" ] && _node_aligned_copies_ok "${vol_name}" "${n}"; then
 			log "Volume ${vol_name} converged to ${n} node-aligned copies"
@@ -2146,6 +2175,7 @@ wait_relocated() {
 	local elapsed=0 nodes phase
 	log "Waiting up to ${timeout}s for ${vol_name} to relocate (drop ${exclude_node}, gain ${include_node}, ${ncopies} aligned copies)..."
 	while [ "${elapsed}" -lt "${timeout}" ]; do
+		force_ngv "${vol_name}"
 		phase=$(get_msvol_field "${vol_name}" '{.status.phase}')
 		nodes=" $(snapshot_msvol_partition_nodes "${vol_name}" | tr '\n' ' ')"
 		if [ "${phase}" = "Synced" ] \
@@ -2405,6 +2435,7 @@ wait_msvol_phase() {
 
 	local elapsed=0
 	while [ "${elapsed}" -lt "${timeout}" ]; do
+		force_ngv "${vol_name}"
 		local current
 		current=$(get_msvol_field "${vol_name}" '{.status.phase}')
 		if [ "${current}" = "${phase}" ]; then
@@ -2427,6 +2458,7 @@ wait_msvol_sync() {
 
 	local elapsed=0
 	while [ "${elapsed}" -lt "${timeout}" ]; do
+		force_ngv "${vol_name}"
 		local current
 		current=$(get_msvol_field "${vol_name}" '{.status.syncPercentage}')
 		if [ "${current}" = "${percentage}%" ]; then
