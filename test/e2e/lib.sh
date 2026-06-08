@@ -1001,6 +1001,7 @@ EOF
       containers:
       - name: writer
         image: ${WORKLOAD_IMAGE}
+        imagePullPolicy: IfNotPresent
         command: ["/usr/local/bin/timestamp-writer"]
         args: ["/volume/writes.log"]
         volumeMounts:
