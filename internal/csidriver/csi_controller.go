@@ -156,9 +156,12 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	}}, nil
 }
 
-// DeleteVolume marks every partition as Deleting and returns Unavailable
-// until per-node reconcilers remove the partitions and the CR. The next call
-// observes NotFound and returns success. Idempotent for already-missing CRs.
+// DeleteVolume deletes the CR directly when it carries no partitions (a volume
+// provisioned but never staged, or whose partitions per-node reconcilers have
+// already removed), returning success in one call. Otherwise it marks every
+// partition as Deleting and returns Unavailable until per-node reconcilers
+// remove the partitions and the CR; the next call observes NotFound and returns
+// success. Idempotent for already-missing CRs.
 func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
 		csilog.LogErrorS(ctx, nil, "Volume id not provided")
@@ -174,15 +177,42 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		return nil, wrappedErr
 	}
 
+	// An empty partition list means no kernel partition was ever recorded for
+	// this volume, so nothing on disk is orphaned: delete the CR directly.
+	// Such a CR is never reached by the partition-driven reconciler cleanup, so
+	// without this the CR — and the DeleteVolume RPC polling for it to vanish —
+	// would linger forever.
+	if len(volumeCR.Status.Partitions) == 0 {
+		err := d.k8sClient.DeleteVolume(ctx, req.GetVolumeId())
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to delete empty volume CR")
+			return nil, status.Errorf(codes.Unavailable, "Failed to delete empty volume CR: %v", err)
+		}
+
+		return &csi.DeleteVolumeResponse{}, nil
+	}
+
+	// Mark all remaining partitions as Deleting so per-node reconcilers pick
+	// them up for cleanup, then signal the caller to retry until the CR vanishes.
 	cascadeErr := d.k8sClient.RequestVolumeAllPartitionsDeletion(ctx, volumeCR)
 	if cascadeErr != nil {
 		csilog.LogErrorS(ctx, cascadeErr, "failed to mark all partitions as deleting")
 		return nil, status.Errorf(codes.Unavailable, "Failed to mark partitions as deleting: %v", cascadeErr)
 	}
 
-	_, getErr := d.k8sClient.GetVolume(ctx, req.GetVolumeId())
-	if status.Code(getErr) == codes.NotFound {
+	// Refresh the node labels so per-node reconcilers can discover the volume by
+	// its node label and pick up the now-Deleting partitions for cleanup. If the
+	// reconciler has already finished and removed the CR (it raced ahead of this
+	// refresh; in controller-only sanity the cascade removes it synchronously),
+	// the refresh observes NotFound: the CR is gone, so the volume is deleted --
+	// report success rather than a spurious Unavailable.
+	labelErr := d.k8sClient.UpdateVolumeNodeLabels(ctx, volumeCR)
+	if status.Code(labelErr) == codes.NotFound {
 		return &csi.DeleteVolumeResponse{}, nil
+	}
+	if labelErr != nil {
+		csilog.LogErrorS(ctx, labelErr, "failed to update volume node labels")
+		return nil, status.Errorf(codes.Unavailable, "Failed to update volume node labels: %v", labelErr)
 	}
 
 	return nil, status.Errorf(codes.Unavailable, "Not all partitions were deleted for volume %s", req.GetVolumeId())

@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -83,6 +84,83 @@ func TestDeleteVolume_WithPartitions_ReturnsUnavailableAndMarksDeleting(t *testi
 		if p.State != k8s.StateDeleting {
 			t.Fatalf("partition %s state=%q, want %q", p.PartitionUUID, p.State, k8s.StateDeleting)
 		}
+	}
+}
+
+//nolint:paralleltest // gomonkey patches process-global state; must not run in parallel
+func TestDeleteVolume_CascadeRemovesCR_ReturnsSuccess(t *testing.T) {
+	// A partitioned CR whose per-node reconciler finishes removing every
+	// partition and the CR before DeleteVolume refreshes the node labels (the
+	// reconciler raced ahead; in controller-only sanity the cascade deletes the
+	// CR synchronously) must still report success -- the CR is gone, so the
+	// volume is deleted. Without NotFound handling, UpdateVolumeNodeLabels'
+	// re-fetch returns NotFound and DeleteVolume spuriously returns Unavailable.
+	vol := &meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-cascade"},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			Capacity:     *resource.NewQuantity(1<<30, resource.BinarySI),
+			ReplicaCount: 2,
+			StripeWidth:  1,
+		},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			Partitions: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "node-a", PartitionUUID: "uuid-a", State: k8s.StateSynced},
+				{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced},
+			},
+		},
+	}
+	cli := newTestK8sClient(t, vol)
+	driver := csidriver.NewDriverForTest(cli)
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumeAllPartitionsDeletion", func(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error {
+		return cli.DeleteVolume(ctx, volumeCR.Name)
+	})
+	t.Cleanup(patches.Reset)
+
+	resp, err := driver.Controller().DeleteVolume(context.Background(), &csi.DeleteVolumeRequest{VolumeId: "pvc-cascade"})
+	if err != nil {
+		t.Fatalf("expected nil err, got %v", err)
+	}
+	if resp == nil {
+		t.Fatal("expected non-nil response")
+	}
+
+	_, err = cli.GetVolume(context.Background(), "pvc-cascade")
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected CR deleted (NotFound), got %v", status.Code(err))
+	}
+}
+
+func TestDeleteVolume_EmptyCR_DeletesAndReturnsSuccess(t *testing.T) {
+	t.Parallel()
+
+	// A CR wedged in Deleting with no partitions (provisioned but never staged)
+	// is never reached by partition-driven reconciler cleanup; DeleteVolume must
+	// delete it directly and return success rather than poll forever.
+	vol := &meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-empty"},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			Capacity:     *resource.NewQuantity(1<<30, resource.BinarySI),
+			ReplicaCount: 2,
+			StripeWidth:  1,
+		},
+		Status: meshstorv1.MeshStorVolumeStatus{Phase: k8s.PhaseDeleting},
+	}
+	cli := newTestK8sClient(t, vol)
+	driver := csidriver.NewDriverForTest(cli)
+
+	resp, err := driver.Controller().DeleteVolume(context.Background(), &csi.DeleteVolumeRequest{VolumeId: "pvc-empty"})
+	if err != nil {
+		t.Fatalf("expected nil err, got %v", err)
+	}
+	if resp == nil {
+		t.Fatal("expected non-nil response")
+	}
+
+	_, err = cli.GetVolume(context.Background(), "pvc-empty")
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected CR deleted (NotFound), got %v", status.Code(err))
 	}
 }
 

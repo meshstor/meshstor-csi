@@ -144,11 +144,11 @@ func TestSanity(t *testing.T) {
 	// (SSA field managers, list-map merges, CRD validation).
 	cli := testenv.Start(t)
 
-	// Production DeleteVolume marks partitions Deleting and waits for the
-	// per-node reconciler to remove them. Sanity runs only the controller
-	// role with no reconciler, so we patch the cascade to do the local
-	// cleanup + CR deletion synchronously. The driver's DeleteVolume then
-	// observes NotFound on its re-Get and returns success in one call.
+	// Controller-only sanity never stages a volume, so its CRs carry no
+	// partitions and DeleteVolume deletes them directly in one call. Should a
+	// partitioned CR ever reach the cascade, production marks the partitions
+	// Deleting and waits for the per-node reconciler; sanity has no reconciler,
+	// so we patch the cascade to remove the partitions and the CR synchronously.
 	patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumeAllPartitionsDeletion", func(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error {
 		localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeCR.Name)
 		if err != nil {
