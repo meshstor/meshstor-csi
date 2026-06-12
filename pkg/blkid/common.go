@@ -185,31 +185,49 @@ func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
 	return di.mdEventsCounter, nil //nolint:nlreturn
 }
 
-// parseReplacementRole reports whether `mdadm --examine` output describes a
-// member carrying the replacement role (an interrupted/abandoned --replace
-// target). Matched on the human-readable "Device Role : Replacement ..." line.
-func parseReplacementRole(examineOutput []byte) bool {
+// parseIncompleteReplacement reports whether `mdadm --examine` output describes
+// a member carrying the replacement role (the "Device Role : Replacement ..."
+// line) with its copy still INCOMPLETE (a "Recovery Offset" line is present).
+//
+// The kernel writes MD_FEATURE_RECOVERY_OFFSET only while the member's In_sync
+// flag is clear, and sets In_sync only once recovery_offset reaches MaxSector
+// (super_1_sync / raid10_spare_active). A replacement-role member WITHOUT a
+// Recovery Offset line therefore holds a complete copy — it is a finished
+// --replace target whose kernel-side promotion never ran (the array was
+// stopped, or the replaced member's device vanished before `mdadm --remove`),
+// not an abandoned partial copy. Such a member is safe to re-add.
+func parseIncompleteReplacement(examineOutput []byte) bool {
+	hasReplacementRole := false
+	hasRecoveryOffset := false
 	for line := range strings.SplitSeq(string(examineOutput), "\n") {
 		key, value, found := strings.Cut(line, ":")
 		if !found {
 			continue
 		}
-		if strings.TrimSpace(key) == "Device Role" {
-			return strings.Contains(strings.ToLower(value), "replacement")
+		switch strings.TrimSpace(key) {
+		case "Device Role":
+			hasReplacementRole = strings.Contains(strings.ToLower(value), "replacement")
+		case "Recovery Offset":
+			hasRecoveryOffset = true
+		default:
 		}
 	}
 
-	return false
+	return hasReplacementRole && hasRecoveryOffset
 }
 
 // IsIncompleteReplacement reports whether this partition's on-disk MD
-// superblock carries the replacement role — i.e. it is an interrupted
-// relocation's abandoned replacement target, holding only a subset of its
-// source's data. Such a member must not be re-incorporated as a replacement
-// (a re-add restores the replacement role and recreates the relocation wedge);
-// it is retired once the array holds its full in_sync complement. Returns false
-// on any examine error (fail open to "not a replacement" so a transient error
-// never causes a member to be wrongly dropped).
+// superblock carries the replacement role with a partial recovery offset —
+// i.e. it is an interrupted relocation's abandoned replacement target, holding
+// only a subset of its source's data. Such a member must not be
+// re-incorporated as a replacement (a re-add restores the replacement role and
+// recreates the relocation wedge); it is retired once the array holds its full
+// in_sync complement. A replacement-role member with a COMPLETE copy (no
+// recovery offset recorded) is not flagged: refusing it would leave the volume
+// degraded for the whole MemberMissingTimeout when a bitmap re-add heals it in
+// seconds. Returns false on any examine error (fail open to "not a
+// replacement" so a transient error never causes a member to be wrongly
+// dropped).
 func (di *DeviceInfo) IsIncompleteReplacement(ctx context.Context) bool {
 	devicePath := filepath.Join("/dev", filepath.Base(di.Name))
 	cmd := exec.CommandContext(ctx, "mdadm", "--examine", devicePath) //nolint:gosec // path is filepath.Base of a sysfs device name
@@ -218,5 +236,5 @@ func (di *DeviceInfo) IsIncompleteReplacement(ctx context.Context) bool {
 		return false
 	}
 
-	return parseReplacementRole(output)
+	return parseIncompleteReplacement(output)
 }

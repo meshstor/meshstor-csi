@@ -217,23 +217,39 @@ func TestMDSysfsSubdir(t *testing.T) {
 	}
 }
 
-func TestParseReplacementRole(t *testing.T) {
+func TestParseIncompleteReplacement(t *testing.T) {
 	t.Parallel()
 
 	// Real mdadm v4.6 --examine output: an interrupted relocation's abandoned
-	// replacement target carries a "Replacement device N" role; a complete
-	// member carries an "Active device N" role.
+	// replacement target carries a "Replacement device N" role AND a
+	// "Recovery Offset" line (MD_FEATURE_RECOVERY_OFFSET — the copy stopped
+	// partway); a complete member carries an "Active device N" role.
 	replacement := []byte("        Version : 1.2\n    Feature Map : 0x13\n   Device Role : Replacement device 1\nRecovery Offset : 12574720 sectors\n")
 	active := []byte("        Version : 1.2\n    Feature Map : 0x1\n   Device Role : Active device 1\n")
 	spareNoRole := []byte("        Version : 1.2\n    Feature Map : 0x0\n   Device Role : spare\n")
 
-	if !parseReplacementRole(replacement) {
-		t.Fatal("parseReplacementRole(replacement) = false, want true")
+	// A replacement whose copy COMPLETED but whose promotion never ran (array
+	// stopped or old member's device vanished between copy completion and
+	// `mdadm --remove`) keeps the Replacement role with NO Recovery Offset
+	// line: the kernel only writes MD_FEATURE_RECOVERY_OFFSET while In_sync is
+	// clear, and In_sync is only set once recovery_offset reaches MaxSector.
+	// Such a member holds a full copy; treating it as incomplete wedges the
+	// volume degraded for the whole MemberMissingTimeout (the
+	// 2c1d-nvmeof-all-remotes-disconnect e2e run, 15 min outage).
+	completedReplacement := []byte("        Version : 1.2\n    Feature Map : 0x11\n          State : clean\n" +
+		"   Device Role : Replacement device 1\n   Array State : AA ('A' == active, '.' == missing, 'R' == replacing)\n")
+
+	if !parseIncompleteReplacement(replacement) {
+		t.Fatal("parseIncompleteReplacement(interrupted replacement) = false, want true")
 	}
-	if parseReplacementRole(active) {
-		t.Fatal("parseReplacementRole(active) = true, want false")
+	if parseIncompleteReplacement(active) {
+		t.Fatal("parseIncompleteReplacement(active) = true, want false")
 	}
-	if parseReplacementRole(spareNoRole) {
-		t.Fatal("parseReplacementRole(spare) = true, want false")
+	if parseIncompleteReplacement(spareNoRole) {
+		t.Fatal("parseIncompleteReplacement(spare) = true, want false")
+	}
+	if parseIncompleteReplacement(completedReplacement) {
+		t.Fatal("parseIncompleteReplacement(completed replacement, no Recovery Offset) = true, want false: " +
+			"a completed copy must be re-addable instead of waiting out MemberMissingTimeout")
 	}
 }
