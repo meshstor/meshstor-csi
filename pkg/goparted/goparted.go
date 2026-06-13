@@ -474,19 +474,29 @@ func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
 	return nil
 }
 
+//nolint:gochecknoglobals // tunable from tests; bounds the post-create udev/array-bringup wait
+var waitForMDDeviceTimeout = 100 * time.Second
+
 func WaitForMDDevice(ctx context.Context, mdDeviceName string) error {
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
-	for range 100 { // 100 * 0.1s = 10s
+	// Bound the wall clock, not the iteration count: each UdevSettle runs
+	// `udevadm settle --timeout=10`, so a fixed iteration cap could ride well
+	// past the gRPC deadline and SIGKILL an in-flight settle. A wall-clock
+	// deadline lets us return ErrMDDeviceNotFound cleanly and let kubelet retry.
+	deadline := time.Now().Add(waitForMDDeviceTimeout)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		err := UdevSettle(ctx)
 		if err != nil {
 			return err
 		}
-
 		_, err = os.Stat(mdDevicePath)
 		if err == nil {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond) //nolint:mnd // 100ms is 0.1 second
+		time.Sleep(100 * time.Millisecond) //nolint:mnd // 100ms poll interval
 	}
 
 	return fmt.Errorf("%w: %s", ErrMDDeviceNotFound, mdDeviceName)

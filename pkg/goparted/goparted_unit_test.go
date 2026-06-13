@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/diskfs/go-diskfs/partition/gpt"
@@ -461,5 +462,29 @@ func TestBuildDynamicOpts(t *testing.T) {
 				t.Fatalf("logOpts: got %v, want %v", gotLog, tt.wantLogOpts)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // gomonkey patches process-global symbols
+func TestWaitForMDDevice_TimesOutByWallClock(t *testing.T) {
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	// Settle always succeeds; the device node never appears (nonexistent name),
+	// so os.Stat fails naturally — no stdlib patching needed.
+	patches.ApplyFunc(UdevSettle, func(_ context.Context) error { return nil })
+
+	original := waitForMDDeviceTimeout
+	waitForMDDeviceTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { waitForMDDeviceTimeout = original })
+
+	start := time.Now()
+	err := WaitForMDDevice(context.Background(), "ms-test-nonexistent-deadbeef")
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, ErrMDDeviceNotFound) {
+		t.Fatalf("expected ErrMDDeviceNotFound, got %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("WaitForMDDevice ran %v, exceeding the wall-clock bound", elapsed)
 	}
 }
