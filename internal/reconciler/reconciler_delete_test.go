@@ -14,15 +14,19 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/reconciler"
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 var errRemoveFailed = errors.New("remove failed")
+
+var errListFailed = errors.New("list node devices failed")
 
 // TestProcessDeletingPartitions covers the reachable outcomes for a single
 // CR row in StateDeleting on the local node, including the settle-delay
@@ -235,6 +239,121 @@ func TestProcessDeletingPartitionsEmptyCR(t *testing.T) {
 			} else {
 				assert.Equal(t, 0, cleanupCalls, "CleanupLocalVolumeCR must not touch this CR")
 			}
+		})
+	}
+}
+
+// TestProcessDeletingPartitionsGPTGone covers the reap gate for a Deleting
+// partition whose parent disk has lost its GPT. The entry is reaped only when
+// RemoveLocalPartition returns ErrDiskNotGPT AND the parent disk's
+// MeshStorNodeDevice CR is absent (the device scan prunes it for a GPT-less
+// disk). A transient torn read (msnd still present), a non-GPT error, or a
+// failed device list must keep the CR entry — fail closed.
+//
+//nolint:paralleltest,funlen // gomonkey patches package-level functions; table-driven test is inherently long
+func TestProcessDeletingPartitionsGPTGone(t *testing.T) {
+	const nodeID = "node-a"
+	const volName = "vol-gpt-gone"
+	staleUpdatedAt := &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
+
+	tests := []struct {
+		name                string
+		removeReturns       error
+		nodeDevices         map[string]meshstorv1.MeshStorNodeDevice
+		nodeDevicesErr      error
+		wantReaped          bool
+		wantInvalidateCalls int
+	}{
+		{
+			name:                "gpt_gone_and_msnd_absent_reaps",
+			removeReturns:       goparted.ErrDiskNotGPT,
+			nodeDevices:         map[string]meshstorv1.MeshStorNodeDevice{},
+			wantReaped:          true,
+			wantInvalidateCalls: 1,
+		},
+		{
+			name:                "gpt_gone_but_msnd_present_keeps_cr",
+			removeReturns:       goparted.ErrDiskNotGPT,
+			nodeDevices:         map[string]meshstorv1.MeshStorNodeDevice{"node-a-nvme0n1": {}},
+			wantReaped:          false,
+			wantInvalidateCalls: 0,
+		},
+		{
+			name:                "in_use_with_msnd_absent_keeps_cr",
+			removeReturns:       goparted.ErrPartitionInUse,
+			nodeDevices:         map[string]meshstorv1.MeshStorNodeDevice{},
+			wantReaped:          false,
+			wantInvalidateCalls: 0,
+		},
+		{
+			name:                "gpt_gone_but_list_error_keeps_cr",
+			removeReturns:       goparted.ErrDiskNotGPT,
+			nodeDevices:         nil,
+			nodeDevicesErr:      errListFailed,
+			wantReaped:          false,
+			wantInvalidateCalls: 0,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			deletingRow := meshstorv1.MeshStorVolumePartition{
+				NodeID:        nodeID,
+				PartitionUUID: "uuid-A",
+				State:         k8s.StateDeleting,
+				UpdatedAt:     staleUpdatedAt,
+			}
+			vol := meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{
+					Partitions: []meshstorv1.MeshStorVolumePartition{deletingRow},
+				},
+			}
+			vol.Name = volName
+
+			patches := gomonkey.NewPatches()
+			t.Cleanup(patches.Reset)
+
+			patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+				func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+					return []blkid.DeviceInfo{{Name: "nvme0n1p5", ParentName: "nvme0n1", PartitionUUID: "uuid-A"}}, nil
+				})
+
+			patches.ApplyFunc(volume.RemoveLocalPartition,
+				func(_ context.Context, _ *blkid.DeviceInfo, _ string, _ *meshstorv1.MeshStorVolume) error {
+					return testCase.removeReturns
+				})
+
+			patches.ApplyMethodFunc(&k8s.Client{}, "ListNodeDevices",
+				func(_ context.Context) (map[string]meshstorv1.MeshStorNodeDevice, error) {
+					return testCase.nodeDevices, testCase.nodeDevicesErr
+				})
+
+			invalidateCalls := 0
+			patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {
+				invalidateCalls++
+			})
+
+			var capturedRemoved []blkid.DeviceInfo
+			patches.ApplyFunc(volume.CleanupLocalVolumeCR,
+				func(_ context.Context, _ *k8s.Client, _ string, _ string, _ *meshstorv1.MeshStorVolume, removed []blkid.DeviceInfo) (bool, error) {
+					capturedRemoved = append([]blkid.DeviceInfo(nil), removed...)
+
+					return false, nil
+				})
+
+			volumeCRs := []meshstorv1.MeshStorVolume{vol}
+			reconciler.ProcessDeletingPartitions(context.Background(), &k8s.Client{}, nodeID, &volumelock.Map{}, volumeCRs)
+
+			gotUUIDs := make([]string, 0, len(capturedRemoved))
+			for _, p := range capturedRemoved {
+				gotUUIDs = append(gotUUIDs, p.PartitionUUID)
+			}
+			if testCase.wantReaped {
+				assert.ElementsMatch(t, []string{"uuid-A"}, gotUUIDs, "reaped partition handed to CleanupLocalVolumeCR")
+			} else {
+				assert.Empty(t, gotUUIDs, "partition must not be reaped")
+			}
+			assert.Equal(t, testCase.wantInvalidateCalls, invalidateCalls, "devicecache.Invalidate call count")
 		})
 	}
 }

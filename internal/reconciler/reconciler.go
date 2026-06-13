@@ -5,6 +5,7 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -12,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
@@ -21,6 +23,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 //nolint:funlen // orchestrator function, each step is a single call
@@ -477,6 +480,16 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			}
 			err = volume.RemoveLocalPartition(volCtx, &partition, nodeID, volumeCR)
 			if err != nil {
+				if parentDiskGPTGone(ctx, k8sClient, nodeID, partition.ParentName, err) {
+					// The parent disk's GPT is gone, so the on-disk partition
+					// cannot exist: reap the CR entry to unblock DeleteVolume
+					// instead of retrying ErrDiskNotGPT forever.
+					devicecache.Invalidate(volCtx)
+					csilog.LogWarningS(volCtx, "reaping partition entry: parent disk GPT absent and node-device CR gone", "partition", nvmeof.NicePartitionName(partition, nodeID))
+					removedPartitions = append(removedPartitions, partition)
+
+					continue
+				}
 				csilog.LogErrorS(volCtx, err, "failed to remove local partition", "partition", nvmeof.NicePartitionName(partition, nodeID))
 
 				continue
@@ -491,6 +504,28 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			continue
 		}
 	}
+}
+
+// parentDiskGPTGone reports whether a Deleting partition's parent disk has
+// genuinely lost its GPT, so the partition entry can be reaped from the volume
+// CR. It requires two independent signals to agree: removeErr is ErrDiskNotGPT
+// (returned by RemovePartition only after its holder check passes, so nothing
+// live uses the partition) AND the disk's MeshStorNodeDevice CR is absent —
+// UpdateDeviceStats prunes that CR for any disk whose GPT the device scan
+// cannot read, making absence the settled, non-transient confirmation. It fails
+// closed: a non-GPT error, a failed list, or a still-present CR (a transient
+// torn read) returns false so the caller keeps retrying.
+func parentDiskGPTGone(ctx context.Context, k8sClient *k8s.Client, nodeID, parentName string, removeErr error) bool {
+	if !errors.Is(removeErr, goparted.ErrDiskNotGPT) {
+		return false
+	}
+	nodeDevices, err := k8sClient.ListNodeDevices(ctx)
+	if err != nil {
+		return false
+	}
+	_, present := nodeDevices[nodeID+"-"+parentName]
+
+	return !present
 }
 
 // ProcessPartitionReplacements drives the partition replacement state machine
