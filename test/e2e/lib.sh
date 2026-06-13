@@ -1181,27 +1181,60 @@ write_checksum_data() {
 
 # verify_checksum_data re-checksums the data file and compares to stored hash.
 # Arguments: $1 = pod, $2 = name
-# Returns 0 on match, 1 on mismatch or missing file.
+# Returns 0 on match, 1 on mismatch or genuinely-missing file.
+#
+# The existence check and the integrity compare run in ONE pod-side exec, so the
+# verdict is atomic and a transient `kubectl exec`/transport failure (nonzero
+# exit) is distinguishable from a real data verdict (exit 0 plus a known token).
+# Transport failures are retried; only an exit-0 verdict that the file is absent
+# is reported as data loss. Two separate execs that blamed ANY nonzero exit on
+# a missing file would misreport a flaky exec as data loss. Keeping the
+# missing/exec-failure verdicts distinct also turns a genuine post-recycle
+# file loss into an unambiguous, escalatable signal.
 verify_checksum_data() {
 	local pod="$1" name="$2"
-	local expected actual
-	expected=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
-		cat "/volume/integrity/${name}.sha256" 2>/dev/null) || {
-		log "  FAIL: checksum file missing: ${name}.sha256"
-		return 1
-	}
-	actual=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
-		sh -c "sha256sum /volume/integrity/${name}.bin 2>/dev/null | awk '{print \$1}'" 2>/dev/null) || {
-		log "  FAIL: data file missing or unreadable: ${name}.bin"
-		return 1
-	}
-	if [ "${expected}" = "${actual}" ]; then
+	local out rc attempt=0
+	local max_attempts=5
+
+	while :; do
+		rc=0
+		out=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- sh -c '
+			d=/volume/integrity n=$1
+			[ -f "$d/$n.sha256" ] || { echo MISSING_SHA; exit 0; }
+			[ -f "$d/$n.bin" ]    || { echo MISSING_BIN; exit 0; }
+			exp=$(cat "$d/$n.sha256")
+			act=$(sha256sum "$d/$n.bin" | awk "{print \$1}")
+			[ "$exp" = "$act" ] && echo OK || echo "MISMATCH exp=$exp act=$act"
+		' sh "${name}" 2>/dev/null) || rc=$?
+		if [ "${rc}" -eq 0 ]; then
+			break
+		fi
+		attempt=$((attempt + 1))
+		if [ "${attempt}" -ge "${max_attempts}" ]; then
+			log "  FAIL: ${name}: kubectl exec failed ${max_attempts}x (transport error, not a data verdict)"
+			return 1
+		fi
+		sleep 2
+	done
+
+	case "${out}" in
+	OK)
 		log "  OK: checksum match for ${name}"
 		return 0
-	else
-		log "  FAIL: checksum mismatch for ${name}: expected=${expected}, actual=${actual}"
+		;;
+	MISSING_SHA)
+		log "  FAIL: checksum file genuinely absent on volume (exec OK): ${name}.sha256"
 		return 1
-	fi
+		;;
+	MISSING_BIN)
+		log "  FAIL: data file genuinely absent on volume (exec OK): ${name}.bin"
+		return 1
+		;;
+	*)
+		log "  FAIL: checksum verify for ${name}: ${out:-<no output>}"
+		return 1
+		;;
+	esac
 }
 
 # ---------- MD/MS namespace helpers ----------
