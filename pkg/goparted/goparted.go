@@ -812,6 +812,9 @@ func GrowXFS(ctx context.Context, mountPath string) error {
 
 // GetBiggestGap finds the size of the biggest gap on devicePath.
 func GetBiggestGap(deviceName string) (uint64, error) {
+	runlock := rlockDevice(deviceName)
+	defer runlock()
+
 	devicePath := filepath.Join("/dev", deviceName)
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadOnly))
 	if err != nil {
@@ -867,6 +870,9 @@ func GetBiggestGap(deviceName string) (uint64, error) {
 
 // HasGPT returns true if the device has a GPT partition table.
 func HasGPT(deviceName string) bool {
+	runlock := rlockDevice(deviceName)
+	defer runlock()
+
 	devicePath := filepath.Join("/dev", deviceName)
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadOnly))
 	if err != nil {
