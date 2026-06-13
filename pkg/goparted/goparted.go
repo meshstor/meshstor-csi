@@ -179,8 +179,10 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 // createPartitionEntry adds a new GPT entry and waits for the kernel to
 // materialize its device node, holding the device write lock for the whole
 // span (GPT read-modify-write + partprobe/settle reprobe + superblock wipe).
-// The lock is released when this returns, BEFORE CreatePartition runs the long
-// zero-fill, so the shred never serializes other GPT work on the same disk.
+// The write lock is released when this returns; CreatePartition then re-acquires
+// the device READ lock for the long zero-fill, so the shred runs concurrently
+// with sibling shreds but is excluded from any other worker's write-locked
+// partprobe span on the same parent.
 func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {
 	unlock := lockDevice(deviceName)
 	defer unlock()
@@ -242,11 +244,20 @@ func CreatePartition(ctx context.Context, deviceName string, partitionUUID strin
 		return nil, err
 	}
 
-	// Zero-fill OUTSIDE the device lock. shred rewrites the entire partition
-	// (seconds to minutes) but does not touch the parent GPT, so holding the
-	// device lock across it would needlessly serialize other GPT operations on
-	// the same disk, and stages waiting for the lock would run past their
-	// gRPC deadlines.
+	// Zero-fill under the device READ lock, not the write lock. The shred holds
+	// the partition device node open for the whole rewrite (seconds to minutes);
+	// a concurrent writer's partprobe (BLKRRPART) on the same parent re-reads the
+	// entire table, tearing down and re-adding every sibling partition node and
+	// failing to re-read while a sibling is held open — which surfaces as the
+	// shred losing its node (ENOENT/ENXIO) or a just-created partition never
+	// materializing. The read lock makes the shred mutually exclusive with that
+	// write-locked partprobe span while still letting sibling shreds on the same
+	// disk run concurrently, so the long zero-fill never serializes: queued
+	// behind it, other stages on the same disk would run past their gRPC
+	// deadlines.
+	runlock := rlockDevice(deviceName)
+	defer runlock()
+
 	err = zeroPartition(ctx, partition.Name)
 	if err != nil {
 		return nil, err
@@ -303,8 +314,9 @@ func UdevSettle(ctx context.Context) error {
 // left on the reused sectors. It runs UNDER the device write lock: its
 // partprobe/udev settle reprobe the parent GPT, and ZeroSuperblock flushes the
 // parent's buffers. It deliberately does NOT zero-fill the partition body —
-// CreatePartition does that after releasing the lock, because the shred is long
-// and touches only the partition, not the parent GPT.
+// CreatePartition does that under the device read lock, which still excludes any
+// other worker's write-locked partprobe span but lets sibling shreds run
+// concurrently, so the long shred is not serialized under the write lock.
 //
 // The returned DeviceInfo is read BEFORE the wipe, so its MDUUID may be stale;
 // CreatePartition re-reads after the shred to return a clean struct.
