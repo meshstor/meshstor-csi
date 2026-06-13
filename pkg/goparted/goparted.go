@@ -5,7 +5,6 @@ package goparted
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -21,7 +20,6 @@ import (
 	"github.com/diskfs/go-diskfs/partition/gpt"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
-	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 const alignBytes = uint64(1024 * 1024) // 1 MiB
@@ -854,78 +852,6 @@ func HasGPT(deviceName string) bool {
 	_, ok := table.(*gpt.Table)
 
 	return ok
-}
-
-// partedDisk represents the top-level JSON output of `parted --json print`.
-type partedDisk struct {
-	Disk partedDiskInfo `json:"disk"`
-}
-
-// partedDiskInfo contains disk-level fields from parted JSON output.
-type partedDiskInfo struct {
-	Partitions []partedPartition `json:"partitions"`
-}
-
-// partedPartition represents a single partition entry in parted JSON output.
-type partedPartition struct {
-	Number int `json:"number"`
-}
-
-// parsePartedPrintOutput interprets the merged stdout/stderr of
-// `parted --script --json print`. parted may emit stderr-style diagnostics
-// ("Error: /dev/x: unrecognised disk label") before its JSON body when the
-// disk has no partition table; in that case CombinedOutput begins with
-// "Error:" instead of "{". This helper strips the preamble lines (logged at
-// warning level via csilog), then unmarshals the remainder. If no JSON body
-// is present at all, returns (0, nil) — same semantic as "no partition
-// table". A real json.Unmarshal failure (truncated body, etc.) is wrapped
-// and returned as an error.
-func parsePartedPrintOutput(ctx context.Context, deviceName string, output []byte) (int, error) {
-	jsonStart := -1
-	bytesConsumed := 0
-	for _, line := range strings.SplitAfter(string(output), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			bytesConsumed += len(line)
-
-			continue
-		}
-		if trimmed[0] == '{' || trimmed[0] == '[' {
-			jsonStart = bytesConsumed
-
-			break
-		}
-		csilog.LogWarningS(ctx, "parted diagnostic", "device", deviceName, "line", trimmed)
-		bytesConsumed += len(line)
-	}
-
-	if jsonStart == -1 {
-		// Pure preamble (or empty output) — same semantic as "no partition table".
-		return 0, nil
-	}
-
-	var result partedDisk
-	err := json.Unmarshal(output[jsonStart:], &result)
-	if err != nil {
-		return 0, fmt.Errorf("failed to parse parted JSON output for %s: %w", deviceName, err)
-	}
-
-	return len(result.Disk.Partitions), nil
-}
-
-// GetPartitionCount returns the number of partitions on the device using parted.
-// Returns 0 if the device has no partition table or no partitions.
-func GetPartitionCount(ctx context.Context, deviceName string) (int, error) {
-	devicePath := filepath.Join("/dev", deviceName)
-	commandArgs := []string{"parted", devicePath, "--script", "--json", "print"}
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		//nolint:nilerr // parted exits with error when there is no partition table - treat as 0 partitions
-		return 0, nil
-	}
-
-	return parsePartedPrintOutput(ctx, deviceName, output)
 }
 
 // FormatNVMeNamespace formats the NVMe namespace to the specified block size (e.g. 4096).
