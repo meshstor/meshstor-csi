@@ -236,6 +236,10 @@ func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vo
 	if err != nil {
 		return err
 	}
+	deviceByName := make(map[string]blkid.DeviceInfo, len(devices))
+	for _, device := range devices {
+		deviceByName[device.Name] = device
+	}
 
 	for _, device := range devices {
 		if !device.IsMDDevice() {
@@ -244,7 +248,7 @@ func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vo
 		if device.MDState != "inactive" && !volumeid.IsMeshstorMDUUID(device.MDUUID) {
 			continue
 		}
-		ProcessMDDevice(ctx, k8sClient, volumeLock, nodeID, device, mdVolumeCR)
+		ProcessMDDevice(ctx, k8sClient, volumeLock, nodeID, device, mdVolumeCR, deviceByName)
 	}
 
 	return nil
@@ -255,7 +259,15 @@ func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vo
 // defer correctly scopes the volume lock to one device iteration.
 //
 //nolint:funlen,gocognit // it is just long, not complex
-func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *volumelock.Map, nodeID string, device blkid.DeviceInfo, mdVolumeCR map[string]meshstorv1.MeshStorVolume) {
+func ProcessMDDevice(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeLock *volumelock.Map,
+	nodeID string,
+	device blkid.DeviceInfo,
+	mdVolumeCR map[string]meshstorv1.MeshStorVolume,
+	deviceByName map[string]blkid.DeviceInfo,
+) {
 	mountPath, err := IsMountedDevice(device.Name)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check if MD device is mounted", "mdDeviceName", device.Name)
@@ -278,6 +290,27 @@ func ProcessMDDevice(ctx context.Context, k8sClient *k8s.Client, volumeLock *vol
 	// happens to have just imported partitions here), but the cleanup
 	// path proceeds with crAssociated=false.
 	volumeCR, volumeFound := mdVolumeCR[device.MDUUID]
+	if !volumeFound {
+		// A fresh `mdadm --create` array is transiently MDState=inactive with an
+		// unreadable MD UUID (sysfs uuid not yet populated), so the lookup above
+		// misses and the volume-lock guard below would be skipped -- letting this
+		// Probe tear down an array NodeStageVolume is actively creating. Resolve
+		// the volume from a member's superblock UUID instead (blkid reads it from
+		// the member directly, so it is present even when the array's own UUID is
+		// not), so the lock guard runs and we skip the in-flight create. Member
+		// names come from MDMembers (the .../md/dev-* dirs), which the kernel
+		// creates atomically with a successful rdev bind.
+		for memberName := range device.MDMembers {
+			member, ok := deviceByName[memberName]
+			if !ok || member.MDUUID == "" {
+				continue
+			}
+			volumeCR, volumeFound = mdVolumeCR[member.MDUUID]
+			if volumeFound {
+				break
+			}
+		}
+	}
 	if volumeFound {
 		ctx = csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 		err = volumeLock.Lock(volumeCR.Name)
