@@ -176,7 +176,15 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 	return bestStart, bestEnd, nil
 }
 
-func CreatePartition(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {
+// createPartitionEntry adds a new GPT entry and waits for the kernel to
+// materialize its device node, holding the device write lock for the whole
+// span (GPT read-modify-write + partprobe/settle reprobe + superblock wipe).
+// The lock is released when this returns, BEFORE CreatePartition runs the long
+// zero-fill, so the shred never serializes other GPT work on the same disk.
+func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {
+	unlock := lockDevice(deviceName)
+	defer unlock()
+
 	devicePath := filepath.Join("/dev", deviceName)
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
@@ -225,7 +233,32 @@ func CreatePartition(ctx context.Context, deviceName string, partitionUUID strin
 		return nil, closeErr
 	}
 
-	return ensurePartitionDevNode(ctx, deviceName, partitionUUID)
+	return ensurePartitionVisible(ctx, deviceName, partitionUUID)
+}
+
+func CreatePartition(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {
+	partition, err := createPartitionEntry(ctx, deviceName, partitionUUID, partitionName, partitionSizeBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	// Zero-fill OUTSIDE the device lock. shred rewrites the entire partition
+	// (seconds to minutes) but does not touch the parent GPT, so holding the
+	// device lock across it would needlessly serialize other GPT operations on
+	// the same disk, and stages waiting for the lock would run past their
+	// gRPC deadlines.
+	err = zeroPartition(ctx, partition.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	// Re-read DeviceInfo so the returned struct reflects the wiped state. The
+	// read inside ensurePartitionVisible happened before ZeroSuperblock, so
+	// MDUUID (and any other eagerly-populated blkid-derived field) would
+	// otherwise carry the stale on-disk value and get the partition wrongly
+	// skipped as a foreign MD member (IsMeshstorMDUUID + !IsMDUUIDMatch) in
+	// downstream MD assembly.
+	return findPartitionByPartitionUUID(ctx, deviceName, partitionUUID)
 }
 
 func ProbeDevice(ctx context.Context, parentName string) error {
@@ -265,12 +298,19 @@ func UdevSettle(ctx context.Context) error {
 	return nil
 }
 
-// ensurePartitionDevNode ensures /dev/<partition> exists for a freshly created partition.
-// We locate the partition in sysfs by matching start+size (in sectors) and, if the /dev node is missing,
-// create it (equivalent to: mknod /dev/<name> b <major> <minor>).
+// ensurePartitionVisible waits for /dev/<partition> to materialize for a
+// freshly created partition, then clears any stale MD/filesystem superblock
+// left on the reused sectors. It runs UNDER the device write lock: its
+// partprobe/udev settle reprobe the parent GPT, and ZeroSuperblock flushes the
+// parent's buffers. It deliberately does NOT zero-fill the partition body —
+// CreatePartition does that after releasing the lock, because the shred is long
+// and touches only the partition, not the parent GPT.
+//
+// The returned DeviceInfo is read BEFORE the wipe, so its MDUUID may be stale;
+// CreatePartition re-reads after the shred to return a clean struct.
 //
 //nolint:funlen // it is just long, not complex
-func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
+func ensurePartitionVisible(ctx context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
 	const (
 		retries       = 100
 		retryInterval = 100 * time.Millisecond
@@ -330,22 +370,6 @@ func ensurePartitionDevNode(ctx context.Context, parentName string, partitionUUI
 			return nil, err
 		}
 
-		err = zeroPartition(ctx, partition.Name)
-		if err != nil {
-			return nil, err
-		}
-
-		// Re-read DeviceInfo so the returned struct reflects the wiped
-		// state. The first read above happened before ZeroSuperblock, so
-		// MDUUID (and any other eagerly-populated blkid-derived field)
-		// would otherwise carry the stale on-disk value and get the partition
-		// wrongly skipped as a foreign MD member (IsMeshstorMDUUID +
-		// !IsMDUUIDMatch) in downstream MD assembly.
-		partition, err = findPartitionByPartitionUUID(ctx, parentName, partitionUUID)
-		if err != nil {
-			return nil, err
-		}
-
 		return partition, nil
 	}
 
@@ -382,6 +406,9 @@ func findPartitionByPartitionUUID(ctx context.Context, parentName string, partit
 }
 
 func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
+	unlock := lockDevice(partition.ParentName)
+	defer unlock()
+
 	holders := blkid.GetDeviceHolders(partition.Name, true)
 	if len(holders) > 0 {
 		return fmt.Errorf("%w: %s", ErrPartitionInUse, strings.Join(holders, ", "))
@@ -667,6 +694,9 @@ func buildDynamicOpts(stripeWidth int, deviceSize uint64) ([]string, []string) {
 //
 //nolint:funlen // it is just long, not complex
 func GrowPartition(ctx context.Context, deviceName string, partitionUUID string, newSizeBytes uint64) error {
+	unlock := lockDevice(deviceName)
+	defer unlock()
+
 	devicePath := filepath.Join("/dev", deviceName)
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {

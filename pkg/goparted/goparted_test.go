@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
@@ -151,4 +153,63 @@ func TestGrowPartition(t *testing.T) {
 			t.Fatalf("expected ErrPartitionNotFound, got: %v", err)
 		}
 	})
+}
+
+// TestCreatePartition_ConcurrentSameDeviceDoesNotCorruptGPT reproduces an
+// e2e failure: multiple NodeStageVolume calls for different volumes selecting
+// one disk and running CreatePartition's GPT read-modify-write concurrently.
+// Without the per-device lock the interleaved writes corrupt the table (workers
+// error with "disk is not GPT", or the final table fails to parse). With the
+// lock every worker succeeds and the GPT stays intact.
+//
+//nolint:paralleltest // drives a single shared block device with its own goroutines
+func TestCreatePartition_ConcurrentSameDeviceDoesNotCorruptGPT(t *testing.T) {
+	deviceName := filepath.Base(os.Getenv(testDeviceEnv))
+	if deviceName == "" || deviceName == "." {
+		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
+	}
+
+	const workers = 8
+	minPartitionSize := uint64(16 * 1024 * 1024)
+
+	gap, err := goparted.GetBiggestGap(deviceName)
+	if err != nil {
+		t.Fatalf("GetBiggestGap(%q): %v", deviceName, err)
+	}
+	if gap < minPartitionSize*workers {
+		t.Skipf("not enough free space on %s: need %d bytes, have %d bytes", deviceName, minPartitionSize*workers, gap)
+	}
+
+	created := make([]*blkid.DeviceInfo, workers)
+	errs := make([]error, workers)
+	var waitGroup sync.WaitGroup
+	for worker := range workers {
+		waitGroup.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			defer cancel()
+			name := fmt.Sprintf("meshstor-conc-%d-%d", worker, time.Now().UnixNano())
+			created[worker], errs[worker] = goparted.CreatePartition(ctx, deviceName, uuid.New().String(), name, minPartitionSize)
+		})
+	}
+	waitGroup.Wait()
+
+	t.Cleanup(func() {
+		for _, partition := range created {
+			if partition == nil {
+				continue
+			}
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 60*time.Second)
+			_ = goparted.RemovePartition(cleanupCtx, partition) //nolint:errcheck // best-effort cleanup
+			cleanupCancel()
+		}
+	})
+
+	for i, createErr := range errs {
+		if createErr != nil {
+			t.Errorf("worker %d CreatePartition failed (torn table / lost update): %v", i, createErr)
+		}
+	}
+	if !goparted.HasGPT(deviceName) {
+		t.Fatalf("device %s lost its GPT after concurrent CreatePartition (torn table)", deviceName)
+	}
 }
