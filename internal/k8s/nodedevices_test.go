@@ -153,18 +153,18 @@ func TestCheckCapacity_FiltersBySectorSize(t *testing.T) {
 
 	// Two nodes with matching 4096 devices satisfy a 4096, 2-replica volume.
 	cli := build(dev("node-a", "a", 4096), dev("node-b", "b", 4096))
-	require.NoError(t, cli.CheckCapacity(context.Background(), "", 2, 1, 1<<30, 4096),
+	require.NoError(t, cli.CheckCapacity(context.Background(), 2, 1, 1<<30, 4096),
 		"matching 4096 devices on 2 nodes must satisfy a 4096 volume")
 
 	// 512 devices are a known mismatch for a 4096 volume — fail loudly at admission
 	// rather than binding the PVC and stranding at NodeStage.
 	cli = build(dev("node-a", "a", 512), dev("node-b", "b", 512))
-	require.Error(t, cli.CheckCapacity(context.Background(), "", 2, 1, 1<<30, 4096),
+	require.Error(t, cli.CheckCapacity(context.Background(), 2, 1, 1<<30, 4096),
 		"512 devices must not satisfy a 4096 volume")
 
 	// Unknown (0) sector size is excluded for a constrained volume — fail loudly
 	// at admission rather than binding a PVC that cannot be placed.
 	cli = build(dev("node-a", "a", 0), dev("node-b", "b", 0))
-	require.Error(t, cli.CheckCapacity(context.Background(), "", 2, 1, 1<<30, 4096),
+	require.Error(t, cli.CheckCapacity(context.Background(), 2, 1, 1<<30, 4096),
 		"unknown-LBS (0) devices must not satisfy a 4096 volume")
 }

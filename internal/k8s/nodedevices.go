@@ -95,16 +95,14 @@ func (c *Client) GetDeviceCapacity(ctx context.Context, replicaCount int, stripe
 }
 
 // CheckCapacity verifies that enough free space exists across nodes for the
-// requested volume capacity. It computes the per-partition size
-// (capacityBytes / stripeWidth) and checks that at least replicaCount
-// nodes each have stripeWidth drives with BiggestUsableFreeSpace >=
-// that per-partition size. When ownerNodeID is non-empty, the owner node
-// is required to be among the qualifying nodes (used for expansion where
-// the volume is already attached). When ownerNodeID is empty, any qualifying
-// nodes are accepted (used for volume creation before a node is assigned).
+// requested TOTAL volume capacity. It computes the per-partition size
+// (totalCapacityBytes / stripeWidth) and checks that at least replicaCount
+// nodes each have stripeWidth drives with BiggestUsableFreeSpace >= that
+// per-partition size and a matching sector size. Both CreateVolume and
+// ControllerExpandVolume call it with the full (new) volume capacity.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
-func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, replicaCount int, stripeWidth int, capacityBytes int64, sectorSize uint16) error {
-	partitionSize := PartitionSizeBytes(capacityBytes, stripeWidth)
+func (c *Client) CheckCapacity(ctx context.Context, replicaCount int, stripeWidth int, totalCapacityBytes int64, sectorSize uint16) error {
+	partitionSize := PartitionSizeBytes(totalCapacityBytes, stripeWidth)
 
 	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
 	err := c.inner.List(ctx, nodeDeviceList)
@@ -126,13 +124,6 @@ func (c *Client) CheckCapacity(ctx context.Context, ownerNodeID string, replicaC
 			continue
 		}
 		nodeDrivesWithSpace[nodeDevice.Spec.Node]++
-	}
-
-	// When an owner node is specified, verify it has enough drives
-	if ownerNodeID != "" && nodeDrivesWithSpace[ownerNodeID] < stripeWidth {
-		return status.Errorf(codes.FailedPrecondition,
-			"Owner node %s does not have enough drives with %d bytes free space and sectorSize %d (has %d, need %d)",
-			ownerNodeID, partitionSize, sectorSize, nodeDrivesWithSpace[ownerNodeID], stripeWidth)
 	}
 
 	// Count nodes with enough drives

@@ -126,7 +126,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, wrappedErr
 	} else if status.Code(wrappedErr) == codes.NotFound {
 		// Pre-flight: verify enough nodes have drives with sufficient free space per partition
-		err = d.k8sClient.CheckCapacity(ctx, "", replicaCount, stripeWidth, alignedPartitionSize, sectorSize)
+		err = d.k8sClient.CheckCapacity(ctx, replicaCount, stripeWidth, alignedCapacityBytes, sectorSize)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "not enough space to create volume")
 			return nil, err
@@ -409,10 +409,17 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 		}, nil
 	}
 
-	// Pre-flight: verify enough nodes have drives with sufficient free space for the
-	// per-partition growth delta. Existing partitions already occupy space on their drives,
-	// so we check for the additional bytes needed rather than the full new capacity.
-	err := d.k8sClient.CheckCapacity(ctx, volumeCR.Status.NodeName, volumeCR.Spec.ReplicaCount, stripeWidth, alignedPartitionSize, volumeCR.Spec.SectorSize)
+	// Pre-flight: verify enough nodes can host a full new-size partition per the
+	// recreation worst case. In-place tail-grow is not guaranteed (no contiguous
+	// free space after a partition), in which case expansion recreates the member
+	// at full size — so we size the check for the full per-partition capacity, the
+	// same check CreateVolume uses, not a growth delta.
+	//
+	// NOTE: this verifies replicaCount qualifying nodes exist, not that THIS
+	// volume's specific member nodes have room. Recreation happens on the node
+	// already holding the member, so a full member node can still stall NodeExpand
+	// retries. Accepted: no worse than the prior owner-only check.
+	err := d.k8sClient.CheckCapacity(ctx, volumeCR.Spec.ReplicaCount, stripeWidth, alignedCapacityBytes, volumeCR.Spec.SectorSize)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "not enough space to expand volume")
 		return nil, err

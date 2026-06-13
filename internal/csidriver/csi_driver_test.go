@@ -12,6 +12,14 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
 )
 
 func TestParseEndpoint(t *testing.T) {
@@ -711,4 +719,147 @@ func TestDriverStopOnTestDriverDoesNotPanic(t *testing.T) {
 
 	driver := NewDriverForTest(nil)
 	driver.Stop()
+}
+
+// newControllerWithObjects builds a controllerServer backed by a fake client
+// seeded with the given CRs. The MeshStorVolume status subresource is enabled
+// so UpdateVolumeCapacity's status-phase patch works; MeshStorNodeDevice status
+// is read inline from the seeded objects.
+func newControllerWithObjects(t *testing.T, objs ...client.Object) *controllerServer {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	err := meshstorv1.AddToScheme(scheme)
+	if err != nil {
+		t.Fatalf("add scheme: %v", err)
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&meshstorv1.MeshStorVolume{}).
+		WithObjects(objs...).
+		Build()
+
+	return &controllerServer{k8sClient: k8s.NewClient(fakeClient)}
+}
+
+// testSectorSize is the logical block size every test volume and device uses.
+const testSectorSize uint16 = 512
+
+// deviceCR builds a node-device CR with the given node, unique object name, and
+// contiguous free space (e.g. "768Mi"). CheckCapacity reads Spec.Node,
+// Spec.SectorSize, and Status.BiggestUsableFreeSpace.
+func deviceCR(name, node, freeSpace string) *meshstorv1.MeshStorNodeDevice {
+	return &meshstorv1.MeshStorNodeDevice{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: meshstorv1.MeshStorNodeDeviceSpec{
+			Node:       node,
+			Device:     name,
+			SectorSize: testSectorSize,
+		},
+		Status: meshstorv1.MeshStorNodeDeviceStatus{
+			BiggestUsableFreeSpace: resource.MustParse(freeSpace),
+		},
+	}
+}
+
+// expandableVolume builds a Synced volume CR owned by ownerNode.
+func expandableVolume(name, ownerNode string, capacityBytes int64, replicaCount, stripeWidth int, sectorSize uint16) *meshstorv1.MeshStorVolume {
+	return &meshstorv1.MeshStorVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: meshstorv1.MeshStorVolumeSpec{
+			Capacity:     *resource.NewQuantity(capacityBytes, resource.BinarySI),
+			ReplicaCount: replicaCount,
+			StripeWidth:  stripeWidth,
+			SectorSize:   sectorSize,
+		},
+		Status: meshstorv1.MeshStorVolumeStatus{
+			NodeName: ownerNode,
+			Phase:    k8s.PhaseSynced,
+		},
+	}
+}
+
+// A 2Gi stripeWidth=2 expand needs 1Gi free per drive (per-partition). Drives
+// with 768Mi satisfy the old buggy half-check (512Mi) but not the correct
+// 1Gi check, so expand must fail closed. Recreation may need a full new-size
+// partition, so we never admit on the half-check.
+func TestControllerExpandVolume_RequiresFullPerPartitionSize(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vol := expandableVolume("vol-tight", "ms-01-01", 1<<30, 2, 2, testSectorSize)
+	controller := newControllerWithObjects(t,
+		vol,
+		deviceCR("ms-01-01-a", "ms-01-01", "768Mi"),
+		deviceCR("ms-01-01-b", "ms-01-01", "768Mi"),
+		deviceCR("ms-01-03-a", "ms-01-03", "768Mi"),
+		deviceCR("ms-01-03-b", "ms-01-03", "768Mi"),
+	)
+
+	_, err := controller.ControllerExpandVolume(ctx, &csi.ControllerExpandVolumeRequest{
+		VolumeId:      "vol-tight",
+		CapacityRange: &csi.CapacityRange{RequiredBytes: 2 << 30},
+	})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition (needs 1Gi/drive), got: %v", err)
+	}
+}
+
+// An all-remote owner holds zero local members: the owner node (ms-01-02) has
+// only one usable drive (< stripeWidth=2), while every member lives remotely on
+// ms-01-01 and ms-01-03, which have ample space. Expand 1Gi -> 2Gi must succeed
+// — the owner grows the MD/XFS but hosts no local partitions to grow, and the
+// member nodes (which the check verifies) have room.
+func TestControllerExpandVolume_AllRemoteOwnerExpands(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vol := expandableVolume("vol-allremote", "ms-01-02", 1<<30, 2, 2, testSectorSize)
+	controller := newControllerWithObjects(t,
+		vol,
+		deviceCR("ms-01-02-a", "ms-01-02", "100Gi"), // owner: only one drive
+		deviceCR("ms-01-01-a", "ms-01-01", "100Gi"),
+		deviceCR("ms-01-01-b", "ms-01-01", "100Gi"),
+		deviceCR("ms-01-03-a", "ms-01-03", "100Gi"),
+		deviceCR("ms-01-03-b", "ms-01-03", "100Gi"),
+	)
+
+	resp, err := controller.ControllerExpandVolume(ctx, &csi.ControllerExpandVolumeRequest{
+		VolumeId:      "vol-allremote",
+		CapacityRange: &csi.CapacityRange{RequiredBytes: 2 << 30},
+	})
+	if err != nil {
+		t.Fatalf("expected expand to succeed for all-remote owner, got: %v", err)
+	}
+	if resp.GetCapacityBytes() != 2<<30 {
+		t.Fatalf("CapacityBytes=%d, want %d", resp.GetCapacityBytes(), int64(2<<30))
+	}
+}
+
+// Same boundary on the create path: a 2Gi stripeWidth=2 volume needs 1Gi free
+// per drive. With 768Mi free, create must fail closed (the old half-check at
+// 512Mi would wrongly admit it).
+func TestCreateVolume_RequiresFullPerPartitionSize(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	controller := newControllerWithObjects(t,
+		deviceCR("ms-01-01-a", "ms-01-01", "768Mi"),
+		deviceCR("ms-01-01-b", "ms-01-01", "768Mi"),
+		deviceCR("ms-01-03-a", "ms-01-03", "768Mi"),
+		deviceCR("ms-01-03-b", "ms-01-03", "768Mi"),
+	)
+
+	_, err := controller.CreateVolume(ctx, &csi.CreateVolumeRequest{
+		Name: "vol-create-tight",
+		VolumeCapabilities: []*csi.VolumeCapability{{
+			AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+			AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"}},
+		}},
+		CapacityRange: &csi.CapacityRange{RequiredBytes: 2 << 30},
+		Parameters: map[string]string{
+			k8s.ReplicaCountContextKey: "2",
+			k8s.StripeWidthContextKey:  "2",
+			k8s.SectorSizeContextKey:   "512",
+		},
+	})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition (needs 1Gi/drive), got: %v", err)
+	}
 }
