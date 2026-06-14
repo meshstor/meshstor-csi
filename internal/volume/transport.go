@@ -353,20 +353,29 @@ func ImportPartitions(
 	return nil
 }
 
-// countLocalPartitions returns the number of CR partitions on the local
-// node that still represent live members. Entries in StateDeleting are
-// skipped: they have already been failed+removed from the MD array on
-// the previous owner and are awaiting physical deletion by the local
-// reconciler. Counting them here would deflate expectedRemoteCount in
-// WaitForPartitionsConnected and let the wait exit before the surviving
-// remote member is connected, exposing stale on-disk data to assembly.
+// countLocalPartitions returns the number of CR partitions on the local node
+// that still represent a ready member for sizing the remote-partition wait.
+// Entries in StateDeleting (failed+removed on the previous owner, awaiting
+// physical deletion) and StateReplacing (an excess member marked for fail-remove
+// by initiateFailRemove, not yet StateDeleting) are both skipped. Either one is a
+// decommissioning leftover from a prior placement; counting it deflates
+// expectedRemoteCount in WaitForPartitionsConnected and lets the wait exit before
+// the surviving remote member connects, so NodeStage assembles from the stale
+// local copy and forks the single replica into two divergent copies (the
+// 1c1d-pod-recycle data-loss path). This mirrors the mountableCount gate, which
+// already excludes StateReplacing.
+//
+// A StateReplacing member is NOT dropped from assembly — FilterFreshLocalPartitions
+// keeps it eligible — so when it is genuinely the only copy with the latest data
+// (no surviving remote keeper) it is still assembled. Skipping it here only
+// governs whether we WAIT for a remote keeper when one exists.
 func countLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localNodeID string) int {
 	count := 0
 	for _, partition := range volumeCR.Status.Partitions {
 		if partition.NodeID != localNodeID {
 			continue
 		}
-		if partition.State == k8s.StateDeleting {
+		if partition.State == k8s.StateDeleting || partition.State == k8s.StateReplacing {
 			continue
 		}
 		count++
