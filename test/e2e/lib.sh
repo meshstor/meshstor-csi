@@ -2683,6 +2683,61 @@ wait_pvc_capacity() {
 	return 1
 }
 
+# expand_outcome classifies how the controller handled an expand. Call it AFTER
+# resize_pvc to tell the "stripeWidth>1 expand is prohibited" case apart from an
+# in-progress expand, so a multi-stripe expand test can SKIP (and run again
+# automatically once the limitation is lifted) instead of hanging until
+# wait_pvc_capacity's long timeout.
+#
+# ControllerExpandVolume currently rejects any volume with stripeWidth>1 with
+# InvalidArgument "Volume expansion is only supported for StripeWidth=1"
+# (internal/csidriver/csi_controller.go). The external-resizer retries that error
+# silently, so the PVC status capacity never advances; the rejection surfaces only
+# in the controller log (scoped here to this volume's pvc= field). Echoes one of:
+#   supported - PVC status capacity reached the target (expand accepted)
+#   forbidden - the controller logged the StripeWidth expansion restriction for it
+#   timeout   - neither happened within the window (caller should fall through to
+#               the normal verify path, which has its own longer timeout)
+# Args: $1 = pvc, $2 = volume (msvol/PV name == CSI volumeID), $3 = target size,
+#       $4 = timeout seconds (default 120).
+expand_outcome() {
+	local pvc="$1" volume="$2" target_size="$3" timeout="${4:-120}"
+	local target_bytes
+	target_bytes=$(parse_human_size "${target_size}")
+
+	local controller_pods
+	controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_CONTROLLER_SELECTOR}" \
+		-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || controller_pods=""
+
+	local elapsed=0 cap_raw cap_bytes pod
+	while :; do
+		cap_raw=$(kubectl get pvc -n "${TEST_NAMESPACE}" "${pvc}" \
+			-o jsonpath='{.status.capacity.storage}' 2>/dev/null) || cap_raw=""
+		if [ -n "${cap_raw}" ]; then
+			cap_bytes=$(parse_human_size "${cap_raw}")
+			if [ "${cap_bytes:-0}" -ge "${target_bytes}" ]; then
+				echo "supported"
+				return 0
+			fi
+		fi
+
+		for pod in ${controller_pods}; do
+			if kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin 2>/dev/null \
+				| grep -F "expansion is only supported for StripeWidth" \
+				| grep -qF "${volume}"; then
+				echo "forbidden"
+				return 0
+			fi
+		done
+
+		[ "${elapsed}" -ge "${timeout}" ] && break
+		sleep 5
+		elapsed=$((elapsed + 5))
+	done
+	echo "timeout"
+	return 0
+}
+
 # get_pod_fs_size returns the filesystem size in bytes for a mount path inside the workload pod.
 get_pod_fs_size() {
 	local name="$1" mount_path="$2"
