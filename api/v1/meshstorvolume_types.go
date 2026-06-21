@@ -65,10 +65,10 @@ type MeshStorVolumePartition struct {
 }
 
 // +kubebuilder:resource:scope=Cluster,shortName=msvol
+// +kubebuilder:printcolumn:name="Capacity",type=string,JSONPath=".spec.capacity"
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="MDState",type=string,JSONPath=".status.mdState"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.ready"
-// +kubebuilder:printcolumn:name="Capacity",type=string,JSONPath=".spec.capacity"
 // +kubebuilder:printcolumn:name="Degraded",type=integer,JSONPath=".status.degraded"
 // +kubebuilder:printcolumn:name="Sync",type=string,JSONPath=".status.syncPercentage"
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=".status.nodeName"
