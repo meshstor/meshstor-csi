@@ -311,6 +311,7 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 	for _, entry := range FilterObservedPartitions(latest.Status.Partitions) {
 		partitionFound := false
 		partitionSlot := -1
+		partitionStripe := -1
 		var newState string
 		for _, device := range devices {
 			if !slices.Contains(device.Holders, mdDeviceName) {
@@ -321,6 +322,7 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 			}
 			partitionFound = true
 			partitionSlot = device.Slot
+			partitionStripe = device.Stripe
 
 			// valid states from https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L2984-L3024
 			switch {
@@ -376,11 +378,13 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 		}
 
 		slot := partitionSlot
+		stripe := partitionStripe
 		observed = append(observed, meshstorv1.MeshStorVolumePartition{
 			NodeID:            entry.NodeID,
 			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
 			State:             newState,
 			Slot:              &slot,
+			Stripe:            &stripe,
 			UpdatedAt:         updatedAt,
 		})
 	}
@@ -792,12 +796,13 @@ func (c *Client) ApplyVolumeIntentPartition(
 	name string,
 	partition meshstorv1.MeshStorVolumePartition,
 ) error {
-	// Slot is observed-only; intent must never claim it. Callers that re-apply a
-	// partition read from the CR (RequestVolumePartitionStateUpdate,
+	// Slot and Stripe are observed-only; intent must never claim them. Callers that
+	// re-apply a partition read from the CR (RequestVolumePartitionStateUpdate,
 	// UpdatePartitionSize, reconciler re-adds) would otherwise carry the
-	// observed-written slot into the intent apply body and force-seize .slot
-	// ownership, breaking the intent/observed split.
+	// observed-written slot/stripe into the intent apply body and force-seize
+	// .slot/.stripe ownership, breaking the intent/observed split.
 	partition.Slot = nil
+	partition.Stripe = nil
 
 	if partition.UpdatedAt == nil {
 		now := metav1.Time{Time: time.Now()}
@@ -833,9 +838,9 @@ func intentManagerForPartition(partition meshstorv1.MeshStorVolumePartition) str
 // ReplacedPartitionStates (via FilterObservedPartitions) — the client-side
 // filter is the sole mechanism that keeps observed out of intent-only
 // state territory. Each observed entry should contain only fields the
-// observed manager owns: NodeID, NVMEoFNamespaceID, State, UpdatedAt.
-// Leave PartitionUUID and SizeBytes zero so intent-owned fields are not
-// claimed.
+// observed manager owns: NodeID, NVMEoFNamespaceID, State, Slot, Stripe,
+// UpdatedAt. Leave PartitionUUID and SizeBytes zero so intent-owned fields
+// are not claimed.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) ApplyVolumeObservedPartitions(
 	ctx context.Context,
@@ -894,6 +899,9 @@ func NewVolumeStatusApplyObj(name string, partitions []meshstorv1.MeshStorVolume
 		}
 		if partition.Slot != nil {
 			entry["slot"] = int64(*partition.Slot)
+		}
+		if partition.Stripe != nil {
+			entry["stripe"] = int64(*partition.Stripe)
 		}
 		if partition.UpdatedAt != nil {
 			entry["updatedAt"] = partition.UpdatedAt.UTC().Format(time.RFC3339)

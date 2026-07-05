@@ -34,7 +34,7 @@ func slotFieldOwners(mfs []metav1.ManagedFieldsEntry) []string {
 // re-applies a CR-read partition (carrying the observed-written slot) does NOT
 // seize .slot ownership from the observed manager.
 //
-//nolint:paralleltest // envtest apiserver is shared per-process; integration scenario
+//nolint:paralleltest,dupl // envtest apiserver is shared per-process; structurally mirrors TestEnvtest_IntentApply_DoesNotClaimStripe
 func TestEnvtest_IntentApply_DoesNotClaimSlot(t *testing.T) {
 	ctx := devicecache.NewContext(context.Background())
 	cli := testenv.Start(t)
