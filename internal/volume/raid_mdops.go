@@ -232,7 +232,7 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 // reconciler calls it once per tick, so the array heals one slot at a time.
 //
 // Data-safety (MD data path): the add is gated on the target stripe column still
-// holding a surviving member (presentSlotsByStripe). A fresh `mdadm --add` lets
+// holding a surviving member (presentColumnsCount). A fresh `mdadm --add` lets
 // the kernel rebuild the new member from its mirror; with no survivor in that
 // column there is no rebuild source, so seating a blank spare would mirror zeroed
 // data. When the column is empty we add NOTHING and let a later Probe retry. The
@@ -246,40 +246,40 @@ func addFreshSpareSerialized(
 	localNodeID string,
 	mdDevice blkid.DeviceInfo,
 	freshSpares []blkid.DeviceInfo,
-	replicaCount int,
 	stripeWidth int,
 ) error {
-	effectiveReplicaCount := max(replicaCount, 2) //nolint:mnd // match DetermineRAIDLevel: at least 2 replicas for resync support
+	// Role count and copies come from the array's cached DeviceInfo (kernel layout
+	// read at scan time), so geometry and member state are one coherent snapshot.
+	// MDCopies==0 means the layout was unreadable/reshaping/legacy at scan — fail
+	// closed and let a later Probe retry.
+	if mdDevice.MDCopies == 0 {
+		return nil
+	}
 
 	deviceByName, err := deviceInfoByName(ctx)
 	if err != nil {
 		return err
 	}
 
-	// Group occupied slots by stripe column so we can confirm the target column
-	// still holds a surviving member before seating a fresh spare into it.
-	presentSlots := presentSlotsByStripe(mdDevice, deviceByName, effectiveReplicaCount, stripeWidth)
+	// Count surviving members per column so we can confirm the target column still
+	// holds a rebuild source before seating a fresh spare into it.
+	presentColumns := presentColumnsCount(mdDevice, deviceByName, stripeWidth)
 
 	// A rebuild in progress: do nothing this tick; next Probe retries when idle.
 	if mdraid.IsDeviceSyncInProgress(mdDevice) {
 		return nil
 	}
 
-	// effectiveReplicaCount*stripeWidth role-space at replicaCount=1 conceptually
-	// includes a relocation-placeholder role (effectiveReplicaCount bumps 1→2), but
-	// it is never reached here: IntegrateEmptyPartitions routes only NOT-full arrays
-	// (a genuine raid role missing) into this helper, and sends full arrays to the
-	// batch --replace staging path. The caller's routing is what bounds the role-space.
-	freeSlot := LowestMissingSlot(mdDevice, deviceByName, effectiveReplicaCount, stripeWidth)
+	freeSlot := LowestMissingSlot(mdDevice, deviceByName, mdDevice.MDRaidDisks)
 	if freeSlot == -1 {
 		// All slots occupied — nothing to add.
 		return nil
 	}
-	wantYY := freeSlot/effectiveReplicaCount + 1
+	wantYY := freeSlot/mdDevice.MDCopies + 1
 	// No surviving member in the target column means no rebuild source: a fresh
 	// `--add` would seat zeroed data with nothing to mirror from. Skip and let a
 	// later Probe retry once the column has a survivor.
-	if len(presentSlots[wantYY]) == 0 {
+	if presentColumns[wantYY] == 0 {
 		return nil
 	}
 
@@ -318,46 +318,47 @@ func deviceInfoByName(ctx context.Context) (map[string]blkid.DeviceInfo, error) 
 	return byName, nil
 }
 
-// presentSlotsByStripe groups in-sync in-array member's occupied raid slot by its
-// stripe column (YY = slot/effectiveReplicaCount + 1), reading each member's
-// kernel-assigned slot from the cached blkid DeviceInfo. Members absent from the
-// device map or carrying an out-of-range slot are skipped. addFreshSpareSerialized
-// uses it to confirm the target column still holds a surviving member — a rebuild
-// source — before seating a fresh spare into that column.
-func presentSlotsByStripe(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, effectiveReplicaCount int, stripeWidth int) map[int][]int {
-	presentSlots := make(map[int][]int, len(mdDevice.MDMembers))
+// presentColumnsCount counts SURVIVING members per mirror column, keyed by
+// DeviceInfo.Stripe. A member counts only when it is present in the device map,
+// carries a valid Stripe in [1, stripeWidth], AND its MD member state has the
+// InSync flag — an in-sync member is a complete rebuild source. A still-syncing
+// member (kernel spare flag) is not, and must not authorize seating a fresh spare.
+// addFreshSpareSerialized uses the per-column count to confirm the target column
+// still holds a survivor before seating a spare into it.
+func presentColumnsCount(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, stripeWidth int) map[int]int {
+	counts := make(map[int]int, len(mdDevice.MDMembers))
 	for memberName, memberState := range mdDevice.MDMembers {
 		partition, found := deviceByName[memberName]
 		if !found {
 			continue
 		}
-		if partition.Slot < 0 || partition.Slot >= effectiveReplicaCount*stripeWidth {
+		if partition.Stripe < 1 || partition.Stripe > stripeWidth {
 			continue
 		}
 		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
 			continue
 		}
-		stripe := partition.Slot/effectiveReplicaCount + 1
-		presentSlots[stripe] = append(presentSlots[stripe], partition.Slot)
+		counts[partition.Stripe]++
 	}
 
-	return presentSlots
+	return counts
 }
 
-// LowestMissingSlot returns the lowest raid slot in [0, effectiveReplicaCount*stripeWidth)
-// not currently occupied by an in-array member, or -1 if every slot is present.
-// The Linux md kernel fills the lowest missing slot first on a single --add, so
-// this predicts where the next added spare will land.
-func LowestMissingSlot(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, effectiveReplicaCount int, stripeWidth int) int {
+// LowestMissingSlot returns the lowest raid slot in [0, raidDisks) not occupied by
+// an in-array member, or -1 if every slot is present. The Linux md kernel fills the
+// lowest missing slot first on a single --add, so this predicts where the next added
+// spare will land. raidDisks is the array's kernel role count (cached
+// DeviceInfo.MDRaidDisks), not a CR reconstruction.
+func LowestMissingSlot(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, raidDisks int) int {
 	busy := make(map[int]bool)
 	for memberName := range mdDevice.MDMembers {
 		partition, found := deviceByName[memberName]
-		if !found || partition.Slot < 0 || partition.Slot >= effectiveReplicaCount*stripeWidth {
+		if !found || partition.Slot < 0 || partition.Slot >= raidDisks {
 			continue
 		}
 		busy[partition.Slot] = true
 	}
-	for slot := range effectiveReplicaCount * stripeWidth {
+	for slot := range raidDisks {
 		if !busy[slot] {
 			return slot
 		}

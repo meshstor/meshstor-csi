@@ -226,7 +226,7 @@ func IntegrateEmptyPartitions(
 			continue
 		}
 
-		err := addFreshSpareSerialized(volCtx, localNodeID, mdDevice, group.spares, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth)
+		err := addFreshSpareSerialized(volCtx, localNodeID, mdDevice, group.spares, volumeCR.Spec.StripeWidth)
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to add fresh spare to MD device", "mdDevice", mdDevice.Name)
 			continue
