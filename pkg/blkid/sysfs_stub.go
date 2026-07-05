@@ -102,6 +102,14 @@ func getMDMemberSlot(deviceName string, holders []string) int {
 	return -1
 }
 
+func getMDMemberStripe(deviceName string, holders []string) int {
+	return -1
+}
+
+func mdArrayGeometryFromDir(mdDir string) (int, int, bool) {
+	return 0, 0, false
+}
+
 func getMDDeviceAction(mdDeviceName string) string {
 	return ""
 }

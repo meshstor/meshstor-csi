@@ -47,6 +47,9 @@ type DeviceInfo struct {
 	LogicalSectorSize      uint16
 	Holders                []string
 	Slot                   int
+	Stripe                 int
+	MDRaidDisks            int
+	MDCopies               int
 }
 
 const (
@@ -68,6 +71,38 @@ const (
 	MDMemberStateMissing   = "missing"
 	MDMemberStateIdleSpare = "idle-spare"
 )
+
+// decodeRAID10 returns the number of data copies (near*far) encoded in an MD
+// RAID10 layout integer, and whether MeshStor's contiguous-set column formula
+// (slot/copies) is valid for it. The layout decodes as near = layout & 0xFF,
+// far = (layout>>8) & 0xFF, and a far-set mode = layout>>17 (0 = whole array,
+// 1 = raid_disks/far [old buggy], 2 = far*near [fixed sets]). The formula holds
+// only for near layouts (far == 1) and fixed far-sets (mode 2). copies >= 1 is
+// required so callers never divide by zero on a structurally invalid but nonzero
+// layout (e.g. 256 → near=0, far=1). Legacy far encodings and copies==0 fail closed.
+// layout==0 (RAID1) is NOT handled here; callers special-case it.
+func decodeRAID10(layout int) (int, bool) {
+	near := layout & 0xFF       //nolint:mnd // low byte of the layout int is the near-copy count
+	far := (layout >> 8) & 0xFF //nolint:mnd // next byte up is the far-copy count
+	copies := near * far
+	ok := copies >= 1 && (far == 1 || layout>>17 == 2)
+
+	return copies, ok
+}
+
+// stripeForSlot maps a member's raw RAID slot to its 1-based mirror column
+// [1, stripeWidth], given the array's role count (raidDisks) and copies-per-column
+// from decodeRAID10. RAID1 callers pass copies == raidDisks, so every in-range slot
+// lands in column 1. Returns -1 (fail closed) when the geometry is invalid
+// (ok==false or copies < 1), the slot is unpositioned (< 0), or the slot is outside
+// the array's role space (>= raidDisks). The copies < 1 guard prevents a divide by zero.
+func stripeForSlot(slot, raidDisks, copies int, ok bool) int { //nolint:revive // ok is decodeRAID10's validity gate, not a mode switch; fail-closed geometry requires it
+	if !ok || copies < 1 || slot < 0 || slot >= raidDisks {
+		return -1
+	}
+
+	return slot/copies + 1
+}
 
 // findKeyValue searches "key=value" lines for the given key and returns its value.
 // Returns an empty string if the key is not found.

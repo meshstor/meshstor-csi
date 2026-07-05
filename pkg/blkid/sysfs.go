@@ -463,6 +463,35 @@ func memberSysfsDir(deviceName string, holders []string) string {
 	return filepath.Join(SysfsClassPath, filepath.Base(deviceName), "holders", mdDeviceName, MDSysfsSubdir(mdDeviceName), "dev-"+filepath.Base(deviceName))
 }
 
+// mdArrayGeometryFromDir reads an MD array's raid_disks and layout from the given
+// sysfs md directory and returns (raidDisks, copies, ok). It fails closed
+// (0, 0, false) when either attribute is unreadable or reshaping — the kernel then
+// prints "N (M)", which strconv.Atoi rejects. RAID1 reports layout == 0 and is a
+// single mirror column (copies == raidDisks). Otherwise copies/validity come from
+// decodeRAID10; a legacy-far or copies==0 layout fails closed.
+func mdArrayGeometryFromDir(mdDir string) (int, int, bool) {
+	raidDisks, err := strconv.Atoi(readSysfsFile(filepath.Join(mdDir, "raid_disks")))
+	if err != nil {
+		return 0, 0, false
+	}
+
+	layout, err := strconv.Atoi(readSysfsFile(filepath.Join(mdDir, "layout")))
+	if err != nil {
+		return 0, 0, false
+	}
+
+	if layout == 0 { // RAID1: whole array is one mirror column
+		return raidDisks, raidDisks, true
+	}
+
+	copies, ok := decodeRAID10(layout)
+	if !ok {
+		return 0, 0, false
+	}
+
+	return raidDisks, copies, true
+}
+
 func getMDDeviceState(deviceName string, holders []string) string {
 	if IsMDArrayName(deviceName) {
 		return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName), "array_state"))
@@ -491,6 +520,26 @@ func getMDMemberSlot(deviceName string, holders []string) int {
 	}
 
 	return slot
+}
+
+// getMDMemberStripe returns deviceName's 1-based mirror column within its MD holder
+// array, or -1 when it has no positioned column (array itself, no MD holder, or an
+// unreadable/reshaping/legacy layout). Reads the member's raw slot and the holder
+// array's raid_disks/layout, then applies stripeForSlot. Parallels getMDMemberSlot.
+func getMDMemberStripe(deviceName string, holders []string) int {
+	memberDir := memberSysfsDir(deviceName, holders)
+	if memberDir == "" {
+		return -1
+	}
+
+	slot, err := strconv.Atoi(readSysfsFile(filepath.Join(memberDir, "slot")))
+	if err != nil {
+		return -1
+	}
+
+	raidDisks, copies, ok := mdArrayGeometryFromDir(filepath.Dir(memberDir))
+
+	return stripeForSlot(slot, raidDisks, copies, ok)
 }
 
 func getMDDeviceAction(mdDeviceName string) string {
@@ -574,6 +623,8 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 
 	mdMembers := make(map[string]string)
 	mdAction := ""
+	mdRaidDisks := 0
+	mdCopies := 0
 	deviceType := GetDeviceType(deviceName)
 	deviceTransport := getDeviceTransport(deviceName)
 	if deviceTransport == TransportNVMEoF { //nolint:gocritic // it is intentionally if-else for readability
@@ -592,6 +643,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		// fsUUID = fsUUID
 		mdMembers = getMDDeviceMembers(deviceName)
 		mdAction = getMDDeviceAction(deviceName)
+		mdRaidDisks, mdCopies, _ = mdArrayGeometryFromDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName)))
 	} else {
 		// regular partition
 		// /dev/nvme1n1p1: UUID="77777801-3f1b-437d-a954-8235423f6c49" PART_ENTRY_UUID="77777701-f9ea-437d-a954-8235423f6c49"
@@ -614,6 +666,9 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		MDMembers:              mdMembers,
 		Holders:                holders,
 		Slot:                   getMDMemberSlot(deviceName, holders),
+		Stripe:                 getMDMemberStripe(deviceName, holders),
+		MDRaidDisks:            mdRaidDisks,
+		MDCopies:               mdCopies,
 		Size:                   GetDeviceSize(deviceName),
 		Model:                  getDeviceModel(deviceName),
 		Serial:                 getDeviceSerial(deviceName),
