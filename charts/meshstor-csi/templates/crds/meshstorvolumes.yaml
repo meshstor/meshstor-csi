@@ -178,6 +178,8 @@ spec:
                       type: integer
                     state:
                       type: string
+                    stripe:
+                      type: integer
                     updatedAt:
                       format: date-time
                       type: string
