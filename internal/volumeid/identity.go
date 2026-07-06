@@ -188,6 +188,32 @@ func PartitionUUIDSeq(partitionUUID string) (int, bool) {
 	return yy, true
 }
 
+// MirrorColumn returns the 1-based mirror column of a device, preferring the
+// PHYSICAL in-array Stripe (where the kernel actually mirrors this member) over
+// the INTENDED UUID-encoded YY. Use it only for a single-node decision made from
+// live state; cross-node (expansion) and identity-assignment sites must stay on
+// PartitionUUIDSeq: the UUID-encoded YY is fixed when the partition is created
+// and reads the same on every node, while Column exists only once the member
+// is positioned in a live array.
+//
+//   - device.Stripe >= 1 (a live, positioned MD member): return Stripe.
+//   - device.Stripe < 1 (not in any live array): fall back to PartitionUUIDSeq.
+//   - neither yields a column: ok=false (fail closed).
+//
+// diverged is true only for a positioned member whose UUID fails to decode OR
+// decodes to a YY that disagrees with Stripe (GPT-UUID corruption or misassembly).
+func MirrorColumn(device blkid.DeviceInfo) (col int, diverged bool, ok bool) {
+	uuidYY, uuidOK := PartitionUUIDSeq(device.PartitionUUID)
+	if device.Stripe >= 1 {
+		return device.Stripe, !uuidOK || uuidYY != device.Stripe, true
+	}
+	if uuidOK {
+		return uuidYY, false, true
+	}
+
+	return 0, false, false
+}
+
 // IsMeshstorPartition returns true if the device is a partition managed by meshstor.
 func IsMeshstorPartition(device blkid.DeviceInfo) bool {
 	if device.DeviceType != blkid.TypePartition {

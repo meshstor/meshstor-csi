@@ -440,6 +440,35 @@ func TestPartitionUUIDFragment(t *testing.T) {
 	}
 }
 
+func TestMirrorColumn(t *testing.T) {
+	t.Parallel()
+	const (
+		uuidYY1 = "77777701-ab73-44a4-9b2a-07d927c803a7" // decodes to YY=1
+		uuidYY2 = "77777702-ab73-44a4-9b2a-07d927c803a7" // decodes to YY=2
+		corrupt = "not-a-meshstor-uuid"                  // undecodable
+	)
+	cases := []struct {
+		name         string
+		device       blkid.DeviceInfo
+		wantCol      int
+		wantDiverged bool
+		wantOK       bool
+	}{
+		{"positioned, UUID agrees", blkid.DeviceInfo{Stripe: 1, PartitionUUID: uuidYY1}, 1, false, true},
+		{"positioned, UUID disagrees", blkid.DeviceInfo{Stripe: 1, PartitionUUID: uuidYY2}, 1, true, true},
+		{"positioned, UUID undecodable (GPT corruption)", blkid.DeviceInfo{Stripe: 1, PartitionUUID: corrupt}, 1, true, true},
+		{"unpositioned, UUID decodable (fallback)", blkid.DeviceInfo{Stripe: -1, PartitionUUID: uuidYY2}, 2, false, true},
+		{"neither (fail closed)", blkid.DeviceInfo{Stripe: -1, PartitionUUID: corrupt}, 0, false, false},
+	}
+	for _, c := range cases {
+		gotCol, gotDiverged, gotOK := volumeid.MirrorColumn(c.device)
+		if gotCol != c.wantCol || gotDiverged != c.wantDiverged || gotOK != c.wantOK {
+			t.Errorf("%s: MirrorColumn=(%d,%v,%v), want (%d,%v,%v)",
+				c.name, gotCol, gotDiverged, gotOK, c.wantCol, c.wantDiverged, c.wantOK)
+		}
+	}
+}
+
 func TestLockedSuffixSet(t *testing.T) {
 	t.Parallel()
 
