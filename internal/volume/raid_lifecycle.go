@@ -60,7 +60,7 @@ func FindFaultyOrSlowestPartition(
 		if !slices.Contains(device.Holders, mdDeviceName) {
 			continue
 		}
-		yy, yyOK := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+		yy, _, yyOK := volumeid.MirrorColumn(device)
 		if !yyOK || !allowedYY[yy] {
 			continue
 		}
@@ -92,7 +92,7 @@ func FindFaultyOrSlowestPartition(
 		if !volumeid.IsMeshstorRemotePartition(device) {
 			continue
 		}
-		yy, yyOK := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+		yy, _, yyOK := volumeid.MirrorColumn(device)
 		if !yyOK || !allowedYY[yy] {
 			continue
 		}
@@ -121,7 +121,7 @@ func FindFaultyOrSlowestPartition(
 		if !volumeid.IsMeshstorRemotePartition(device) {
 			continue
 		}
-		yy, yyOK := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+		yy, _, yyOK := volumeid.MirrorColumn(device)
 		if !yyOK || !allowedYY[yy] {
 			continue
 		}
@@ -184,7 +184,7 @@ func findWantReplacementCandidate(
 		if !ok {
 			continue
 		}
-		yy, yyOK := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+		yy, _, yyOK := volumeid.MirrorColumn(device)
 		if !yyOK || !allowedYY[yy] {
 			continue
 		}
