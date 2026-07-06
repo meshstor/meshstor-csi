@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/procfs"
@@ -389,7 +390,39 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 		})
 	}
 
+	for _, device := range collectMirrorDivergences(devices, mdDeviceName, &c.divergenceWarned) {
+		csilog.LogWarningS(ctx, "mirror-column divergence: physical MD slot disagrees with GPT UUID-YY (GPT corruption or misassembly)",
+			"device", device.Name, "stripe", device.Stripe, "partitionUUID", device.PartitionUUID)
+	}
+
 	return c.ApplyVolumeObservedPartitions(ctx, volumeCR.Name, observed)
+}
+
+// collectMirrorDivergences returns the members of mdDeviceName whose physical mirror
+// column diverges from their GPT UUID-YY and whose divergence is new or changed since
+// the last observe tick (dedup keyed by device.Name, valued by Stripe, in warned). It
+// also evicts a device from warned when it is observed healed. No UUID-based meshstor
+// gate: Holders==mdDeviceName already scopes to our array (a sysfs link, independent
+// of the corruptible GPT UUID), and a corrupt-UUID member is exactly what to surface.
+func collectMirrorDivergences(devices []blkid.DeviceInfo, mdDeviceName string, warned *sync.Map) []blkid.DeviceInfo {
+	var diverged []blkid.DeviceInfo
+	for _, device := range devices {
+		if !slices.Contains(device.Holders, mdDeviceName) {
+			continue
+		}
+		if _, isDiverged, _ := volumeid.MirrorColumn(device); !isDiverged {
+			warned.Delete(device.Name)
+			continue
+		}
+		prev, seen := warned.Load(device.Name)
+		if seen && prev.(int) == device.Stripe { //nolint:forcetypeassert // we only ever Store int
+			continue
+		}
+		warned.Store(device.Name, device.Stripe)
+		diverged = append(diverged, device)
+	}
+
+	return diverged
 }
 
 // UpdateVolumeNodeLabels re-fetches the volume CR and updates the node labels based on its partitions.

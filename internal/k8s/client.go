@@ -4,6 +4,8 @@
 package k8s
 
 import (
+	"sync"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -11,6 +13,10 @@ import (
 // for MeshStor CSI resources.
 type Client struct {
 	inner client.Client
+	// divergenceWarned dedups the mirror-column divergence alarm across observe
+	// ticks: device.Name -> last-warned Stripe. sync.Map because NodeGetVolumeStats
+	// runs UpdateVolumePartitionStatesByMDName concurrently for different MDs.
+	divergenceWarned sync.Map
 }
 
 // NewClient creates a new Client wrapping the given controller-runtime client.
