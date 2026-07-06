@@ -419,6 +419,28 @@ func TestOverProvisionedStripes(t *testing.T) {
 	}
 }
 
+// A positioned member whose UUID decodes to the wrong column (physical=1, uuidYY=2)
+// plus a normal column-1 member must count as TWO members in physical column 1
+// (over-provisioned at replicaCount=1), not split across columns 1 and 2.
+func TestOverProvisionedStripes_BucketsByPhysicalColumn(t *testing.T) {
+	t.Parallel()
+	mdDevice := blkid.DeviceInfo{
+		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Stripe: 1},
+		// diverged: physically column 1, but UUID says YY=2
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "77777702-bbbb-44a4-9b2a-07d927c803a7", Stripe: 1},
+	}
+	over := overProvisionedStripes(mdDevice, deviceByName, 1)
+	if !over[1] {
+		t.Fatalf("expected physical column 1 flagged over-provisioned, got %v", over)
+	}
+	if over[2] {
+		t.Fatalf("column 2 must not be flagged (no physical member there), got %v", over)
+	}
+}
+
 func TestInitiateReplaceMemberNoSpare(t *testing.T) {
 	t.Parallel()
 

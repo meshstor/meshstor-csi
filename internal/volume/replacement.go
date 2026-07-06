@@ -241,7 +241,7 @@ func isPartitionInArray(mdMembers map[string]string, deviceByName map[string]blk
 // replicaCount in-array members, decoding each member's PartitionUUID via
 // volumeid.PartitionUUIDSeq. Members whose UUID does not decode are ignored —
 // they cannot be safely classified into a stripe, so they never make a stripe
-// look over-provisioned. Keys on YY-from-UUID only; never reads .Slot.
+// look over-provisioned. Counts positioned members by physical column via MirrorColumn (unpositioned spares fall back to intended-YY).
 func overProvisionedStripes(
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
@@ -253,7 +253,7 @@ func overProvisionedStripes(
 		if !found {
 			continue
 		}
-		yy, ok := volumeid.PartitionUUIDSeq(device.PartitionUUID)
+		yy, _, ok := volumeid.MirrorColumn(device)
 		if !ok {
 			continue
 		}
@@ -521,7 +521,7 @@ func initiateReplaceMember(
 
 			continue
 		}
-		spareYY, ok := volumeid.PartitionUUIDSeq(sparePartition.PartitionUUID)
+		spareYY, _, ok := volumeid.MirrorColumn(sparePartition)
 		if !ok {
 			continue // spare's UUID does not decode to a stripe — never act on it
 		}
