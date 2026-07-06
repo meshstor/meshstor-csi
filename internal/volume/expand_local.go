@@ -193,16 +193,26 @@ func ExpandLocalPartitions(
 
 	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
 	for _, member := range filterUndersizedNotReplacing(mdMembers, targetSize) {
-		yy, ok := volumeid.PartitionUUIDSeq(member.PartitionUUID)
-		if !ok {
-			return fmt.Errorf("%w: %s", volumeid.ErrInvalidVolumeID, member.PartitionUUID)
-		}
-
+		// Grow-in-place first: it resizes by the member's on-disk ParentName/
+		// PartitionUUID and needs no decoded YY, so a member with a corrupt GPT UUID
+		// can still be healed this way.
 		grown, growErr := tryGrowInPlace(ctx, k8sClient, volumeCR, localNode.NodeID, member, targetSize)
 		if growErr != nil {
 			return growErr
 		}
 		if grown {
+			continue
+		}
+
+		// Staging a same-column spare needs the intended YY. If it does not decode,
+		// skip this member (do NOT abort the others' expansion). Expansion is
+		// StripeWidth=1-only, so the provider keys spares on intent; healing a
+		// corrupt-UUID member that cannot grow in place is out of scope.
+		yy, ok := volumeid.PartitionUUIDSeq(member.PartitionUUID)
+		if !ok {
+			csilog.LogWarningS(ctx, "skipping expansion of member with undecodable UUID; cannot stage a same-column spare",
+				"partition", member.Name, "partitionUUID", member.PartitionUUID)
+
 			continue
 		}
 

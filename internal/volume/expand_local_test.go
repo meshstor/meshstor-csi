@@ -627,3 +627,46 @@ func TestExpandLocalPartitions_PostReplaceFaultyIsNoOp(t *testing.T) { //nolint:
 		t.Fatal("ReplaceMember must NOT be called against a faulty source when the in_sync spare already covers the slot")
 	}
 }
+
+// TestExpandLocalPartitions_UndecodableMemberDoesNotAbort verifies that a single
+// undersized member whose PartitionUUID does not decode does not abort expansion
+// of every other member: the grow-in-place attempt (which needs no decoded YY)
+// still runs, and if it succeeds the loop returns nil instead of aborting with
+// ErrInvalidVolumeID.
+func TestExpandLocalPartitions_UndecodableMemberDoesNotAbort(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-undecodable-uuid"
+	volumeCR.Spec.StripeWidth = 1
+	localNode := nodeinfo.NodeInfo{NodeID: "node-a"}
+
+	// One undersized member with an undecodable UUID.
+	badMember := blkid.DeviceInfo{Name: "nvme0n1p1", PartitionUUID: "corrupt-uuid", Size: 1 << 20}
+
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{badMember}, nil })
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{"nvme0n1p1": "in_sync"}}, nil
+		})
+	patches.ApplyFunc(filterMDMembers,
+		func(parts []blkid.DeviceInfo, _ *blkid.DeviceInfo) []blkid.DeviceInfo { return parts })
+	// Grow-in-place succeeds for the corrupt-UUID member — it needs no yy.
+	grewCalled := false
+	patches.ApplyFunc(tryGrowInPlace,
+		func(_ context.Context, _ *k8s.Client, _ *meshstorv1.MeshStorVolume, _ string, _ blkid.DeviceInfo, _ uint64) (bool, error) {
+			grewCalled = true
+
+			return true, nil
+		})
+
+	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, localNode, 1<<30)
+	if err != nil {
+		t.Fatalf("expected nil (no abort) for an undecodable member that grew in place, got %v", err)
+	}
+	if !grewCalled {
+		t.Fatal("expected tryGrowInPlace to be attempted before the yy decode")
+	}
+}
