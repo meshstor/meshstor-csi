@@ -2349,37 +2349,29 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 
 func TestHostHasInArrayMemberForStripe(t *testing.T) {
 	t.Parallel()
-
-	// 36-char meshstor partition UUIDs; YY in the first group.
-	const (
-		uuidHostInArrayYY1 = "77777701-aaaa-44a4-9b2a-07d927c803a7" // YY=1, host, in array
-		uuidRemoteYY1      = "77777701-bbbb-44a4-9b2a-07d927c803a7" // YY=1, remote
-		uuidHostOrphanYY2  = "77777702-cccc-44a4-9b2a-07d927c803a7" // YY=2, host, NOT in array
-	)
+	// A remote member owned by node-a (NQN encodes source node-a).
+	const remoteNQN = "nqn.2025-12.io.meshstor:tcp:" + testNodeA + ":" + testNodeC
 
 	mdDevice := blkid.DeviceInfo{
 		Name:      testMDName,
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: uuidHostInArrayYY1},
-		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: uuidRemoteYY1},
-	}
-	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Status.NodeName = testNodeC
-	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: testNodeC, PartitionUUID: uuidHostInArrayYY1, State: k8s.StateSynced},
-		{NodeID: testNodeA, PartitionUUID: uuidRemoteYY1, State: k8s.StateSynced},
-		{NodeID: testNodeC, PartitionUUID: uuidHostOrphanYY2, State: k8s.StateMissing},
+		// Host-local member physically in column 1 whose GPT UUID is CORRUPT
+		// (undecodable). The physical guard must still detect it.
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "corrupt-not-a-meshstor-uuid", Stripe: 1},
+		// Remote member (owner node-a), physically column 1 — must NOT count for node-c.
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7",
+			Stripe: 1, NVMEoFQualifiedName: remoteNQN},
 	}
 
-	// YY=1: host node-c has an in-array member (uuidHostInArrayYY1) → true.
-	if !hostHasInArrayMemberForStripe(volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName, 1) {
-		t.Fatal("expected true for stripe YY=1 (host has an in-array member)")
+	// Column 1: host node-c physically holds a member (despite its corrupt UUID) → true.
+	if !hostHasInArrayMemberForStripe(mdDevice, deviceByName, testNodeC, 1) {
+		t.Fatal("expected true for column 1 (host holds a physical member with a corrupt UUID)")
 	}
-	// YY=2: host node-c's only stripe-2 partition is the orphan, not in array → false.
-	if hostHasInArrayMemberForStripe(volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName, 2) {
-		t.Fatal("expected false for stripe YY=2 (host orphan is not in the array)")
+	// Column 2: host node-c has no live member there → false (revival would be safe).
+	if hostHasInArrayMemberForStripe(mdDevice, deviceByName, testNodeC, 2) {
+		t.Fatal("expected false for column 2 (host has no member there)")
 	}
 }
 

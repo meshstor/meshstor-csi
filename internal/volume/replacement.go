@@ -270,28 +270,31 @@ func overProvisionedStripes(
 	return over
 }
 
-// hostHasInArrayMemberForStripe reports whether the workload host already has an
-// in-array member for stripe slot wantYY (decoded from each candidate partition's
-// PartitionUUID). Per-node one-member-per-stripe fault isolation: a stripe must
-// never have two replicas on the same node. Keys on YY, not NSID — under the
-// stripe-key invariant YY is the consistent cross-node stripe identity.
+// hostHasInArrayMemberForStripe reports whether localNodeID already holds a live
+// in-array member whose PHYSICAL mirror column is wantYY. It reads live kernel state
+// (MD members + geometry) rather than CR entries, so a member whose GPT UUID diverged
+// from its CR UUID is still detected. Per-node fault isolation: a stripe must never
+// have two replicas on the same node. Runs downstream of initiateRetireOrphan's
+// Guard 2 (every member resolvable in deviceByName), which backstops the !found skip.
 func hostHasInArrayMemberForStripe(
-	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
 	localNodeID string,
 	wantYY int,
 ) bool {
-	for i := range volumeCR.Status.Partitions {
-		partition := &volumeCR.Status.Partitions[i]
-		if partition.NodeID != localNodeID {
+	for memberName := range mdDevice.MDMembers {
+		device, found := deviceByName[memberName]
+		if !found {
 			continue
 		}
-		seq, ok := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
-		if !ok || seq != wantYY {
+		ownerNode := localNodeID
+		if volumeid.IsMeshstorRemotePartition(device) {
+			ownerNode = nvmeof.ParseRemoteNodeIDFromNQN(device.NVMEoFQualifiedName)
+		}
+		if ownerNode != localNodeID {
 			continue
 		}
-		if isPartitionInArray(mdDevice.MDMembers, deviceByName, partition.PartitionUUID) {
+		if col, _, ok := volumeid.MirrorColumn(device); ok && col == wantYY {
 			return true
 		}
 	}
@@ -729,7 +732,7 @@ func findRevivableHostOrphan(
 		if !ok {
 			continue // undecodable YY — cannot safely re-slot this orphan
 		}
-		if hostHasInArrayMemberForStripe(volumeCR, mdDevice, deviceByName, localNodeID, orphanYY) {
+		if hostHasInArrayMemberForStripe(mdDevice, deviceByName, localNodeID, orphanYY) {
 			continue // fault isolation: stripe already has a live member on the host
 		}
 
