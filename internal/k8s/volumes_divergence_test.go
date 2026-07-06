@@ -1,7 +1,7 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package k8s
+package k8s //nolint:testpackage // tests unexported collectMirrorDivergences
 
 import (
 	"sync"

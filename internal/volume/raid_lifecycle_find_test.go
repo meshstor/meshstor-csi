@@ -362,13 +362,16 @@ func TestFindFaultyOrSlowestPartition_AllowedYYFilter(t *testing.T) {
 // A positioned member whose GPT UUID decodes to the WRONG column (physical=1,
 // uuidYY=2) must be selected by its PHYSICAL column: with allowedYY={1} it is
 // eligible (old UUID keying would have skipped it as yy=2).
+//
 //nolint:paralleltest // gomonkey patches global functions
 func TestFindFaultyOrSlowestPartition_PhysicalColumnWins(t *testing.T) {
 	ctx := context.Background()
 	devices := []blkid.DeviceInfo{
 		// physical column 1 (Stripe), but UUID says YY=2 — divergence.
-		{Name: "m1", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7", Stripe: 1,
-			MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-a"},
+		{
+			Name: "m1", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7", Stripe: 1,
+			MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-a",
+		},
 	}
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)

@@ -646,7 +646,9 @@ func TestExpandLocalPartitions_UndecodableMemberDoesNotAbort(t *testing.T) { //n
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
-		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{badMember}, nil })
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{badMember}, nil
+		})
 	patches.ApplyFunc(FindMDDeviceByVolumeID,
 		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{"nvme0n1p1": "in_sync"}}, nil

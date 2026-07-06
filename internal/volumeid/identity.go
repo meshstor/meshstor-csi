@@ -202,7 +202,7 @@ func PartitionUUIDSeq(partitionUUID string) (int, bool) {
 //
 // diverged is true only for a positioned member whose UUID fails to decode OR
 // decodes to a YY that disagrees with Stripe (GPT-UUID corruption or misassembly).
-func MirrorColumn(device blkid.DeviceInfo) (col int, diverged bool, ok bool) {
+func MirrorColumn(device blkid.DeviceInfo) (int, bool, bool) {
 	uuidYY, uuidOK := PartitionUUIDSeq(device.PartitionUUID)
 	if device.Stripe >= 1 {
 		return device.Stripe, !uuidOK || uuidYY != device.Stripe, true

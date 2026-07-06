@@ -2361,8 +2361,10 @@ func TestHostHasInArrayMemberForStripe(t *testing.T) {
 		// (undecodable). The physical guard must still detect it.
 		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "corrupt-not-a-meshstor-uuid", Stripe: 1},
 		// Remote member (owner node-a), physically column 1 — must NOT count for node-c.
-		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7",
-			Stripe: 1, NVMEoFQualifiedName: remoteNQN},
+		"nvme1n1p1": {
+			Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7",
+			Stripe: 1, NVMEoFQualifiedName: remoteNQN,
+		},
 	}
 
 	// Column 1: host node-c physically holds a member (despite its corrupt UUID) → true.
