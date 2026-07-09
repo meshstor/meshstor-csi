@@ -161,6 +161,9 @@ spec:
                   description: MeshStorVolumePartition defines the status of a particular
                     partition of the volume.
                   properties:
+                    generation:
+                      format: int64
+                      type: integer
                     nodeID:
                       type: string
                     nvmeofNamespaceID:

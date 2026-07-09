@@ -179,6 +179,11 @@ func (in *MeshStorVolumePartition) DeepCopyInto(out *MeshStorVolumePartition) {
 		*out = new(int)
 		**out = **in
 	}
+	if in.Generation != nil {
+		in, out := &in.Generation, &out.Generation
+		*out = new(int64)
+		**out = **in
+	}
 	if in.UpdatedAt != nil {
 		in, out := &in.UpdatedAt, &out.UpdatedAt
 		*out = (*in).DeepCopy()

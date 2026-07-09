@@ -62,6 +62,7 @@ type MeshStorVolumePartition struct {
 	Size              resource.Quantity `json:"size,omitempty"`
 	Slot              *int              `json:"slot,omitempty"`
 	Stripe            *int              `json:"stripe,omitempty"`
+	Generation        *int64            `json:"generation,omitempty"`
 	UpdatedAt         *metav1.Time      `json:"updatedAt,omitempty"`
 }
 
