@@ -378,14 +378,12 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 				"state", newState)
 		}
 
-		slot := partitionSlot
-		stripe := partitionStripe
 		observed = append(observed, meshstorv1.MeshStorVolumePartition{
 			NodeID:            entry.NodeID,
 			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
 			State:             newState,
-			Slot:              &slot,
-			Stripe:            &stripe,
+			Slot:              carryForwardObserved(partitionSlot, entry.Slot, 0),
+			Stripe:            carryForwardObserved(partitionStripe, entry.Stripe, 1),
 			UpdatedAt:         updatedAt,
 		})
 	}
@@ -396,6 +394,27 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 	}
 
 	return c.ApplyVolumeObservedPartitions(ctx, volumeCR.Name, observed)
+}
+
+// carryForwardObserved picks the pointer to write for an observed-only,
+// carried-forward partition field (Slot, Stripe). A fresh reading >= minReliable
+// is authoritative and written as-is (reliable -> reliable updates are fine). An
+// unreliable fresh reading (< minReliable — the -1 sentinel from an unpositioned,
+// syncing, or unreadable-geometry member, or a member not matched this tick) must
+// never overwrite a stored reliable value: the stored value is carried forward
+// when it holds one, otherwise the field clears to nil/absent. Slots are 0-based
+// (minReliable=0); Stripe mirror columns are 1-based (minReliable=1).
+func carryForwardObserved(fresh int, stored *int, minReliable int) *int {
+	if fresh >= minReliable {
+		return &fresh
+	}
+	if stored != nil && *stored >= minReliable {
+		v := *stored
+
+		return &v
+	}
+
+	return nil
 }
 
 // collectMirrorDivergences returns the members of mdDeviceName whose physical mirror

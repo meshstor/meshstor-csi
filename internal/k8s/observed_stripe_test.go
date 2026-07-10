@@ -32,8 +32,10 @@ func stripeFieldOwners(mfs []metav1.ManagedFieldsEntry) []string {
 }
 
 // TestEnvtest_UpdatePartitionStates_RecordsStripe pins that the observed snapshot
-// records each member's DeviceInfo.Stripe, and reports -1 for an entry with no
-// matching local device. Mirrors TestEnvtest_UpdatePartitionStates_RecordsSlot.
+// records each member's DeviceInfo.Stripe (a reliable column, >= 1), and leaves
+// Stripe absent (nil) for an entry with no matching device and no prior reliable
+// value — the -1 sentinel must never be written. Mirrors
+// TestEnvtest_UpdatePartitionStates_RecordsSlot.
 //
 //nolint:paralleltest // envtest apiserver is shared per-process; integration scenario
 func TestEnvtest_UpdatePartitionStates_RecordsStripe(t *testing.T) {
@@ -90,8 +92,73 @@ func TestEnvtest_UpdatePartitionStates_RecordsStripe(t *testing.T) {
 	if stripes["node-a"] == nil || *stripes["node-a"] != 2 {
 		t.Errorf("node-a stripe = %v, want 2 (matched device DeviceInfo.Stripe)", stripes["node-a"])
 	}
-	if stripes["node-b"] == nil || *stripes["node-b"] != -1 {
-		t.Errorf("node-b stripe = %v, want -1 (no matching local device)", stripes["node-b"])
+	if stripes["node-b"] != nil {
+		t.Errorf("node-b stripe = %d, want nil (no matching device, no prior reliable value; the -1 sentinel must not be written)", *stripes["node-b"])
+	}
+}
+
+// TestEnvtest_UpdatePartitionStates_PreservesStripeOnDrop pins that a reliably-read
+// Stripe (>= 1) already stored in the CR is NOT dropped when a later observe tick
+// reads an unreliable -1 (an unpositioned/unreadable-geometry member, or one not
+// matched this tick). A fresh reliable read still updates it. Mirrors
+// TestEnvtest_UpdatePartitionStates_PreservesSlotOnDrop.
+//
+//nolint:paralleltest,dupl // envtest apiserver is shared per-process; structurally mirrors TestEnvtest_UpdatePartitionStates_PreservesSlotOnDrop
+func TestEnvtest_UpdatePartitionStates_PreservesStripeOnDrop(t *testing.T) {
+	ctx := devicecache.NewContext(context.Background())
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	testenv.SeedVolume(t, cli, "pvc-stripedrop")
+
+	const uuidA = "77777770-aaaa-4000-8000-000000000001"
+	err := meshstor.ApplyVolumeIntentPartition(ctx, "pvc-stripedrop",
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: uuidA, State: k8s.StateCreated})
+	if err != nil {
+		t.Fatalf("intent apply: %v", err)
+	}
+
+	// observeStripe runs one observe tick where node-a's live member reports
+	// deviceStripe, then returns the resulting CR-stored Stripe for node-a.
+	observeStripe := func(deviceStripe int) *int {
+		devicecache.Preload(ctx, []blkid.DeviceInfo{
+			{Name: "nvme0n1p1", PartitionUUID: uuidA, Holders: []string{"md0"}, MDState: "in_sync", Stripe: deviceStripe},
+		})
+		latest, err := meshstor.GetVolume(ctx, "pvc-stripedrop")
+		if err != nil {
+			t.Fatalf("get volume: %v", err)
+		}
+		err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "md0")
+		if err != nil {
+			t.Fatalf("update states: %v", err)
+		}
+		var got meshstorv1.MeshStorVolume
+		err = cli.Get(ctx, client.ObjectKey{Name: "pvc-stripedrop"}, &got)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		for _, p := range got.Status.Partitions {
+			if p.NodeID == testNodeA {
+				return p.Stripe
+			}
+		}
+		t.Fatal("node-a partition missing from snapshot")
+
+		return nil
+	}
+
+	got := observeStripe(2)
+	if got == nil || *got != 2 {
+		t.Fatalf("after first reliable read: stripe = %v, want 2", got)
+	}
+	got = observeStripe(3)
+	if got == nil || *got != 3 {
+		t.Fatalf("after reliable update: stripe = %v, want 3", got)
+	}
+	got = observeStripe(-1)
+	if got == nil {
+		t.Error("after unreliable read: stripe = nil, want 3 preserved (must not drop a reliably-read value)")
+	} else if *got != 3 {
+		t.Errorf("after unreliable read: stripe = %d, want 3 preserved (must not drop a reliably-read value)", *got)
 	}
 }
 
