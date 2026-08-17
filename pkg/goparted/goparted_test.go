@@ -29,6 +29,7 @@ func TestCreatePartition(t *testing.T) {
 		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
 	}
 	testdevice.LockDevice(t, deviceName)
+	testdevice.UseGNUShred(t)
 
 	gap, err := goparted.GetBiggestGap(deviceName)
 	if err != nil {
@@ -78,6 +79,7 @@ func TestGrowPartition(t *testing.T) {
 		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
 	}
 	testdevice.LockDevice(t, deviceName)
+	testdevice.UseGNUShred(t)
 
 	minPartitionSize := uint64(16 * 1024 * 1024)
 	partitionUUID := uuid.New().String()
@@ -172,6 +174,7 @@ func TestCreatePartition_ConcurrentSameDeviceDoesNotCorruptGPT(t *testing.T) {
 		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
 	}
 	testdevice.LockDevice(t, deviceName)
+	testdevice.UseGNUShred(t)
 
 	const workers = 8
 	minPartitionSize := uint64(16 * 1024 * 1024)

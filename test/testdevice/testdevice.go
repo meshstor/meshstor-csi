@@ -1,8 +1,8 @@
 // Copyright 2025, 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-// Package testdevice serializes the tests that share the single scratch block
-// device named by TEST_DEVICE.
+// Package testdevice prepares the shared scratch block device named by
+// TEST_DEVICE for the tests that partition it.
 package testdevice
 
 import (
@@ -16,6 +16,44 @@ import (
 // lockFileMode is the permission of the lock file; only the root-owned test
 // binaries that drive the scratch device ever open it.
 const lockFileMode = 0o600
+
+// defaultGNUShredPath is where distros that replaced their default coreutils
+// with the uutils rewrite keep the GNU build (Ubuntu's coreutils-from-uutils
+// leaves it here). gnuShredPath is a var only so the tests can point it
+// elsewhere.
+const defaultGNUShredPath = "/usr/bin/gnushred"
+
+var gnuShredPath = defaultGNUShredPath //nolint:gochecknoglobals // a test-only seam so the tests can point at a stub
+
+// UseGNUShred makes the `shred` that goparted's zeroPartition execs resolve to
+// the GNU build for the duration of the test, on hosts that have one.
+//
+// zeroPartition wipes a freshly created partition with `shred`, looked up on
+// PATH. Where the default coreutils is the uutils rewrite, that lookup lands on
+// a build which refuses block devices outright ("Not a file"), failing every
+// test that creates a partition — in pkg/goparted directly, and in
+// internal/csidriver through NodeStageVolume. Prepending a directory holding a
+// `shred` symlink to the GNU binary redirects the exec without touching the
+// driver, and it reaches both test binaries because the child inherits PATH.
+//
+// Hosts without the GNU build are left alone, so they fail on the real problem
+// rather than on a broken shim.
+func UseGNUShred(t *testing.T) {
+	t.Helper()
+
+	_, err := os.Stat(gnuShredPath)
+	if err != nil {
+		return
+	}
+
+	shimDirectory := t.TempDir()
+	err = os.Symlink(gnuShredPath, filepath.Join(shimDirectory, "shred"))
+	if err != nil {
+		t.Fatalf("link %s as shred: %v", gnuShredPath, err)
+	}
+
+	t.Setenv("PATH", shimDirectory+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
 
 // lockMode must be a mode that excludes a second holder asking for the same
 // mode — every caller here is an equal peer racing for the same disk.

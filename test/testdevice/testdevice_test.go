@@ -6,6 +6,9 @@ package testdevice //nolint:testpackage // testing unexported functions
 import (
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -61,5 +64,53 @@ func TestLockDevice_ExcludesOtherBinariesUntilTestEnds(t *testing.T) {
 
 	if !tryLock(t, deviceName) {
 		t.Error("device lock stayed held after the locking test finished")
+	}
+}
+
+// TestUseGNUShred_RedirectsShredToTheGNUBuild pins that after the helper runs,
+// the `shred` a test's device code execs is the GNU build — that is the whole
+// point, since the uutils shred shipping as the default coreutils refuses block
+// devices.
+//
+//nolint:paralleltest // mutates PATH
+func TestUseGNUShred_RedirectsShredToTheGNUBuild(t *testing.T) {
+	fake := filepath.Join(t.TempDir(), "gnushred")
+	err := os.WriteFile(fake, []byte("#!/bin/sh\necho \"shred (GNU coreutils) 9.7\"\n"), 0o755) //nolint:gosec // a test stub must be executable
+	if err != nil {
+		t.Fatalf("write fake gnushred: %v", err)
+	}
+	gnuShredPath = fake
+	t.Cleanup(func() { gnuShredPath = defaultGNUShredPath })
+
+	UseGNUShred(t)
+
+	resolved, err := exec.LookPath("shred")
+	if err != nil {
+		t.Fatalf("LookPath(\"shred\") after UseGNUShred: %v", err)
+	}
+	output, err := exec.CommandContext(t.Context(), resolved).CombinedOutput() //nolint:gosec // path came from LookPath in this test
+	if err != nil {
+		t.Fatalf("run resolved shred: %v", err)
+	}
+	if !strings.Contains(string(output), "GNU coreutils") {
+		t.Fatalf("`shred` resolves to %q which reports %q; want the GNU build", resolved, strings.TrimSpace(string(output)))
+	}
+}
+
+// TestUseGNUShred_LeavesPathAloneWithoutGNUShred pins that a host without the
+// GNU build keeps its PATH untouched, so the tests fail on the real problem
+// rather than on a broken shim.
+//
+//nolint:paralleltest // mutates PATH
+func TestUseGNUShred_LeavesPathAloneWithoutGNUShred(t *testing.T) {
+	gnuShredPath = filepath.Join(t.TempDir(), "absent")
+	t.Cleanup(func() { gnuShredPath = defaultGNUShredPath })
+
+	want := os.Getenv("PATH")
+	UseGNUShred(t)
+
+	got := os.Getenv("PATH")
+	if got != want {
+		t.Fatalf("PATH = %q after UseGNUShred on a host without gnushred; want it unchanged (%q)", got, want)
 	}
 }
