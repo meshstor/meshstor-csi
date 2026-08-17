@@ -43,10 +43,14 @@ func TestEnvtest_UpdatePartitionStates_RecordsStripe(t *testing.T) {
 	cli := testenv.Start(t)
 	meshstor := k8s.NewClient(cli)
 	testenv.SeedVolume(t, cli, "pvc-striperec")
+	err := meshstor.UpdateVolumeNodeName(ctx, "pvc-striperec", "node-a")
+	if err != nil {
+		t.Fatalf("claim owner: %v", err)
+	}
 
 	const uuidA = "77777770-aaaa-4000-8000-000000000001"
 	const uuidB = "77777770-bbbb-4000-8000-000000000002"
-	err := meshstor.ApplyVolumeIntentPartition(ctx, "pvc-striperec",
+	err = meshstor.ApplyVolumeIntentPartition(ctx, "pvc-striperec",
 		meshstorv1.MeshStorVolumePartition{NodeID: "node-a", NVMEoFNamespaceID: 1, PartitionUUID: uuidA, State: k8s.StateCreated})
 	if err != nil {
 		t.Fatalf("intent apply A: %v", err)
@@ -74,7 +78,7 @@ func TestEnvtest_UpdatePartitionStates_RecordsStripe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get volume: %v", err)
 	}
-	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "md0")
+	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "node-a", "md0")
 	if err != nil {
 		t.Fatalf("update states: %v", err)
 	}
@@ -109,9 +113,13 @@ func TestEnvtest_UpdatePartitionStates_PreservesStripeOnDrop(t *testing.T) {
 	cli := testenv.Start(t)
 	meshstor := k8s.NewClient(cli)
 	testenv.SeedVolume(t, cli, "pvc-stripedrop")
+	err := meshstor.UpdateVolumeNodeName(ctx, "pvc-stripedrop", testNodeA)
+	if err != nil {
+		t.Fatalf("claim owner: %v", err)
+	}
 
 	const uuidA = "77777770-aaaa-4000-8000-000000000001"
-	err := meshstor.ApplyVolumeIntentPartition(ctx, "pvc-stripedrop",
+	err = meshstor.ApplyVolumeIntentPartition(ctx, "pvc-stripedrop",
 		meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: uuidA, State: k8s.StateCreated})
 	if err != nil {
 		t.Fatalf("intent apply: %v", err)
@@ -127,7 +135,7 @@ func TestEnvtest_UpdatePartitionStates_PreservesStripeOnDrop(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get volume: %v", err)
 		}
-		err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "md0")
+		err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, testNodeA, "md0")
 		if err != nil {
 			t.Fatalf("update states: %v", err)
 		}

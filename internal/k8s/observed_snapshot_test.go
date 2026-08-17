@@ -27,6 +27,10 @@ func TestEnvtest_UpdatePartitionStates_PreservesSiblingState(t *testing.T) {
 	cli := testenv.Start(t)
 	meshstor := k8s.NewClient(cli)
 	testenv.SeedVolume(t, cli, "pvc-1")
+	err := meshstor.UpdateVolumeNodeName(ctx, "pvc-1", "node-a")
+	if err != nil {
+		t.Fatalf("claim owner: %v", err)
+	}
 
 	// Seed two partitions via intent SSA so entries exist with their
 	// nodeID/nvmeofNamespaceID/partitionUUID owned by per-partition
@@ -41,7 +45,7 @@ func TestEnvtest_UpdatePartitionStates_PreservesSiblingState(t *testing.T) {
 		PartitionUUID: "77777770-bbbb-4000-8000-000000000002",
 		State:         k8s.StateCreated,
 	}
-	err := meshstor.ApplyVolumeIntentPartition(ctx, "pvc-1", partitionA)
+	err = meshstor.ApplyVolumeIntentPartition(ctx, "pvc-1", partitionA)
 	if err != nil {
 		t.Fatalf("intent apply A: %v", err)
 	}
@@ -85,7 +89,7 @@ func TestEnvtest_UpdatePartitionStates_PreservesSiblingState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get volume: %v", err)
 	}
-	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "md0")
+	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "node-a", "md0")
 	if err != nil {
 		t.Fatalf("update states: %v", err)
 	}
@@ -126,13 +130,17 @@ func TestEnvtest_UpdatePartitionStates_MissingMemberMapsToMissing(t *testing.T) 
 	cli := testenv.Start(t)
 	meshstor := k8s.NewClient(cli)
 	testenv.SeedVolume(t, cli, "pvc-missing")
+	err := meshstor.UpdateVolumeNodeName(ctx, "pvc-missing", "node-a")
+	if err != nil {
+		t.Fatalf("claim owner: %v", err)
+	}
 
 	partition := meshstorv1.MeshStorVolumePartition{
 		NodeID: "node-a", NVMEoFNamespaceID: 1,
 		PartitionUUID: "77777770-cccc-4000-8000-000000000003",
 		State:         k8s.StateCreated,
 	}
-	err := meshstor.ApplyVolumeIntentPartition(ctx, "pvc-missing", partition)
+	err = meshstor.ApplyVolumeIntentPartition(ctx, "pvc-missing", partition)
 	if err != nil {
 		t.Fatalf("intent apply: %v", err)
 	}
@@ -163,7 +171,7 @@ func TestEnvtest_UpdatePartitionStates_MissingMemberMapsToMissing(t *testing.T) 
 	if err != nil {
 		t.Fatalf("get volume: %v", err)
 	}
-	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "md0")
+	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "node-a", "md0")
 	if err != nil {
 		t.Fatalf("update states: %v", err)
 	}

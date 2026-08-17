@@ -59,7 +59,7 @@ type Volumes interface {
 	UpdateVolumeFormattedAt(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeMDStats(ctx context.Context, name string, mdStat *procfs.MDStat, phase string) error
 	ReplaceVolumeStatusPartitions(ctx context.Context, name string, partitions []meshstorv1.MeshStorVolumePartition) error
-	UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error
+	UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNodeID string, mdDeviceName string) error
 	UpdateVolumeNodeLabels(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error)
 	RequestVolumePartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume,
@@ -302,12 +302,14 @@ func FilterObservedPartitions(partitions []meshstorv1.MeshStorVolumePartition) [
 // are filtered out of the full-entry body so intent stays authoritative for
 // replacement flows, then re-enter as generation-only carry-forward entries.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
-func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error {
+func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNodeID string, mdDeviceName string) error {
 	latest, err := c.GetVolume(ctx, volumeCR.Name)
 	if err != nil {
 		return fmt.Errorf("failed to get fresh volume CR: %w", err)
 	}
-
+	if latest.Status.NodeName != localNodeID {
+		return ErrNotVolumeOwner
+	}
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return err
@@ -320,7 +322,22 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 			"device", device.Name, "stripe", device.Stripe, "partitionUUID", device.PartitionUUID)
 	}
 
-	return c.ApplyVolumeObservedPartitions(ctx, volumeCR.Name, observed)
+	if len(observed) == 0 {
+		return nil
+	}
+	applyObj := NewVolumeStatusApplyObj(volumeCR.Name, stampFullEntries(observed))
+	applyObj.SetResourceVersion(latest.ResourceVersion)
+	err = c.inner.Status().Apply(
+		ctx,
+		client.ApplyConfigurationFromUnstructured(applyObj),
+		client.FieldOwner(FieldManagerObserved),
+		client.ForceOwnership,
+	)
+	if apierrors.IsConflict(err) {
+		return fmt.Errorf("%w: %w", errBumpConflict, err)
+	}
+
+	return err
 }
 
 // buildObservedSnapshot converts the latest CR + live device view into the
@@ -1050,6 +1067,27 @@ func intentManagerForPartition(partition meshstorv1.MeshStorVolumePartition) str
 	return fmt.Sprintf("%s-%s-%d", FieldManagerIntent, partition.NodeID, partition.NVMEoFNamespaceID)
 }
 
+// stampFullEntries returns observed with UpdatedAt stamped to now on every
+// FULL entry (State != "") that carries no timestamp, leaving generation-only
+// entries (State == "", the replaced-state carve-out) untouched:
+// those are rebuilt with nil UpdatedAt on every poll, and stamping would seize
+// .updatedAt from intent with a fresh value each time — perpetually resetting
+// the crOnlyDeleteSettleDelay reap timer (the stuck-PV class). Shared by the
+// resourceVersion-conditioned stats path (UpdateVolumePartitionStatesByMDName)
+// and ApplyVolumeObservedPartitions so both emit identical stamp semantics.
+func stampFullEntries(observed []meshstorv1.MeshStorVolumePartition) []meshstorv1.MeshStorVolumePartition {
+	now := metav1.Time{Time: time.Now()}
+	entries := make([]meshstorv1.MeshStorVolumePartition, 0, len(observed))
+	for _, p := range observed {
+		if p.UpdatedAt == nil && p.State != "" {
+			p.UpdatedAt = &now
+		}
+		entries = append(entries, p)
+	}
+
+	return entries
+}
+
 // ApplyVolumeObservedPartitions applies observed partition state under the
 // observed field manager with ForceOwnership. Observed is the authority for
 // kernel-derived states (Syncing, Synced, Faulty, Missing, IdleSpare) and
@@ -1075,21 +1113,7 @@ func (c *Client) ApplyVolumeObservedPartitions(
 		return nil
 	}
 
-	now := metav1.Time{Time: time.Now()}
-	entries := make([]meshstorv1.MeshStorVolumePartition, 0, len(observed))
-	// Generation-only entries (State == "", the replaced-state carve-out)
-	// must NOT be stamped: they are built with nil UpdatedAt on
-	// every poll, and stamping would seize .updatedAt from intent with a fresh
-	// value each time — perpetually resetting the crOnlyDeleteSettleDelay reap
-	// timer (the stuck-PV class).
-	for _, p := range observed {
-		if p.UpdatedAt == nil && p.State != "" {
-			p.UpdatedAt = &now
-		}
-		entries = append(entries, p)
-	}
-
-	applyObj := NewVolumeStatusApplyObj(name, entries)
+	applyObj := NewVolumeStatusApplyObj(name, stampFullEntries(observed))
 
 	return c.inner.Status().Apply(
 		ctx,
