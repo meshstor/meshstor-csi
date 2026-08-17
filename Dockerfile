@@ -45,7 +45,14 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a \
 
 # Build mdadm
 RUN git clone --depth 1 https://github.com/meshstor/mdadm /workspace/mdadm
-RUN cd /workspace/mdadm && git log -n 1 && make CXFLAGS="-D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64"
+# VERSION is set explicitly: the Makefile derives it from `git describe`, which
+# fails on this tagless shallow clone ("fatal: No names found") once per compiled
+# file and leaves the binary reporting the bare upstream fallback. Take the base
+# from that same fallback and mark the fork build via EXTRAVERSION.
+RUN cd /workspace/mdadm && git log -n 1 && make \
+    VERSION="$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' ReadMe.c)" \
+    EXTRAVERSION="meshstor-$(git rev-parse --short HEAD)" \
+    CXFLAGS="-D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64"
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
