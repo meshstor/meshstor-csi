@@ -695,6 +695,51 @@ func (c *Client) RequestVolumeAllPartitionsDeletion(
 	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
 }
 
+// needsGenerationZero reports whether an intent apply must carry an explicit
+// generation:0, seizing the field from observed, instead of omitting it.
+// Entries are keyed by (nodeID, nvmeofNamespaceID), so the answer turns on the
+// PartitionUUID already at that key:
+//
+//   - ranked, same UUID: omit — the rank is this member's own, and NodeStage
+//     re-applies from a pre-bump snapshot that would revert it.
+//   - ranked, different UUID (an empty one included): zero — the key is being
+//     reused, and the newcomer must not inherit its predecessor's rank.
+//   - unranked or absent: zero once the apply carries a real State (not
+//     Requested) and, at a key the CR has never seen, a UUID.
+//
+// Leaving a Requested placeholder rank-free is safe: with no decodable UUID it is
+// invisible to ColMaxByColumn, so a rank parked at its key can neither witness nor
+// block until a real UUID lands there — and that apply zeroes it.
+func needsGenerationZero(partitions []meshstorv1.MeshStorVolumePartition, newPartition meshstorv1.MeshStorVolumePartition) bool {
+	for _, partition := range partitions {
+		// find the partition by nodeID and nvmeofNamespaceID.
+		if partition.NodeID != newPartition.NodeID || partition.NVMEoFNamespaceID != newPartition.NVMEoFNamespaceID {
+			continue
+		}
+
+		// reset generation if partition is replaced by a new partition. avoid generation inheritance.
+		if partition.Generation != nil && partition.PartitionUUID != newPartition.PartitionUUID {
+			return true
+		}
+
+		// change generation from nil -> 0 if partition is created.
+		if partition.Generation == nil && newPartition.State != "" && newPartition.State != StateRequested {
+			return true
+		}
+
+		return false
+	}
+
+	// partition is a new unknown partition.
+	// if partition is not created yet (no UUID), keep generation nil.
+	if newPartition.PartitionUUID == "" {
+		return false
+	}
+
+	// if partition is created, set generation to 0.
+	return newPartition.State != "" && newPartition.State != StateRequested
+}
+
 // findPartitionByUUID returns the entry whose PartitionUUID matches uuid.
 // Returns (zero-value, false) when no entry matches or uuid is empty.
 func findPartitionByUUID(partitions []meshstorv1.MeshStorVolumePartition, uuid string) (meshstorv1.MeshStorVolumePartition, bool) {
@@ -843,8 +888,8 @@ func (c *Client) ClearVolumeNodeName(ctx context.Context, name, nodeID string) e
 // "these are the complete entries I own"; without per-partition scoping,
 // applying partition B would drop partition A from the list.
 //
-// Slot, Stripe, and Generation are observed-only; intent unconditionally nils
-// all three so callers re-applying entries copied from a CR read
+// Slot and Stripe are observed-only; intent unconditionally nils both so
+// callers re-applying entries copied from a CR read
 // (RequestVolumePartitionStateUpdate, UpdatePartitionSize, reconciler re-adds)
 // can never seize or replay them into the intent apply body.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
@@ -853,7 +898,17 @@ func (c *Client) ApplyVolumeIntentPartition(
 	name string,
 	partition meshstorv1.MeshStorVolumePartition,
 ) error {
+	latest, err := c.GetVolume(ctx, name)
+	if err != nil {
+		return err
+	}
+
 	partition.Generation = nil
+	if needsGenerationZero(latest.Status.Partitions, partition) {
+		zero := int64(0)
+		partition.Generation = &zero
+	}
+
 	partition.Slot = nil
 	partition.Stripe = nil
 

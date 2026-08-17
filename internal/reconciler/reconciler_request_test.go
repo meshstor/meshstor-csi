@@ -85,6 +85,8 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 
 	// A StateRequested replacement must be requested on node-c (it need not be
 	// the final apply: the local survivor is marked WantReplacement afterward).
+	// Generation zeroing for such a new-at-key entry happens inside
+	// ApplyVolumeIntentPartition and is pinned by the internal/k8s tests.
 	if !appliedHasRequest(applied, testNodeC) {
 		t.Errorf("expected a {node-c, Requested} apply, got %v", applied)
 	}
@@ -140,6 +142,9 @@ func TestRequestMissingPartitions_ReplicaCountIncreased(t *testing.T) {
 	if requestedCount != 1 {
 		t.Errorf("expected 1 StateRequested apply, got %d", requestedCount)
 	}
+	if !appliedHasRequest(applied, testNodeC) {
+		t.Errorf("expected the StateRequested apply on node-c, got %v", applied)
+	}
 }
 
 func TestRequestMissingPartitions_SkipsWhenReplacing(t *testing.T) {
@@ -188,7 +193,7 @@ func TestRequestMissingPartitions_NoDeficit(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // gomonkey patches global functions
+//nolint:paralleltest,funlen // gomonkey patches global functions
 func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 	ctx := context.Background()
 	expired := metav1.Time{Time: time.Now().Add(-20 * time.Minute)}
@@ -236,15 +241,12 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	for _, p := range applied {
-		if p.State == k8s.StateRequested && p.NodeID == "node-b" {
-			t.Error("node-b should be excluded (has existing partition)")
-		}
-		if p.State == k8s.StateRequested && p.NodeID == testNodeC {
-			return // success
-		}
+	if appliedHasRequest(applied, "node-b") {
+		t.Error("node-b should be excluded (has existing partition)")
 	}
-	t.Error("expected StateRequested apply on node-c")
+	if !appliedHasRequest(applied, testNodeC) {
+		t.Errorf("expected a {node-c, Requested} apply, got %v", applied)
+	}
 }
 
 func TestRequestMissingPartitions_NoReRequestWhenPending(t *testing.T) {
