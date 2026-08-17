@@ -842,17 +842,18 @@ func (c *Client) ClearVolumeNodeName(ctx context.Context, name, nodeID string) e
 // ownership. SSA list-type=map treats each Apply under the same manager as
 // "these are the complete entries I own"; without per-partition scoping,
 // applying partition B would drop partition A from the list.
+//
+// Slot, Stripe, and Generation are observed-only; intent unconditionally nils
+// all three so callers re-applying entries copied from a CR read
+// (RequestVolumePartitionStateUpdate, UpdatePartitionSize, reconciler re-adds)
+// can never seize or replay them into the intent apply body.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) ApplyVolumeIntentPartition(
 	ctx context.Context,
 	name string,
 	partition meshstorv1.MeshStorVolumePartition,
 ) error {
-	// Slot and Stripe are observed-only; intent must never claim them. Callers that
-	// re-apply a partition read from the CR (RequestVolumePartitionStateUpdate,
-	// UpdatePartitionSize, reconciler re-adds) would otherwise carry the
-	// observed-written slot/stripe into the intent apply body and force-seize
-	// .slot/.stripe ownership, breaking the intent/observed split.
+	partition.Generation = nil
 	partition.Slot = nil
 	partition.Stripe = nil
 
@@ -954,6 +955,9 @@ func NewVolumeStatusApplyObj(name string, partitions []meshstorv1.MeshStorVolume
 		}
 		if partition.Stripe != nil {
 			entry["stripe"] = int64(*partition.Stripe)
+		}
+		if partition.Generation != nil {
+			entry["generation"] = *partition.Generation
 		}
 		if partition.UpdatedAt != nil {
 			entry["updatedAt"] = partition.UpdatedAt.UTC().Format(time.RFC3339)
