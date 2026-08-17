@@ -280,7 +280,10 @@ func (c *Client) ReplaceVolumeStatusPartitions(
 
 // FilterObservedPartitions drops entries whose current state is in
 // ReplacedPartitionStates. Exported so the observed Apply body never
-// claims ownership of intent-owned state transitions.
+// claims ownership of intent-owned state transitions. Filtered entries are
+// not lost: buildObservedSnapshot re-admits each one as a generation-only
+// entry ({NodeID, NVMEoFNamespaceID, Generation}, State == "") so observed
+// keeps ownership of its .generation rank without touching intent's .state.
 func FilterObservedPartitions(partitions []meshstorv1.MeshStorVolumePartition) []meshstorv1.MeshStorVolumePartition {
 	filtered := make([]meshstorv1.MeshStorVolumePartition, 0, len(partitions))
 	for _, p := range partitions {
@@ -296,10 +299,9 @@ func FilterObservedPartitions(partitions []meshstorv1.MeshStorVolumePartition) [
 // UpdateVolumePartitionStatesByMDName translates kernel-observed MD member
 // states to partition states and applies them via SSA under the observed
 // field manager. Entries whose current state is in ReplacedPartitionStates
-// are filtered out so intent stays authoritative for replacement flows.
+// are filtered out of the full-entry body so intent stays authoritative for
+// replacement flows, then re-enter as generation-only carry-forward entries.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
-//
-//nolint:funlen // it is just long, not complex
 func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, mdDeviceName string) error {
 	latest, err := c.GetVolume(ctx, volumeCR.Name)
 	if err != nil {
@@ -311,7 +313,37 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 		return err
 	}
 
+	observed, _ := buildObservedSnapshot(ctx, latest, devices, mdDeviceName)
+
+	for _, device := range collectMirrorDivergences(devices, mdDeviceName, &c.divergenceWarned) {
+		csilog.LogWarningS(ctx, "mirror-column divergence: physical MD slot disagrees with GPT UUID-YY (GPT corruption or misassembly)",
+			"device", device.Name, "stripe", device.Stripe, "partitionUUID", device.PartitionUUID)
+	}
+
+	return c.ApplyVolumeObservedPartitions(ctx, volumeCR.Name, observed)
+}
+
+// buildObservedSnapshot converts the latest CR + live device view into the
+// full observed apply body: full entries for non-replaced partitions (state
+// translation, slot/stripe observation, carry-forward — the existing loop,
+// moved verbatim) followed by generation-only entries
+// ({NodeID, NVMEoFNamespaceID, Generation}, everything else zero/nil) for
+// replaced-state partitions, so SSA ownership of their Generation is retained
+// without touching intent's .state. Generation is carried
+// forward for EVERY entry from the latest read — unlike Slot/Stripe it is
+// never overwritten for unreachable members; that retention is what lets
+// colMax see them. transitioned reports whether any full entry changed state
+// this build — the observed-transition bump condition.
+//
+//nolint:funlen,unparam // funlen: long, not complex; unparam: transitioned is not consumed yet — it feeds the observed-transition bump
+func buildObservedSnapshot(
+	ctx context.Context,
+	latest *meshstorv1.MeshStorVolume,
+	devices []blkid.DeviceInfo,
+	mdDeviceName string,
+) ([]meshstorv1.MeshStorVolumePartition, bool) {
 	now := metav1.Time{Time: time.Now()}
+	transitioned := false
 	observed := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
 	for _, entry := range FilterObservedPartitions(latest.Status.Partitions) {
 		partitionFound := false
@@ -376,6 +408,7 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 
 		updatedAt := entry.UpdatedAt
 		if newState != entry.State {
+			transitioned = true
 			updatedAt = &now
 			csilog.LogInfoS(ctx, "updated partition state",
 				"partition", nvmeof.NiceMeshstorPartitionName(entry),
@@ -388,16 +421,29 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 			State:             newState,
 			Slot:              carryForwardObserved(partitionSlot, entry.Slot, 0),
 			Stripe:            carryForwardObserved(partitionStripe, entry.Stripe, 1),
+			Generation:        entry.Generation,
 			UpdatedAt:         updatedAt,
 		})
 	}
 
-	for _, device := range collectMirrorDivergences(devices, mdDeviceName, &c.divergenceWarned) {
-		csilog.LogWarningS(ctx, "mirror-column divergence: physical MD slot disagrees with GPT UUID-YY (GPT corruption or misassembly)",
-			"device", device.Name, "stripe", device.Stripe, "partitionUUID", device.PartitionUUID)
+	// Replaced-state partitions are excluded from the full-entry body above
+	// (FilterObservedPartitions) so intent keeps authority over their .state.
+	// They must still re-enter the snapshot as generation-only entries: a full
+	// observed apply that omitted them would release observed's ownership of
+	// their .generation and the apiserver would delete the field, dropping the
+	// rank that survives the replaced state.
+	for _, entry := range latest.Status.Partitions {
+		if !slices.Contains(ReplacedPartitionStates, entry.State) {
+			continue
+		}
+		observed = append(observed, meshstorv1.MeshStorVolumePartition{
+			NodeID:            entry.NodeID,
+			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
+			Generation:        entry.Generation, // rank survives the replaced state
+		})
 	}
 
-	return c.ApplyVolumeObservedPartitions(ctx, volumeCR.Name, observed)
+	return observed, transitioned
 }
 
 // carryForwardObserved picks the pointer to write for an observed-only,
@@ -1031,8 +1077,13 @@ func (c *Client) ApplyVolumeObservedPartitions(
 
 	now := metav1.Time{Time: time.Now()}
 	entries := make([]meshstorv1.MeshStorVolumePartition, 0, len(observed))
+	// Generation-only entries (State == "", the replaced-state carve-out)
+	// must NOT be stamped: they are built with nil UpdatedAt on
+	// every poll, and stamping would seize .updatedAt from intent with a fresh
+	// value each time — perpetually resetting the crOnlyDeleteSettleDelay reap
+	// timer (the stuck-PV class).
 	for _, p := range observed {
-		if p.UpdatedAt == nil {
+		if p.UpdatedAt == nil && p.State != "" {
 			p.UpdatedAt = &now
 		}
 		entries = append(entries, p)
