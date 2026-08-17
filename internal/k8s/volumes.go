@@ -3,13 +3,13 @@
 
 package k8s
 
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=get
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=list;create
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 
 import (
 	"context"

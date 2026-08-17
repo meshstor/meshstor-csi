@@ -3,9 +3,9 @@
 
 package k8s
 
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=create;patch;list;delete
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices/status,verbs=patch
 
 import (
 	"context"
