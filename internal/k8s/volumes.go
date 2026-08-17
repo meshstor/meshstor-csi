@@ -41,7 +41,11 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
-var errNotEnoughNodesToRequestPartitions = errors.New("not enough nodes to request partitions")
+var (
+	errNotEnoughNodesToRequestPartitions = errors.New("not enough nodes to request partitions")
+	errNoFreeNVMEoFNamespaceID           = errors.New("no free NVMe-oF namespace ID left in the volume's pool")
+	errNVMEoFNamespaceIDPoolTooSmall     = errors.New("NVMe-oF namespace ID pool is smaller than stripeWidth")
+)
 
 // Volumes defines operations on MeshStorVolume custom resources.
 //
@@ -537,48 +541,36 @@ func (c *Client) UpdateVolumeLocalPartition(
 
 	var target meshstorv1.MeshStorVolumePartition
 	matched := false
-	nsidUsed := make(map[uint32]bool)
+	requestedSlots := make([]uint32, 0, len(latest.Status.Partitions))
+	slotByNSID := make(map[uint32]meshstorv1.MeshStorVolumePartition, len(latest.Status.Partitions))
 	for _, entry := range latest.Status.Partitions {
 		if entry.NodeID != nodeID {
 			continue
 		}
-		nsidUsed[entry.NVMEoFNamespaceID] = true
-		if matched {
-			continue
+		slotByNSID[entry.NVMEoFNamespaceID] = entry
+		if entry.PartitionUUID == "" && entry.State == StateRequested {
+			requestedSlots = append(requestedSlots, entry.NVMEoFNamespaceID)
 		}
-		if partitionUUID != "" {
-			if entry.PartitionUUID != "" && entry.PartitionUUID != partitionUUID {
-				continue
-			}
-			target = entry
-			target.PartitionUUID = partitionUUID
-			matched = true
-
-			continue
-		}
-		// Empty partitionUUID: match an existing Requested slot for this node.
-		if entry.State == StateRequested && entry.PartitionUUID == "" {
+		if partitionUUID != "" && entry.PartitionUUID == partitionUUID {
 			target = entry
 			matched = true
 		}
 	}
-	if !matched {
-		var newNSID uint32
-		for _, nsid := range volumeCR.Spec.NVMEoFNamespaceIDs {
-			if !nsidUsed[nsid] {
-				newNSID = nsid
 
-				break
-			}
+	if !matched {
+		nsid, freeErr := freeNVMEoFNamespaceID(volumeCR.Spec.NVMEoFNamespaceIDs, requestedSlots, slotByNSID, nil)
+		if freeErr != nil {
+			return nil, freeErr
 		}
-		target = meshstorv1.MeshStorVolumePartition{
-			NodeID:            nodeID,
-			PartitionUUID:     partitionUUID,
-			NVMEoFNamespaceID: newNSID,
+		slot, isSlot := slotByNSID[nsid]
+		if !isSlot {
+			slot = meshstorv1.MeshStorVolumePartition{NodeID: nodeID, NVMEoFNamespaceID: nsid}
 		}
+		target = slot
 	}
 
 	target.State = state
+	target.PartitionUUID = partitionUUID
 	target.Size = *resource.NewQuantity(sizeBytes, resource.BinarySI)
 	target.UpdatedAt = &metav1.Time{Time: time.Now()}
 
@@ -612,8 +604,17 @@ func (c *Client) RequestVolumePartitions(
 		return slices.Contains(nodesFromVolumeCR, node)
 	})
 
+	nsidsPerNode := stripeWidth * 2 //nolint:mnd // mirrors calculateNVMEoFNamespaceIDs
+	if len(volumeCR.Spec.NVMEoFNamespaceIDs) < nsidsPerNode {
+		return 0, fmt.Errorf("%w: have %d, need %d", errNVMEoFNamespaceIDPoolTooSmall, len(volumeCR.Spec.NVMEoFNamespaceIDs), nsidsPerNode)
+	}
+
 	planned := slices.Clone(volumeCR.Status.Partitions)
 	if len(localPartitions) > 0 {
+		nsids, err := resolveLocalPartitionNSIDs(volumeCR, nodeID, localPartitions)
+		if err != nil {
+			return 0, err
+		}
 		planned = slices.DeleteFunc(planned, func(p meshstorv1.MeshStorVolumePartition) bool {
 			return p.NodeID == nodeID
 		})
@@ -621,7 +622,7 @@ func (c *Client) RequestVolumePartitions(
 			planned = append(planned, meshstorv1.MeshStorVolumePartition{
 				NodeID:            nodeID,
 				PartitionUUID:     localPartition.PartitionUUID,
-				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
+				NVMEoFNamespaceID: nsids[driveIndex],
 				Size:              *resource.NewQuantity(int64(localPartition.Size), resource.BinarySI), //nolint:gosec // size is always positive
 				State:             StateCreated,
 			})
@@ -666,6 +667,75 @@ func (c *Client) RequestVolumePartitions(
 	// UpdateVolumeNodeLabels re-fetches the CR internally to pick up the
 	// NodeName just written above; no explicit GetVolume is needed here.
 	return requestedCount, c.UpdateVolumeNodeLabels(ctx, volumeCR)
+}
+
+// resolveLocalPartitionNSIDs returns the NVMe-oF namespace ID each on-disk local
+// partition must carry in the CR, one per localPartitions entry, in the same order.
+func resolveLocalPartitionNSIDs(
+	volumeCR *meshstorv1.MeshStorVolume,
+	nodeID string,
+	localPartitions []blkid.DeviceInfo,
+) ([]uint32, error) {
+	requestedSlots := make([]uint32, 0, len(volumeCR.Status.Partitions))
+	recordedNSID := make(map[string]uint32, len(volumeCR.Status.Partitions))
+	slotByNSID := make(map[uint32]meshstorv1.MeshStorVolumePartition, len(volumeCR.Status.Partitions))
+	for _, entry := range volumeCR.Status.Partitions {
+		if entry.NodeID != nodeID {
+			continue
+		}
+		slotByNSID[entry.NVMEoFNamespaceID] = entry
+		if entry.PartitionUUID != "" {
+			recordedNSID[entry.PartitionUUID] = entry.NVMEoFNamespaceID
+		}
+		if entry.PartitionUUID == "" && entry.State == StateRequested {
+			requestedSlots = append(requestedSlots, entry.NVMEoFNamespaceID)
+		}
+	}
+
+	// A pool NSID is never 0 (hashNVMEoFNamespaceID draws from [1, 8192]), so a
+	// zero entry here means "not resolved yet".
+	nsids := make([]uint32, len(localPartitions))
+	for idx, localPartition := range localPartitions {
+		nsid, recorded := recordedNSID[localPartition.PartitionUUID]
+		if !recorded || nsid == 0 {
+			continue
+		}
+		nsids[idx] = nsid
+	}
+
+	taken := make(map[uint32]bool, len(localPartitions))
+	for idx := range localPartitions {
+		if nsids[idx] != 0 {
+			continue
+		}
+		nsid, err := freeNVMEoFNamespaceID(volumeCR.Spec.NVMEoFNamespaceIDs, requestedSlots, slotByNSID, taken)
+		if err != nil {
+			return nil, err
+		}
+		nsids[idx] = nsid
+		taken[nsid] = true
+	}
+
+	return nsids, nil
+}
+
+// freeNVMEoFNamespaceID picks an NSID for a partition the CR does not record yet:
+// an empty-UUID Requested slot already opened for this node first, so a planned
+// placeholder is filled rather than duplicated, then the lowest unoccupied pool ID.
+func freeNVMEoFNamespaceID(pool []uint32, requestedSlots []uint32, occupied map[uint32]meshstorv1.MeshStorVolumePartition, taken map[uint32]bool) (uint32, error) {
+	for _, nsid := range requestedSlots {
+		if !taken[nsid] {
+			return nsid, nil
+		}
+	}
+	for _, nsid := range pool {
+		_, exists := occupied[nsid]
+		if !exists && !taken[nsid] {
+			return nsid, nil
+		}
+	}
+
+	return 0, errNoFreeNVMEoFNamespaceID
 }
 
 // RequestVolumeAllPartitionsDeletion marks every partition as Deleting and
