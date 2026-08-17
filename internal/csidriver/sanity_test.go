@@ -25,6 +25,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/test/testdevice"
 	"github.com/meshstor/meshstor-csi/test/testenv"
 )
 
@@ -40,6 +41,7 @@ func TestSanity(t *testing.T) {
 		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
 	}
 	deviceEnv := filepath.Base(os.Getenv(testDeviceEnv))
+	testdevice.LockDevice(t, deviceEnv)
 
 	// Prepare constants to avoid interference with real workload
 	nodeinfo.AllowedDeviceTypes = []string{blkid.TypeLoop}
