@@ -454,9 +454,33 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			partitionByUUID[partition.PartitionUUID] = partition
 		}
 
+		// Same scan FindPartitionsByVolumeID just read (a cache hit under the
+		// per-volume lock): decide once per volume whether a miss in
+		// partitionByUUID can be trusted to mean "gone from the kernel".
+		devices, err := devicecache.GetDevices(volCtx)
+		if err != nil {
+			volumeLock.Unlock(volumeCR.Name)
+
+			continue
+		}
+		unidentifiedLocalPartition := hasUnidentifiedLocalPartition(devices)
+
 		removedPartitions := make([]blkid.DeviceInfo, 0, len(deletingUpdatedAt))
 		for uuid, updatedAt := range deletingUpdatedAt {
 			partition, present := partitionByUUID[uuid]
+			if !present && unidentifiedLocalPartition {
+				// The miss proves nothing: a local partition went unidentified
+				// this scan and may be this very one, still on disk. Erasing
+				// the CR entry would leak it for good — nothing automatic
+				// reclaims a partition without a CR entry — so hold the entry
+				// (however old) until a scan reads every local partition.
+				csilog.LogWarningS(volCtx,
+					"skipping CR-only cleanup: a local partition's identity is unreadable this scan and may be this entry's",
+					"partitionUUID", uuid,
+				)
+
+				continue
+			}
 			if !present {
 				// Kernel partition absent. Avoid CR-only cleanup while the
 				// Deleting transition is still fresh: the kernel may have
@@ -504,6 +528,12 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			continue
 		}
 	}
+}
+
+func hasUnidentifiedLocalPartition(devices []blkid.DeviceInfo) bool {
+	return slices.ContainsFunc(devices, func(device blkid.DeviceInfo) bool {
+		return device.DeviceType == blkid.TypePartition && device.DeviceTransport != blkid.TransportNVMEoF && device.MediaUnreadable
+	})
 }
 
 // parentDiskGPTGone reports whether a Deleting partition's parent disk has
