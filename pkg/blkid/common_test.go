@@ -288,11 +288,14 @@ func mdMagicRegion() []byte {
 	return region
 }
 
-// patchProbe replaces readMDSuperblockRegion with a stub returning region and
-// err, and records whether it was invoked.
+// patchProbe replaces readMediaRegion with a stub returning region and err,
+// and records whether it was invoked for the MD v1.2 superblock region.
 func patchProbe(patches *gomonkey.Patches, region []byte, err error) *bool {
 	invoked := false
-	patches.ApplyFunc(readMDSuperblockRegion, func(context.Context, string) ([]byte, error) {
+	patches.ApplyFunc(readMediaRegion, func(_ context.Context, _ string, offset int64, size int) ([]byte, error) {
+		if offset != mdSuperblockOffset || size != mdSuperblockProbeSize {
+			return nil, fmt.Errorf("%w: readMediaRegion(offset=%d, size=%d), want the v1.2 superblock region", errTestIO, offset, size)
+		}
 		invoked = true
 
 		return region, err
@@ -339,7 +342,7 @@ func TestGetMDEventsCounter_NoSuperblockNoMagicIsEmpty(t *testing.T) { //nolint:
 		t.Fatalf("GetMDEventsCounter() = %q, want %q", counter, MDEventsCounterEmpty)
 	}
 	if !*invoked {
-		t.Fatal("readMDSuperblockRegion not invoked: mdadm's message alone must not certify a device empty")
+		t.Fatal("readMediaRegion not invoked: mdadm's message alone must not certify a device empty")
 	}
 	if device.mdEventsCounter != MDEventsCounterEmpty {
 		t.Fatalf("mdEventsCounter = %q, want %q memoized", device.mdEventsCounter, MDEventsCounterEmpty)
@@ -388,7 +391,7 @@ func TestGetMDEventsCounter_OtherExamineFailureSkipsProbe(t *testing.T) { //noli
 		t.Fatalf("GetMDEventsCounter() = %q, want %q", counter, MDEventsCounterUnknown)
 	}
 	if *invoked {
-		t.Fatal("readMDSuperblockRegion invoked for an mdadm failure other than \"No md superblock detected\"")
+		t.Fatal("readMediaRegion invoked for an mdadm failure other than \"No md superblock detected\"")
 	}
 	if device.mdEventsCounter != MDEventsCounterUnknown {
 		t.Fatalf("mdEventsCounter memoized as %q, want %q", device.mdEventsCounter, MDEventsCounterUnknown)
@@ -422,7 +425,7 @@ func TestGetMDEventsCounter_ExamineSuccessSkipsProbe(t *testing.T) { //nolint:pa
 				t.Fatalf("GetMDEventsCounter() = %q, want %q", counter, testCase.want)
 			}
 			if *invoked {
-				t.Fatal("readMDSuperblockRegion invoked although mdadm read the superblock itself")
+				t.Fatal("readMediaRegion invoked although mdadm read the superblock itself")
 			}
 			if device.mdEventsCounter != testCase.want {
 				t.Fatalf("mdEventsCounter = %q, want %q memoized", device.mdEventsCounter, testCase.want)
@@ -461,7 +464,7 @@ func TestHasMDSuperblockMagic(t *testing.T) {
 	}
 }
 
-func TestReadMDSuperblockRegion(t *testing.T) {
+func TestReadMediaRegion(t *testing.T) {
 	t.Parallel()
 
 	// A member image: garbage in the first 4 KiB (a GPT-ish header would live
@@ -477,18 +480,29 @@ func TestReadMDSuperblockRegion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	region, err := readMDSuperblockRegion(t.Context(), member)
+	region, err := readMediaRegion(t.Context(), member, mdSuperblockOffset, mdSuperblockProbeSize)
 	if err != nil {
-		t.Fatalf("readMDSuperblockRegion(member) = %v, want nil", err)
+		t.Fatalf("readMediaRegion(member, superblock) = %v, want nil", err)
 	}
 	if len(region) != mdSuperblockProbeSize {
-		t.Fatalf("readMDSuperblockRegion(member) len = %d, want %d", len(region), mdSuperblockProbeSize)
+		t.Fatalf("readMediaRegion(member, superblock) len = %d, want %d", len(region), mdSuperblockProbeSize)
 	}
 	if !hasMDSuperblockMagic(region) {
-		t.Fatalf("readMDSuperblockRegion(member) does not start with MD magic: % x", region[:8])
+		t.Fatalf("readMediaRegion(member, superblock) does not start with MD magic: % x", region[:8])
 	}
 	if !bytes.Equal(region[4:], image[mdSuperblockOffset+4:mdSuperblockOffset+mdSuperblockProbeSize]) {
-		t.Fatal("readMDSuperblockRegion(member) returned bytes from the wrong offset")
+		t.Fatal("readMediaRegion(member, superblock) returned bytes from the wrong offset")
+	}
+
+	// The parent GPT sentinel: the primary GPT (protective MBR, header, 128
+	// entries) lies within the first gptProbeSize bytes on 512- and 4096-byte
+	// sector disks alike; a small image just yields what it has.
+	region, err = readMediaRegion(t.Context(), member, 0, gptProbeSize)
+	if err != nil {
+		t.Fatalf("readMediaRegion(member, gpt) = %v, want nil", err)
+	}
+	if !bytes.Equal(region, image) {
+		t.Fatalf("readMediaRegion(member, gpt) len = %d, want the whole %d-byte image from offset 0", len(region), len(image))
 	}
 
 	// A device too short to hold a v1.2 superblock at all yields whatever lies
@@ -498,20 +512,20 @@ func TestReadMDSuperblockRegion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	region, err = readMDSuperblockRegion(t.Context(), short)
+	region, err = readMediaRegion(t.Context(), short, mdSuperblockOffset, mdSuperblockProbeSize)
 	if err != nil {
-		t.Fatalf("readMDSuperblockRegion(short) = %v, want nil", err)
+		t.Fatalf("readMediaRegion(short) = %v, want nil", err)
 	}
 	if len(region) != 16 {
-		t.Fatalf("readMDSuperblockRegion(short) len = %d, want 16", len(region))
+		t.Fatalf("readMediaRegion(short) len = %d, want 16", len(region))
 	}
-	region, err = readMDSuperblockRegion(t.Context(), filepath.Join(t.TempDir(), "absent"))
+	region, err = readMediaRegion(t.Context(), filepath.Join(t.TempDir(), "absent"), mdSuperblockOffset, mdSuperblockProbeSize)
 	if err == nil {
-		t.Fatalf("readMDSuperblockRegion(absent) = %x, nil; want error", region)
+		t.Fatalf("readMediaRegion(absent) = %x, nil; want error", region)
 	}
 }
 
-func TestReadMDSuperblockRegion_CancelledContext(t *testing.T) {
+func TestReadMediaRegion_CancelledContext(t *testing.T) {
 	t.Parallel()
 
 	member := filepath.Join(t.TempDir(), "member")
@@ -521,17 +535,17 @@ func TestReadMDSuperblockRegion_CancelledContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = readMDSuperblockRegion(ctx, member)
+	_, err = readMediaRegion(ctx, member, mdSuperblockOffset, mdSuperblockProbeSize)
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("readMDSuperblockRegion(cancelled ctx) = %v, want context.Canceled", err)
+		t.Fatalf("readMediaRegion(cancelled ctx) = %v, want context.Canceled", err)
 	}
 }
 
-// TestReadMDSuperblockRegion_HungOpenIsBounded pins the deadline: a device
-// whose open/read never returns (a FIFO with no writer blocks in open) must not
-// pin the caller — the probe gives up on ctx expiry and reports the deadline
-// error, leaving the stuck goroutine to finish on its own.
-func TestReadMDSuperblockRegion_HungOpenIsBounded(t *testing.T) {
+// TestReadMediaRegion_HungOpenIsBounded pins the deadline: a device whose
+// open/read never returns (a FIFO with no writer blocks in open) must not pin
+// the caller — the probe gives up on ctx expiry and reports the deadline error,
+// leaving the stuck goroutine to finish on its own.
+func TestReadMediaRegion_HungOpenIsBounded(t *testing.T) {
 	t.Parallel()
 
 	fifo := filepath.Join(t.TempDir(), "hung")
@@ -551,11 +565,11 @@ func TestReadMDSuperblockRegion_HungOpenIsBounded(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err = readMDSuperblockRegion(ctx, fifo)
+	_, err = readMediaRegion(ctx, fifo, mdSuperblockOffset, mdSuperblockProbeSize)
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("readMDSuperblockRegion(hung device) = %v, want context.DeadlineExceeded", err)
+		t.Fatalf("readMediaRegion(hung device) = %v, want context.DeadlineExceeded", err)
 	}
 	if time.Since(start) > 5*time.Second {
-		t.Fatalf("readMDSuperblockRegion(hung device) returned after %v, want ~ctx deadline", time.Since(start))
+		t.Fatalf("readMediaRegion(hung device) returned after %v, want ~ctx deadline", time.Since(start))
 	}
 }

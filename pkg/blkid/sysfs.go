@@ -276,26 +276,33 @@ func ProcessAllDevices(ctx context.Context) ([]DeviceInfo, error) {
 		return nil, fmt.Errorf("failed to read /sys/block: %w", err)
 	}
 
-	processed := make(map[string]struct{})
+	scan := newScanState()
 	devices := make([]DeviceInfo, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if _, ok := processed[name]; ok {
+		if _, ok := scan.processed[name]; ok {
 			continue
 		}
 
-		devices = append(devices, processDependencies(ctx, name, processed)...)
+		devices = append(devices, processDependencies(ctx, scan, name)...)
 		if isHidden(name) {
 			continue
 		}
 
-		_, isProcessed := processed[name]
+		_, isProcessed := scan.processed[name]
 		if isProcessed {
 			continue
 		}
-		processed[name] = struct{}{}
+		scan.processed[name] = struct{}{}
 
-		devices = append(devices, getDeviceInfo(ctx, name, ""))
+		devices = append(devices, getDeviceInfo(ctx, scan, name, ""))
+	}
+	// Every identity probe short-circuits once the context is done, so a scan
+	// that outlived its context is a half-identified list in which unprobed
+	// partitions look blank; callers must retry it, not act on it.
+	err = ctx.Err()
+	if err != nil {
+		return nil, fmt.Errorf("device scan interrupted: %w", err)
 	}
 
 	return devices, nil
@@ -305,11 +312,11 @@ func ProcessAllDevices(ctx context.Context) ([]DeviceInfo, error) {
 // Similar to process_dependencies() in lsblk.c.
 // https://github.com/util-linux/util-linux/blob/v2.41/misc-utils/lsblk.c#L1682-L1778
 func ProcessDependencies(ctx context.Context, parentName string) []DeviceInfo {
-	return processDependencies(ctx, parentName, make(map[string]struct{}))
+	return processDependencies(ctx, newScanState(), parentName)
 }
 
 //nolint:revive // false positive
-func processDependencies(ctx context.Context, parentName string, processed map[string]struct{}) []DeviceInfo {
+func processDependencies(ctx context.Context, scan *scanState, parentName string) []DeviceInfo {
 	sysPath := filepath.Join(SysfsBlockPath, filepath.Base(parentName))
 	deps := make([]DeviceInfo, 0)
 
@@ -337,36 +344,36 @@ func processDependencies(ctx context.Context, parentName string, processed map[s
 			continue
 		}
 
-		_, isProcessed := processed[subName]
+		_, isProcessed := scan.processed[subName]
 		if isProcessed {
 			continue
 		}
-		processed[subName] = struct{}{}
+		scan.processed[subName] = struct{}{}
 
 		// Collect device information.
-		deps = append(deps, getDeviceInfo(ctx, subName, parentName))
+		deps = append(deps, getDeviceInfo(ctx, scan, subName, parentName))
 	}
 
 	// 2. Process holders
 	holders := GetDeviceHolders(parentName, false)
 	for _, holder := range holders {
-		_, isProcessed := processed[holder]
+		_, isProcessed := scan.processed[holder]
 		if isProcessed {
 			continue
 		}
-		processed[holder] = struct{}{}
-		deps = append(deps, getDeviceInfo(ctx, holder, parentName))
+		scan.processed[holder] = struct{}{}
+		deps = append(deps, getDeviceInfo(ctx, scan, holder, parentName))
 	}
 
 	// 3. Process dependencies
 	dependencies := getDeviceDependencies(parentName, false)
 	for _, dependency := range dependencies {
-		_, isProcessed := processed[dependency]
+		_, isProcessed := scan.processed[dependency]
 		if isProcessed {
 			continue
 		}
-		processed[dependency] = struct{}{}
-		deps = append(deps, getDeviceInfo(ctx, dependency, parentName))
+		scan.processed[dependency] = struct{}{}
+		deps = append(deps, getDeviceInfo(ctx, scan, dependency, parentName))
 	}
 
 	return deps
@@ -606,31 +613,27 @@ func getDeviceDependencies(deviceName string, includeHidden bool) []string {
 	return readSymlinkDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "slaves"), includeHidden)
 }
 
-// Run blkid -o export -p <device> to get the device information.
-// parses result into DeviceInfo.
+// getDeviceInfo collects one device's DeviceInfo: identity from a bounded
+// `blkid -o export -p <device>` (see scanState.probeIdentity for what "no
+// identity" means per device class), everything else from sysfs.
 //
 //nolint:funlen // it is just long, not complex
-func getDeviceInfo(ctx context.Context, deviceName string, parentName string) DeviceInfo {
-	var fsUUID string
+func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, parentName string) DeviceInfo {
 	var mdUUID string
-	var partitionUUID string
-	var partitionLabel string
 
 	devicePath := filepath.Join("/dev", filepath.Base(deviceName))
-	cmd := exec.CommandContext(ctx, "blkid", "-o", "export", "-p", devicePath) //nolint:gosec // it should be safe with filepath.Base
-	output, err := cmd.CombinedOutput()
-	if err == nil { // we intentionally ignore errors here
-		fsUUID = findKeyValue(output, FSUUID)
-		partitionUUID = findKeyValue(output, PARTUUID)
-		partitionLabel = findKeyValue(output, PARTNAME)
-	}
+	deviceType := GetDeviceType(deviceName)
+	deviceTransport := getDeviceTransport(deviceName)
+	physicalParentName := resolvePhysicalParent(deviceName, parentName)
+	identity, mediaUnreadable := scan.probeIdentity(ctx, devicePath, deviceType, deviceTransport, physicalParentName)
+	fsUUID := identity.fsUUID
+	partitionUUID := identity.partitionUUID
+	partitionLabel := identity.partitionLabel
 
 	mdMembers := make(map[string]string)
 	mdAction := ""
 	mdRaidDisks := 0
 	mdCopies := 0
-	deviceType := GetDeviceType(deviceName)
-	deviceTransport := getDeviceTransport(deviceName)
 	if deviceTransport == TransportNVMEoF { //nolint:gocritic // it is intentionally if-else for readability
 		// remote NVMe-oF device has no PART_ENTRY_UUID in blkid output
 		// /dev/nvme2n1: UUID="77777801-3f1b-437d-a954-8235423f6c49"
@@ -660,7 +663,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 
 	return DeviceInfo{
 		Name:                   deviceName,
-		ParentName:             resolvePhysicalParent(deviceName, parentName),
+		ParentName:             physicalParentName,
 		FSUUID:                 fsUUID,
 		MDUUID:                 mdUUID,
 		PartitionUUID:          partitionUUID,
@@ -673,6 +676,7 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		Stripe:                 getMDMemberStripe(deviceName, holders),
 		MDRaidDisks:            mdRaidDisks,
 		MDCopies:               mdCopies,
+		MediaUnreadable:        mediaUnreadable,
 		Size:                   GetDeviceSize(deviceName),
 		Model:                  getDeviceModel(deviceName),
 		Serial:                 getDeviceSerial(deviceName),
@@ -688,26 +692,26 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 	}
 }
 
-// readMDSuperblockRegion reads mdSuperblockProbeSize bytes at
-// mdSuperblockOffset (the MD v1.2 superblock) from devicePath straight off the
+// readMediaRegion reads size bytes at offset from devicePath straight off the
 // media — O_DIRECT, like mdadm's own dev_open, so a page-cache hit cannot mask
 // a dead path — and returns them (short at end of device) or the I/O error.
-// It exists because `mdadm --examine` reports an unreadable superblock with
-// the same "No md superblock detected" message it uses for a blank device;
-// see GetMDEventsCounter.
+// It exists because neither `mdadm --examine` nor `blkid -p` tells "nothing
+// there" from "could not read": see GetMDEventsCounter and
+// scanState.probeIdentity. offset and size must be multiples of the logical
+// sector size (the callers pass sector-aligned constants).
 //
-// The read runs in its own goroutine, bounded by ctx and
-// mdSuperblockProbeTimeout: a read stuck in the block layer cannot be
-// interrupted, only abandoned, so on expiry the caller gets the context error
-// and the goroutine finishes (or fails) on its own later. Block devices always
-// accept O_DIRECT; filesystems that reject it (EINVAL, e.g. tmpfs before Linux
-// 6.6) fall back to a buffered read so the unit tests run anywhere.
-func readMDSuperblockRegion(ctx context.Context, devicePath string) ([]byte, error) {
+// The read runs in its own goroutine, bounded by ctx and mediaProbeTimeout: a
+// read stuck in the block layer cannot be interrupted, only abandoned, so on
+// expiry the caller gets the context error and the goroutine finishes (or
+// fails) on its own later. Block devices always accept O_DIRECT; filesystems
+// that reject it (EINVAL, e.g. tmpfs before Linux 6.6) fall back to a buffered
+// read so the unit tests run anywhere.
+func readMediaRegion(ctx context.Context, devicePath string, offset int64, size int) ([]byte, error) {
 	err := ctx.Err()
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, mdSuperblockProbeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, mediaProbeTimeout)
 	defer cancel()
 
 	type probeResult struct {
@@ -727,11 +731,11 @@ func readMDSuperblockRegion(ctx context.Context, devicePath string) ([]byte, err
 		}
 		defer file.Close() //nolint:errcheck // read-only probe
 
-		// O_DIRECT needs a block-aligned buffer: over-allocate and slice to alignment.
-		raw := make([]byte, 2*mdSuperblockProbeSize)                                                  //nolint:mnd // one extra block guarantees an aligned window
-		offset := mdSuperblockProbeSize - int(uintptr(unsafe.Pointer(&raw[0]))%mdSuperblockProbeSize) //nolint:gosec // pointer arithmetic only for alignment
-		region := raw[offset : offset+mdSuperblockProbeSize]
-		read, readErr := file.ReadAt(region, mdSuperblockOffset)
+		// O_DIRECT needs a sector-aligned buffer: over-allocate and slice to alignment.
+		raw := make([]byte, size+mediaProbeAlignment)
+		aligned := mediaProbeAlignment - int(uintptr(unsafe.Pointer(&raw[0]))%mediaProbeAlignment) //nolint:gosec // pointer arithmetic only for alignment
+		region := raw[aligned : aligned+size]
+		read, readErr := file.ReadAt(region, offset)
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			results <- probeResult{err: readErr}
 

@@ -29,8 +29,12 @@ var (
 const (
 	mdSuperblockOffset    = 4096
 	mdSuperblockProbeSize = 4096
-	mdSuperblockMagic = 0xa92b4efc
-	mdSuperblockProbeTimeout = 10 * time.Second
+	mdSuperblockMagic     = 0xa92b4efc
+	gptProbeSize          = 32 * 1024
+	mediaProbeAlignment   = 4096
+	mediaProbeTimeout     = 10 * time.Second
+	blkidProbeTimeout     = 5 * time.Second
+	blkidExitNotFound     = 2
 )
 
 // DeviceInfo contains information about a block device.
@@ -61,6 +65,7 @@ type DeviceInfo struct {
 	Stripe                 int
 	MDRaidDisks            int
 	MDCopies               int
+	MediaUnreadable        bool
 }
 
 const (
@@ -82,6 +87,142 @@ const (
 	MDMemberStateMissing   = "missing"
 	MDMemberStateIdleSpare = "idle-spare"
 )
+
+// blkidVerdict classifies one bounded `blkid -o export -p` run.
+type blkidVerdict int
+
+const (
+	blkidTagsFound blkidVerdict = iota
+	blkidNothingFound
+	blkidFailed
+)
+
+// blockIdentity is what `blkid -o export -p` established for one device.
+type blockIdentity struct {
+	fsUUID         string
+	partitionUUID  string
+	partitionLabel string
+	verdict        blkidVerdict
+}
+
+func probeBlockIdentity(ctx context.Context, devicePath string) blockIdentity {
+	if ctx.Err() != nil {
+		return blockIdentity{verdict: blkidFailed}
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, blkidProbeTimeout)
+	defer cancel()
+
+	type probeResult struct {
+		output []byte
+		err    error
+	}
+	results := make(chan probeResult, 1)
+	go func() {
+		cmd := exec.CommandContext(probeCtx, "blkid", "-o", "export", "-p", devicePath) //nolint:gosec // path is /dev/<Base(name)>
+		output, err := cmd.CombinedOutput()
+		results <- probeResult{output: output, err: err}
+	}()
+
+	var result probeResult
+	select {
+	case result = <-results:
+	case <-probeCtx.Done():
+		return blockIdentity{verdict: blkidFailed}
+	}
+	if result.err == nil {
+		return blockIdentity{
+			fsUUID:         findKeyValue(result.output, FSUUID),
+			partitionUUID:  findKeyValue(result.output, PARTUUID),
+			partitionLabel: findKeyValue(result.output, PARTNAME),
+			verdict:        blkidTagsFound,
+		}
+	}
+	var exitErr *exec.ExitError
+	if errors.As(result.err, &exitErr) && exitErr.ExitCode() == blkidExitNotFound {
+		return blockIdentity{verdict: blkidNothingFound}
+	}
+
+	return blockIdentity{verdict: blkidFailed}
+}
+
+// scanState is the bookkeeping of one device scan (ProcessAllDevices or
+// ProcessDependencies): which devices were already emitted, and which parent
+// disks' primary GPT was found readable. The GPT sentinel is probed once per
+// parent per scan, so a hung disk costs one probe timeout for all of its
+// partitions instead of one each, and never carries over to the next scan —
+// the disk may be back.
+type scanState struct {
+	processed           map[string]struct{}
+	gptReadableByParent map[string]bool
+}
+
+func newScanState() *scanState {
+	return &scanState{
+		processed:           make(map[string]struct{}),
+		gptReadableByParent: make(map[string]bool),
+	}
+}
+
+// parentGPTReadable reports whether parentName's primary GPT region could be
+// read off the media this scan (memoized per scan).
+func (scan *scanState) parentGPTReadable(ctx context.Context, parentName string) bool {
+	readable, probed := scan.gptReadableByParent[parentName]
+	if probed {
+		return readable
+	}
+	_, err := readMediaRegion(ctx, filepath.Join("/dev", filepath.Base(parentName)), 0, gptProbeSize)
+	readable = err == nil
+	scan.gptReadableByParent[parentName] = readable
+
+	return readable
+}
+
+// probeIdentity establishes the blkid-derived identity of the device at
+// devicePath and whether that identity is unknown this scan (the
+// DeviceInfo.MediaUnreadable verdict), given its type, transport and physical
+// parent (see resolvePhysicalParent).
+//
+// The verdict is decided per device class, because "blkid reported nothing"
+// and "blkid failed" have no fixed meaning:
+//   - a local partition's PARTUUID/PARTNAME come from the parent disk's GPT
+//     (libblkid opens the whole disk for them) and its MDUUID from the body,
+//     so the parent's primary GPT is read first: if that fails the identity is
+//     unknown whatever the body says — and libblkid would still exit 0 with
+//     UUID= but no PART_ENTRY_UUID when only the GPT sectors fail — so blkid is
+//     not run at all, sparing the budget on a dead disk. Otherwise a failed
+//     blkid is unknown, and an empty report is trusted as blank only after the
+//     body (the MD superblock region) reads back.
+//   - a remote NVMe-oF namespace's MDUUID is blkid's UUID= off the body (its
+//     PartitionUUID is the sysfs nguid, always known), so the same "failed is
+//     unknown, empty needs a body read" rule applies without a parent sentinel.
+//   - everything else (MD arrays: MDUUID from sysfs; whole local disks: GPT read
+//     by goparted; loop, dm, optical, ...) is identified from sysfs, so blkid's
+//     tags are informational and its failures — an inactive array reads EIO, a
+//     drive without a medium ENOMEDIUM — must not raise the flag.
+func (scan *scanState) probeIdentity(ctx context.Context, devicePath string, deviceType string, deviceTransport string, parentName string) (blockIdentity, bool) {
+	remote := deviceTransport == TransportNVMEoF
+
+	// local partition with unreadable parent
+	if !remote && deviceType == TypePartition && !scan.parentGPTReadable(ctx, parentName) {
+		return blockIdentity{}, true
+	}
+
+	// local disk, md raid, dm, etc
+	identity := probeBlockIdentity(ctx, devicePath)
+	if !remote && deviceType != TypePartition {
+		return identity, false
+	}
+
+	// local and remote partitions if read or failed
+	if identity.verdict != blkidNothingFound {
+		return identity, identity.verdict == blkidFailed
+	}
+
+	// if blkidNothingFound than check if we can readMediaRegion
+	_, err := readMediaRegion(ctx, devicePath, mdSuperblockOffset, mdSuperblockProbeSize)
+
+	return identity, err != nil
+}
 
 // decodeRAID10 returns the number of data copies (near*far) encoded in an MD
 // RAID10 layout integer, and whether MeshStor's contiguous-set column formula
@@ -253,7 +394,7 @@ func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
 		return MDEventsCounterUnknown, err
 	}
 
-	region, probeErr := readMDSuperblockRegion(ctx, devicePath)
+	region, probeErr := readMediaRegion(ctx, devicePath, mdSuperblockOffset, mdSuperblockProbeSize)
 	if probeErr != nil {
 		return MDEventsCounterUnknown, fmt.Errorf("%w: %w", ErrSuperblockUnreadable, probeErr)
 	}

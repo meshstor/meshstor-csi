@@ -79,10 +79,10 @@ func ProcessAllDevices(ctx context.Context) ([]DeviceInfo, error) {
 }
 
 func ProcessDependencies(ctx context.Context, parentName string) []DeviceInfo {
-	return processDependencies(ctx, parentName, make(map[string]struct{}))
+	return processDependencies(ctx, newScanState(), parentName)
 }
 
-func processDependencies(ctx context.Context, parentName string, processed map[string]struct{}) []DeviceInfo {
+func processDependencies(ctx context.Context, scan *scanState, parentName string) []DeviceInfo {
 	return nil
 }
 
@@ -131,11 +131,11 @@ func getDeviceDependencies(deviceName string, includeHidden bool) []string {
 	return []string{}
 }
 
-func getDeviceInfo(ctx context.Context, deviceName string, parentName string) DeviceInfo {
+func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, parentName string) DeviceInfo {
 	return DeviceInfo{}
 }
 
-// readMDSuperblockRegion is unsupported off Linux.
-func readMDSuperblockRegion(context.Context, string) ([]byte, error) {
+// readMediaRegion is unsupported off Linux.
+func readMediaRegion(context.Context, string, int64, int) ([]byte, error) {
 	return nil, ErrUnsupported
 }
