@@ -296,11 +296,11 @@ func isPartitionInArray(mdMembers map[string]string, deviceByName map[string]blk
 	return false
 }
 
-// overProvisionedStripes returns the set of YY stripe slots that have more than
-// replicaCount in-array members, decoding each member's PartitionUUID via
-// volumeid.PartitionUUIDSeq. Members whose UUID does not decode are ignored —
-// they cannot be safely classified into a stripe, so they never make a stripe
-// look over-provisioned. Counts positioned members by physical column via MirrorColumn (unpositioned spares fall back to intended-YY).
+// overProvisionedStripes returns the set of mirror columns that have more than
+// replicaCount in-array members. Each member is placed by volumeid.MirrorColumn:
+// a positioned member by its PHYSICAL column, an unpositioned spare by its
+// intended UUID-YY. Members whose column resolves neither way are ignored — they
+// cannot be safely classified, so they never make a column look over-provisioned.
 func overProvisionedStripes(
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
@@ -558,9 +558,12 @@ func matchExpansionMember(
 
 // initiateReplaceMember starts a --replace operation for replicaCount >= 2.
 // Iterates idle spares and, for each, finds a replacement candidate in the
-// SAME stripe (YY decoded from the partition UUID); acts on the first matching
-// (spare, candidate) pair via mdadm --replace. A spare for stripe YY can only
-// evict a member of stripe YY — never a member of another stripe.
+// SAME mirror column — both sides placed by volumeid.MirrorColumn: the idle
+// spare is unpositioned, so its intended UUID-YY; the candidate by its physical
+// column — and acts on the first matching (spare, candidate) pair via mdadm
+// --replace, unless the spare's node already holds another copy of that column.
+// A spare for column YY can only evict a member of column YY — never a member of
+// another column.
 func initiateReplaceMember(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -593,7 +596,7 @@ func initiateReplaceMember(
 		}
 		spareYY, _, ok := volumeid.MirrorColumn(sparePartition)
 		if !ok {
-			continue // spare's UUID does not decode to a stripe — never act on it
+			continue // spare's column is unknown (unpositioned, UUID does not decode) — never act on it
 		}
 
 		candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR, spare, map[int]bool{spareYY: true})
@@ -695,9 +698,11 @@ func initiateFailRemove(
 		return nil // rebuild still in progress, wait
 	}
 
-	// Only remove from a stripe that has more than replicaCount members. This
-	// guarantees the last member of a correctly-provisioned stripe is never
-	// fail-removed (the stripeWidth>1 data-loss path). Keys on YY-from-UUID.
+	// Only remove from a column that has more than replicaCount members. This
+	// guarantees the last member of a correctly-provisioned column is never
+	// fail-removed (the stripeWidth>1 data-loss path). Keys on the physical
+	// column of positioned members (volumeid.MirrorColumn); the last in_sync
+	// copy of a column is re-checked below and again before the --fail.
 	overProvisioned := overProvisionedStripes(mdDevice, deviceByName, volumeCR.Spec.ReplicaCount)
 	if len(overProvisioned) == 0 {
 		return nil // excess total count, but no single stripe is over-provisioned
