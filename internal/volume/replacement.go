@@ -335,6 +335,10 @@ func overProvisionedStripes(
 // from its CR UUID is still detected. Per-node fault isolation: a stripe must never
 // have two replicas on the same node. Runs downstream of initiateRetireOrphan's
 // Guard 2 (every member resolvable in deviceByName), which backstops the !found skip.
+// A local member whose column is unknown this tick (unpositioned AND its identity
+// unreadable, e.g. an idle spare or a hot-removed faulty member on a dying local
+// drive) may belong to ANY column and counts as holding wantYY (fail closed): the
+// revive is merely deferred to a Probe that can place it, or that no longer sees it.
 func hostHasInArrayMemberForStripe(
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
@@ -353,7 +357,11 @@ func hostHasInArrayMemberForStripe(
 		if ownerNode != localNodeID {
 			continue
 		}
-		if col, _, ok := volumeid.MirrorColumn(device); ok && col == wantYY {
+		col, _, ok := volumeid.MirrorColumn(device)
+		if !ok {
+			return true // unknown column: may be wantYY, never revive beside it
+		}
+		if col == wantYY {
 			return true
 		}
 	}

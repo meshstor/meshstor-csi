@@ -6,6 +6,7 @@ package volume //nolint:testpackage // tests unexported functions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -2403,17 +2404,8 @@ func TestReviveHostLocalOrphan_RevivesEligibleOrphan(t *testing.T) {
 		{NodeID: testNodeC, NVMEoFNamespaceID: 1, PartitionUUID: testHostOrphanUUID, State: k8s.StateMissing},
 	}
 
-	// Array healed on the two remote members; the host's local partition is the orphan.
-	mdDevice := blkid.DeviceInfo{
-		Name:      testMDName,
-		MDAction:  "idle",
-		MDState:   "active",
-		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
-	}
-	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-a"},
-		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-b"},
-	}
+	// Array healed (full) on the two remote members; the host's local partition is the orphan.
+	mdDevice, deviceByName := fullHealthyArray(2, "uuid-a", "uuid-b")
 
 	var zeroedName, zeroedParent string
 	var addedEmpty bool
@@ -2577,17 +2569,8 @@ func TestInitiateRetireOrphan_RevivesHostOrphan(t *testing.T) {
 		{NodeID: testNodeB, NVMEoFNamespaceID: 1, PartitionUUID: "uuid-b", State: k8s.StateSynced},
 		{NodeID: testNodeC, NVMEoFNamespaceID: 1, PartitionUUID: testHostOrphanUUID, State: k8s.StateMissing},
 	}
-	// Synced array on the two remote members; host orphan is not a member.
-	mdDevice := blkid.DeviceInfo{
-		Name:      testMDName,
-		MDAction:  "idle",
-		MDState:   "active",
-		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
-	}
-	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-a"},
-		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-b"},
-	}
+	// Synced, full array on the two remote members; host orphan is not a member.
+	mdDevice, deviceByName := fullHealthyArray(2, "uuid-a", "uuid-b")
 
 	addCalled := false
 	var updatedUUID, updatedState string
@@ -2676,18 +2659,38 @@ func reviveScenario(stripeWidth int) (*meshstorv1.MeshStorVolume, blkid.DeviceIn
 		{NodeID: testNodeB, NVMEoFNamespaceID: 1, PartitionUUID: "uuid-b", State: k8s.StateSynced},
 		{NodeID: testNodeC, NVMEoFNamespaceID: 1, PartitionUUID: testHostOrphanUUID, State: k8s.StateMissing},
 	}
-	mdDevice := blkid.DeviceInfo{
-		Name:      testMDName,
-		MDAction:  "idle",
-		MDState:   "active",
-		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
-	}
-	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-a"},
-		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-b"},
-	}
+	// A FULL, healthy array (every kernel slot positioned by a REMOTE member):
+	// the revived orphan is added as an idle spare for the follow-on --replace.
+	mdDevice, deviceByName := fullHealthyArray(2*stripeWidth, "uuid-a", "uuid-b")
 
 	return volumeCR, mdDevice, deviceByName
+}
+
+// fullHealthyArray returns an n2 array with raidDisks slots ALL positioned by
+// in_sync members "m0".."m<raidDisks-1>" (the first two carry the given UUIDs)
+// plus the matching device map. Every member is REMOTE (exported by testNodeA),
+// so the workload host testNodeC holds none of them: the revive anti-affinity
+// guard must not see the host occupying the orphan's mirror column.
+func fullHealthyArray(raidDisks int, uuidA, uuidB string) (blkid.DeviceInfo, map[string]blkid.DeviceInfo) {
+	states := make(map[string]string, raidDisks)
+	slots := make(map[string]int, raidDisks)
+	deviceByName := make(map[string]blkid.DeviceInfo, raidDisks)
+	uuids := map[int]string{0: uuidA, 1: uuidB}
+	for slot := range raidDisks {
+		name := fmt.Sprintf("m%d", slot)
+		states[name] = mdraid.MemberStateInSync
+		slots[name] = slot
+		deviceByName[name] = blkid.DeviceInfo{
+			Name: name, PartitionUUID: uuids[slot], Slot: slot, Stripe: slot/2 + 1, MDState: mdraid.MemberStateInSync,
+			NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:" + testNodeA + ":" + testNodeC,
+		}
+	}
+
+	return blkid.DeviceInfo{
+		Name: testMDName, MDAction: "idle", MDState: "active",
+		MDRaidDisks: raidDisks, MDCopies: 2,
+		MDMembers: states, MDMemberSlots: slots,
+	}, deviceByName
 }
 
 //nolint:paralleltest // gomonkey patches global functions
