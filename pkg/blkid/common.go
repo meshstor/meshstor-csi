@@ -5,21 +5,32 @@ package blkid
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 var (
-	ErrUnsupported          = errors.New("blkid unsupported on this platform/build")
-	ErrEmptyDevicePath      = errors.New("device path is empty")
-	ErrDevicePathNotExist   = errors.New("device path does not exist")
-	ErrNotBlockDevice       = errors.New("not a block device")
-	ErrStatDevicePathFailed = errors.New("failed to stat device path")
-	ErrNoReadWriteAccess    = errors.New("no read/write access to device path")
-	ErrInvalidTag           = errors.New("invalid tag")
+	ErrUnsupported            = errors.New("blkid unsupported on this platform/build")
+	ErrEmptyDevicePath        = errors.New("device path is empty")
+	ErrDevicePathNotExist     = errors.New("device path does not exist")
+	ErrNotBlockDevice         = errors.New("not a block device")
+	ErrStatDevicePathFailed   = errors.New("failed to stat device path")
+	ErrNoReadWriteAccess      = errors.New("no read/write access to device path")
+	ErrInvalidTag             = errors.New("invalid tag")
+	ErrSuperblockUnreadable   = errors.New("MD superblock region unreadable")
+	ErrSuperblockMagicPresent = errors.New("mdadm reported no MD superblock but the media carries MD magic")
+)
+
+const (
+	mdSuperblockOffset    = 4096
+	mdSuperblockProbeSize = 4096
+	mdSuperblockMagic = 0xa92b4efc
+	mdSuperblockProbeTimeout = 10 * time.Second
 )
 
 // DeviceInfo contains information about a block device.
@@ -187,37 +198,82 @@ func MDSysfsSubdir(name string) string {
 	return "md"
 }
 
+// GetMDEventsCounter classifies the member: the MD_EVENTS value from
+// `mdadm --examine --export`, MDEventsCounterEmpty when no data-bearing
+// superblock is present, or MDEventsCounterUnknown (with an error) when that
+// cannot be established. Unknown is never memoized so the next call retries.
+//
+// mdadm --examine cannot be trusted to tell "blank" from "unreadable": its
+// Examine.c calls guess_super(), which invokes every load_super with devname
+// NULL — muting the "Cannot read superblock" diagnostics — and prints the one
+// "No md superblock detected" message whenever no supertype loads. Worse,
+// load_super1's guess loop tries minor version 0 (superblock at the device
+// tail) FIRST and aborts the whole v1 probe on a read error there ("case 1:
+// return 1 /* bad device */"), before minor version 2 (4 KiB in) is even
+// attempted. So a member with an intact v1.2 superblock, on a path that
+// returned an I/O error to mdadm's read of its tail or head, is reported
+// exactly like a blank device. Trusting that verdict excludes the member from
+// --assemble or hands it to `mdadm --add` as a blank spare, which overwrites
+// its superblock — a data-loss path.
+//
+// Therefore the "No md superblock" verdict is only accepted as Empty after an
+// independent O_DIRECT read of the v1.2 superblock region succeeds AND shows
+// no MD magic. A failed read means Unknown (ErrSuperblockUnreadable); a read
+// that finds MD magic means Unknown (ErrSuperblockMagicPresent) — mdadm's
+// verdict is contradicted by the media, and only a human (or a successful
+// later --examine) can settle it. The probe certifies the 4 KiB region only:
+// it does not re-validate the superblock, and it says nothing about v0.90 or
+// v1.0/1.1 layouts, which MeshStor never creates.
 func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
 	if di.mdEventsCounter != MDEventsCounterUnknown {
 		return di.mdEventsCounter, nil
 	}
 
 	devicePath := filepath.Join("/dev", filepath.Base(di.Name))
+	// NOTE: a child stuck in a D-state read cannot be bounded from here: ctx
+	// expiry sends SIGKILL, but Wait still blocks until the I/O completes and the
+	// process exits, and exec.Cmd.WaitDelay only covers pipe-holding grandchildren.
 	cmd := exec.CommandContext(ctx, "mdadm", "--examine", "--export", devicePath) //nolint:gosec // it should be safe with filepath.Base
 	output, err := cmd.CombinedOutput()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			expectedMsg := fmt.Sprintf("mdadm: No md superblock detected on %s.", devicePath)
-			if strings.Contains(string(output), expectedMsg) {
-				// device is not an MD device, treat as empty
-				di.mdEventsCounter = MDEventsCounterEmpty
-				return di.mdEventsCounter, nil
-			}
+	if err == nil {
+		mdEvents := findKeyValue(output, "MD_EVENTS")
+		if mdEvents == "" || mdEvents == "0" {
+			// if MD_EVENTS is missing or 0, device has no valid data written
+			di.mdEventsCounter = MDEventsCounterEmpty
+			return di.mdEventsCounter, nil //nolint:nlreturn
 		}
 
-		return MDEventsCounterUnknown, err
-	}
-
-	mdEvents := findKeyValue(output, "MD_EVENTS")
-	if mdEvents == "" || mdEvents == "0" {
-		// if MD_EVENTS is missing or 0, device has no valid data written
-		di.mdEventsCounter = MDEventsCounterEmpty
+		di.mdEventsCounter = mdEvents
 		return di.mdEventsCounter, nil //nolint:nlreturn
 	}
 
-	di.mdEventsCounter = mdEvents
-	return di.mdEventsCounter, nil //nolint:nlreturn
+	var exitErr *exec.ExitError
+	noSuperblockMsg := fmt.Sprintf("mdadm: No md superblock detected on %s.", devicePath)
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(string(output), noSuperblockMsg) {
+		return MDEventsCounterUnknown, err
+	}
+
+	region, probeErr := readMDSuperblockRegion(ctx, devicePath)
+	if probeErr != nil {
+		return MDEventsCounterUnknown, fmt.Errorf("%w: %w", ErrSuperblockUnreadable, probeErr)
+	}
+	if hasMDSuperblockMagic(region) {
+		return MDEventsCounterUnknown, fmt.Errorf("%w: %s", ErrSuperblockMagicPresent, devicePath)
+	}
+	di.mdEventsCounter = MDEventsCounterEmpty
+
+	return di.mdEventsCounter, nil
+}
+
+// hasMDSuperblockMagic reports whether region (the bytes at the v1.2
+// superblock offset) starts with MD_SB_MAGIC. A region shorter than the magic
+// cannot hold a superblock.
+func hasMDSuperblockMagic(region []byte) bool {
+	if len(region) < 4 { //nolint:mnd // width of the magic field
+		return false
+	}
+
+	return binary.LittleEndian.Uint32(region[:4]) == mdSuperblockMagic
 }
 
 // parseIncompleteReplacement reports whether `mdadm --examine` output describes

@@ -134,3 +134,8 @@ func getDeviceDependencies(deviceName string, includeHidden bool) []string {
 func getDeviceInfo(ctx context.Context, deviceName string, parentName string) DeviceInfo {
 	return DeviceInfo{}
 }
+
+// readMDSuperblockRegion is unsupported off Linux.
+func readMDSuperblockRegion(context.Context, string) ([]byte, error) {
+	return nil, ErrUnsupported
+}

@@ -4,7 +4,19 @@
 package blkid //nolint:testpackage // tests unexported findKeyValue
 
 import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/agiledragon/gomonkey/v2"
 )
 
 func TestFindKeyValue(t *testing.T) {
@@ -251,5 +263,299 @@ func TestParseIncompleteReplacement(t *testing.T) {
 	if parseIncompleteReplacement(completedReplacement) {
 		t.Fatal("parseIncompleteReplacement(completed replacement, no Recovery Offset) = true, want false: " +
 			"a completed copy must be re-addable instead of waiting out MemberMissingTimeout")
+	}
+}
+
+// fakeMDExamine returns an exec.Cmd double for `mdadm --examine --export` that
+// prints output and exits with exitCode.
+func fakeMDExamine(output string, exitCode int) *exec.Cmd {
+	return exec.Command("sh", "-c", fmt.Sprintf("printf '%%s' '%s'; exit %d", output, exitCode)) //nolint:gosec,noctx // test double; exec.CommandContext is the patched target
+}
+
+// noSuperblockMessage is what mdadm's Examine prints when guess_super() finds
+// no supertype — for a blank device AND for one whose superblock read failed
+// (guess_super calls load_super with devname NULL, muting the read error).
+func noSuperblockMessage(devicePath string) string {
+	return fmt.Sprintf("mdadm: No md superblock detected on %s.\n", devicePath)
+}
+
+// mdMagicRegion returns a probe buffer that starts with MD_SB_MAGIC in
+// little-endian byte order, as a v1.2 superblock at 4 KiB would.
+func mdMagicRegion() []byte {
+	region := make([]byte, mdSuperblockProbeSize)
+	binary.LittleEndian.PutUint32(region, mdSuperblockMagic)
+
+	return region
+}
+
+// patchProbe replaces readMDSuperblockRegion with a stub returning region and
+// err, and records whether it was invoked.
+func patchProbe(patches *gomonkey.Patches, region []byte, err error) *bool {
+	invoked := false
+	patches.ApplyFunc(readMDSuperblockRegion, func(context.Context, string) ([]byte, error) {
+		invoked = true
+
+		return region, err
+	})
+
+	return &invoked
+}
+
+var errTestIO = errors.New("read /dev/nvme9n1p1: input/output error")
+
+func TestGetMDEventsCounter_UnreadableSuperblockIsUnknown(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	patches := gomonkey.ApplyFunc(exec.CommandContext, func(_ context.Context, _ string, args ...string) *exec.Cmd {
+		return fakeMDExamine(noSuperblockMessage(args[len(args)-1]), 1)
+	})
+	defer patches.Reset()
+	patchProbe(patches, nil, errTestIO)
+
+	device := DeviceInfo{Name: "nvme9n1p1", mdEventsCounter: MDEventsCounterUnknown}
+	counter, err := device.GetMDEventsCounter(t.Context())
+	if !errors.Is(err, ErrSuperblockUnreadable) || !errors.Is(err, errTestIO) {
+		t.Fatalf("GetMDEventsCounter() err = %v, want ErrSuperblockUnreadable wrapping the read error", err)
+	}
+	if counter != MDEventsCounterUnknown {
+		t.Fatalf("GetMDEventsCounter() = %q, want %q (an unreadable member must never be classified empty)", counter, MDEventsCounterUnknown)
+	}
+	if device.mdEventsCounter != MDEventsCounterUnknown {
+		t.Fatalf("mdEventsCounter memoized as %q after a failed read, want %q", device.mdEventsCounter, MDEventsCounterUnknown)
+	}
+}
+
+func TestGetMDEventsCounter_NoSuperblockNoMagicIsEmpty(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	patches := gomonkey.ApplyFunc(exec.CommandContext, func(_ context.Context, _ string, args ...string) *exec.Cmd {
+		return fakeMDExamine(noSuperblockMessage(args[len(args)-1]), 1)
+	})
+	defer patches.Reset()
+	invoked := patchProbe(patches, make([]byte, mdSuperblockProbeSize), nil)
+
+	device := DeviceInfo{Name: "nvme9n1p1", mdEventsCounter: MDEventsCounterUnknown}
+	counter, err := device.GetMDEventsCounter(t.Context())
+	if err != nil {
+		t.Fatalf("GetMDEventsCounter() err = %v, want nil", err)
+	}
+	if counter != MDEventsCounterEmpty {
+		t.Fatalf("GetMDEventsCounter() = %q, want %q", counter, MDEventsCounterEmpty)
+	}
+	if !*invoked {
+		t.Fatal("readMDSuperblockRegion not invoked: mdadm's message alone must not certify a device empty")
+	}
+	if device.mdEventsCounter != MDEventsCounterEmpty {
+		t.Fatalf("mdEventsCounter = %q, want %q memoized", device.mdEventsCounter, MDEventsCounterEmpty)
+	}
+}
+
+// TestGetMDEventsCounter_NoSuperblockButMagicIsUnknown covers the guess-loop
+// hole: load_super1 tries minor 0 (tail) first and `case 1: return 1` aborts
+// the whole v1 probe on a read error there, so a member with an intact v1.2
+// superblock at 4 KiB still yields "No md superblock detected" when only its
+// tail sector fails to read. Media that carries MD_SB_MAGIC contradicts
+// mdadm's verdict and must stay unknown, never empty.
+func TestGetMDEventsCounter_NoSuperblockButMagicIsUnknown(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	patches := gomonkey.ApplyFunc(exec.CommandContext, func(_ context.Context, _ string, args ...string) *exec.Cmd {
+		return fakeMDExamine(noSuperblockMessage(args[len(args)-1]), 1)
+	})
+	defer patches.Reset()
+	patchProbe(patches, mdMagicRegion(), nil)
+
+	device := DeviceInfo{Name: "nvme9n1p1", mdEventsCounter: MDEventsCounterUnknown}
+	counter, err := device.GetMDEventsCounter(t.Context())
+	if !errors.Is(err, ErrSuperblockMagicPresent) {
+		t.Fatalf("GetMDEventsCounter() err = %v, want ErrSuperblockMagicPresent", err)
+	}
+	if counter != MDEventsCounterUnknown {
+		t.Fatalf("GetMDEventsCounter() = %q, want %q (MD magic on media contradicts mdadm's no-superblock verdict)", counter, MDEventsCounterUnknown)
+	}
+	if device.mdEventsCounter != MDEventsCounterUnknown {
+		t.Fatalf("mdEventsCounter memoized as %q, want %q", device.mdEventsCounter, MDEventsCounterUnknown)
+	}
+}
+
+func TestGetMDEventsCounter_OtherExamineFailureSkipsProbe(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	patches := gomonkey.ApplyFunc(exec.CommandContext, func(_ context.Context, _ string, args ...string) *exec.Cmd {
+		return fakeMDExamine(fmt.Sprintf("mdadm: cannot open %s: No such file or directory\n", args[len(args)-1]), 1)
+	})
+	defer patches.Reset()
+	invoked := patchProbe(patches, make([]byte, mdSuperblockProbeSize), nil)
+
+	device := DeviceInfo{Name: "nvme9n1p1", mdEventsCounter: MDEventsCounterUnknown}
+	counter, err := device.GetMDEventsCounter(t.Context())
+	if err == nil {
+		t.Fatal("GetMDEventsCounter() err = nil, want the mdadm exit error")
+	}
+	if counter != MDEventsCounterUnknown {
+		t.Fatalf("GetMDEventsCounter() = %q, want %q", counter, MDEventsCounterUnknown)
+	}
+	if *invoked {
+		t.Fatal("readMDSuperblockRegion invoked for an mdadm failure other than \"No md superblock detected\"")
+	}
+	if device.mdEventsCounter != MDEventsCounterUnknown {
+		t.Fatalf("mdEventsCounter memoized as %q, want %q", device.mdEventsCounter, MDEventsCounterUnknown)
+	}
+}
+
+func TestGetMDEventsCounter_ExamineSuccessSkipsProbe(t *testing.T) { //nolint:paralleltest,tparallel // gomonkey patches package-level funcs
+	testCases := []struct {
+		name   string
+		output string
+		want   string
+	}{
+		{name: "events_present", output: "MD_LEVEL=raid10\nMD_EVENTS=42\n", want: "42"},
+		{name: "events_zero", output: "MD_LEVEL=raid10\nMD_EVENTS=0\n", want: MDEventsCounterEmpty},
+		{name: "events_missing", output: "MD_LEVEL=raid10\n", want: MDEventsCounterEmpty},
+	}
+	for _, testCase := range testCases { //nolint:paralleltest // gomonkey patches package-level funcs
+		t.Run(testCase.name, func(t *testing.T) {
+			patches := gomonkey.ApplyFunc(exec.CommandContext, func(context.Context, string, ...string) *exec.Cmd {
+				return fakeMDExamine(testCase.output, 0)
+			})
+			defer patches.Reset()
+			invoked := patchProbe(patches, nil, errTestIO)
+
+			device := DeviceInfo{Name: "nvme9n1p1", mdEventsCounter: MDEventsCounterUnknown}
+			counter, err := device.GetMDEventsCounter(t.Context())
+			if err != nil {
+				t.Fatalf("GetMDEventsCounter() err = %v, want nil", err)
+			}
+			if counter != testCase.want {
+				t.Fatalf("GetMDEventsCounter() = %q, want %q", counter, testCase.want)
+			}
+			if *invoked {
+				t.Fatal("readMDSuperblockRegion invoked although mdadm read the superblock itself")
+			}
+			if device.mdEventsCounter != testCase.want {
+				t.Fatalf("mdEventsCounter = %q, want %q memoized", device.mdEventsCounter, testCase.want)
+			}
+		})
+	}
+}
+
+func TestHasMDSuperblockMagic(t *testing.T) {
+	t.Parallel()
+
+	bigEndian := make([]byte, 8)
+	binary.BigEndian.PutUint32(bigEndian, mdSuperblockMagic)
+
+	testCases := []struct {
+		name   string
+		region []byte
+		want   bool
+	}{
+		{name: "magic_little_endian", region: mdMagicRegion(), want: true},
+		{name: "magic_only_four_bytes", region: mdMagicRegion()[:4], want: true},
+		{name: "zeroed", region: make([]byte, mdSuperblockProbeSize), want: false},
+		{name: "wrong_byte_order", region: bigEndian, want: false},
+		{name: "short_read", region: mdMagicRegion()[:3], want: false},
+		{name: "empty", region: nil, want: false},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := hasMDSuperblockMagic(testCase.region)
+			if got != testCase.want {
+				t.Fatalf("hasMDSuperblockMagic() = %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestReadMDSuperblockRegion(t *testing.T) {
+	t.Parallel()
+
+	// A member image: garbage in the first 4 KiB (a GPT-ish header would live
+	// there on a whole disk), MD magic exactly at the v1.2 offset, then payload.
+	image := make([]byte, 4*mdSuperblockProbeSize)
+	for index := range image {
+		image[index] = byte(index)
+	}
+	binary.LittleEndian.PutUint32(image[mdSuperblockOffset:], mdSuperblockMagic)
+	member := filepath.Join(t.TempDir(), "member")
+	err := os.WriteFile(member, image, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	region, err := readMDSuperblockRegion(t.Context(), member)
+	if err != nil {
+		t.Fatalf("readMDSuperblockRegion(member) = %v, want nil", err)
+	}
+	if len(region) != mdSuperblockProbeSize {
+		t.Fatalf("readMDSuperblockRegion(member) len = %d, want %d", len(region), mdSuperblockProbeSize)
+	}
+	if !hasMDSuperblockMagic(region) {
+		t.Fatalf("readMDSuperblockRegion(member) does not start with MD magic: % x", region[:8])
+	}
+	if !bytes.Equal(region[4:], image[mdSuperblockOffset+4:mdSuperblockOffset+mdSuperblockProbeSize]) {
+		t.Fatal("readMDSuperblockRegion(member) returned bytes from the wrong offset")
+	}
+
+	// A device too short to hold a v1.2 superblock at all yields whatever lies
+	// past 4 KiB (possibly nothing) with no error: there is no magic to find.
+	short := filepath.Join(t.TempDir(), "short")
+	err = os.WriteFile(short, image[:mdSuperblockOffset+16], 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	region, err = readMDSuperblockRegion(t.Context(), short)
+	if err != nil {
+		t.Fatalf("readMDSuperblockRegion(short) = %v, want nil", err)
+	}
+	if len(region) != 16 {
+		t.Fatalf("readMDSuperblockRegion(short) len = %d, want 16", len(region))
+	}
+	region, err = readMDSuperblockRegion(t.Context(), filepath.Join(t.TempDir(), "absent"))
+	if err == nil {
+		t.Fatalf("readMDSuperblockRegion(absent) = %x, nil; want error", region)
+	}
+}
+
+func TestReadMDSuperblockRegion_CancelledContext(t *testing.T) {
+	t.Parallel()
+
+	member := filepath.Join(t.TempDir(), "member")
+	err := os.WriteFile(member, make([]byte, 4*mdSuperblockProbeSize), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = readMDSuperblockRegion(ctx, member)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("readMDSuperblockRegion(cancelled ctx) = %v, want context.Canceled", err)
+	}
+}
+
+// TestReadMDSuperblockRegion_HungOpenIsBounded pins the deadline: a device
+// whose open/read never returns (a FIFO with no writer blocks in open) must not
+// pin the caller — the probe gives up on ctx expiry and reports the deadline
+// error, leaving the stuck goroutine to finish on its own.
+func TestReadMDSuperblockRegion_HungOpenIsBounded(t *testing.T) {
+	t.Parallel()
+
+	fifo := filepath.Join(t.TempDir(), "hung")
+	err := syscall.Mkfifo(fifo, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reap the abandoned goroutine: opening the writer end releases its blocked
+	// open, after which its ReadAt fails (ESPIPE) and it exits.
+	t.Cleanup(func() {
+		writer, openErr := os.OpenFile(fifo, os.O_WRONLY, 0) //nolint:gosec // test FIFO under t.TempDir
+		if openErr == nil {
+			_ = writer.Close()
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = readMDSuperblockRegion(ctx, fifo)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("readMDSuperblockRegion(hung device) = %v, want context.DeadlineExceeded", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("readMDSuperblockRegion(hung device) returned after %v, want ~ctx deadline", time.Since(start))
 	}
 }

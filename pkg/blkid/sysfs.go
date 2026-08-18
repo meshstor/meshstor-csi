@@ -7,12 +7,16 @@ package blkid
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
+	"unsafe"
 )
 
 // Values are taken from util-linux blkdev_scsi_type_to_name constant.
@@ -681,5 +685,65 @@ func getDeviceInfo(ctx context.Context, deviceName string, parentName string) De
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
 		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),
 		mdEventsCounter:        MDEventsCounterUnknown,
+	}
+}
+
+// readMDSuperblockRegion reads mdSuperblockProbeSize bytes at
+// mdSuperblockOffset (the MD v1.2 superblock) from devicePath straight off the
+// media — O_DIRECT, like mdadm's own dev_open, so a page-cache hit cannot mask
+// a dead path — and returns them (short at end of device) or the I/O error.
+// It exists because `mdadm --examine` reports an unreadable superblock with
+// the same "No md superblock detected" message it uses for a blank device;
+// see GetMDEventsCounter.
+//
+// The read runs in its own goroutine, bounded by ctx and
+// mdSuperblockProbeTimeout: a read stuck in the block layer cannot be
+// interrupted, only abandoned, so on expiry the caller gets the context error
+// and the goroutine finishes (or fails) on its own later. Block devices always
+// accept O_DIRECT; filesystems that reject it (EINVAL, e.g. tmpfs before Linux
+// 6.6) fall back to a buffered read so the unit tests run anywhere.
+func readMDSuperblockRegion(ctx context.Context, devicePath string) ([]byte, error) {
+	err := ctx.Err()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, mdSuperblockProbeTimeout)
+	defer cancel()
+
+	type probeResult struct {
+		region []byte
+		err    error
+	}
+	results := make(chan probeResult, 1)
+	go func() {
+		file, openErr := os.OpenFile(devicePath, os.O_RDONLY|syscall.O_DIRECT, 0) //nolint:gosec // path is /dev/<Base(name)>
+		if errors.Is(openErr, syscall.EINVAL) {
+			file, openErr = os.OpenFile(devicePath, os.O_RDONLY, 0) //nolint:gosec // path is /dev/<Base(name)>
+		}
+		if openErr != nil {
+			results <- probeResult{err: openErr}
+
+			return
+		}
+		defer file.Close() //nolint:errcheck // read-only probe
+
+		// O_DIRECT needs a block-aligned buffer: over-allocate and slice to alignment.
+		raw := make([]byte, 2*mdSuperblockProbeSize)                                                  //nolint:mnd // one extra block guarantees an aligned window
+		offset := mdSuperblockProbeSize - int(uintptr(unsafe.Pointer(&raw[0]))%mdSuperblockProbeSize) //nolint:gosec // pointer arithmetic only for alignment
+		region := raw[offset : offset+mdSuperblockProbeSize]
+		read, readErr := file.ReadAt(region, mdSuperblockOffset)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			results <- probeResult{err: readErr}
+
+			return
+		}
+		results <- probeResult{region: region[:read]}
+	}()
+
+	select {
+	case result := <-results:
+		return result.region, result.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
