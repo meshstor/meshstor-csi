@@ -14,8 +14,9 @@ import (
 type Client struct {
 	inner client.Client
 	// divergenceWarned dedups the mirror-column divergence alarm across observe
-	// ticks: device.Name -> last-warned Stripe. sync.Map because NodeGetVolumeStats
-	// runs UpdateVolumePartitionStatesByMDName concurrently for different MDs.
+	// ticks: device.Name -> last-warned mirrorDivergence{Stripe, PartitionUUID}
+	// (see collectMirrorDivergences). sync.Map because NodeGetVolumeStats runs
+	// UpdateVolumePartitionStatesByMDName concurrently for different MDs.
 	divergenceWarned sync.Map
 }
 

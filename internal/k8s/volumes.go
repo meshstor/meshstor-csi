@@ -484,27 +484,33 @@ func carryForwardObserved(fresh int, stored *int, minReliable int) *int {
 	return nil
 }
 
+type mirrorDivergence struct {
+	stripe        int
+	partitionUUID string
+}
+
 // collectMirrorDivergences returns the members of mdDeviceName whose physical mirror
 // column diverges from their GPT UUID-YY and whose divergence is new or changed since
-// the last observe tick (dedup keyed by device.Name, valued by Stripe, in warned). It
-// also evicts a device from warned when it is observed healed. No UUID-based meshstor
-// gate: Holders==mdDeviceName already scopes to our array (a sysfs link, independent
-// of the corruptible GPT UUID), and a corrupt-UUID member is exactly what to surface.
+// the last observe tick.
 func collectMirrorDivergences(devices []blkid.DeviceInfo, mdDeviceName string, warned *sync.Map) []blkid.DeviceInfo {
 	var diverged []blkid.DeviceInfo
 	for _, device := range devices {
 		if !slices.Contains(device.Holders, mdDeviceName) {
 			continue
 		}
+		if device.MediaUnreadable && device.PartitionUUID == "" {
+			continue
+		}
 		if _, isDiverged, _ := volumeid.MirrorColumn(device); !isDiverged {
 			warned.Delete(device.Name)
 			continue
 		}
-		prev, seen := warned.Load(device.Name)
-		if seen && prev.(int) == device.Stripe { //nolint:forcetypeassert // we only ever Store int
+		current := mirrorDivergence{stripe: device.Stripe, partitionUUID: device.PartitionUUID}
+		prev, wasWarned := warned.Load(device.Name)
+		if wasWarned && prev == current {
 			continue
 		}
-		warned.Store(device.Name, device.Stripe)
+		warned.Store(device.Name, current)
 		diverged = append(diverged, device)
 	}
 
