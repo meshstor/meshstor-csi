@@ -1,7 +1,7 @@
 // Copyright 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package blkid //nolint:testpackage // tests unexported readMemberState
+package blkid //nolint:testpackage // tests unexported readMemberStateAndSlot
 
 import (
 	"os"
@@ -33,7 +33,7 @@ func writeMemberFile(t *testing.T, dir, name, content string) {
 // mdraid.IsUnsyncedReplacementMember blind to it.
 //
 // A replacement-flagged member is never a genuine idle hot-spare, regardless of
-// slot, so readMemberState must preserve the replacement flag.
+// slot, so readMemberStateAndSlot must preserve the replacement flag.
 func TestReadMemberStatePreservesReplacement(t *testing.T) {
 	t.Parallel()
 
@@ -42,15 +42,18 @@ func TestReadMemberStatePreservesReplacement(t *testing.T) {
 	writeMemberFile(t, memberDir, "block", "")
 	writeMemberFile(t, memberDir, "slot", "none")
 
-	got := readMemberState(memberDir)
+	got, slot := readMemberStateAndSlot(memberDir)
 
 	if got == MDMemberStateIdleSpare {
-		t.Fatalf("readMemberState masked the replacement flag: a re-added abandoned replacement "+
+		t.Fatalf("readMemberStateAndSlot masked the replacement flag: a re-added abandoned replacement "+
 			"(spare,replacement, slot=none) was collapsed to %q, which makes FindIdleSpareMembers "+
 			"select it and IsUnsyncedReplacementMember miss it (the relocation wedge)", got)
 	}
 	if !strings.Contains(got, "replacement") {
-		t.Fatalf("readMemberState dropped the replacement flag: got %q, want a state still containing %q", got, "replacement")
+		t.Fatalf("readMemberStateAndSlot dropped the replacement flag: got %q, want a state still containing %q", got, "replacement")
+	}
+	if slot != -1 {
+		t.Fatalf("readMemberStateAndSlot slot = %d, want -1 for an unpositioned (slot=none) leftover", slot)
 	}
 }
 
@@ -65,30 +68,39 @@ func TestReadMemberStateGenuineSpare(t *testing.T) {
 	writeMemberFile(t, memberDir, "block", "")
 	writeMemberFile(t, memberDir, "slot", "none")
 
-	got := readMemberState(memberDir)
+	got, slot := readMemberStateAndSlot(memberDir)
 
 	if got != MDMemberStateIdleSpare {
-		t.Fatalf("readMemberState(spare, slot=none, block present) = %q, want %q", got, MDMemberStateIdleSpare)
+		t.Fatalf("readMemberStateAndSlot(spare, slot=none, block present) = %q, want %q", got, MDMemberStateIdleSpare)
+	}
+	if slot != -1 {
+		t.Fatalf("readMemberStateAndSlot slot = %d, want -1 for an idle spare", slot)
 	}
 }
 
-// TestReadMemberState covers the block-link and empty-state branches that
-// distinguish readMemberState from a raw state read.
-func TestReadMemberState(t *testing.T) {
+// TestReadMemberStateAndSlot covers the block-link and empty-state branches
+// that distinguish readMemberStateAndSlot from a raw state read, and pins that
+// the kernel slot is reported for every positioned member — including one whose
+// block link is gone: the rdev still holds its slot until it is kicked, so the
+// slot must survive the missing classification.
+func TestReadMemberStateAndSlot(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name  string
-		state string // "" means do not stage a state file
-		slot  string // "" means do not stage a slot file
-		block bool   // whether to stage a block file (link present)
-		want  string
+		name     string
+		state    string // "" means do not stage a state file
+		slot     string // "" means do not stage a slot file
+		block    bool   // whether to stage a block file (link present)
+		want     string
+		wantSlot int
 	}{
-		{name: "in_sync with block link present", state: "in_sync", block: true, want: "in_sync"},
-		{name: "block link gone reports missing", state: "in_sync", block: false, want: MDMemberStateMissing},
-		{name: "rebuilding spare keeps numeric slot", state: "spare", slot: "0", block: true, want: "spare"},
-		{name: "no state attribute reports empty", state: "", block: true, want: ""},
-		{name: "replacement without block link reports missing", state: "spare,replacement", slot: "none", block: false, want: MDMemberStateMissing},
+		{name: "in_sync with block link present", state: "in_sync", slot: "1", block: true, want: "in_sync", wantSlot: 1},
+		{name: "in_sync without slot attribute is unpositioned", state: "in_sync", block: true, want: "in_sync", wantSlot: -1},
+		{name: "block link gone reports missing and keeps its slot", state: "in_sync", slot: "0", block: false, want: MDMemberStateMissing, wantSlot: 0},
+		{name: "rebuilding spare keeps numeric slot", state: "spare", slot: "0", block: true, want: "spare", wantSlot: 0},
+		{name: "no state attribute reports empty", state: "", slot: "0", block: true, want: "", wantSlot: -1},
+		{name: "replacement without block link reports missing", state: "spare,replacement", slot: "none", block: false, want: MDMemberStateMissing, wantSlot: -1},
+		{name: "active replacement shares the primary's slot", state: "spare,replacement", slot: "0", block: true, want: "spare,replacement", wantSlot: 0},
 	}
 
 	for _, tt := range tests {
@@ -106,9 +118,9 @@ func TestReadMemberState(t *testing.T) {
 				writeMemberFile(t, memberDir, "block", "")
 			}
 
-			got := readMemberState(memberDir)
-			if got != tt.want {
-				t.Fatalf("readMemberState() = %q, want %q", got, tt.want)
+			got, slot := readMemberStateAndSlot(memberDir)
+			if got != tt.want || slot != tt.wantSlot {
+				t.Fatalf("readMemberStateAndSlot() = (%q, %d), want (%q, %d)", got, slot, tt.want, tt.wantSlot)
 			}
 		})
 	}

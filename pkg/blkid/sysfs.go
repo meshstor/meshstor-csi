@@ -412,13 +412,18 @@ func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 	return NormalizeMDUUID(findKeyValue(output, "MD_UUID"))
 }
 
-// readMemberState computes one MD member's effective state from its sysfs
-// dev-<member> directory. It returns "" when the member has no readable state
-// attribute, MDMemberStateMissing when the backing "block" symlink is gone (the
-// rdev was kicked but its dev-<member> directory lingers until mddev_unlock, or
-// the bind-time link creation failed), and otherwise the kernel state string
-// with a genuinely idle hot-spare (spare flag + slot=none) collapsed to
-// MDMemberStateIdleSpare.
+// readMemberStateAndSlot reads one MD member's effective state and kernel slot
+// from its sysfs dev-<member> directory in one pass. The state is "" when the
+// member has no readable state attribute, MDMemberStateMissing when the backing
+// "block" symlink is gone (the rdev was kicked but its dev-<member> directory
+// lingers until mddev_unlock, or the bind-time link creation failed, or the
+// block device itself is gone while the rdev is still positioned), and otherwise
+// the kernel state string with a genuinely idle hot-spare (spare flag +
+// slot=none) collapsed to MDMemberStateIdleSpare. The slot is the numeric
+// dev-<member>/slot, or -1 when the member is unpositioned ("none") or the
+// attribute is unreadable; it is reported for a missing member too, because
+// its rdev keeps raid_disk until md kicks it and the kick is what frees the
+// slot — callers predicting where an add lands must still see it as busy.
 //
 // The kernel marks all non-in_sync, non-faulty members "spare", but only those
 // with slot=none are genuine idle hot-spares; a numeric slot means the member is
@@ -428,27 +433,31 @@ func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 // slot=none; collapsing it to idle-spare would hide the replacement flag, so
 // FindIdleSpareMember would pick it as a `--replace --with` target (mdadm EEXIST
 // spin) and IsUnsyncedReplacementMember would miss it.
-func readMemberState(memberDir string) string {
+func readMemberStateAndSlot(memberDir string) (string, int) {
 	state := readSysfsFile(filepath.Join(memberDir, "state"))
 	if state == "" {
-		return ""
+		return "", -1
 	}
-	_, err := os.Stat(filepath.Join(memberDir, "block"))
+	slotText := readSysfsFile(filepath.Join(memberDir, "slot"))
+	slot, err := strconv.Atoi(slotText)
 	if err != nil {
-		return MDMemberStateMissing
+		slot = -1
+	}
+	_, err = os.Stat(filepath.Join(memberDir, "block"))
+	if err != nil {
+		return MDMemberStateMissing, slot
 	}
 	if !strings.Contains(state, "spare") {
-		return state
+		return state, slot
 	}
 	if strings.Contains(state, "replacement") {
-		return state
+		return state, slot
 	}
-	slot := readSysfsFile(filepath.Join(memberDir, "slot"))
-	if slot == "none" {
-		return MDMemberStateIdleSpare
+	if slotText == "none" {
+		return MDMemberStateIdleSpare, -1
 	}
 
-	return state
+	return state, slot
 }
 
 // memberSysfsDir returns the sysfs dev-<member> directory for deviceName as a
@@ -512,8 +521,9 @@ func getMDDeviceState(deviceName string, holders []string) string {
 	if memberDir == "" {
 		return ""
 	}
+	state, _ := readMemberStateAndSlot(memberDir)
 
-	return readMemberState(memberDir)
+	return state
 }
 
 // getMDMemberSlot returns deviceName's slot within its MD holder array, or -1
@@ -557,26 +567,41 @@ func getMDDeviceAction(mdDeviceName string) string {
 	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), MDSysfsSubdir(mdDeviceName), "sync_action"))
 }
 
-func getMDDeviceMembers(mdDeviceName string) map[string]string {
+// mdDeviceMembersFromDir reads an MD array's members from its sysfs md
+// directory in one pass, returning name → effective state
+// (readMemberStateAndSlot) and name → kernel slot for every POSITIONED member.
+// Slots come from the array side on purpose: a member whose block device is not
+// enumerable this scan (NVMe-oF namespace gone, hidden, dangling dev-*/block
+// link) still occupies its slot in the kernel until it is kicked, and callers
+// that predict where a `--add` lands must see it as busy — mdadm's own --slot
+// pre-check skips such a member, so it would not refuse the collision.
+// Unpositioned members (slot "none": idle spares, abandoned replacements) have
+// no slot entry. The slot map is not injective — an in-progress replacement
+// shares its primary's slot — so it is an occupancy set, not a slot → member
+// index. Both maps are empty (non-nil) when the directory is unreadable.
+func mdDeviceMembersFromDir(mdDir string) (map[string]string, map[string]int) {
 	mdMembers := make(map[string]string)
-	subdir := MDSysfsSubdir(mdDeviceName)
-	entries, err := os.ReadDir(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), subdir))
+	mdMemberSlots := make(map[string]int)
+	entries, err := os.ReadDir(mdDir)
 	if err != nil {
-		return mdMembers
+		return mdMembers, mdMemberSlots
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "dev-") {
 			continue
 		}
-		memberDir := filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), subdir, entry.Name())
-		mdMemberState := readMemberState(memberDir)
+		mdMemberState, slot := readMemberStateAndSlot(filepath.Join(mdDir, entry.Name()))
 		if mdMemberState == "" {
 			continue
 		}
-		mdMembers[strings.TrimPrefix(entry.Name(), "dev-")] = mdMemberState
+		memberName := strings.TrimPrefix(entry.Name(), "dev-")
+		mdMembers[memberName] = mdMemberState
+		if slot >= 0 {
+			mdMemberSlots[memberName] = slot
+		}
 	}
 
-	return mdMembers
+	return mdMembers, mdMemberSlots
 }
 
 // readSymlinkDir reads a sysfs directory and returns the names of symlink entries,
@@ -631,6 +656,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 	partitionLabel := identity.partitionLabel
 
 	mdMembers := make(map[string]string)
+	mdMemberSlots := make(map[string]int)
 	mdAction := ""
 	mdRaidDisks := 0
 	mdCopies := 0
@@ -648,9 +674,10 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		partitionUUID = ""
 		mdUUID = getMDDeviceUUID(ctx, deviceName)
 		// fsUUID = fsUUID
-		mdMembers = getMDDeviceMembers(deviceName)
+		mdDir := filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName))
+		mdMembers, mdMemberSlots = mdDeviceMembersFromDir(mdDir)
 		mdAction = getMDDeviceAction(deviceName)
-		mdRaidDisks, mdCopies, _ = mdArrayGeometryFromDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName)))
+		mdRaidDisks, mdCopies, _ = mdArrayGeometryFromDir(mdDir)
 	} else {
 		// regular partition
 		// /dev/nvme1n1p1: UUID="77777801-3f1b-437d-a954-8235423f6c49" PART_ENTRY_UUID="77777701-f9ea-437d-a954-8235423f6c49"
@@ -671,6 +698,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		DeviceTransport:        deviceTransport,
 		DeviceType:             deviceType,
 		MDMembers:              mdMembers,
+		MDMemberSlots:          mdMemberSlots,
 		Holders:                holders,
 		Slot:                   getMDMemberSlot(deviceName, holders),
 		Stripe:                 getMDMemberStripe(deviceName, holders),

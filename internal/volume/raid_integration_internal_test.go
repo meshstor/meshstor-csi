@@ -6,6 +6,7 @@ package volume //nolint:testpackage // tests unexported addFreshSpareSerialized 
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -39,6 +40,7 @@ func TestAddFreshSpareSerialized_HappyPath(t *testing.T) { //nolint:paralleltest
 		MDMembers: map[string]string{
 			testMember0: "in_sync",
 		},
+		MDMemberSlots: map[string]int{testMember0: 0},
 	}
 
 	// freeSlot 1 → column 1/2 = 0 → wantYY = 1.
@@ -105,6 +107,7 @@ func TestAddFreshSpareSerialized_SkipsColumnWithoutSurvivor(t *testing.T) { //no
 		MDMembers: map[string]string{
 			testMember0: "in_sync",
 		},
+		MDMemberSlots: map[string]int{testMember0: 2},
 	}
 
 	// A fresh spare for the missing column 1 is available, but column 1 has no
@@ -186,51 +189,189 @@ func TestAddFreshSpareSerialized_SkipsWhenGeometryUnreadable(t *testing.T) { //n
 	}
 }
 
+// TestAddFreshSpareSerialized_UnenumerableMemberKeepsSlotBusy pins the
+// motivating scenario for array-side slot occupancy: a member whose block device
+// is gone from the device scan (NVMe-oF namespace deleted after ctrl-loss-tmo,
+// rdev still In_sync and positioned at slot 0 — pre-kick) must keep slot 0 busy.
+// mdadm's own --slot pre-check skips a dev-* whose block/dev is unreadable, so
+// pinning a spare onto slot 0 would not be refused: the kernel would seat the
+// blank spare as the occupant's REPLACEMENT (WantReplacement set by the write
+// error that killed it) or fail -EEXIST and leave an unpinned idle spare behind.
+// With slot 2 genuinely free (column 2 has a survivor at slot 3) and a YY=2 spare
+// available, exactly that spare must be added, pinned to slot 2 — never the
+// YY=1 spare onto slot 0.
+func TestAddFreshSpareSerialized_UnenumerableMemberKeepsSlotBusy(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	ctx := context.Background()
+
+	const vanishedMember = "nvme1n1"
+	const column2Member = "nvme0n1p5"
+	mdDevice := blkid.DeviceInfo{
+		Name:        "md0",
+		MDAction:    "idle",
+		MDRaidDisks: 4,
+		MDCopies:    2,
+		MDMembers: map[string]string{
+			vanishedMember: blkid.MDMemberStateMissing, // slot 0, column 1: block device gone, rdev still positioned
+			testMember0:    "in_sync",                  // slot 1, column 1
+			column2Member:  "in_sync",                  // slot 3, column 2
+		},
+		MDMemberSlots: map[string]int{vanishedMember: 0, testMember0: 1, column2Member: 3},
+	}
+
+	freshSpares := []blkid.DeviceInfo{
+		{Name: "nvme2n1", PartitionUUID: yyUUID(1)},
+		{Name: "nvme3n1", PartitionUUID: yyUUID(2)},
+	}
+
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+
+	// The vanished member is NOT enumerable: absent from the device cache.
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return []blkid.DeviceInfo{
+			{Name: testMember0, Slot: 1, Stripe: 1, PartitionUUID: yyUUID(1)},
+			{Name: column2Member, Slot: 3, Stripe: 2, PartitionUUID: yyUUID(2)},
+		}, nil
+	})
+	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
+		return false
+	})
+
+	var addedPaths []string
+	var addedSlots []int
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, _ bool, slot int) error {
+		addedPaths = append(addedPaths, partitionPath)
+		addedSlots = append(addedSlots, slot)
+
+		return nil
+	})
+
+	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 2)
+	if err != nil {
+		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+	}
+	if len(addedPaths) != 1 {
+		t.Fatalf("expected exactly 1 --add, got %d (%v)", len(addedPaths), addedPaths)
+	}
+	if addedPaths[0] != "/dev/nvme3n1" || addedSlots[0] != 2 {
+		t.Fatalf("expected the YY=2 spare /dev/nvme3n1 pinned to slot 2, got %q at slot %d "+
+			"(slot 0 is still held by the unenumerable member)", addedPaths[0], addedSlots[0])
+	}
+}
+
+// TestAddFreshSpareSerialized_UnenumerableMemberFillsArray is the no-free-slot
+// half of the motivating scenario: the only hole the device scan can see is
+// slot 0, held by a member whose block device is not enumerable. The array is
+// full from the kernel's point of view, so nothing must be added even though a
+// matching fresh spare is available.
+func TestAddFreshSpareSerialized_UnenumerableMemberFillsArray(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	ctx := context.Background()
+
+	const vanishedMember = "nvme1n1"
+	mdDevice := blkid.DeviceInfo{
+		Name:        "md0",
+		MDAction:    "idle",
+		MDRaidDisks: 2,
+		MDCopies:    2,
+		MDMembers: map[string]string{
+			vanishedMember: blkid.MDMemberStateMissing,
+			testMember0:    "in_sync",
+		},
+		MDMemberSlots: map[string]int{vanishedMember: 0, testMember0: 1},
+	}
+
+	freshSpares := []blkid.DeviceInfo{
+		{Name: "nvme2n1", PartitionUUID: yyUUID(1)},
+	}
+
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return []blkid.DeviceInfo{
+			{Name: testMember0, Slot: 1, Stripe: 1, PartitionUUID: yyUUID(1)},
+		}, nil
+	})
+	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
+		return false
+	})
+
+	addCalled := false
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, _ int) error {
+		addCalled = true
+
+		return nil
+	})
+
+	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 1)
+	if err != nil {
+		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+	}
+	if addCalled {
+		t.Fatal("expected NO --add: slot 0 is held by an unenumerable member, so the array has no free slot")
+	}
+}
+
 // TestLowestMissingSlot covers the slot-selection that predicts where the kernel
-// seats the next --add. The earlier inverted form returned -1 for every input;
-// these cases pin the correct lowest-free-slot behavior.
+// seats the next --add. Occupancy comes from the array's own sysfs
+// (MDMemberSlots), so a member whose block device is not enumerable this scan
+// (MDMemberStateMissing, absent from the device map) still keeps its kernel slot
+// busy; an unpositioned member (slot none) has no entry and occupies nothing.
 func TestLowestMissingSlot(t *testing.T) {
 	t.Parallel()
 
-	makeMDDevice := func(members ...string) blkid.DeviceInfo {
-		memberStates := make(map[string]string, len(members))
-		for _, name := range members {
-			memberStates[name] = "in_sync"
+	makeMDDevice := func(memberSlots map[string]int, memberStates map[string]string) blkid.DeviceInfo {
+		states := make(map[string]string, len(memberSlots)+len(memberStates))
+		for name := range memberSlots {
+			states[name] = "in_sync"
 		}
+		maps.Copy(states, memberStates)
 
-		return blkid.DeviceInfo{Name: "md0", MDMembers: memberStates}
-	}
-	devices := func(slots map[string]int) map[string]blkid.DeviceInfo {
-		byName := make(map[string]blkid.DeviceInfo, len(slots))
-		for name, slot := range slots {
-			byName[name] = blkid.DeviceInfo{Name: name, Slot: slot}
-		}
-
-		return byName
+		return blkid.DeviceInfo{Name: "md0", MDMembers: states, MDMemberSlots: memberSlots}
 	}
 
 	tests := []struct {
-		name      string
-		members   []string
-		slots     map[string]int
-		raidDisks int
-		want      int
+		name         string
+		memberSlots  map[string]int
+		memberStates map[string]string // overrides/additions to the default in_sync states
+		raidDisks    int
+		want         int
 	}{
-		{name: "slot 1 missing", members: []string{"a"}, slots: map[string]int{"a": 0}, raidDisks: 2, want: 1},
-		{name: "slot 0 missing", members: []string{"a"}, slots: map[string]int{"a": 1}, raidDisks: 2, want: 0},
-		{name: "empty array lowest is 0", members: nil, slots: nil, raidDisks: 4, want: 0},
-		{name: "middle hole", members: []string{"a", "b", "c"}, slots: map[string]int{"a": 0, "b": 1, "c": 3}, raidDisks: 4, want: 2},
-		{name: "all slots present", members: []string{"a", "b"}, slots: map[string]int{"a": 0, "b": 1}, raidDisks: 2, want: -1},
-		{name: "member missing from device map is skipped", members: []string{"a", "ghost"}, slots: map[string]int{"a": 1}, raidDisks: 2, want: 0},
-		{name: "out-of-range slot is skipped", members: []string{"a"}, slots: map[string]int{"a": 9}, raidDisks: 2, want: 0},
+		{name: "slot 1 missing", memberSlots: map[string]int{"a": 0}, raidDisks: 2, want: 1},
+		{name: "slot 0 missing", memberSlots: map[string]int{"a": 1}, raidDisks: 2, want: 0},
+		{name: "empty array lowest is 0", memberSlots: nil, raidDisks: 4, want: 0},
+		{name: "middle hole", memberSlots: map[string]int{"a": 0, "b": 1, "c": 3}, raidDisks: 4, want: 2},
+		{name: "all slots present", memberSlots: map[string]int{"a": 0, "b": 1}, raidDisks: 2, want: -1},
+		{
+			name:         "vanished member keeps its slot busy",
+			memberSlots:  map[string]int{"a": 1, "ghost": 0},
+			memberStates: map[string]string{"ghost": blkid.MDMemberStateMissing},
+			raidDisks:    2,
+			want:         -1,
+		},
+		{
+			name:         "idle spare occupies no slot",
+			memberSlots:  map[string]int{"a": 0},
+			memberStates: map[string]string{"spare": blkid.MDMemberStateIdleSpare},
+			raidDisks:    2,
+			want:         1,
+		},
+		{
+			name:         "active replacement shares its primary's slot",
+			memberSlots:  map[string]int{"a": 0, "a-replacement": 0},
+			memberStates: map[string]string{"a-replacement": "spare,replacement"},
+			raidDisks:    2,
+			want:         1,
+		},
+		{name: "out-of-range slot is skipped", memberSlots: map[string]int{"a": 9}, raidDisks: 2, want: 0},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := LowestMissingSlot(makeMDDevice(tt.members...), devices(tt.slots), tt.raidDisks)
+			got := LowestMissingSlot(makeMDDevice(tt.memberSlots, tt.memberStates), tt.raidDisks)
 			if got != tt.want {
-				t.Fatalf("LowestMissingSlot = %d, want %d", got, tt.want)
+				t.Fatalf("LowestMissingSlot() = %d, want %d", got, tt.want)
 			}
 		})
 	}

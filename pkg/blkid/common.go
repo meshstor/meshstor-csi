@@ -65,6 +65,7 @@ type DeviceInfo struct {
 	Stripe                 int
 	MDRaidDisks            int
 	MDCopies               int
+	MDMemberSlots          map[string]int
 	MediaUnreadable        bool
 }
 

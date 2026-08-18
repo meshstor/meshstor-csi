@@ -239,6 +239,11 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 // chosen spare's own on-disk YY must match the target column, so `--add` can
 // never seat a spare into the wrong stripe.
 //
+// Slot occupancy comes from the array's own sysfs (LowestMissingSlot over
+// DeviceInfo.MDMemberSlots) while survivor counting comes from the device scan
+// (presentColumnsCount): a member whose block device is not enumerable this scan
+// must still keep its kernel slot busy, but must never count as a rebuild source.
+//
 // While a rebuild/recovery is running (IsDeviceSyncInProgress) the function does
 // nothing this tick and lets the next Probe retry once the array is idle.
 func addFreshSpareSerialized(
@@ -270,7 +275,7 @@ func addFreshSpareSerialized(
 		return nil
 	}
 
-	freeSlot := LowestMissingSlot(mdDevice, deviceByName, mdDevice.MDRaidDisks)
+	freeSlot := LowestMissingSlot(mdDevice, mdDevice.MDRaidDisks)
 	if freeSlot == -1 {
 		// All slots occupied — nothing to add.
 		return nil
@@ -345,18 +350,28 @@ func presentColumnsCount(mdDevice blkid.DeviceInfo, deviceByName map[string]blki
 }
 
 // LowestMissingSlot returns the lowest raid slot in [0, raidDisks) not occupied by
-// an in-array member, or -1 if every slot is present. The Linux md kernel fills the
-// lowest missing slot first on a single --add, so this predicts where the next added
-// spare will land. raidDisks is the array's kernel role count (cached
-// DeviceInfo.MDRaidDisks), not a CR reconstruction.
-func LowestMissingSlot(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, raidDisks int) int {
-	busy := make(map[int]bool)
-	for memberName := range mdDevice.MDMembers {
-		partition, found := deviceByName[memberName]
-		if !found || partition.Slot < 0 || partition.Slot >= raidDisks {
+// a positioned member, or -1 if every slot is present. The Linux md kernel fills
+// the lowest missing slot first on a single --add, so this predicts where the next
+// added spare will land. Occupancy is the array's own view
+// (DeviceInfo.MDMemberSlots, read from the md sysfs dir together with MDMembers),
+// NOT the per-device scan: a member whose block device is not enumerable this
+// scan (NVMe-oF namespace deleted after ctrl-loss-tmo, hidden, dangling
+// dev-*/block link) still holds its slot in the kernel until it is kicked, and
+// treating it as free would pin the add onto an occupied slot. mdadm's --slot
+// pre-check skips such a member, so it does not refuse the collision: the kernel
+// then seats the blank spare as the occupant's replacement (occupant flagged
+// WantReplacement by the write error that killed it) or fails -EEXIST and leaves
+// an unpinned idle spare that md later seats wherever it likes. Slots are an
+// occupancy set — an in-progress replacement shares its primary's slot — and
+// raidDisks is the array's kernel role count (cached DeviceInfo.MDRaidDisks), not
+// a CR reconstruction.
+func LowestMissingSlot(mdDevice blkid.DeviceInfo, raidDisks int) int {
+	busy := make(map[int]bool, len(mdDevice.MDMemberSlots))
+	for _, slot := range mdDevice.MDMemberSlots {
+		if slot < 0 || slot >= raidDisks {
 			continue
 		}
-		busy[partition.Slot] = true
+		busy[slot] = true
 	}
 	for slot := range raidDisks {
 		if !busy[slot] {

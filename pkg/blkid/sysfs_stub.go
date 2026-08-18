@@ -114,9 +114,8 @@ func getMDDeviceAction(mdDeviceName string) string {
 	return ""
 }
 
-func getMDDeviceMembers(mdDeviceName string) map[string]string {
-	mdMembers := make(map[string]string)
-	return mdMembers
+func mdDeviceMembersFromDir(mdDir string) (map[string]string, map[string]int) {
+	return map[string]string{}, map[string]int{}
 }
 
 func readSymlinkDir(dirPath string, includeHidden bool) []string {
