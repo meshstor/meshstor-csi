@@ -329,37 +329,60 @@ func overProvisionedStripes(
 	return over
 }
 
-// hostHasInArrayMemberForStripe reports whether localNodeID already holds a live
-// in-array member whose PHYSICAL mirror column is wantYY. It reads live kernel state
-// (MD members + geometry) rather than CR entries, so a member whose GPT UUID diverged
-// from its CR UUID is still detected. Per-node fault isolation: a stripe must never
-// have two replicas on the same node. Runs downstream of initiateRetireOrphan's
-// Guard 2 (every member resolvable in deviceByName), which backstops the !found skip.
-// A local member whose column is unknown this tick (unpositioned AND its identity
-// unreadable, e.g. an idle spare or a hot-removed faulty member on a dying local
-// drive) may belong to ANY column and counts as holding wantYY (fail closed): the
-// revive is merely deferred to a Probe that can place it, or that no longer sees it.
-func hostHasInArrayMemberForStripe(
+// memberOwnerNode returns the node that owns an MD member: the source node named
+// in a meshstor import's NVMe-oF qualified name, otherwise localNodeID. A meshstor
+// import whose qualified name does not name its source node has an UNKNOWN owner,
+// reported as "" — callers must fail closed on it rather than guess a node.
+func memberOwnerNode(device blkid.DeviceInfo, localNodeID string) string {
+	if !volumeid.IsMeshstorRemotePartition(device) {
+		return localNodeID
+	}
+
+	return nvmeof.ParseRemoteNodeIDFromNQN(device.NVMEoFQualifiedName)
+}
+
+// nodeHoldsMemberInColumn reports whether nodeID already holds a live in-array
+// member whose PHYSICAL mirror column is wantYY. It reads live kernel state (MD
+// members + geometry) rather than CR entries, so a member whose GPT UUID diverged
+// from its CR UUID is still detected. Mirror anti-affinity: a column must never
+// have two copies on the same node.
+//
+// spareName and candidateName are the --replace pairing under evaluation — the
+// spare that will enter the column and the candidate that will leave it — and are
+// exempt; a revive passes "" for both, its orphan not being a kernel member.
+//
+// Fails closed on what it cannot resolve: a member of nodeID whose column is
+// unknown this tick (unpositioned AND identity unreadable) may belong to any
+// column and counts as holding wantYY; when the owner is unknown on either side —
+// a member whose memberOwnerNode is "", or nodeID "" for a spare whose own
+// qualified name does not name its node — the two cannot be proven to be on
+// different nodes, so the member counts. The caller merely defers to a Probe that
+// can place them. Callers that need every member resolvable (the revive path) run
+// downstream of initiateRetireOrphan's Guard 2, which backstops the !found skip.
+func nodeHoldsMemberInColumn(
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
 	localNodeID string,
+	nodeID string,
 	wantYY int,
+	spareName string,
+	candidateName string,
 ) bool {
 	for memberName := range mdDevice.MDMembers {
+		if memberName == spareName || memberName == candidateName {
+			continue
+		}
 		device, found := deviceByName[memberName]
 		if !found {
 			continue
 		}
-		ownerNode := localNodeID
-		if volumeid.IsMeshstorRemotePartition(device) {
-			ownerNode = nvmeof.ParseRemoteNodeIDFromNQN(device.NVMEoFQualifiedName)
-		}
-		if ownerNode != localNodeID {
+		ownerNode := memberOwnerNode(device, localNodeID)
+		if ownerNode != "" && nodeID != "" && ownerNode != nodeID {
 			continue
 		}
 		col, _, ok := volumeid.MirrorColumn(device)
 		if !ok {
-			return true // unknown column: may be wantYY, never revive beside it
+			return true // unknown column: may be wantYY, never place a copy beside it
 		}
 		if col == wantYY {
 			return true
@@ -615,6 +638,15 @@ func initiateReplaceMember(
 			continue
 		}
 
+		spareOwner := memberOwnerNode(sparePartition, localNodeID)
+		if nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, spareOwner, spareYY, spare, candidate.Name) {
+			csilog.LogInfoS(ctx, "skipping --replace: the spare's node already holds a copy of this column",
+				"spare", nvmeof.NicePartitionName(sparePartition, localNodeID), "spareNode", spareOwner,
+				"candidate", nvmeof.NicePartitionName(*candidate, localNodeID), "yy", spareYY)
+
+			continue
+		}
+
 		err = mdraid.ReplaceMember(ctx, mdDevice.Name, candidate.Name, spare)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to initiate member replacement",
@@ -812,7 +844,7 @@ func findRevivableHostOrphan(
 		if !ok {
 			continue // undecodable YY — cannot safely re-slot this orphan
 		}
-		if hostHasInArrayMemberForStripe(mdDevice, deviceByName, localNodeID, orphanYY) {
+		if nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, localNodeID, orphanYY, "", "") {
 			continue // fault isolation: stripe already has a live member on the host
 		}
 

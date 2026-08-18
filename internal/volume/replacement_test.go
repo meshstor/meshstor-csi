@@ -698,9 +698,12 @@ func TestInitiateReplaceMember_SameStripeReplaces(t *testing.T) {
 		MDState:   "active",
 		MDMembers: map[string]string{"good": "in_sync", "bad": "faulty", "spare1": "idle-spare"},
 	}
+	// "good" is a REMOTE column-1 copy (node-c) and "bad" a faulty remote one
+	// (node-b): the local spare may take bad's slot without co-locating both
+	// column-1 copies on the local node.
 	deviceByName := map[string]blkid.DeviceInfo{
-		"good":   {Name: "good", PartitionUUID: yy1good},
-		"bad":    {Name: "bad", PartitionUUID: yy1bad, MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-b"},
+		"good":   {Name: "good", PartitionUUID: yy1good, NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:" + testNodeC + ":local-node"},
+		"bad":    {Name: "bad", PartitionUUID: yy1bad, MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:" + testNodeB + ":local-node"},
 		"spare1": {Name: "spare1", PartitionUUID: yy1spare},
 	}
 
@@ -2358,7 +2361,7 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 	}
 }
 
-func TestHostHasInArrayMemberForStripe(t *testing.T) {
+func TestNodeHoldsMemberInColumn(t *testing.T) {
 	t.Parallel()
 	// A remote member owned by node-a (NQN encodes source node-a).
 	const remoteNQN = "nqn.2025-12.io.meshstor:tcp:" + testNodeA + ":" + testNodeC
@@ -2379,11 +2382,11 @@ func TestHostHasInArrayMemberForStripe(t *testing.T) {
 	}
 
 	// Column 1: host node-c physically holds a member (despite its corrupt UUID) → true.
-	if !hostHasInArrayMemberForStripe(mdDevice, deviceByName, testNodeC, 1) {
+	if !nodeHoldsMemberInColumn(mdDevice, deviceByName, testNodeC, testNodeC, 1, "", "") {
 		t.Fatal("expected true for column 1 (host holds a physical member with a corrupt UUID)")
 	}
 	// Column 2: host node-c has no live member there → false (revival would be safe).
-	if hostHasInArrayMemberForStripe(mdDevice, deviceByName, testNodeC, 2) {
+	if nodeHoldsMemberInColumn(mdDevice, deviceByName, testNodeC, testNodeC, 2, "", "") {
 		t.Fatal("expected false for column 2 (host has no member there)")
 	}
 }
