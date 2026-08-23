@@ -5,6 +5,7 @@ package volume
 
 import (
 	"context"
+	"slices"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -59,10 +60,10 @@ func ProcessPartitionReplacement(
 		}
 
 		if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
-			return completeFailRemove(ctx, k8sClient, volumeCR, mdDevice, deviceByName, replacing)
+			return completeFailRemove(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, replacing)
 		}
 
-		return completeReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, replacing)
+		return completeReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, replacing)
 	}
 
 	// No replacement in progress — during expansion, use node-paired selection
@@ -202,7 +203,13 @@ func buildMemberUUIDMap(ctx context.Context) map[string]blkid.DeviceInfo {
 
 // findMDMemberByUUIDMap looks up an MD member device name and state given a
 // partition UUID. Uses a pre-built UUID map to avoid repeated device lookups.
+// A blank UUID never matches: a member whose identity could not be read this
+// tick carries a blank PartitionUUID (DeviceInfo.MediaUnreadable), and a blank
+// query must not "find" an arbitrary such member.
 func findMDMemberByUUIDMap(mdMembers map[string]string, deviceByName map[string]blkid.DeviceInfo, partitionUUID string) (*blkid.DeviceInfo, string) {
+	if partitionUUID == "" {
+		return nil, ""
+	}
 	for memberName, memberState := range mdMembers {
 		device, found := deviceByName[memberName]
 		if !found || device.PartitionUUID != partitionUUID {
@@ -213,6 +220,58 @@ func findMDMemberByUUIDMap(mdMembers map[string]string, deviceByName map[string]
 	}
 
 	return nil, ""
+}
+
+// unidentifiedMDMembers returns the kernel members of mdMembers whose
+// PartitionUUID is blank this tick, sorted for stable logging. A local
+// partition loses its PartitionUUID when its identity cannot be read off the
+// media (DeviceInfo.MediaUnreadable); a remote NVMe-oF member keeps its sysfs
+// nguid whatever its media says, so in practice only local partitions are
+// listed. While any such member exists a UUID join that misses is
+// inconclusive: the blank member may be the one looked for.
+func unidentifiedMDMembers(mdMembers map[string]string, deviceByName map[string]blkid.DeviceInfo) []string {
+	var unidentified []string
+	for memberName := range mdMembers {
+		device, found := deviceByName[memberName]
+		if found && device.PartitionUUID == "" {
+			unidentified = append(unidentified, memberName)
+		}
+	}
+	slices.Sort(unidentified)
+
+	return unidentified
+}
+
+// holdCompletionForUnidentifiedHostMember reports whether the completion of a
+// StateReplacing entry whose UUID join missed must wait for a readable scan
+// instead of concluding the member has left the array. It applies only to an
+// entry whose partition lives on this node (replacing.NodeID == localNodeID):
+// such a partition is a local kernel member, so if any local member is
+// unidentified this tick the missed join proves nothing and the entry must not
+// be moved to Deleting — the CR transition is irreversible and the member may
+// still be a live in-array holder. An entry on a remote node is identified by
+// its nguid and can never hide behind an unreadable local member, so it is
+// never held: holding it would wedge the volume behind hasReplacing (see
+// RequestMissingPartitions) for as long as an unrelated local member stays
+// unreadable. Logs the hold, like the sibling assemble/heal gate.
+func holdCompletionForUnidentifiedHostMember(
+	ctx context.Context,
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+	localNodeID string,
+	replacing *meshstorv1.MeshStorVolumePartition,
+) bool {
+	if replacing.NodeID != localNodeID {
+		return false
+	}
+	unidentified := unidentifiedMDMembers(mdDevice.MDMembers, deviceByName)
+	if len(unidentified) == 0 {
+		return false
+	}
+	csilog.LogWarningS(ctx, "holding replacement completion: a local MD member's identity is unreadable this tick, cannot tell whether the replacing member left the array",
+		"partition", nvmeof.NiceMeshstorPartitionName(*replacing), "unidentifiedMembers", unidentified)
+
+	return true
 }
 
 // isPartitionInArray reports whether the given partition UUID is currently a
@@ -573,10 +632,14 @@ func completeReplaceMember(
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
+	localNodeID string,
 	replacing *meshstorv1.MeshStorVolumePartition,
 ) error {
 	partition, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, replacing.PartitionUUID)
 	if partition == nil {
+		if holdCompletionForUnidentifiedHostMember(ctx, mdDevice, deviceByName, localNodeID, replacing) {
+			return nil // a local member's identity is unknown this tick — it may be ours; wait
+		}
 		// Member already removed from the array (e.g. by a previous Probe
 		// that succeeded at --remove but failed to update the CR).
 		csilog.LogInfoS(ctx, "replacing member not found in MD array, transitioning to Deleting",
@@ -663,6 +726,7 @@ func completeFailRemove(
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
+	localNodeID string,
 	replacing *meshstorv1.MeshStorVolumePartition,
 ) error {
 	if !mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
@@ -675,6 +739,9 @@ func completeFailRemove(
 
 	partition, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, replacing.PartitionUUID)
 	if partition == nil {
+		if holdCompletionForUnidentifiedHostMember(ctx, mdDevice, deviceByName, localNodeID, replacing) {
+			return nil // a local member's identity is unknown this tick — it may be ours; wait
+		}
 		csilog.LogInfoS(ctx, "replacing member not found in MD array, transitioning to Deleting",
 			"partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 

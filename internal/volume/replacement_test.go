@@ -159,6 +159,16 @@ func TestFindMDMemberByUUIDMap(t *testing.T) {
 			wantName:      "",
 			wantState:     "",
 		},
+		{
+			// A member whose identity could not be read this tick has a blank
+			// PartitionUUID; a blank query must not "find" it.
+			name:          "empty_uuid_never_matches_unidentified_member",
+			mdMembers:     map[string]string{"nvme0n1p1": "in_sync"},
+			deviceByName:  map[string]blkid.DeviceInfo{"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "", MediaUnreadable: true}},
+			partitionUUID: "",
+			wantName:      "",
+			wantState:     "",
+		},
 	}
 
 	for _, tt := range tests {
@@ -303,7 +313,7 @@ func TestCompleteFailRemoveIdempotent(t *testing.T) {
 				})
 			t.Cleanup(patches.Reset)
 
-			err := completeFailRemove(ctx, nil, volumeCR, mdDevice, deviceByName, replacing)
+			err := completeFailRemove(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", replacing)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -354,7 +364,7 @@ func TestCompleteReplaceMemberAlreadyRemoved(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	err := completeReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, replacing)
+	err := completeReplaceMember(ctx, nil, volumeCR, mdDevice, deviceByName, "local-node", replacing)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
