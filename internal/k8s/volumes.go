@@ -322,12 +322,22 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 			"device", device.Name, "stripe", device.Stripe, "partitionUUID", device.PartitionUUID)
 	}
 
+	return c.applyObservedSnapshot(ctx, volumeCR.Name, latest.ResourceVersion, observed)
+}
+
+// applyObservedSnapshot applies a full observed snapshot under the observed
+// field manager, conditioned on the resourceVersion of the fresh read the
+// snapshot was built from: a write that landed in between surfaces as
+// errBumpConflict instead of being clobbered by a body computed against a
+// superseded CR. An empty snapshot is not applied — it would only release
+// observed's ownership of nothing.
+func (c *Client) applyObservedSnapshot(ctx context.Context, volumeName string, resourceVersion string, observed []meshstorv1.MeshStorVolumePartition) error {
 	if len(observed) == 0 {
 		return nil
 	}
-	applyObj := NewVolumeStatusApplyObj(volumeCR.Name, stampFullEntries(observed))
-	applyObj.SetResourceVersion(latest.ResourceVersion)
-	err = c.inner.Status().Apply(
+	applyObj := NewVolumeStatusApplyObj(volumeName, stampFullEntries(observed))
+	applyObj.SetResourceVersion(resourceVersion)
+	err := c.inner.Status().Apply(
 		ctx,
 		client.ApplyConfigurationFromUnstructured(applyObj),
 		client.FieldOwner(FieldManagerObserved),
@@ -363,49 +373,12 @@ func buildObservedSnapshot(
 	transitioned := false
 	observed := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
 	for _, entry := range FilterObservedPartitions(latest.Status.Partitions) {
-		partitionFound := false
-		partitionSlot := -1
-		partitionStripe := -1
-		var newState string
-		for _, device := range devices {
-			if !slices.Contains(device.Holders, mdDeviceName) {
-				continue
-			}
-			if entry.PartitionUUID != device.PartitionUUID {
-				continue
-			}
-			partitionFound = true
-			partitionSlot = device.Slot
-			partitionStripe = device.Stripe
-
-			// valid states from https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L2984-L3024
-			switch {
-			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateInSync):
-				newState = StateSynced
-			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateIdleSpare):
-				newState = StateIdleSpare
-			case device.MDState == mdraid.MemberStateMissing:
-				// blkid emits the synthetic "missing" state when a member's
-				// dev-<member>/block link is gone. Mirror the !partitionFound
-				// branch below so CR status stays coherent.
-				newState = StateMissing
-			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateSpare):
-				// The kernel "spare" flag with a numeric slot means the member is
-				// rebuilding to fill that slot. The In_sync flag is only set after
-				// synchronization completes.
-				newState = StateSyncing
-			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateFaulty):
-				newState = StateFaulty
-			case mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateBlocked),
-				mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateWriteError),
-				mdraid.HasMemberStateFlag(device.MDState, mdraid.MemberStateExternalBBL):
-				// Technically we cannot enter these states because they are specific for fake BIOS RAIDs, but lets log
-				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
-				newState = StateFaulty
-			default:
-				csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", device.MDState)
-				newState = StateUnknown
-			}
+		partitionSlot, partitionStripe := -1, -1
+		newState := ""
+		member, partitionFound := matchLiveMember(devices, mdDeviceName, entry.PartitionUUID)
+		if partitionFound {
+			partitionSlot, partitionStripe = member.Slot, member.Stripe
+			newState = observedMemberState(ctx, mdDeviceName, member.MDState)
 		}
 		if !partitionFound && slices.Contains(MountedPartitionStates, entry.State) {
 			newState = StateMissing
@@ -461,6 +434,51 @@ func buildObservedSnapshot(
 	}
 
 	return observed, transitioned
+}
+
+func matchLiveMember(devices []blkid.DeviceInfo, mdDeviceName string, partitionUUID string) (blkid.DeviceInfo, bool) {
+	for _, device := range devices {
+		if device.PartitionUUID == partitionUUID && slices.Contains(device.Holders, mdDeviceName) {
+			return device, true
+		}
+	}
+
+	return blkid.DeviceInfo{}, false
+}
+
+// observedMemberState translates a live member's kernel MD state into the CR
+// partition state observed owns. Valid states from
+// https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L2984-L3024.
+func observedMemberState(ctx context.Context, mdDeviceName string, mdState string) string {
+	switch {
+	case mdraid.HasMemberStateFlag(mdState, mdraid.MemberStateInSync):
+		return StateSynced
+	case mdraid.HasMemberStateFlag(mdState, mdraid.MemberStateIdleSpare):
+		return StateIdleSpare
+	case mdState == mdraid.MemberStateMissing:
+		// blkid emits the synthetic "missing" state when a member's
+		// dev-<member>/block link is gone. Mirror the not-found branch of
+		// buildObservedSnapshot so CR status stays coherent.
+		return StateMissing
+	case mdraid.HasMemberStateFlag(mdState, mdraid.MemberStateSpare):
+		// The kernel "spare" flag with a numeric slot means the member is
+		// rebuilding to fill that slot. The In_sync flag is only set after
+		// synchronization completes.
+		return StateSyncing
+	case mdraid.HasMemberStateFlag(mdState, mdraid.MemberStateFaulty):
+		return StateFaulty
+	case mdraid.HasMemberStateFlag(mdState, mdraid.MemberStateBlocked),
+		mdraid.HasMemberStateFlag(mdState, mdraid.MemberStateWriteError),
+		mdraid.HasMemberStateFlag(mdState, mdraid.MemberStateExternalBBL):
+		// Technically we cannot enter these states because they are specific for fake BIOS RAIDs, but lets log
+		csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", mdState)
+
+		return StateFaulty
+	default:
+		csilog.LogErrorS(ctx, nil, "unexpected MD state", "mdDeviceName", mdDeviceName, "mdState", mdState)
+
+		return StateUnknown
+	}
 }
 
 // carryForwardObserved picks the pointer to write for an observed-only,
