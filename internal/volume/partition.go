@@ -118,11 +118,11 @@ func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshst
 		return true, nil
 	}
 	for _, partition := range localPartitions {
-		eventsCounter, err := partition.GetMDEventsCounter(ctx)
+		superblock, err := partition.ExamineMDSuperblock(ctx)
 		if err != nil {
 			return true, err
 		}
-		if eventsCounter == blkid.MDEventsCounterEmpty {
+		if superblock.EventsCounter == blkid.MDEventsCounterEmpty {
 			return true, nil
 		}
 	}

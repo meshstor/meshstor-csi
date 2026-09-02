@@ -716,7 +716,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		MDAction:               mdAction,
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
 		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),
-		mdEventsCounter:        MDEventsCounterUnknown,
+		mdSuperblock:           MDSuperblock{EventsCounter: MDEventsCounterUnknown},
 	}
 }
 
@@ -724,7 +724,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 // media — O_DIRECT, like mdadm's own dev_open, so a page-cache hit cannot mask
 // a dead path — and returns them (short at end of device) or the I/O error.
 // It exists because neither `mdadm --examine` nor `blkid -p` tells "nothing
-// there" from "could not read": see GetMDEventsCounter and
+// there" from "could not read": see ExamineMDSuperblock and
 // scanState.probeIdentity. offset and size must be multiples of the logical
 // sector size (the callers pass sector-aligned constants).
 //

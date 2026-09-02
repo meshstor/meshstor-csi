@@ -460,11 +460,11 @@ func AssembleMDDevice(
 	allPartitionPaths := make([]string, 0, len(localPartitions)+len(nonEmptyPartitions))
 	allPartitionUUIDs := make([]string, 0, len(localPartitions)+len(nonEmptyPartitions))
 	for _, localPartition := range localPartitions {
-		eventsCounter, lpErr := localPartition.GetMDEventsCounter(ctx)
+		superblock, lpErr := localPartition.ExamineMDSuperblock(ctx)
 		if lpErr != nil {
-			return "", fmt.Errorf("%w: %w", ErrGetMDEventsCounterFailed, lpErr)
+			return "", fmt.Errorf("%w: %w", ErrExamineMDSuperblockFailed, lpErr)
 		}
-		if eventsCounter != blkid.MDEventsCounterEmpty {
+		if superblock.EventsCounter != blkid.MDEventsCounterEmpty {
 			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", localPartition.Name))
 			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(localPartition, localNodeID))
 		}

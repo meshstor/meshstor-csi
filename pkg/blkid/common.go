@@ -55,7 +55,7 @@ type DeviceInfo struct {
 	MajMin                 string
 	NVMEoFNamespaceID      uint32
 	NVMEoFQualifiedName    string
-	mdEventsCounter        string
+	mdSuperblock           MDSuperblock
 	MDState                string
 	MDAction               string
 	MDMembers              map[string]string
@@ -340,10 +340,16 @@ func MDSysfsSubdir(name string) string {
 	return "md"
 }
 
-// GetMDEventsCounter classifies the member: the MD_EVENTS value from
-// `mdadm --examine --export`, MDEventsCounterEmpty when no data-bearing
-// superblock is present, or MDEventsCounterUnknown (with an error) when that
-// cannot be established. Unknown is never memoized so the next call retries.
+type MDSuperblock struct {
+	EventsCounter string
+	RecoveryOffset bool
+	Role string
+}
+
+// ExamineMDSuperblock reads the member's superblock with `mdadm --examine` and
+// returns the events counter, the recovery offset and the device role from
+// that one reading. The reading is memoized on the DeviceInfo; Unknown is
+// never memoized so the next call retries.
 //
 // mdadm --examine cannot be trusted to tell "blank" from "unreadable": its
 // Examine.c calls guess_super(), which invokes every load_super with devname
@@ -366,45 +372,66 @@ func MDSysfsSubdir(name string) string {
 // later --examine) can settle it. The probe certifies the 4 KiB region only:
 // it does not re-validate the superblock, and it says nothing about v0.90 or
 // v1.0/1.1 layouts, which MeshStor never creates.
-func (di *DeviceInfo) GetMDEventsCounter(ctx context.Context) (string, error) {
-	if di.mdEventsCounter != MDEventsCounterUnknown {
-		return di.mdEventsCounter, nil
+func (di *DeviceInfo) ExamineMDSuperblock(ctx context.Context) (MDSuperblock, error) {
+	if di.mdSuperblock.EventsCounter != MDEventsCounterUnknown {
+		return di.mdSuperblock, nil
 	}
+	unknown := MDSuperblock{EventsCounter: MDEventsCounterUnknown}
 
 	devicePath := filepath.Join("/dev", filepath.Base(di.Name))
 	// NOTE: a child stuck in a D-state read cannot be bounded from here: ctx
 	// expiry sends SIGKILL, but Wait still blocks until the I/O completes and the
 	// process exits, and exec.Cmd.WaitDelay only covers pipe-holding grandchildren.
-	cmd := exec.CommandContext(ctx, "mdadm", "--examine", "--export", devicePath) //nolint:gosec // it should be safe with filepath.Base
+	cmd := exec.CommandContext(ctx, "mdadm", "--examine", devicePath) //nolint:gosec // it should be safe with filepath.Base
 	output, err := cmd.CombinedOutput()
 	if err == nil {
-		mdEvents := findKeyValue(output, "MD_EVENTS")
-		if mdEvents == "" || mdEvents == "0" {
-			// if MD_EVENTS is missing or 0, device has no valid data written
-			di.mdEventsCounter = MDEventsCounterEmpty
-			return di.mdEventsCounter, nil //nolint:nlreturn
-		}
+		di.mdSuperblock = parseMDExamine(output)
 
-		di.mdEventsCounter = mdEvents
-		return di.mdEventsCounter, nil //nolint:nlreturn
+		return di.mdSuperblock, nil
 	}
 
 	var exitErr *exec.ExitError
 	noSuperblockMsg := fmt.Sprintf("mdadm: No md superblock detected on %s.", devicePath)
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(string(output), noSuperblockMsg) {
-		return MDEventsCounterUnknown, err
+		return unknown, err
 	}
 
 	region, probeErr := readMediaRegion(ctx, devicePath, mdSuperblockOffset, mdSuperblockProbeSize)
 	if probeErr != nil {
-		return MDEventsCounterUnknown, fmt.Errorf("%w: %w", ErrSuperblockUnreadable, probeErr)
+		return unknown, fmt.Errorf("%w: %w", ErrSuperblockUnreadable, probeErr)
 	}
 	if hasMDSuperblockMagic(region) {
-		return MDEventsCounterUnknown, fmt.Errorf("%w: %s", ErrSuperblockMagicPresent, devicePath)
+		return unknown, fmt.Errorf("%w: %s", ErrSuperblockMagicPresent, devicePath)
 	}
-	di.mdEventsCounter = MDEventsCounterEmpty
+	di.mdSuperblock = MDSuperblock{EventsCounter: MDEventsCounterEmpty}
 
-	return di.mdEventsCounter, nil
+	return di.mdSuperblock, nil
+}
+
+// parseMDExamine reads the Events, Recovery Offset and Device Role lines of
+// `mdadm --examine` output. Events absent or 0 means no data was ever written.
+func parseMDExamine(examineOutput []byte) MDSuperblock {
+	superblock := MDSuperblock{EventsCounter: MDEventsCounterEmpty}
+	for line := range strings.SplitSeq(string(examineOutput), "\n") {
+		key, value, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch strings.TrimSpace(key) {
+		case "Events":
+			if value != "" && value != "0" {
+				superblock.EventsCounter = value
+			}
+		case "Recovery Offset":
+			superblock.RecoveryOffset = true
+		case "Device Role":
+			superblock.Role = value
+		default:
+		}
+	}
+
+	return superblock
 }
 
 // hasMDSuperblockMagic reports whether region (the bytes at the v1.2
@@ -416,37 +443,6 @@ func hasMDSuperblockMagic(region []byte) bool {
 	}
 
 	return binary.LittleEndian.Uint32(region[:4]) == mdSuperblockMagic
-}
-
-// parseIncompleteReplacement reports whether `mdadm --examine` output describes
-// a member carrying the replacement role (the "Device Role : Replacement ..."
-// line) with its copy still INCOMPLETE (a "Recovery Offset" line is present).
-//
-// The kernel writes MD_FEATURE_RECOVERY_OFFSET only while the member's In_sync
-// flag is clear, and sets In_sync only once recovery_offset reaches MaxSector
-// (super_1_sync / raid10_spare_active). A replacement-role member WITHOUT a
-// Recovery Offset line therefore holds a complete copy — it is a finished
-// --replace target whose kernel-side promotion never ran (the array was
-// stopped, or the replaced member's device vanished before `mdadm --remove`),
-// not an abandoned partial copy. Such a member is safe to re-add.
-func parseIncompleteReplacement(examineOutput []byte) bool {
-	hasReplacementRole := false
-	hasRecoveryOffset := false
-	for line := range strings.SplitSeq(string(examineOutput), "\n") {
-		key, value, found := strings.Cut(line, ":")
-		if !found {
-			continue
-		}
-		switch strings.TrimSpace(key) {
-		case "Device Role":
-			hasReplacementRole = strings.Contains(strings.ToLower(value), "replacement")
-		case "Recovery Offset":
-			hasRecoveryOffset = true
-		default:
-		}
-	}
-
-	return hasReplacementRole && hasRecoveryOffset
 }
 
 // IsIncompleteReplacement reports whether this partition's on-disk MD
@@ -461,13 +457,16 @@ func parseIncompleteReplacement(examineOutput []byte) bool {
 // seconds. Returns false on any examine error (fail open to "not a
 // replacement" so a transient error never causes a member to be wrongly
 // dropped).
+//
+// It always re-reads the media: the caller is about to `mdadm --add` the
+// member, and zeroAndAddSpare wipes the superblock before re-adding the same
+// DeviceInfo value, so a memoized reading may predate the wipe.
 func (di *DeviceInfo) IsIncompleteReplacement(ctx context.Context) bool {
-	devicePath := filepath.Join("/dev", filepath.Base(di.Name))
-	cmd := exec.CommandContext(ctx, "mdadm", "--examine", devicePath) //nolint:gosec // path is filepath.Base of a sysfs device name
-	output, err := cmd.CombinedOutput()
+	di.mdSuperblock = MDSuperblock{EventsCounter: MDEventsCounterUnknown}
+	superblock, err := di.ExamineMDSuperblock(ctx)
 	if err != nil {
 		return false
 	}
 
-	return parseIncompleteReplacement(output)
+	return superblock.RecoveryOffset && strings.Contains(strings.ToLower(superblock.Role), "replacement")
 }
