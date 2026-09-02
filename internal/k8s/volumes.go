@@ -73,6 +73,7 @@ type Volumes interface {
 	ClearVolumeNodeName(ctx context.Context, name, nodeID string) error
 	ApplyVolumeIntentPartition(ctx context.Context, name string, partition meshstorv1.MeshStorVolumePartition) error
 	ApplyVolumeObservedPartitions(ctx context.Context, name string, observed []meshstorv1.MeshStorVolumePartition) error
+	BumpObservedGenerations(ctx context.Context, volumeName string, localNodeID string, mdDeviceName string, retryOnConflict bool) error
 }
 
 // CreateVolume creates a new MeshStorVolume CR with the given parameters.
@@ -282,8 +283,9 @@ func (c *Client) ReplaceVolumeStatusPartitions(
 // ReplacedPartitionStates. Exported so the observed Apply body never
 // claims ownership of intent-owned state transitions. Filtered entries are
 // not lost: buildObservedSnapshot re-admits each one as a generation-only
-// entry ({NodeID, NVMEoFNamespaceID, Generation}, State == "") so observed
-// keeps ownership of its .generation rank without touching intent's .state.
+// entry ({NodeID, NVMEoFNamespaceID, Slot, Stripe, Generation}, State == "")
+// so observed keeps ownership of its rank and column without touching
+// intent's .state.
 func FilterObservedPartitions(partitions []meshstorv1.MeshStorVolumePartition) []meshstorv1.MeshStorVolumePartition {
 	filtered := make([]meshstorv1.MeshStorVolumePartition, 0, len(partitions))
 	for _, p := range partitions {
@@ -315,7 +317,7 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 		return err
 	}
 
-	observed, _ := buildObservedSnapshot(ctx, latest, devices, mdDeviceName)
+	observed, _ := buildObservedSnapshot(ctx, latest, devices, mdDeviceName, false)
 
 	for _, device := range collectMirrorDivergences(devices, mdDeviceName, &c.divergenceWarned) {
 		csilog.LogWarningS(ctx, "mirror-column divergence: physical MD slot disagrees with GPT UUID-YY (GPT corruption or misassembly)",
@@ -329,8 +331,9 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 // field manager, conditioned on the resourceVersion of the fresh read the
 // snapshot was built from: a write that landed in between surfaces as
 // errBumpConflict instead of being clobbered by a body computed against a
-// superseded CR. An empty snapshot is not applied — it would only release
-// observed's ownership of nothing.
+// superseded CR. Shared by the stats path and BumpObservedGenerations so both
+// carry identical stamp and conflict semantics. An empty snapshot is not
+// applied — it would only release observed's ownership of nothing.
 func (c *Client) applyObservedSnapshot(ctx context.Context, volumeName string, resourceVersion string, observed []meshstorv1.MeshStorVolumePartition) error {
 	if len(observed) == 0 {
 		return nil
@@ -352,26 +355,26 @@ func (c *Client) applyObservedSnapshot(ctx context.Context, volumeName string, r
 
 // buildObservedSnapshot converts the latest CR + live device view into the
 // full observed apply body: full entries for non-replaced partitions (state
-// translation, slot/stripe observation, carry-forward — the existing loop,
-// moved verbatim) followed by generation-only entries
-// ({NodeID, NVMEoFNamespaceID, Generation}, everything else zero/nil) for
-// replaced-state partitions, so SSA ownership of their Generation is retained
-// without touching intent's .state. Generation is carried
-// forward for EVERY entry from the latest read — unlike Slot/Stripe it is
-// never overwritten for unreachable members; that retention is what lets
-// colMax see them. transitioned reports whether any full entry changed state
-// this build — the observed-transition bump condition.
+// translation, slot/stripe observation, carry-forward) followed by
+// generation-only entries ({NodeID, NVMEoFNamespaceID, Slot, Stripe,
+// Generation}, everything else zero/nil) for replaced-state partitions, so SSA
+// ownership of their Generation and column is retained without touching
+// intent's .state. Generation is carried forward for EVERY entry from the
+// latest read — unlike Slot/Stripe it is never overwritten for unreachable
+// members; that retention is what lets colMax see them.
 //
-//nolint:funlen,unparam // funlen: long, not complex; unparam: transitioned is not consumed yet — it feeds the observed-transition bump
+//nolint:funlen,revive // it is just long, not complex; forceLift selects the bump's unconditional lift, not a mode switch
 func buildObservedSnapshot(
 	ctx context.Context,
 	latest *meshstorv1.MeshStorVolume,
 	devices []blkid.DeviceInfo,
 	mdDeviceName string,
-) ([]meshstorv1.MeshStorVolumePartition, bool) {
+	forceLift bool,
+) ([]meshstorv1.MeshStorVolumePartition, int) {
 	now := metav1.Time{Time: time.Now()}
 	transitioned := false
 	observed := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
+	members := make([]blkid.DeviceInfo, 0, len(latest.Status.Partitions))
 	for _, entry := range FilterObservedPartitions(latest.Status.Partitions) {
 		partitionSlot, partitionStripe := -1, -1
 		newState := ""
@@ -405,6 +408,7 @@ func buildObservedSnapshot(
 				"state", newState)
 		}
 
+		members = append(members, member)
 		observed = append(observed, meshstorv1.MeshStorVolumePartition{
 			NodeID:            entry.NodeID,
 			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
@@ -420,23 +424,58 @@ func buildObservedSnapshot(
 	// (FilterObservedPartitions) so intent keeps authority over their .state.
 	// They must still re-enter the snapshot as generation-only entries: a full
 	// observed apply that omitted them would release observed's ownership of
-	// their .generation and the apiserver would delete the field, dropping the
-	// rank that survives the replaced state.
+	// their .generation/.slot/.stripe and the apiserver would delete the
+	// fields — dropping the rank that survives the replaced state AND the
+	// column it is ranked in. Ranks are bucketed by the recorded Stripe, so an
+	// entry stripped of its column could no longer BLOCK that column's ceiling
+	// until the decommission bump lifts the survivors past it. Their position
+	// is observed through the same holder-scoped match as full entries — a
+	// WantReplacement or Deleting member still in the array is a live,
+	// liftable member — and carries the stored tuple forward when the member
+	// is not found this tick.
 	for _, entry := range latest.Status.Partitions {
 		if !slices.Contains(ReplacedPartitionStates, entry.State) {
 			continue
 		}
+		partitionSlot, partitionStripe := -1, -1
+		member, partitionFound := matchLiveMember(devices, mdDeviceName, entry.PartitionUUID)
+		if partitionFound {
+			partitionSlot, partitionStripe = member.Slot, member.Stripe
+		}
+		members = append(members, member)
 		observed = append(observed, meshstorv1.MeshStorVolumePartition{
 			NodeID:            entry.NodeID,
 			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
-			Generation:        entry.Generation, // rank survives the replaced state
+			Slot:              carryForwardObserved(partitionSlot, entry.Slot, 0),
+			Stripe:            carryForwardObserved(partitionStripe, entry.Stripe, 1),
+			Generation:        entry.Generation,
 		})
 	}
 
-	return observed, transitioned
+	liftable := 0
+	colMax := ColMaxByColumn(latest.Status.Partitions)
+	for idx, member := range members {
+		if !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) || member.Slot < 0 || member.Stripe < 1 {
+			continue
+		}
+		liftable++
+		if !forceLift && !transitioned {
+			continue
+		}
+		lifted := colMax[member.Stripe] + 1
+		if lifted <= GenerationValue(observed[idx]) {
+			continue
+		}
+		observed[idx].Generation = &lifted
+	}
+
+	return observed, liftable
 }
 
 func matchLiveMember(devices []blkid.DeviceInfo, mdDeviceName string, partitionUUID string) (blkid.DeviceInfo, bool) {
+	if partitionUUID == "" {
+		return blkid.DeviceInfo{}, false
+	}
 	for _, device := range devices {
 		if device.PartitionUUID == partitionUUID && slices.Contains(device.Holders, mdDeviceName) {
 			return device, true

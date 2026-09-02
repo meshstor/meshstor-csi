@@ -12,7 +12,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/test/testenv"
 )
 
@@ -61,5 +63,153 @@ func TestEnvtest_GenerationOnlyEmissionKeepsRankAndTimer(t *testing.T) {
 	}
 	if entry.UpdatedAt == nil || entry.UpdatedAt.Unix() != past.Unix() {
 		t.Fatalf("generation-only emission refreshed updatedAt (timer reset): %v", entry.UpdatedAt)
+	}
+}
+
+// The three members of the single-column (3-way mirror) stats-path fence pin.
+const (
+	statsAUUID = "77777701-aaaa-4000-8000-0000000000a1"
+	statsBUUID = "77777701-bbbb-4000-8000-0000000000b1"
+	statsCUUID = "77777701-cccc-4000-8000-0000000000c1"
+)
+
+// The observed-transition bump is the ONLY bump a mounted, healthy volume gets —
+// nothing reassembles or unstages it for as long as it serves — so the moment a
+// member falls out of the in-sync set is the moment the fence has to be raised.
+//
+// C drops to rebuilding (Synced -> Syncing: the transition that fires the bump).
+// The two members still in sync rise to colMax+1 and C stays at 4, below its
+// column's max, where the assembly gate will refuse it. B also proves the lift
+// reads each member's own state rather than the array's map: the map still calls C
+// in_sync from an earlier point in the scan.
+//
+//nolint:paralleltest,funlen // envtest apiserver is shared per-process; integration scenario
+func TestEnvtest_ObservedTransitionBumpFencesTheDroppedMember(t *testing.T) {
+	ctx := devicecache.NewContext(context.Background())
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	testenv.SeedVolume(t, cli, "pvc-stats-fence")
+	err := meshstor.UpdateVolumeNodeName(ctx, "pvc-stats-fence", "node-a")
+	if err != nil {
+		t.Fatalf("claim owner: %v", err)
+	}
+	for _, seed := range []struct {
+		nodeID string
+		nsid   uint32
+		uuid   string
+	}{{"node-a", 1, statsAUUID}, {"node-b", 2, statsBUUID}, {"node-c", 3, statsCUUID}} {
+		err = meshstor.ApplyVolumeIntentPartition(ctx, "pvc-stats-fence", meshstorv1.MeshStorVolumePartition{
+			NodeID: seed.nodeID, NVMEoFNamespaceID: seed.nsid, PartitionUUID: seed.uuid, State: k8s.StateCreated,
+		})
+		if err != nil {
+			t.Fatalf("seed intent %s: %v", seed.nodeID, err)
+		}
+	}
+	err = meshstor.ApplyVolumeObservedPartitions(ctx, "pvc-stats-fence", []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", NVMEoFNamespaceID: 1, State: k8s.StateSynced, Stripe: ptrInt(1), Generation: ptr64(4)},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, State: k8s.StateSynced, Stripe: ptrInt(1), Generation: ptr64(4)},
+		{NodeID: "node-c", NVMEoFNamespaceID: 3, State: k8s.StateSynced, Stripe: ptrInt(1), Generation: ptr64(4)},
+	})
+	if err != nil {
+		t.Fatalf("seed observed: %v", err)
+	}
+
+	// C is rebuilding now. The array's member map — read earlier in the scan —
+	// still calls it in_sync; only C's own reading shows the spare state.
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "md0", MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync", "nvme2n1p1": "in_sync"}},
+		{Name: "nvme0n1p1", PartitionUUID: statsAUUID, Holders: []string{"md0"}, MDState: "in_sync", Slot: 0, Stripe: 1},
+		{Name: "nvme1n1p1", PartitionUUID: statsBUUID, Holders: []string{"md0"}, MDState: "in_sync", Slot: 1, Stripe: 1},
+		{Name: "nvme2n1p1", PartitionUUID: statsCUUID, Holders: []string{"md0"}, MDState: "spare", Slot: 2, Stripe: 1},
+	})
+
+	latest, err := meshstor.GetVolume(ctx, "pvc-stats-fence")
+	if err != nil {
+		t.Fatalf("get volume: %v", err)
+	}
+	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "node-a", "md0")
+	if err != nil {
+		t.Fatalf("update states: %v", err)
+	}
+
+	var got meshstorv1.MeshStorVolume
+	err = cli.Get(ctx, client.ObjectKey{Name: "pvc-stats-fence"}, &got)
+	if err != nil {
+		t.Fatalf("get after apply: %v", err)
+	}
+	ranks := map[string]int64{}
+	states := map[string]string{}
+	for _, partition := range got.Status.Partitions {
+		ranks[partition.NodeID] = k8s.GenerationValue(partition)
+		states[partition.NodeID] = partition.State
+	}
+	if states["node-c"] != k8s.StateSyncing {
+		t.Fatalf("node-c state = %q, want %q", states["node-c"], k8s.StateSyncing)
+	}
+	if ranks["node-a"] != 5 || ranks["node-b"] != 5 {
+		t.Fatalf("in-sync members = %d/%d, want both at colMax+1 = 5", ranks["node-a"], ranks["node-b"])
+	}
+	if ranks["node-c"] != 4 {
+		t.Fatalf("dropped member = %d, want unchanged 4 — it must fall behind the members that stayed in sync", ranks["node-c"])
+	}
+}
+
+// Observed re-emits Slot/Stripe (not only Generation) for a replaced-state
+// entry, so the apiserver keeps them across the stats apply. A Deleting entry
+// carrying {Slot: 0, Stripe: 1, Generation: 7} is observed with NO live device;
+// all three fields must survive, and intent keeps the state. An entry stripped
+// of its column could no longer block that column's ceiling.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestEnvtest_ReplacedStateEntryRetainsPosition(t *testing.T) {
+	ctx := devicecache.NewContext(context.Background())
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	testenv.SeedVolume(t, cli, "pvc-replaced-pos")
+	err := meshstor.UpdateVolumeNodeName(ctx, "pvc-replaced-pos", "node-a")
+	if err != nil {
+		t.Fatalf("claim owner: %v", err)
+	}
+	// Intent owns the Deleting state; observed owns slot/stripe/generation.
+	err = meshstor.ApplyVolumeIntentPartition(ctx, "pvc-replaced-pos", meshstorv1.MeshStorVolumePartition{
+		NodeID: "node-a", NVMEoFNamespaceID: 1, PartitionUUID: statsAUUID, State: k8s.StateDeleting,
+	})
+	if err != nil {
+		t.Fatalf("seed intent: %v", err)
+	}
+	err = meshstor.ApplyVolumeObservedPartitions(ctx, "pvc-replaced-pos", []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", NVMEoFNamespaceID: 1, Slot: ptrInt(0), Stripe: ptrInt(1), Generation: ptr64(7)},
+	})
+	if err != nil {
+		t.Fatalf("seed observed position: %v", err)
+	}
+
+	devicecache.Preload(ctx, []blkid.DeviceInfo{})
+	latest, err := meshstor.GetVolume(ctx, "pvc-replaced-pos")
+	if err != nil {
+		t.Fatalf("get volume: %v", err)
+	}
+	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "node-a", "ms0")
+	if err != nil {
+		t.Fatalf("update states: %v", err)
+	}
+
+	var got meshstorv1.MeshStorVolume
+	err = cli.Get(ctx, client.ObjectKey{Name: "pvc-replaced-pos"}, &got)
+	if err != nil {
+		t.Fatalf("get after apply: %v", err)
+	}
+	member := got.Status.Partitions[0]
+	if member.State != k8s.StateDeleting {
+		t.Fatalf("state = %q, want Deleting (intent keeps authority)", member.State)
+	}
+	if member.Slot == nil || *member.Slot != 0 {
+		t.Fatalf("slot = %v, want 0 retained across the apply", member.Slot)
+	}
+	if member.Stripe == nil || *member.Stripe != 1 {
+		t.Fatalf("stripe = %v, want 1 retained across the apply", member.Stripe)
+	}
+	if k8s.GenerationValue(member) != 7 {
+		t.Fatalf("generation = %d, want 7 retained across the apply", k8s.GenerationValue(member))
 	}
 }
