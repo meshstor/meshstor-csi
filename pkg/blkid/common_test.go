@@ -284,6 +284,91 @@ func TestParseMDExamine(t *testing.T) {
 	}
 }
 
+func TestParseMDExamineGeometry(t *testing.T) {
+	t.Parallel()
+
+	// mdadm prints the raid10 layout in its human form and no Layout line for
+	// raid1 (pinned on real arrays by TestArbitrateExamineDeviceRoleAndGeometry).
+	// Only raid1 and a raid10 near layout have the mirror depth stripeForSlot
+	// divides by; anything else reads as 0 and never matches a volume spec.
+	testCases := []struct {
+		name      string
+		output    string
+		raidDisks int
+		copies    int
+	}{
+		{name: "raid1", output: "     Raid Level : raid1\n   Raid Devices : 2\n", raidDisks: 2, copies: 2},
+		{name: "raid10_near_2", output: "     Raid Level : raid10\n   Raid Devices : 4\n         Layout : near=2\n", raidDisks: 4, copies: 2},
+		{name: "raid10_near_4", output: "     Raid Level : raid10\n   Raid Devices : 8\n         Layout : near=4\n", raidDisks: 8, copies: 4},
+		{name: "raid10_far", output: "     Raid Level : raid10\n   Raid Devices : 4\n         Layout : far=2\n", raidDisks: 4},
+		{name: "raid10_offset", output: "     Raid Level : raid10\n   Raid Devices : 4\n         Layout : offset=2\n", raidDisks: 4},
+		{name: "raid10_near_and_far", output: "     Raid Level : raid10\n   Raid Devices : 4\n         Layout : near=2, far=2\n", raidDisks: 4},
+		{name: "raid10_missing_layout", output: "     Raid Level : raid10\n   Raid Devices : 4\n", raidDisks: 4},
+		{name: "raid5", output: "     Raid Level : raid5\n   Raid Devices : 3\n         Layout : left-symmetric\n", raidDisks: 3},
+		{name: "missing_level", output: "   Raid Devices : 4\n         Layout : near=2\n", raidDisks: 4},
+		{name: "raid_devices_unparseable", output: "     Raid Level : raid1\n   Raid Devices : four\n"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := parseMDExamine([]byte(testCase.output))
+			if got.RaidDisks != testCase.raidDisks || got.Copies != testCase.copies {
+				t.Fatalf("parseMDExamine() = %d devices in %d-way mirrors, want %d in %d-way", got.RaidDisks, got.Copies, testCase.raidDisks, testCase.copies)
+			}
+		})
+	}
+}
+
+func TestGetSuperblockStripe(t *testing.T) {
+	t.Parallel()
+
+	// The (raidDisks, copies) pairs are what DetermineRAIDLevel yields for each
+	// (replicaCount, stripeWidth), including the max(replicaCount, 2) trap: a
+	// replicaCount=1 volume is raid1 with 2 raid devices (sw=1) or raid10 n2
+	// with 4 (sw=2). Passing Spec.ReplicaCount through as copies would mis-map
+	// every role of every rc=1 volume, and this table is what catches that.
+	raid1 := MDSuperblock{EventsCounter: "42", RaidDisks: 2, Copies: 2}
+	raid10 := MDSuperblock{EventsCounter: "42", RaidDisks: 4, Copies: 2}
+	testCases := []struct {
+		name       string
+		superblock MDSuperblock
+		role       string
+		raidDisks  int
+		copies     int
+		want       int
+	}{
+		{name: "rc1_sw1_role_0_is_stripe_1", superblock: raid1, role: "Active device 0", raidDisks: 2, copies: 2, want: 1},
+		{name: "rc1_sw1_role_1_is_stripe_1", superblock: raid1, role: "Active device 1", raidDisks: 2, copies: 2, want: 1},
+		{name: "rc1_sw2_role_1_is_stripe_1", superblock: raid10, role: "Active device 1", raidDisks: 4, copies: 2, want: 1},
+		{name: "rc1_sw2_role_2_is_stripe_2", superblock: raid10, role: "Active device 2", raidDisks: 4, copies: 2, want: 2},
+		{name: "rc2_sw2_role_3_is_stripe_2", superblock: raid10, role: "Active device 3", raidDisks: 4, copies: 2, want: 2},
+		{name: "replacement_maps_to_its_role", superblock: raid10, role: "Replacement device 3", raidDisks: 4, copies: 2, want: 2},
+		{name: "spare_has_no_stripe", superblock: raid10, role: "spare", raidDisks: 4, copies: 2, want: StripeNone},
+		{name: "journal_has_no_stripe", superblock: raid10, role: "Journal", raidDisks: 4, copies: 2, want: StripeNone},
+		{name: "blank_device_has_no_stripe", superblock: MDSuperblock{EventsCounter: MDEventsCounterEmpty}, raidDisks: 2, copies: 2, want: StripeNone},
+		{name: "role_beyond_geometry_has_no_stripe", superblock: raid1, role: "Active device 7", raidDisks: 2, copies: 2, want: StripeNone},
+		{name: "garbage_role_has_no_stripe", superblock: raid1, role: "Active banana", raidDisks: 2, copies: 2, want: StripeNone},
+		{name: "trailing_token_has_no_stripe", superblock: raid1, role: "Active device 2 3", raidDisks: 2, copies: 2, want: StripeNone},
+		{name: "unknown_form_has_no_stripe", superblock: raid1, role: "Standby device 1", raidDisks: 2, copies: 2, want: StripeNone},
+		{name: "other_device_count_has_no_stripe", superblock: raid10, role: "Active device 0", raidDisks: 6, copies: 2, want: StripeNone},
+		{name: "other_mirror_depth_has_no_stripe", superblock: raid10, role: "Active device 0", raidDisks: 4, copies: 4, want: StripeNone},
+		{name: "unrecognized_geometry_has_no_stripe", superblock: MDSuperblock{EventsCounter: "42", RaidDisks: 4}, role: "Active device 0", raidDisks: 4, copies: 2, want: StripeNone},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			superblock := testCase.superblock
+			superblock.Role = testCase.role
+			got := superblock.GetSuperblockStripe(testCase.raidDisks, testCase.copies)
+			if got != testCase.want {
+				t.Fatalf("GetSuperblockStripe() = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+}
+
 func TestIsIncompleteReplacement(t *testing.T) { //nolint:paralleltest,tparallel // gomonkey patches package-level funcs
 	// A replacement whose copy COMPLETED but whose promotion never ran (array
 	// stopped, or the old member vanished before `mdadm --remove`) keeps the
@@ -521,7 +606,7 @@ func TestExamineMDSuperblock_ReadsOnceForEveryField(t *testing.T) { //nolint:par
 	patches := gomonkey.ApplyFunc(exec.CommandContext, func(context.Context, string, ...string) *exec.Cmd {
 		execCount++
 
-		return fakeMDExamine("   Device Role : Active device 1\nRecovery Offset : 12574720 sectors\n         Events : 42\n", 0)
+		return fakeMDExamine("     Raid Level : raid10\n   Raid Devices : 4\n         Layout : near=2\n   Device Role : Active device 1\nRecovery Offset : 12574720 sectors\n         Events : 42\n", 0)
 	})
 	defer patches.Reset()
 
@@ -534,7 +619,7 @@ func TestExamineMDSuperblock_ReadsOnceForEveryField(t *testing.T) { //nolint:par
 	if err != nil {
 		t.Fatalf("second ExamineMDSuperblock() err = %v, want nil", err)
 	}
-	want := MDSuperblock{EventsCounter: "42", RecoveryOffset: true, Role: "Active device 1"}
+	want := MDSuperblock{EventsCounter: "42", RecoveryOffset: true, Role: "Active device 1", RaidDisks: 4, Copies: 2}
 	if first != want || second != want {
 		t.Fatalf("ExamineMDSuperblock() = %+v then %+v, want %+v both times", first, second, want)
 	}

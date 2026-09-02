@@ -102,7 +102,7 @@ func getMDMemberSlot(deviceName string, holders []string) int {
 	return -1
 }
 
-func getMDMemberStripe(deviceName string, holders []string) int {
+func getSysfsStripe(deviceName string, holders []string) int {
 	return -1
 }
 

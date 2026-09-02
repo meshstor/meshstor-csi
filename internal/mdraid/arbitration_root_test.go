@@ -312,3 +312,119 @@ func TestRootArbitration_BadListedDeviceAbortsAssembly(t *testing.T) {
 		t.Fatal("DESIGN DEPENDENCY BROKEN: partial array node exists after aborted assembly")
 	}
 }
+
+// TestArbitrateExamineDeviceRoleAndGeometry pins the `mdadm --examine` output
+// forms blkid.parseMDExamine reads for GetSuperblockStripe: the "Device Role" line (Active /
+// spare), "Raid Level", "Raid Devices", and the raid10 "Layout" line in its
+// HUMAN form ("near=2" — mdadm never prints the CLI form "n2" here), with NO
+// Layout line at all on raid1. Fails loud if the real kernel+mdadm emit
+// anything else: the parser's accept-set is then wrong.
+func TestArbitrateExamineDeviceRoleAndGeometry(t *testing.T) { //nolint:paralleltest // real mdadm state
+	requireRoot(t)
+
+	// raid1 (the sw=1 class, incl. the flagship 1c1d geometry).
+	loopA := newLoopDevice(t, 64)
+	loopB := newLoopDevice(t, 64)
+	out, err := exec.Command("mdadm", //nolint:gosec,noctx // root arbitration test
+		"--create", "--run", "--force", "--level=1", "--raid-devices=2",
+		"--metadata=1.2", "--homehost=any", "--assume-clean",
+		"/dev/md231", loopA, loopB).CombinedOutput()
+	if err != nil {
+		t.Fatalf("raid1 create: %v: %s", err, out)
+	}
+	t.Cleanup(func() { stopArray("md231") })
+
+	stopArray("md231")
+	examine1 := mdadmExamine(t, loopA)
+	if !strings.Contains(examine1, "Device Role : Active device 0") {
+		t.Fatalf("raid1 member lacks 'Device Role : Active device 0':\n%s", examine1)
+	}
+	if !strings.Contains(examine1, "Raid Level : raid1") || !strings.Contains(examine1, "Raid Devices : 2") {
+		t.Fatalf("raid1 member lacks the Raid Level/Devices lines:\n%s", examine1)
+	}
+	if strings.Contains(examine1, "Layout") {
+		t.Fatalf("raid1 member carries a Layout line; the parser requires its ABSENCE:\n%s", examine1)
+	}
+
+	// raid10 n2 (the sw>=2 class) + a spare.
+	loops := []string{newLoopDevice(t, 64), newLoopDevice(t, 64), newLoopDevice(t, 64), newLoopDevice(t, 64)}
+	spare := newLoopDevice(t, 64)
+	create10 := append([]string{
+		"--create", "--run", "--force", "--level=10", "--raid-devices=4",
+		"--layout=n2", "--metadata=1.2", "--homehost=any", "--assume-clean", "/dev/md232",
+	}, loops...)
+	out, err = exec.Command("mdadm", create10...).CombinedOutput() //nolint:gosec,noctx // root arbitration test
+	if err != nil {
+		t.Fatalf("raid10 create: %v: %s", err, out)
+	}
+	t.Cleanup(func() { stopArray("md232") })
+	out, err = exec.Command("mdadm", "--manage", "/dev/md232", "--add", spare).CombinedOutput() //nolint:gosec,noctx // root arbitration test
+	if err != nil {
+		t.Fatalf("raid10 add spare: %v: %s", err, out)
+	}
+
+	stopArray("md232")
+	examine10 := mdadmExamine(t, loops[2])
+	if !strings.Contains(examine10, "Device Role : Active device 2") {
+		t.Fatalf("raid10 member 2 lacks 'Device Role : Active device 2':\n%s", examine10)
+	}
+	if !strings.Contains(examine10, "Raid Level : raid10") || !strings.Contains(examine10, "Raid Devices : 4") {
+		t.Fatalf("raid10 member lacks the Raid Level/Devices lines:\n%s", examine10)
+	}
+	// Assert the LINE TERMINATOR, not a prefix: parseMDExamine reads the mirror
+	// depth from the exact "near=N" value, so a trailing ", far=1" or "offset="
+	// clause would leave EVERY raid10 candidate without a stripe — every stripe
+	// of every sw>=2 volume unwitnessed, a permanent fence for the whole striped
+	// class. A strings.Contains prefix check could not detect that.
+	if !strings.Contains(examine10, "Layout : near=2\n") {
+		t.Fatalf("raid10 Layout is not the exact 'near=2' form parseMDExamine reads the mirror depth from — the parser accept-set is WRONG, capture this:\n%s", examine10)
+	}
+	if !strings.Contains(mdadmExamine(t, spare), "Device Role : spare") {
+		t.Fatalf("spare lacks 'Device Role : spare':\n%s", mdadmExamine(t, spare))
+	}
+}
+
+// TestArbitrateExamineReplacementRoleForm pins "Device Role : Replacement
+// device N" on a real interrupted replacement — deterministic to produce
+// (throttle, --replace, stop mid-copy). The COMPLETE-but-unpromoted variant
+// (same role line, no Recovery Offset) closes in a sub-second kernel window
+// (spare_active runs on the md thread the moment recovery ends), so it is NOT
+// a root-test target. This test proves the role STRING form; the offset
+// arbiter already pins the Recovery Offset line whose absence is the only
+// other difference.
+func TestArbitrateExamineReplacementRoleForm(t *testing.T) { //nolint:paralleltest // real mdadm state
+	requireRoot(t)
+
+	loopA := newLoopDevice(t, 256)
+	loopB := newLoopDevice(t, 256)
+	target := newLoopDevice(t, 256)
+	out, err := exec.Command("mdadm", //nolint:gosec,noctx // root arbitration test
+		"--create", "--run", "--force", "--level=1", "--raid-devices=2",
+		"--metadata=1.2", "--homehost=any", "--assume-clean",
+		"/dev/md233", loopA, loopB).CombinedOutput()
+	if err != nil {
+		t.Fatalf("create: %v: %s", err, out)
+	}
+	t.Cleanup(func() { stopArray("md233") })
+
+	setSyncSpeedMax("md233", "500")                                                              // the copy must NOT finish before the stop (helper takes no *testing.T)
+	out, err = exec.Command("mdadm", "--manage", "/dev/md233", "--add", target).CombinedOutput() //nolint:gosec,noctx // root arbitration test
+	if err != nil {
+		t.Fatalf("add: %v: %s", err, out)
+	}
+	out, err = exec.Command("mdadm", "--manage", "/dev/md233", //nolint:gosec,noctx // root arbitration test
+		"--replace", loopA, "--with", target).CombinedOutput()
+	if err != nil {
+		t.Fatalf("replace: %v: %s", err, out)
+	}
+	time.Sleep(2 * time.Second) // let the throttled copy START
+	stopArray("md233")
+
+	examineTarget := mdadmExamine(t, target)
+	if !strings.Contains(examineTarget, "Device Role : Replacement device 0") {
+		t.Fatalf("interrupted replacement target lacks 'Device Role : Replacement device 0':\n%s", examineTarget)
+	}
+	if !strings.Contains(examineTarget, "Recovery Offset") {
+		t.Fatalf("replacement completed before the stop — window missed, re-run:\n%s", examineTarget)
+	}
+}

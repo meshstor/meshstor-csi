@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -341,10 +342,14 @@ func MDSysfsSubdir(name string) string {
 }
 
 type MDSuperblock struct {
-	EventsCounter string
+	EventsCounter  string
 	RecoveryOffset bool
-	Role string
+	Role           string
+	RaidDisks      int
+	Copies         int
 }
+
+const StripeNone = -1
 
 // ExamineMDSuperblock reads the member's superblock with `mdadm --examine` and
 // returns the events counter, the recovery offset and the device role from
@@ -408,10 +413,9 @@ func (di *DeviceInfo) ExamineMDSuperblock(ctx context.Context) (MDSuperblock, er
 	return di.mdSuperblock, nil
 }
 
-// parseMDExamine reads the Events, Recovery Offset and Device Role lines of
-// `mdadm --examine` output. Events absent or 0 means no data was ever written.
 func parseMDExamine(examineOutput []byte) MDSuperblock {
 	superblock := MDSuperblock{EventsCounter: MDEventsCounterEmpty}
+	var level, layout string
 	for line := range strings.SplitSeq(string(examineOutput), "\n") {
 		key, value, found := strings.Cut(line, ":")
 		if !found {
@@ -427,11 +431,52 @@ func parseMDExamine(examineOutput []byte) MDSuperblock {
 			superblock.RecoveryOffset = true
 		case "Device Role":
 			superblock.Role = value
+		case "Raid Level":
+			level = value
+		case "Raid Devices":
+			superblock.RaidDisks, _ = strconv.Atoi(value)
+		case "Layout":
+			layout = value
 		default:
 		}
 	}
+	// the mirror depth stripeForSlot divides by: raid1 mirrors every device,
+	// raid10 only in the near=N layout (far and offset do not stripe that way)
+	switch level {
+	case "raid1":
+		superblock.Copies = superblock.RaidDisks
+	case "raid10":
+		near, found := strings.CutPrefix(layout, "near=")
+		copies, err := strconv.Atoi(near)
+		if found && err == nil {
+			superblock.Copies = copies
+		}
+	default:
+	}
 
 	return superblock
+}
+
+// GetSuperblockStripe returns the 1-based stripe (mirror column) the
+// superblock's Device Role places the member in under the spec's geometry, or
+// StripeNone: a blank device, a spare, a Journal, a role outside the array, or
+// a superblock of another geometry, whose role would land in another array's
+// stripe. A complete replacement is a full copy of its stripe and maps like an
+// active member.
+func (superblock MDSuperblock) GetSuperblockStripe(raidDisks, copies int) int {
+	number, found := strings.CutPrefix(superblock.Role, "Active device ")
+	if !found {
+		number, found = strings.CutPrefix(superblock.Role, "Replacement device ")
+	}
+	role, err := strconv.Atoi(number)
+	if !found || err != nil {
+		return StripeNone
+	}
+	if superblock.RaidDisks != raidDisks || superblock.Copies != copies {
+		return StripeNone
+	}
+
+	return stripeForSlot(role, raidDisks, copies, true)
 }
 
 // hasMDSuperblockMagic reports whether region (the bytes at the v1.2

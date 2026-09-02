@@ -543,11 +543,11 @@ func getMDMemberSlot(deviceName string, holders []string) int {
 	return slot
 }
 
-// getMDMemberStripe returns deviceName's 1-based mirror column within its MD holder
+// getSysfsStripe returns deviceName's 1-based stripe (mirror column) within its MD holder
 // array, or -1 when it has no positioned column (array itself, no MD holder, or an
 // unreadable/reshaping/legacy layout). Reads the member's raw slot and the holder
 // array's raid_disks/layout, then applies stripeForSlot. Parallels getMDMemberSlot.
-func getMDMemberStripe(deviceName string, holders []string) int {
+func getSysfsStripe(deviceName string, holders []string) int {
 	memberDir := memberSysfsDir(deviceName, holders)
 	if memberDir == "" {
 		return -1
@@ -701,7 +701,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		MDMemberSlots:          mdMemberSlots,
 		Holders:                holders,
 		Slot:                   getMDMemberSlot(deviceName, holders),
-		Stripe:                 getMDMemberStripe(deviceName, holders),
+		Stripe:                 getSysfsStripe(deviceName, holders),
 		MDRaidDisks:            mdRaidDisks,
 		MDCopies:               mdCopies,
 		MediaUnreadable:        mediaUnreadable,
