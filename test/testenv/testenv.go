@@ -94,9 +94,8 @@ func SeedVolume(t *testing.T, cli client.Client, name string) {
 // ApplyPartition issues a Server-Side Apply against status.partitions for
 // the given volume under the specified field manager. `force` toggles
 // client.ForceOwnership. Used by tests that need direct control over the
-// field manager and force flag — production callers route through
-// k8s.Client.ApplyVolumeIntentPartition /
-// k8s.Client.ApplyVolumeObservedPartitions which hardcode those.
+// field manager and force flag — the production intent path routes through
+// k8s.Client.ApplyVolumeIntentPartition, which hardcodes those.
 func ApplyPartition( //nolint:revive // force is a test-only knob for apply semantics, not a production control flag
 	t *testing.T,
 	cli client.Client,

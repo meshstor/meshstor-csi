@@ -72,7 +72,6 @@ type Volumes interface {
 	UpdateVolumeNodeName(ctx context.Context, name, nodeID string) error
 	ClearVolumeNodeName(ctx context.Context, name, nodeID string) error
 	ApplyVolumeIntentPartition(ctx context.Context, name string, partition meshstorv1.MeshStorVolumePartition) error
-	ApplyVolumeObservedPartitions(ctx context.Context, name string, observed []meshstorv1.MeshStorVolumePartition) error
 	BumpObservedGenerations(ctx context.Context, volumeName string, localNodeID string, mdDeviceName string, retryOnConflict bool) error
 }
 
@@ -1152,9 +1151,9 @@ func intentManagerForPartition(partition meshstorv1.MeshStorVolumePartition) str
 // entries (State == "", the replaced-state carve-out) untouched:
 // those are rebuilt with nil UpdatedAt on every poll, and stamping would seize
 // .updatedAt from intent with a fresh value each time — perpetually resetting
-// the crOnlyDeleteSettleDelay reap timer (the stuck-PV class). Shared by the
-// resourceVersion-conditioned stats path (UpdateVolumePartitionStatesByMDName)
-// and ApplyVolumeObservedPartitions so both emit identical stamp semantics.
+// the crOnlyDeleteSettleDelay reap timer (the stuck-PV class). Used by the
+// resourceVersion-conditioned stats path (UpdateVolumePartitionStatesByMDName);
+// factored out so the observed-apply test seam emits identical stamp semantics.
 func stampFullEntries(observed []meshstorv1.MeshStorVolumePartition) []meshstorv1.MeshStorVolumePartition {
 	now := metav1.Time{Time: time.Now()}
 	entries := make([]meshstorv1.MeshStorVolumePartition, 0, len(observed))
@@ -1166,41 +1165,6 @@ func stampFullEntries(observed []meshstorv1.MeshStorVolumePartition) []meshstorv
 	}
 
 	return entries
-}
-
-// ApplyVolumeObservedPartitions applies observed partition state under the
-// observed field manager with ForceOwnership. Observed is the authority for
-// kernel-derived states (Syncing, Synced, Faulty, Missing, IdleSpare) and
-// will force-seize .state and .updatedAt from intent when those fields
-// previously transitioned through an intent-driven state (Requested,
-// Created). Intent force-seizes them back on its own transitions
-// (Replacing, Deleting).
-//
-// Callers MUST pre-filter entries whose current state is in
-// ReplacedPartitionStates (via FilterObservedPartitions) — the client-side
-// filter is the sole mechanism that keeps observed out of intent-only
-// state territory. Each observed entry should contain only fields the
-// observed manager owns: NodeID, NVMEoFNamespaceID, State, Slot, Stripe,
-// UpdatedAt. Leave PartitionUUID and SizeBytes zero so intent-owned fields
-// are not claimed.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
-func (c *Client) ApplyVolumeObservedPartitions(
-	ctx context.Context,
-	name string,
-	observed []meshstorv1.MeshStorVolumePartition,
-) error {
-	if len(observed) == 0 {
-		return nil
-	}
-
-	applyObj := NewVolumeStatusApplyObj(name, stampFullEntries(observed))
-
-	return c.inner.Status().Apply(
-		ctx,
-		client.ApplyConfigurationFromUnstructured(applyObj),
-		client.FieldOwner(FieldManagerObserved),
-		client.ForceOwnership,
-	)
 }
 
 // NewVolumeStatusApplyObj builds a minimal unstructured MeshStorVolume that
