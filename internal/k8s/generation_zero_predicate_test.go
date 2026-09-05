@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -146,5 +147,48 @@ func TestEnvtest_FreshIdentityErasesReinsertedRank(t *testing.T) {
 	}
 	if got.Status.Partitions[0].Generation == nil || *got.Status.Partitions[0].Generation != 0 {
 		t.Fatalf("fresh identity inherited the leftover's rank: generation = %v, want 0", got.Status.Partitions[0].Generation)
+	}
+}
+
+// A UUID-less entry carrying a rank AND a stripe is the widest shape a reap
+// race can resurrect. ColMaxByColumn's identity rule keeps that ghost from
+// fencing its column, and an observe tick over it stamps nothing that would
+// let it: after the apply there is no column-1 ceiling of 99.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestEnvtest_ZombieWithStripeCannotBlockItsColumn(t *testing.T) {
+	ctx := devicecache.NewContext(context.Background())
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	testenv.SeedVolume(t, cli, "pvc-zombie-stripe")
+	err := meshstor.UpdateVolumeNodeName(ctx, "pvc-zombie-stripe", "node-a")
+	if err != nil {
+		t.Fatalf("claim owner: %v", err)
+	}
+	// The resurrected shape: a rank and a stripe but NO identity.
+	err = meshstor.ApplyVolumeObservedPartitions(ctx, "pvc-zombie-stripe", []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", NVMEoFNamespaceID: 1, Stripe: ptrInt(1), Generation: ptr64(99)},
+	})
+	if err != nil {
+		t.Fatalf("seed zombie: %v", err)
+	}
+
+	devicecache.Preload(ctx, []blkid.DeviceInfo{})
+	latest, err := meshstor.GetVolume(ctx, "pvc-zombie-stripe")
+	if err != nil {
+		t.Fatalf("get volume: %v", err)
+	}
+	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "node-a", "ms0")
+	if err != nil {
+		t.Fatalf("update states: %v", err)
+	}
+
+	var got meshstorv1.MeshStorVolume
+	err = cli.Get(ctx, client.ObjectKey{Name: "pvc-zombie-stripe"}, &got)
+	if err != nil {
+		t.Fatalf("get after apply: %v", err)
+	}
+	if colMax := k8s.ColMaxByColumn(got.Status.Partitions); colMax[1] == 99 {
+		t.Fatalf("the reap-race zombie fenced column 1 at 99: %v — a UUID-less entry must neither witness nor block", colMax)
 	}
 }
