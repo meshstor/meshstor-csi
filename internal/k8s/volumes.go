@@ -58,7 +58,7 @@ type Volumes interface {
 	ListVolumesByNodeID(ctx context.Context, nodeID string) ([]meshstorv1.MeshStorVolume, error)
 	UpdateVolumeFormattedAt(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeMDStats(ctx context.Context, name string, mdStat *procfs.MDStat, phase string) error
-	ReplaceVolumeStatusPartitions(ctx context.Context, name string, partitions []meshstorv1.MeshStorVolumePartition) error
+	ReapVolumeStatusPartitions(ctx context.Context, name string, removedUUIDs map[string]bool) (int, error)
 	UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNodeID string, mdDeviceName string) error
 	UpdateVolumeNodeLabels(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error)
@@ -251,32 +251,41 @@ func (c *Client) UpdateVolumeMDStats(
 	return c.inner.Status().Patch(ctx, obj, client.RawPatch(types.MergePatchType, raw), client.FieldOwner(FieldManagerNonPartition))
 }
 
-// ReplaceVolumeStatusPartitions replaces .status.partitions with the
-// given list via a MergeFrom patch under the non-partition field manager.
-// JSON Merge Patch treats arrays atomically, so this is an all-or-nothing
-// replacement — callers compute the surviving set client-side and pass
-// it in. Because the apiserver does not preserve fields absent from the
-// supplied entries, each struct passed in should be a full partition
-// record (including PartitionUUID) — typically obtained by slicing the
-// CR's existing Status.Partitions. Callers must ensure partitions is
-// non-empty; delete the CR via DeleteVolume instead of replacing with
-// an empty list.
+// ReapVolumeStatusPartitions drops the given partition UUIDs from a fresh
+// read of .status.partitions and writes the survivors back as a whole (JSON
+// Merge Patch treats the array atomically) under the non-partition field
+// manager, returning how many remain. At zero survivors nothing is patched:
+// GetVolume rejects a formatted CR with no partitions, so the caller deletes
+// the CR instead.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
-func (c *Client) ReplaceVolumeStatusPartitions(
-	ctx context.Context,
-	name string,
-	partitions []meshstorv1.MeshStorVolumePartition,
-) error {
+func (c *Client) ReapVolumeStatusPartitions(ctx context.Context, name string, removedUUIDs map[string]bool) (int, error) {
+	latest, err := c.GetVolume(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	survivors := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
+	for _, partition := range latest.Status.Partitions {
+		if removedUUIDs[partition.PartitionUUID] {
+			continue
+		}
+		survivors = append(survivors, partition)
+	}
+	if len(survivors) == 0 {
+		return 0, nil
+	}
 	base := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	// Seed a sentinel empty list so MergeFrom produces an explicit diff
 	// even when the real prior value happens to match the zero value.
 	base.Status.Partitions = []meshstorv1.MeshStorVolumePartition{}
 	patch := client.MergeFrom(base.DeepCopy())
-
 	updated := base.DeepCopy()
-	updated.Status.Partitions = partitions
+	updated.Status.Partitions = survivors
+	err = c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+	if err != nil {
+		return 0, err
+	}
 
-	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+	return len(survivors), nil
 }
 
 // FilterObservedPartitions drops entries whose current state is in

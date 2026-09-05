@@ -229,19 +229,22 @@ func TestEnvtest_RequestVolumeAllPartitionsDeletion_PreservesIntentOwnership(t *
 	}
 }
 
-//nolint:paralleltest,funlen // envtest apiserver is shared per-process; integration test exercises full merge-patch flow
-func TestEnvtest_ReplaceVolumeStatusPartitions(t *testing.T) {
+// The survivor contract: entries not in removedUUIDs ride the reap untouched —
+// UUID, state and the observed-owned generation — while the reaped entry is
+// gone. Distinct generations tell the two survivors apart.
+//
+//nolint:paralleltest,funlen // envtest apiserver is shared per-process; integration test exercises the full reap flow
+func TestEnvtest_ReapVolumeStatusPartitions(t *testing.T) {
 	ctx := context.Background()
 	cli := testenv.Start(t)
 	meshstor := k8s.NewClient(cli)
 	testenv.SeedVolume(t, cli, "pvc-1")
 
-	// Seed three intent-owned partitions, each with a distinct PartitionUUID
-	// so we can verify the caller-passes-full-structs contract post-replace.
+	// Seed three intent-owned partitions, each with a distinct PartitionUUID.
 	seeds := []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", NVMEoFNamespaceID: 1, PartitionUUID: "uuid-a", State: k8s.StateCreated},
-		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "uuid-b", State: k8s.StateCreated},
-		{NodeID: "node-c", NVMEoFNamespaceID: 3, PartitionUUID: "uuid-c", State: k8s.StateCreated},
+		{NodeID: "node-a", NVMEoFNamespaceID: 1, PartitionUUID: "uuid-a", State: k8s.StateSynced},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "uuid-b", State: k8s.StateSynced},
+		{NodeID: "node-c", NVMEoFNamespaceID: 3, PartitionUUID: "uuid-c", State: k8s.StateSynced},
 	}
 	var err error
 	for _, p := range seeds {
@@ -251,41 +254,58 @@ func TestEnvtest_ReplaceVolumeStatusPartitions(t *testing.T) {
 		}
 	}
 
-	// Build a 2-partition survivor set directly. We carry PartitionUUID
-	// forward (full-struct contract) and mutate State so the MergeFrom
-	// actually changes field values — otherwise the apiserver records no
-	// new manager ownership against values that already match.
-	survivors := []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", NVMEoFNamespaceID: 1, PartitionUUID: "uuid-a", State: k8s.StateSynced},
-		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "uuid-b", State: k8s.StateSynced},
+	// Stamp distinct observed generations on the two survivors so the pin can
+	// prove generation rides the reap untouched (and discriminate them).
+	err = meshstor.ApplyVolumeObservedPartitions(ctx, "pvc-1", []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", NVMEoFNamespaceID: 1, State: k8s.StateSynced, Generation: ptr64(5)},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, State: k8s.StateSynced, Generation: ptr64(6)},
+	})
+	if err != nil {
+		t.Fatalf("seed generations: %v", err)
 	}
 
-	err = meshstor.ReplaceVolumeStatusPartitions(ctx, "pvc-1", survivors)
+	// Reap uuid-c only; uuid-a and uuid-b are survivors.
+	remaining, err := meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", map[string]bool{"uuid-c": true})
 	if err != nil {
-		t.Fatalf("replace: %v", err)
+		t.Fatalf("reap: %v", err)
+	}
+	if remaining != 2 {
+		t.Fatalf("remaining = %d, want 2", remaining)
 	}
 
 	got, err := meshstor.GetVolume(ctx, "pvc-1")
 	if err != nil {
-		t.Fatalf("get after replace: %v", err)
+		t.Fatalf("get after reap: %v", err)
 	}
 	if len(got.Status.Partitions) != 2 {
 		t.Fatalf("partitions len = %d, want 2", len(got.Status.Partitions))
 	}
 
-	// PartitionUUIDs must survive the replace since the caller passed full structs.
-	gotUUIDs := map[string]bool{}
+	byUUID := map[string]meshstorv1.MeshStorVolumePartition{}
 	for _, p := range got.Status.Partitions {
-		gotUUIDs[p.PartitionUUID] = true
+		byUUID[p.PartitionUUID] = p
 	}
-	if !gotUUIDs["uuid-a"] || !gotUUIDs["uuid-b"] {
-		t.Errorf("expected uuid-a and uuid-b in partitions; got UUIDs = %v", gotUUIDs)
+	survivorA, okA := byUUID["uuid-a"]
+	survivorB, okB := byUUID["uuid-b"]
+	if !okA || !okB {
+		t.Fatalf("expected uuid-a and uuid-b to survive; got %+v", got.Status.Partitions)
 	}
-	if gotUUIDs["uuid-c"] {
-		t.Error("uuid-c should have been removed")
+	if _, gone := byUUID["uuid-c"]; gone {
+		t.Error("uuid-c should have been reaped")
+	}
+	// State survives.
+	if survivorA.State != k8s.StateSynced || survivorB.State != k8s.StateSynced {
+		t.Errorf("survivor state not preserved: a=%q b=%q", survivorA.State, survivorB.State)
+	}
+	// Generation survives — and the two survivors keep their DISTINCT ranks.
+	if survivorA.Generation == nil || *survivorA.Generation != 5 {
+		t.Errorf("survivor uuid-a generation = %v, want %d", survivorA.Generation, 5)
+	}
+	if survivorB.Generation == nil || *survivorB.Generation != 6 {
+		t.Errorf("survivor uuid-b generation = %v, want %d", survivorB.Generation, 6)
 	}
 
-	// non-partition manager must own .status.partitions after the merge patch.
+	// non-partition manager must own .status.partitions after the reap patch.
 	hasNonPartition := false
 	for _, mf := range got.ManagedFields {
 		if mf.Manager == k8s.FieldManagerNonPartition {

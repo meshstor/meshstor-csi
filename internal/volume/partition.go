@@ -344,10 +344,14 @@ func CleanupLocalVolumeCR(
 		return true, nil
 	}
 
-	// Re-fetch the CR to get the latest ResourceVersion. The passed-in volumeCR
-	// was read at the start of the reconcile loop and may be stale by now because
-	// other operations (e.g. NodeUnstageVolume) could have updated it concurrently.
-	volumeCR, err := k8sClient.GetVolume(volCtx, volumeID)
+	// The reap reads the CR fresh itself: the passed-in volumeCR was read at
+	// the start of the reconcile loop and may be stale by now (a concurrent
+	// NodeUnstageVolume, another node's reap).
+	removedUUIDs := make(map[string]bool, len(removedPartitions))
+	for _, partition := range removedPartitions {
+		removedUUIDs[partition.PartitionUUID] = true
+	}
+	remaining, err := k8sClient.ReapVolumeStatusPartitions(volCtx, volumeID, removedUUIDs)
 	if status.Code(err) == codes.NotFound {
 		// Another node's reconciler already deleted the CR between this node's
 		// list snapshot and now. The desired end state — no CR — is reached, so
@@ -357,18 +361,9 @@ func CleanupLocalVolumeCR(
 		return true, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("failed to get fresh volume CR: %w", err)
+		return false, err
 	}
-
-	removedUUIDs := make(map[string]bool, len(removedPartitions))
-	for _, p := range removedPartitions {
-		removedUUIDs[p.PartitionUUID] = true
-	}
-	volumeCR.Status.Partitions = slices.DeleteFunc(volumeCR.Status.Partitions, func(partitionCR meshstorv1.MeshStorVolumePartition) bool {
-		return removedUUIDs[partitionCR.PartitionUUID]
-	})
-
-	if len(volumeCR.Status.Partitions) == 0 {
+	if remaining == 0 {
 		err = k8sClient.DeleteVolume(volCtx, volumeID)
 		if err != nil {
 			return false, err
@@ -376,11 +371,6 @@ func CleanupLocalVolumeCR(
 		csilog.LogInfoS(volCtx, "CR deleted successfully")
 
 		return true, nil
-	}
-
-	err = k8sClient.ReplaceVolumeStatusPartitions(volCtx, volumeCR.Name, volumeCR.Status.Partitions)
-	if err != nil {
-		return false, err
 	}
 
 	err = k8sClient.UpdateVolumeNodeLabels(volCtx, volumeCR)
