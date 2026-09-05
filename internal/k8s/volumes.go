@@ -254,38 +254,41 @@ func (c *Client) UpdateVolumeMDStats(
 // ReapVolumeStatusPartitions drops the given partition UUIDs from a fresh
 // read of .status.partitions and writes the survivors back as a whole (JSON
 // Merge Patch treats the array atomically) under the non-partition field
-// manager, returning how many remain. At zero survivors nothing is patched:
-// GetVolume rejects a formatted CR with no partitions, so the caller deletes
-// the CR instead.
+// manager, returning how many remain. The patch carries the read's
+// resourceVersion and read, filter and patch run inside one RetryOnConflict
+// closure, so a write landing in between is re-read instead of reverted. At
+// zero survivors nothing is patched: GetVolume rejects a formatted CR with no
+// partitions, so the caller deletes the CR instead.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) ReapVolumeStatusPartitions(ctx context.Context, name string, removedUUIDs map[string]bool) (int, error) {
-	latest, err := c.GetVolume(ctx, name)
-	if err != nil {
-		return 0, err
-	}
-	survivors := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
-	for _, partition := range latest.Status.Partitions {
-		if removedUUIDs[partition.PartitionUUID] {
-			continue
+	remaining := 0
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest, err := c.GetVolume(ctx, name)
+		if err != nil {
+			return err
 		}
-		survivors = append(survivors, partition)
-	}
-	if len(survivors) == 0 {
-		return 0, nil
-	}
-	base := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	// Seed a sentinel empty list so MergeFrom produces an explicit diff
-	// even when the real prior value happens to match the zero value.
-	base.Status.Partitions = []meshstorv1.MeshStorVolumePartition{}
-	patch := client.MergeFrom(base.DeepCopy())
-	updated := base.DeepCopy()
-	updated.Status.Partitions = survivors
-	err = c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+		survivors := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
+		for _, partition := range latest.Status.Partitions {
+			if removedUUIDs[partition.PartitionUUID] {
+				continue
+			}
+			survivors = append(survivors, partition)
+		}
+		remaining = len(survivors)
+		if remaining == 0 {
+			return nil
+		}
+		patch := client.MergeFromWithOptions(latest.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		updated := latest.DeepCopy()
+		updated.Status.Partitions = survivors
+
+		return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+	})
 	if err != nil {
 		return 0, err
 	}
 
-	return len(survivors), nil
+	return remaining, nil
 }
 
 // FilterObservedPartitions drops entries whose current state is in
@@ -874,30 +877,31 @@ func freeNVMEoFNamespaceID(pool []uint32, requestedSlots []uint32, occupied map[
 }
 
 // RequestVolumeAllPartitionsDeletion marks every partition as Deleting and
-// sets Phase=Deleting via a single MergeFrom patch. Fetches the latest CR
-// first so the patch contains the currently-known partitions; the list is
-// replaced as an atomic JSON field (MergeFrom treats arrays as opaque),
-// which matches the teardown semantics we want: no entry escapes marking.
+// sets Phase=Deleting. The list is replaced as an atomic JSON field (MergeFrom
+// treats arrays as opaque), so the patch carries the read's resourceVersion
+// and read and patch run inside one RetryOnConflict closure: a write landing
+// in between is re-read instead of reverted, and no entry escapes marking.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) RequestVolumeAllPartitionsDeletion(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 ) error {
-	latest, err := c.GetVolume(ctx, volumeCR.Name)
-	if err != nil {
-		return fmt.Errorf("failed to get fresh volume CR: %w", err)
-	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest, err := c.GetVolume(ctx, volumeCR.Name)
+		if err != nil {
+			return err
+		}
+		patch := client.MergeFromWithOptions(latest.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		updated := latest.DeepCopy()
+		updated.Status.Phase = PhaseDeleting
+		now := metav1.Time{Time: time.Now()}
+		for idx := range updated.Status.Partitions {
+			updated.Status.Partitions[idx].State = StateDeleting
+			updated.Status.Partitions[idx].UpdatedAt = &now
+		}
 
-	patch := client.MergeFrom(latest.DeepCopy())
-	updated := latest.DeepCopy()
-	updated.Status.Phase = PhaseDeleting
-	now := metav1.Time{Time: time.Now()}
-	for idx := range updated.Status.Partitions {
-		updated.Status.Partitions[idx].State = StateDeleting
-		updated.Status.Partitions[idx].UpdatedAt = &now
-	}
-
-	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+		return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+	})
 }
 
 // needsGenerationZero reports whether an intent apply must carry an explicit

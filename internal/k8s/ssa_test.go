@@ -229,6 +229,56 @@ func TestEnvtest_RequestVolumeAllPartitionsDeletion_PreservesIntentOwnership(t *
 	}
 }
 
+// A rank written between the read and the whole-array Deleting rewrite
+// survives it: the patch carries the read's resourceVersion, so the stale
+// attempt 409s and the retry re-reads before marking.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process; gomonkey patches a method
+func TestEnvtest_RequestVolumeAllPartitionsDeletion_RetriesAStaleRead(t *testing.T) {
+	ctx := context.Background()
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	testenv.SeedVolume(t, cli, "pvc-1")
+	seedThreeSynced(t, meshstor, "pvc-1")
+
+	stale, err := meshstor.GetVolume(ctx, "pvc-1")
+	if err != nil {
+		t.Fatalf("read before the bump: %v", err)
+	}
+	err = meshstor.ApplyVolumeObservedPartitions(ctx, "pvc-1", []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", NVMEoFNamespaceID: 1, State: k8s.StateSynced, Generation: ptr64(5)},
+	})
+	if err != nil {
+		t.Fatalf("bump uuid-a: %v", err)
+	}
+	calls := patchStaleGetVolume(t, cli, stale, 1)
+
+	err = meshstor.RequestVolumeAllPartitionsDeletion(ctx, stale)
+	if err != nil {
+		t.Fatalf("request deletion: %v", err)
+	}
+	if *calls != 2 {
+		t.Errorf("GetVolume calls = %d, want 2 (the stale read, then the fresh one)", *calls)
+	}
+
+	var got meshstorv1.MeshStorVolume
+	err = cli.Get(ctx, client.ObjectKey{Name: "pvc-1"}, &got)
+	if err != nil {
+		t.Fatalf("get after request: %v", err)
+	}
+	if got.Status.Phase != k8s.PhaseDeleting {
+		t.Errorf("phase = %q, want %q", got.Status.Phase, k8s.PhaseDeleting)
+	}
+	for _, partition := range got.Status.Partitions {
+		if partition.State != k8s.StateDeleting {
+			t.Errorf("%s state = %q, want %q", partition.PartitionUUID, partition.State, k8s.StateDeleting)
+		}
+		if partition.PartitionUUID == bumpedUUID && (partition.Generation == nil || *partition.Generation != 5) {
+			t.Errorf("%s generation = %d, want 5 (the bump landed between read and patch)", bumpedUUID, k8s.GenerationValue(partition))
+		}
+	}
+}
+
 // The survivor contract: entries not in removedUUIDs ride the reap untouched —
 // UUID, state and the observed-owned generation — while the reaped entry is
 // gone. Distinct generations tell the two survivors apart.
