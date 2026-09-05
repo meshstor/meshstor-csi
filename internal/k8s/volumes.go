@@ -251,10 +251,11 @@ func (c *Client) UpdateVolumeMDStats(
 	return c.inner.Status().Patch(ctx, obj, client.RawPatch(types.MergePatchType, raw), client.FieldOwner(FieldManagerNonPartition))
 }
 
-// ReapVolumeStatusPartitions drops the given partition UUIDs from a fresh
-// read of .status.partitions and writes the survivors back as a whole (JSON
-// Merge Patch treats the array atomically) under the non-partition field
-// manager, returning how many remain. The patch carries the read's
+// ReapVolumeStatusPartitions drops the given partition UUIDs — and every entry
+// with neither UUID nor State, the observed-owned residue no reconcile can
+// reach — from a fresh read of .status.partitions and writes the survivors back
+// as a whole (JSON Merge Patch treats the array atomically) under the
+// non-partition field manager, returning how many remain. The patch carries the read's
 // resourceVersion and read, filter and patch run inside one RetryOnConflict
 // closure, so a write landing in between is re-read instead of reverted. At
 // zero survivors nothing is patched: GetVolume rejects a formatted CR with no
@@ -271,6 +272,9 @@ func (c *Client) ReapVolumeStatusPartitions(ctx context.Context, name string, re
 		for _, partition := range latest.Status.Partitions {
 			if removedUUIDs[partition.PartitionUUID] {
 				continue
+			}
+			if partition.PartitionUUID == "" && partition.State == "" {
+				continue // a legitimate entry always carries a State, a pre-UUID Requested one included
 			}
 			survivors = append(survivors, partition)
 		}
