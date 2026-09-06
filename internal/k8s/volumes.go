@@ -376,9 +376,12 @@ func (c *Client) applyObservedSnapshot(ctx context.Context, volumeName string, r
 // ownership of their Generation and column is retained without touching
 // intent's .state. Generation is carried forward for EVERY entry from the
 // latest read — unlike Slot/Stripe it is never overwritten for unreachable
-// members; that retention is what lets colMax see them.
+// members; that retention is what lets colMax see them. The one exception is
+// a member observed in another mirror column than the one recorded beside its
+// rank: the rank was minted in that column and is voided on the move, and the
+// void counts as a transition so the same snapshot re-ranks the member.
 //
-//nolint:funlen,revive // it is just long, not complex; forceLift selects the bump's unconditional lift, not a mode switch
+//nolint:funlen,gocognit,revive // it is just long, not complex; forceLift selects the bump's unconditional lift, not a mode switch
 func buildObservedSnapshot(
 	ctx context.Context,
 	latest *meshstorv1.MeshStorVolume,
@@ -424,6 +427,16 @@ func buildObservedSnapshot(
 				"state", newState)
 		}
 
+		generation := entry.Generation
+		if movedStripe(stripe, entry.Stripe) {
+			// A rank is written together with its column; a rank whose column changes is void.
+			generation = nil
+			transitioned = true
+			csilog.LogWarningS(ctx, "member moved mirror columns; voiding its carried generation",
+				"partition", nvmeof.NiceMeshstorPartitionName(entry),
+				"recordedStripe", *entry.Stripe, "observedStripe", *stripe)
+		}
+
 		members = append(members, member)
 		observed = append(observed, meshstorv1.MeshStorVolumePartition{
 			NodeID:            entry.NodeID,
@@ -431,7 +444,7 @@ func buildObservedSnapshot(
 			State:             newState,
 			Slot:              slot,
 			Stripe:            stripe,
-			Generation:        entry.Generation,
+			Generation:        generation,
 			UpdatedAt:         updatedAt,
 		})
 	}
@@ -459,13 +472,23 @@ func buildObservedSnapshot(
 			slot = carryForwardObserved(member.Slot, entry.Slot, 0)
 			stripe = carryForwardObserved(member.Stripe, entry.Stripe, 1)
 		}
+		generation := entry.Generation
+		if movedStripe(stripe, entry.Stripe) {
+			// A rank is written together with its column; a rank whose column changes is void.
+			generation = nil
+			transitioned = true
+			csilog.LogWarningS(ctx, "member moved mirror columns; voiding its carried generation",
+				"partition", nvmeof.NiceMeshstorPartitionName(entry),
+				"recordedStripe", *entry.Stripe, "observedStripe", *stripe)
+		}
+
 		members = append(members, member)
 		observed = append(observed, meshstorv1.MeshStorVolumePartition{
 			NodeID:            entry.NodeID,
 			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
 			Slot:              slot,
 			Stripe:            stripe,
-			Generation:        entry.Generation,
+			Generation:        generation,
 		})
 	}
 
@@ -556,6 +579,12 @@ func carryForwardObserved(fresh int, stored *int, minReliable int) *int {
 	}
 
 	return nil
+}
+
+// movedStripe reports a column about to be written that differs from the one
+// recorded beside the entry's rank. Either side missing is not a move.
+func movedStripe(written *int, recorded *int) bool {
+	return written != nil && recorded != nil && *written != *recorded
 }
 
 type mirrorDivergence struct {

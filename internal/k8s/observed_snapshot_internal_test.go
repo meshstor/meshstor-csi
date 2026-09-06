@@ -91,3 +91,138 @@ func TestBuildObservedSnapshotNeverMatchesAnEntryWithoutIdentity(t *testing.T) {
 		t.Fatalf("identity-less entry gained geometry or rank off a member that is not it: %+v", observed[0])
 	}
 }
+
+// A rank is minted within a mirror column. A member observed in_sync in a
+// column other than the one recorded beside its rank carries a value that means
+// nothing there: it is voided, and the void is itself an in-sync-set change, so
+// the same snapshot re-ranks it at its new column's ceiling +1 together with
+// that column's peer. Without the void the monotonic guard sees 4 < 7 and keeps
+// rank 7 in the wrong bucket; without the transition the void strands it at 0.
+func TestBuildObservedSnapshotVoidsAndReliftsAMovedMember(t *testing.T) {
+	t.Parallel()
+
+	latest := volumeWith(ranked("na", 1, columnOneA, 1, 7), ranked("nb", 2, columnTwoA, 2, 3))
+	devices := []blkid.DeviceInfo{inSync("moved", columnOneA, 2, 2), inSync("peer", columnTwoA, 3, 2)}
+
+	observed, liftable := buildObservedSnapshot(context.Background(), latest, devices, "ms0", false)
+	if liftable != 2 {
+		t.Fatalf("liftable = %d, want 2", liftable)
+	}
+	ranks := ranksByNode(observed)
+	if ranks["na"] != 4 {
+		t.Fatalf("moved member = %d, want colMax[2]+1 = 4 (7 keeps the stale rank in the wrong bucket; 0 voids without the same-apply lift)", ranks["na"])
+	}
+	if ranks["nb"] != 4 {
+		t.Fatalf("column-2 peer = %d, want 4 (the void is a transition; the peer lifts with the mover)", ranks["nb"])
+	}
+	if observed[0].Stripe == nil || *observed[0].Stripe != 2 {
+		t.Fatalf("moved member stripe = %v, want the fresh column 2", observed[0].Stripe)
+	}
+}
+
+// A moved member still rebuilding in its new column is voided but not lifted:
+// its old rank would otherwise fence the new column's true mirror behind a
+// value minted somewhere else, and it earns a rank there only once in sync.
+func TestBuildObservedSnapshotVoidsAMovedRebuildingMember(t *testing.T) {
+	t.Parallel()
+
+	latest := volumeWith(ranked("na", 1, columnOneA, 1, 7), ranked("nb", 2, columnTwoA, 2, 3))
+	devices := []blkid.DeviceInfo{
+		{Name: "moved", PartitionUUID: columnOneA, Holders: []string{"ms0"}, MDState: "spare", Slot: 2, Stripe: 2},
+		inSync("peer", columnTwoA, 3, 2),
+	}
+
+	observed, liftable := buildObservedSnapshot(context.Background(), latest, devices, "ms0", false)
+	if liftable != 1 {
+		t.Fatalf("liftable = %d, want 1 (the rebuilding mover is not liftable)", liftable)
+	}
+	ranks := ranksByNode(observed)
+	if ranks["na"] != 0 {
+		t.Fatalf("moved rebuilding member = %d, want 0 (its column-1 rank means nothing in column 2)", ranks["na"])
+	}
+	if ranks["nb"] != 4 {
+		t.Fatalf("column-2 peer = %d, want colMax[2]+1 = 4", ranks["nb"])
+	}
+	if observed[0].State != StateSyncing || observed[0].Stripe == nil || *observed[0].Stripe != 2 {
+		t.Fatalf("moved rebuilding member = %+v, want Syncing in column 2", observed[0])
+	}
+}
+
+// A replaced-state entry is voided through the same holder-scoped match: a
+// WantReplacement member still live in the array that moved columns re-earns
+// its rank in the column its data now mirrors, and intent keeps the state.
+func TestBuildObservedSnapshotVoidsAMovedReplacedStateMember(t *testing.T) {
+	t.Parallel()
+
+	latest := volumeWith(meshstorv1.MeshStorVolumePartition{
+		NodeID: "na", NVMEoFNamespaceID: 1, PartitionUUID: columnOneA, State: StateWantReplacement,
+		Slot: internalPtrInt(0), Stripe: internalPtrInt(1), Generation: internalPtr64(7),
+	})
+	devices := []blkid.DeviceInfo{inSync("moved", columnOneA, 2, 2)}
+
+	observed, _ := buildObservedSnapshot(context.Background(), latest, devices, "ms0", false)
+	if len(observed) != 1 {
+		t.Fatalf("snapshot has %d entries, want 1", len(observed))
+	}
+	entry := observed[0]
+	if entry.State != "" || entry.UpdatedAt != nil {
+		t.Fatalf("replaced-state entry claimed intent fields: %+v", entry)
+	}
+	if entry.Stripe == nil || *entry.Stripe != 2 {
+		t.Fatalf("moved replaced-state member stripe = %v, want the fresh column 2", entry.Stripe)
+	}
+	if GenerationValue(entry) != 1 {
+		t.Fatalf("moved replaced-state member = %d, want colMax[2]+1 = 1 (7 keeps the stale rank in the wrong bucket; 0 voids without the same-apply lift)", GenerationValue(entry))
+	}
+}
+
+// A partition claimed by a different array reads its position in THAT array's
+// geometry. The holder scope keeps such a reading from voiding a Deleting
+// blocker's rank: nothing matches, and the stored tuple carries forward untouched.
+func TestBuildObservedSnapshotDoesNotVoidThroughAForeignHolder(t *testing.T) {
+	t.Parallel()
+
+	latest := volumeWith(meshstorv1.MeshStorVolumePartition{
+		NodeID: "na", NVMEoFNamespaceID: 1, PartitionUUID: columnOneA, State: StateDeleting,
+		Slot: internalPtrInt(0), Stripe: internalPtrInt(1), Generation: internalPtr64(7),
+	})
+	devices := []blkid.DeviceInfo{
+		{Name: "nvme0n1p1", PartitionUUID: columnOneA, Holders: []string{"md9"}, MDState: "in_sync", Slot: 3, Stripe: 2},
+	}
+
+	observed, liftable := buildObservedSnapshot(context.Background(), latest, devices, "ms0", false)
+	if liftable != 0 {
+		t.Fatalf("liftable = %d, want 0 (a foreign holder is not a member of ms0)", liftable)
+	}
+	entry := observed[0]
+	if GenerationValue(entry) != 7 {
+		t.Fatalf("Deleting blocker = %d, want 7: its rank was voided through a foreign array's geometry", GenerationValue(entry))
+	}
+	if entry.Slot == nil || *entry.Slot != 0 || entry.Stripe == nil || *entry.Stripe != 1 {
+		t.Fatalf("foreign-held entry lost its stored tuple: slot=%v stripe=%v", entry.Slot, entry.Stripe)
+	}
+}
+
+func TestMovedStripe(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		written  *int
+		recorded *int
+		want     bool
+	}{
+		{"another column", internalPtrInt(2), internalPtrInt(1), true},
+		{"same column", internalPtrInt(1), internalPtrInt(1), false},
+		{"no column written", nil, internalPtrInt(1), false},
+		{"nothing recorded", internalPtrInt(2), nil, false},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := movedStripe(tt.written, tt.recorded); got != tt.want {
+				t.Fatalf("movedStripe = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

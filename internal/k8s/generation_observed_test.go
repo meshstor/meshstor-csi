@@ -213,3 +213,83 @@ func TestEnvtest_ReplacedStateEntryRetainsPosition(t *testing.T) {
 		t.Fatalf("generation = %d, want 7 retained across the apply", k8s.GenerationValue(member))
 	}
 }
+
+// The moved member (recorded in column 1, re-seated by the kernel into column
+// 2) and the column-2 peer that pins colMax[2] in the void+lift pin.
+const (
+	movedMemberUUID = "77777701-aaaa-4000-8000-00000000000a"
+	movedPeerUUID   = "77777702-bbbb-4000-8000-00000000000b"
+)
+
+// The void and the lift land in ONE apply. A healthy in_sync member is
+// re-seated from column 1 into column 2 with no state change; its entry still
+// carries {Stripe: 1, Generation: 7} beside a column-2 peer at 3, so
+// colMax[2] == 3. One stats tick must both void the 7 (it means nothing in
+// column 2) and re-lift the member to colMax[2]+1 = 4. Without the void the
+// guard sees 4 < 7 and keeps rank 7 in the wrong bucket.
+//
+//nolint:paralleltest,funlen // envtest apiserver is shared per-process; integration scenario
+func TestEnvtest_VoidAndLiftLandInOneApply(t *testing.T) {
+	ctx := devicecache.NewContext(context.Background())
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	testenv.SeedVolume(t, cli, "pvc-void-lift")
+	err := meshstor.UpdateVolumeNodeName(ctx, "pvc-void-lift", "node-a")
+	if err != nil {
+		t.Fatalf("claim owner: %v", err)
+	}
+	for _, seed := range []struct {
+		nodeID string
+		nsid   uint32
+		uuid   string
+	}{{"node-a", 1, movedMemberUUID}, {"node-b", 2, movedPeerUUID}} {
+		err = meshstor.ApplyVolumeIntentPartition(ctx, "pvc-void-lift", meshstorv1.MeshStorVolumePartition{
+			NodeID: seed.nodeID, NVMEoFNamespaceID: seed.nsid, PartitionUUID: seed.uuid, State: k8s.StateCreated,
+		})
+		if err != nil {
+			t.Fatalf("seed intent %s: %v", seed.nodeID, err)
+		}
+	}
+	// The member ranks in column 1 (its recorded stripe); the peer pins colMax[2] = 3.
+	err = meshstor.ApplyVolumeObservedPartitions(ctx, "pvc-void-lift", []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", NVMEoFNamespaceID: 1, State: k8s.StateSynced, Stripe: ptrInt(1), Generation: ptr64(7)},
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, State: k8s.StateSynced, Stripe: ptrInt(2), Generation: ptr64(3)},
+	})
+	if err != nil {
+		t.Fatalf("seed observed: %v", err)
+	}
+
+	// The member now sits in column 2 (Slot 2, Stripe 2), still in_sync — no
+	// state change raises transitioned; only the void does.
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "ms0", MDMembers: map[string]string{"nvme0n1p1": "in_sync"}},
+		{Name: "nvme0n1p1", PartitionUUID: movedMemberUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 2, Stripe: 2},
+	})
+
+	latest, err := meshstor.GetVolume(ctx, "pvc-void-lift")
+	if err != nil {
+		t.Fatalf("get volume: %v", err)
+	}
+	err = meshstor.UpdateVolumePartitionStatesByMDName(ctx, latest, "node-a", "ms0")
+	if err != nil {
+		t.Fatalf("update states: %v", err)
+	}
+
+	var got meshstorv1.MeshStorVolume
+	err = cli.Get(ctx, client.ObjectKey{Name: "pvc-void-lift"}, &got)
+	if err != nil {
+		t.Fatalf("get after apply: %v", err)
+	}
+	var member meshstorv1.MeshStorVolumePartition
+	for _, partition := range got.Status.Partitions {
+		if partition.NodeID == "node-a" {
+			member = partition
+		}
+	}
+	if member.Stripe == nil || *member.Stripe != 2 {
+		t.Fatalf("moved member stripe = %v, want 2 (the fresh physical column)", member.Stripe)
+	}
+	if k8s.GenerationValue(member) != 4 {
+		t.Fatalf("moved member generation = %d, want colMax[2]+1 = 4 (without the void the guard keeps rank 7 in the wrong bucket)", k8s.GenerationValue(member))
+	}
+}
