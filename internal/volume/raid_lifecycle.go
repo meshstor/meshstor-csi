@@ -520,6 +520,7 @@ func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID strin
 
 	mdDeviceName, err := AssembleMDDevice(
 		ctx,
+		k8sClient,
 		nodeID,
 		volumeID,
 		k8s.EffectiveSubsystem(volumeCR),
@@ -529,7 +530,7 @@ func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID strin
 	)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to assemble MD device")
-		return "", status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)
+		return "", err // the choke point's verdicts stay errors.Is-able for the caller
 	}
 
 	return mdDeviceName, nil

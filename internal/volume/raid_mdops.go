@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
@@ -427,8 +428,10 @@ func StopMDDevicesForVolume(ctx context.Context, volumeID string) error {
 	return nil
 }
 
+//nolint:funlen,gocognit // one fail-closed sequence: owner, re-verify, gate, assemble, bump
 func AssembleMDDevice(
 	ctx context.Context,
+	k8sClient *k8s.Client,
 	localNodeID string,
 	volumeID string,
 	subsystem string,
@@ -440,44 +443,79 @@ func AssembleMDDevice(
 	if err != nil {
 		return "", err
 	}
-
-	// Stop any pre-existing MD device claiming our partitions. Required
-	// because `mdadm --assemble` to a fresh /dev/{md,ms}M otherwise fails with
-	// "Found some drive for an array that is already active". Self-heal
-	// callers (FindOrAssembleMDDevice) have already invoked this; the call
-	// here is the safety net for the AddImportedPartitions path and any
-	// future caller.
-	err = StopMDDevicesForVolume(ctx, volumeID)
-	if err != nil {
-		return "", err
-	}
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return "", ErrGetMDUUIDFailed
 	}
 
-	// add non-empty local partitions to assemble previously formatted MD device
-	allPartitionPaths := make([]string, 0, len(localPartitions)+len(nonEmptyPartitions))
-	allPartitionUUIDs := make([]string, 0, len(localPartitions)+len(nonEmptyPartitions))
-	for _, localPartition := range localPartitions {
-		superblock, lpErr := localPartition.ExamineMDSuperblock(ctx)
-		if lpErr != nil {
-			return "", fmt.Errorf("%w: %w", ErrExamineMDSuperblockFailed, lpErr)
+	volumeCR, err := k8sClient.GetVolume(ctx, volumeID)
+	if err != nil {
+		return "", err
+	}
+	if volumeCR.Status.NodeName != localNodeID {
+		return "", fmt.Errorf("%w: owner is %q, this node is %q", k8s.ErrNotVolumeOwner, volumeCR.Status.NodeName, localNodeID)
+	}
+	formatted := !volumeCR.Spec.FormattedAt.IsZero()
+
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, device := range devices {
+		if !device.IsMDDevice() || !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) || !mdraid.HasActiveMembers(device) {
+			continue
 		}
-		if superblock.EventsCounter != blkid.MDEventsCounterEmpty {
-			allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", localPartition.Name))
-			allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(localPartition, localNodeID))
+		mountPath, mountErr := IsMountedDevice(device.Name)
+		if mountErr != nil {
+			return "", mountErr
+		}
+		if mountPath == "" {
+			continue // nobody serves from it: stopped below and re-judged by the gate
+		}
+		csilog.LogInfoS(ctx, "mounted MD device already serving the volume; returning it unchanged", "mdDeviceName", device.Name, "mountPath", mountPath)
+		if formatted {
+			err = k8sClient.BumpObservedGenerations(ctx, volumeID, localNodeID, device.Name, true)
+			if err != nil {
+				csilog.LogErrorS(ctx, err, "generation bump failed; leaving the possibly mounted array running", "mdDeviceName", device.Name)
+
+				return "", err
+			}
+		}
+
+		return device.Name, nil
+	}
+	// `mdadm --assemble` to a fresh /dev/{md,ms}N fails with "Found some drive
+	// for an array that is already active" while a dead array claims a member.
+	err = StopMDDevicesForVolume(ctx, volumeID)
+	if err != nil {
+		return "", err
+	}
+
+	eligible := slices.Concat(localPartitions, nonEmptyPartitions)
+	if formatted {
+		eligible, err = evaluateFreshnessGate(ctx, volumeCR, eligible)
+		if err != nil {
+			return "", err
 		}
 	}
 
-	// add remote partitions to assemble
-	for _, partition := range nonEmptyPartitions {
+	allPartitionPaths := make([]string, 0, len(eligible))
+	allPartitionUUIDs := make([]string, 0, len(eligible))
+	for idx := range eligible {
+		partition := &eligible[idx] // by pointer: the gate memoized its reading on the element
 		if partition.MDUUID != "" && !volumeid.IsMDUUIDMatch(partition.MDUUID, mdDeviceUUID) {
 			csilog.LogErrorS(ctx, nil, "MDUUID mismatch, skipping partition", "partitionMDUUID", partition.MDUUID, "mdDeviceUUID", mdDeviceUUID)
 			continue
 		}
+		superblock, examineErr := partition.ExamineMDSuperblock(ctx)
+		if examineErr != nil {
+			return "", fmt.Errorf("%w: %w", ErrExamineMDSuperblockFailed, examineErr)
+		}
+		if superblock.EventsCounter == blkid.MDEventsCounterEmpty {
+			continue
+		}
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
-		allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(partition, localNodeID))
+		allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(*partition, localNodeID))
 	}
 	if len(allPartitionPaths) == 0 {
 		return "", fmt.Errorf("%w: no partitions to assemble", volumeid.ErrInvalidVolumeID)
@@ -494,6 +532,17 @@ func AssembleMDDevice(
 		return "", err
 	}
 	csilog.LogInfoS(ctx, "assembled MD device", "partitions", allPartitionUUIDs)
+
+	err = k8sClient.BumpObservedGenerations(ctx, volumeID, localNodeID, mdDeviceName, true)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "generation bump failed; stopping the freshly assembled array", "mdDeviceName", mdDeviceName)
+		stopErr := mdraid.Stop(ctx, mdDeviceName)
+		if stopErr != nil {
+			csilog.LogErrorS(ctx, stopErr, "failed to stop MD device after the bump failure", "mdDeviceName", mdDeviceName)
+		}
+
+		return "", fmt.Errorf("assembly recorded no freshness bump: %w", err)
+	}
 
 	return mdDeviceName, nil
 }

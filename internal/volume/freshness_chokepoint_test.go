@@ -1,0 +1,289 @@
+// Copyright 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package volume //nolint:testpackage // patches unexported collaborators
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/agiledragon/gomonkey/v2"
+	mountutils "k8s.io/mount-utils"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+)
+
+var errBumpInjected = errors.New("bump: etcd down")
+
+// chokepointRecord records which destructive collaborators the choke point reached.
+type chokepointRecord struct {
+	assembled bool
+	stopped   bool
+	bumped    bool
+}
+
+// patchChokepoint stubs the choke point's collaborators: CR read, device scan,
+// mount table (empty), mdadm, bump; the local candidate reads as a complete
+// stripe-1 member.
+func patchChokepoint(t *testing.T, volumeCR *meshstorv1.MeshStorVolume, liveDevices []blkid.DeviceInfo, bumpErr error) *chokepointRecord {
+	t.Helper()
+	record := &chokepointRecord{}
+	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: activeMember(1, 1)})
+	withFakeMountPoints(t, nil)
+	patches := gomonkey.ApplyMethodFunc(&k8s.Client{}, "GetVolume",
+		func(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) { return volumeCR, nil })
+	patches.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) { return liveDevices, nil })
+	patches.ApplyFunc(mdraid.Assemble,
+		func(_ context.Context, _ string, _ []string) error { record.assembled = true; return nil })
+	patches.ApplyFunc(mdraid.Stop,
+		func(_ context.Context, _ string) error { record.stopped = true; return nil })
+	patches.ApplyFunc(UnmountMDDevice,
+		func(_ context.Context, _ string) error { return nil })
+	patches.ApplyFunc(mdraid.CalculateNextDeviceName, func(_ string) string { return "ms201" })
+	patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations",
+		func(_ context.Context, _ string, _ string, _ string, _ bool) error {
+			record.bumped = true
+
+			return bumpErr
+		})
+	t.Cleanup(patches.Reset)
+
+	return record
+}
+
+// healthyMDDevice is an assembled array of the fixture volume with one in_sync member.
+func healthyMDDevice() blkid.DeviceInfo {
+	return blkid.DeviceInfo{
+		Name: "ms200", DeviceType: blkid.TypeMD10,
+		MDUUID:    "77777801-6223-44a4-9b2a-07d927c803a7",
+		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+	}
+}
+
+// stageHealthyMDDevice mounts healthyMDDevice at a staging path: an array a
+// previous call assembled, bumped and returned, now serving.
+func stageHealthyMDDevice(t *testing.T) {
+	t.Helper()
+	withFakeMountPoints(t, []mountutils.MountPoint{{Device: "/dev/ms200", Path: "/var/lib/kubelet/plugins/meshstor/staging/pvc-00b37c01/globalmount"}})
+}
+
+func assembleFixture(volumeCR *meshstorv1.MeshStorVolume) (string, error) {
+	return AssembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, "md", "internal",
+		[]blkid.DeviceInfo{candidateWithUUID(uuidA)}, nil)
+}
+
+// A caller on a node that is not the owner fails closed before any destructive action.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointRefusesNonOwner(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 1)
+	volumeCR.Status.NodeName = "node-other"
+	record := patchChokepoint(t, volumeCR, nil, nil)
+
+	_, err := assembleFixture(volumeCR)
+	if !errors.Is(err, k8s.ErrNotVolumeOwner) {
+		t.Fatalf("err = %v, want ErrNotVolumeOwner", err)
+	}
+	if record.assembled || record.stopped {
+		t.Fatal("non-owner call must not touch devices")
+	}
+}
+
+// A mounted healthy array is serving a pod: it is returned unchanged, never
+// stopped, even when the caller arrived with a stale device snapshot; a
+// formatted volume still records the assembly epoch.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointReturnsMountedArrayUnstopped(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 1)
+	record := patchChokepoint(t, volumeCR, []blkid.DeviceInfo{healthyMDDevice()}, nil)
+	stageHealthyMDDevice(t)
+
+	mdDeviceName, err := assembleFixture(volumeCR)
+	if err != nil {
+		t.Fatalf("healthy early-exit errored: %v", err)
+	}
+	if mdDeviceName != "ms200" {
+		t.Fatalf("mdDeviceName = %q, want existing ms200", mdDeviceName)
+	}
+	if record.stopped || record.assembled {
+		t.Fatal("healthy array must be returned unchanged, not stopped/reassembled")
+	}
+	if !record.bumped {
+		t.Fatal("healthy early-exit on a formatted volume must record the assembly epoch (bump)")
+	}
+}
+
+// The mounted early-exit fails closed when its bump fails but never stops the
+// serving array.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointMountedArrayBumpFailureDoesNotStop(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 1)
+	record := patchChokepoint(t, volumeCR, []blkid.DeviceInfo{healthyMDDevice()}, errBumpInjected)
+	stageHealthyMDDevice(t)
+
+	_, err := assembleFixture(volumeCR)
+	if !errors.Is(err, errBumpInjected) {
+		t.Fatalf("err = %v, want the bump error", err)
+	}
+	if record.stopped {
+		t.Fatal("a mounted array must never be stopped on bump failure")
+	}
+}
+
+// A never-formatted volume has no epoch to record: the mounted array comes back
+// with no bump, no stop, no reassembly.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointMountedArrayNeverFormattedSkipsBump(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 1)
+	volumeCR.Spec.FormattedAt = nil
+	record := patchChokepoint(t, volumeCR, []blkid.DeviceInfo{healthyMDDevice()}, nil)
+	stageHealthyMDDevice(t)
+
+	mdDeviceName, err := assembleFixture(volumeCR)
+	if err != nil {
+		t.Fatalf("never-formatted healthy early-exit errored: %v", err)
+	}
+	if mdDeviceName != "ms200" {
+		t.Fatalf("mdDeviceName = %q, want existing ms200", mdDeviceName)
+	}
+	if record.bumped || record.stopped || record.assembled {
+		t.Fatalf("never-formatted healthy early-exit must not bump/stop/reassemble, got %+v", record)
+	}
+}
+
+// A healthy array nobody serves from (udev auto-assembly, or a crash between
+// assemble and bump) is not trusted: it is stopped and its members re-judged
+// by the gate and by mdadm's events comparison.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointReassemblesAnUnmountedArray(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 1)
+	record := patchChokepoint(t, volumeCR, []blkid.DeviceInfo{healthyMDDevice()}, nil)
+
+	mdDeviceName, err := assembleFixture(volumeCR)
+	if err != nil {
+		t.Fatalf("unmounted array reassembly errored: %v", err)
+	}
+	if mdDeviceName != "ms201" {
+		t.Fatalf("mdDeviceName = %q, want the fresh ms201", mdDeviceName)
+	}
+	if !record.stopped || !record.assembled || !record.bumped {
+		t.Fatalf("want stop+assemble+bump, got %+v", record)
+	}
+}
+
+// THE udev repro: the first partition the kernel saw was auto-assembled into a
+// running array, but the stripe's ceiling lives on an unreachable member. The
+// stale array is torn down and fenced, never returned or bumped.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointFencesAnUnmountedArrayBehindTheCeiling(t *testing.T) {
+	volumeCR := gateVolumeCR(0, 1)
+	record := patchChokepoint(t, volumeCR, []blkid.DeviceInfo{healthyMDDevice()}, nil)
+
+	_, err := assembleFixture(volumeCR)
+	if !errors.Is(err, ErrFreshnessFenced) {
+		t.Fatalf("err = %v, want ErrFreshnessFenced", err)
+	}
+	if !record.stopped {
+		t.Fatal("the auto-assembled stale array must be stopped")
+	}
+	if record.assembled || record.bumped {
+		t.Fatalf("a fenced volume must neither assemble nor bump, got %+v", record)
+	}
+}
+
+// A failing bump stops the freshly assembled array and fails closed: nothing
+// may serve I/O before its epoch is recorded.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointStopsArrayOnBumpFailure(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 1)
+	record := patchChokepoint(t, volumeCR, nil, errBumpInjected)
+
+	_, err := assembleFixture(volumeCR)
+	if !errors.Is(err, errBumpInjected) {
+		t.Fatalf("err = %v, want the bump error", err)
+	}
+	if !record.assembled || !record.bumped || !record.stopped {
+		t.Fatalf("want assemble+bump+stop, got %+v", record)
+	}
+}
+
+// The fence: the stripe's ceiling witness is unreachable, so mdadm is never
+// reached. A dead pre-existing array is still stopped first, so a witness it
+// holds hostage is free for the caller's next retry.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointFencesBeforeAssembling(t *testing.T) {
+	volumeCR := gateVolumeCR(0, 1)
+	deadMD := healthyMDDevice()
+	deadMD.Name = "ms199"
+	deadMD.MDMembers = map[string]string{"nvme0n1p1": "faulty"}
+	record := patchChokepoint(t, volumeCR, []blkid.DeviceInfo{deadMD}, nil)
+
+	_, err := assembleFixture(volumeCR)
+	if !errors.Is(err, ErrFreshnessFenced) {
+		t.Fatalf("err = %v, want ErrFreshnessFenced", err)
+	}
+	if record.assembled {
+		t.Fatal("fenced volume must never reach mdadm")
+	}
+	if !record.stopped {
+		t.Fatal("dead array must be stopped before the gate fences")
+	}
+}
+
+// A never-formatted volume has nothing to protect: the gate is skipped.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointBypassesGateForNeverFormatted(t *testing.T) {
+	volumeCR := gateVolumeCR(0, 1)
+	volumeCR.Spec.FormattedAt = nil
+	record := patchChokepoint(t, volumeCR, nil, nil)
+
+	_, err := assembleFixture(volumeCR)
+	if err != nil {
+		t.Fatalf("never-formatted bypass errored: %v", err)
+	}
+	if !record.assembled {
+		t.Fatal("never-formatted volume must assemble without fencing")
+	}
+}
+
+// The NodePublish self-heal path inherits the fence as a typed error.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReassembleMDDeviceInheritsFence(t *testing.T) {
+	volumeCR := gateVolumeCR(0, 1) // the fresher remote copy never connects
+	patchChokepoint(t, volumeCR, nil, nil)
+	patches := gomonkey.ApplyFunc(nodeinfo.ListNodes,
+		func(_ context.Context, _ *k8s.Client, _ string) (map[string]nodeinfo.NodeInfo, error) {
+			return map[string]nodeinfo.NodeInfo{}, nil
+		})
+	patches.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			return nil, nil, nil
+		})
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{candidateWithUUID(uuidA)}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name)
+	if !errors.Is(err, ErrFreshnessFenced) {
+		t.Fatalf("self-heal must inherit the fence: err = %v", err)
+	}
+}

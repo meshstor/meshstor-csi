@@ -20,6 +20,7 @@ import (
 
 func AddImportedPartitions(
 	ctx context.Context,
+	k8sClient *k8s.Client,
 	volumeCRs []meshstorv1.MeshStorVolume,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
@@ -58,6 +59,7 @@ func AddImportedPartitions(
 		}
 		_, err = AssembleMDDevice(
 			volCtx,
+			k8sClient,
 			localNodeID,
 			volumeID,
 			k8s.EffectiveSubsystem(volumeCR),

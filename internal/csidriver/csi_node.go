@@ -212,6 +212,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if len(nonEmptyPartitions) > 0 || (volume.HasAllLocalPartitions(volumeCR, localPartitions) && !isLocalPartitionsMDEventsCounterEmpty) {
 		mdDeviceName, err = volume.AssembleMDDevice(
 			ctx,
+			n.k8sClient,
 			n.nodeID,
 			req.GetVolumeId(),
 			k8s.EffectiveSubsystem(volumeCR),

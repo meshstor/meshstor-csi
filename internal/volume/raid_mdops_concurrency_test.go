@@ -12,6 +12,9 @@ import (
 
 	"github.com/agiledragon/gomonkey/v2"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volume"
@@ -138,6 +141,20 @@ func TestAssembleMDDevice_ConcurrentCallsGetUniqueNames(t *testing.T) {
 	patches.ApplyFunc(nvmeof.NicePartitionName, func(_ blkid.DeviceInfo, _ string) string {
 		return "x"
 	})
+	// The choke point reads a fresh CR, re-verifies live state and records a
+	// bump: an owned never-formatted CR, no live devices, a no-op bump.
+	patches.ApplyMethodFunc(&k8s.Client{}, "GetVolume", func(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) {
+		volumeCR := &meshstorv1.MeshStorVolume{}
+		volumeCR.Status.NodeName = "local-node"
+
+		return volumeCR, nil
+	})
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return nil, nil
+	})
+	patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations", func(_ context.Context, _ string, _ string, _ string, _ bool) error {
+		return nil
+	})
 	patches.ApplyFunc(mdraid.CalculateNextDeviceName, nextNameFromRegistry(&regMu, materialized))
 	patches.ApplyFunc(mdraid.Assemble, func(_ context.Context, deviceName string, _ []string) error {
 		time.Sleep(50 * time.Millisecond)
@@ -151,7 +168,7 @@ func TestAssembleMDDevice_ConcurrentCallsGetUniqueNames(t *testing.T) {
 	nonEmptyPartitions := []blkid.DeviceInfo{{Name: "x", MDUUID: "test-md-uuid"}}
 
 	names := runConcurrentAllocations(t, 8, func() (string, error) {
-		return volume.AssembleMDDevice(ctx, "local-node", "vol", "md", "internal", nil, nonEmptyPartitions)
+		return volume.AssembleMDDevice(ctx, &k8s.Client{}, "local-node", "vol", "md", "internal", nil, nonEmptyPartitions)
 	})
 
 	assertUniqueNames(t, names)
