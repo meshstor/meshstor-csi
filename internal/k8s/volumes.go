@@ -391,11 +391,12 @@ func buildObservedSnapshot(
 	observed := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
 	members := make([]blkid.DeviceInfo, 0, len(latest.Status.Partitions))
 	for _, entry := range FilterObservedPartitions(latest.Status.Partitions) {
-		partitionSlot, partitionStripe := -1, -1
+		slot, stripe := entry.Slot, entry.Stripe
 		newState := ""
 		member, partitionFound := matchLiveMember(devices, mdDeviceName, entry.PartitionUUID)
 		if partitionFound {
-			partitionSlot, partitionStripe = member.Slot, member.Stripe
+			slot = carryForwardObserved(member.Slot, entry.Slot, 0)
+			stripe = carryForwardObserved(member.Stripe, entry.Stripe, 1)
 			newState = observedMemberState(ctx, mdDeviceName, member.MDState)
 		}
 		if !partitionFound && slices.Contains(MountedPartitionStates, entry.State) {
@@ -428,8 +429,8 @@ func buildObservedSnapshot(
 			NodeID:            entry.NodeID,
 			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
 			State:             newState,
-			Slot:              carryForwardObserved(partitionSlot, entry.Slot, 0),
-			Stripe:            carryForwardObserved(partitionStripe, entry.Stripe, 1),
+			Slot:              slot,
+			Stripe:            stripe,
 			Generation:        entry.Generation,
 			UpdatedAt:         updatedAt,
 		})
@@ -452,17 +453,18 @@ func buildObservedSnapshot(
 		if !slices.Contains(ReplacedPartitionStates, entry.State) {
 			continue
 		}
-		partitionSlot, partitionStripe := -1, -1
+		slot, stripe := entry.Slot, entry.Stripe
 		member, partitionFound := matchLiveMember(devices, mdDeviceName, entry.PartitionUUID)
 		if partitionFound {
-			partitionSlot, partitionStripe = member.Slot, member.Stripe
+			slot = carryForwardObserved(member.Slot, entry.Slot, 0)
+			stripe = carryForwardObserved(member.Stripe, entry.Stripe, 1)
 		}
 		members = append(members, member)
 		observed = append(observed, meshstorv1.MeshStorVolumePartition{
 			NodeID:            entry.NodeID,
 			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
-			Slot:              carryForwardObserved(partitionSlot, entry.Slot, 0),
-			Stripe:            carryForwardObserved(partitionStripe, entry.Stripe, 1),
+			Slot:              slot,
+			Stripe:            stripe,
 			Generation:        entry.Generation,
 		})
 	}
@@ -539,10 +541,10 @@ func observedMemberState(ctx context.Context, mdDeviceName string, mdState strin
 // carried-forward partition field (Slot, Stripe). A fresh reading >= minReliable
 // is authoritative and written as-is (reliable -> reliable updates are fine). An
 // unreliable fresh reading (< minReliable — the -1 sentinel from an unpositioned,
-// syncing, or unreadable-geometry member, or a member not matched this tick) must
-// never overwrite a stored reliable value: the stored value is carried forward
-// when it holds one, otherwise the field clears to nil/absent. Slots are 0-based
-// (minReliable=0); Stripe mirror columns are 1-based (minReliable=1).
+// syncing, or unreadable-geometry member) must never overwrite a stored reliable
+// value: the stored value is carried forward when it holds one, otherwise the
+// field clears to nil/absent. Slots are 0-based (minReliable=0); Stripe mirror
+// columns are 1-based (minReliable=1).
 func carryForwardObserved(fresh int, stored *int, minReliable int) *int {
 	if fresh >= minReliable {
 		return &fresh
