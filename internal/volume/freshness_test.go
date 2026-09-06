@@ -73,10 +73,10 @@ func candidateWithUUID(partitionUUID string) blkid.DeviceInfo {
 // stripe on a stripeWidth-wide array of fixtureCopies mirrors.
 func activeMember(stripe, stripeWidth int) blkid.MDSuperblock {
 	return blkid.MDSuperblock{
-		EventsCounter: "42",
-		Role:          fmt.Sprintf("Active device %d", (stripe-1)*fixtureCopies),
-		RaidDisks:     fixtureCopies * stripeWidth,
-		Copies:        fixtureCopies,
+		Events:    42,
+		Role:      fmt.Sprintf("Active device %d", (stripe-1)*fixtureCopies),
+		RaidDisks: fixtureCopies * stripeWidth,
+		Copies:    fixtureCopies,
 	}
 }
 
@@ -90,7 +90,7 @@ func patchExamine(t *testing.T, readings map[string]blkid.MDSuperblock) *int {
 			calls++
 			superblock, found := readings[device.PartitionUUID]
 			if !found {
-				return blkid.MDSuperblock{EventsCounter: blkid.MDEventsCounterUnknown}, errExamine
+				return blkid.MDSuperblock{Events: blkid.EventsUnknown}, errExamine
 			}
 
 			return superblock, nil
@@ -131,13 +131,29 @@ func TestGatePassesAtTieWithDataBearingLocalWitness(t *testing.T) {
 	}
 }
 
+// Rule (c), events half: an unknown counter never witnesses, even at the
+// ceiling: it is neither data-bearing nor blank.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestGateRejectsUnknownWitness(t *testing.T) {
+	unknown := activeMember(1, 1)
+	unknown.Events = blkid.EventsUnknown
+	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: unknown})
+	volumeCR := gateVolumeCR(1, 1)
+
+	_, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA)})
+	if !errors.Is(err, ErrFreshnessFenced) {
+		t.Fatalf("err = %v, want ErrFreshnessFenced", err)
+	}
+}
+
 // Rule (c), events half: a blank partition (NSID-reuse successor) never
 // witnesses, even at the ceiling.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
 func TestGateRejectsBlankWitness(t *testing.T) {
 	blank := activeMember(1, 1)
-	blank.EventsCounter = blkid.MDEventsCounterEmpty
+	blank.Events = 0
 	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: blank})
 	volumeCR := gateVolumeCR(1, 1)
 

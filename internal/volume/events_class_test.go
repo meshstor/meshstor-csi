@@ -1,0 +1,113 @@
+// Copyright 2026 Mykola Marzhan
+// SPDX-License-Identifier: Apache-2.0
+
+package volume //nolint:testpackage // patches unexported collaborators
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/agiledragon/gomonkey/v2"
+
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+)
+
+// reconnectedRemote is the node-other member of the fixture volume, back on
+// the NVMe-oF transport and free of holders.
+func reconnectedRemote() blkid.DeviceInfo {
+	remote := candidateWithUUID(uuidB)
+	remote.Name = "nvme1n1p1"
+	remote.NVMEoFQualifiedName = "nqn.2025-12.io.meshstor:tcp:node-other:node-this"
+
+	return remote
+}
+
+// memberWithEvents is a complete stripe-1 superblock at the given events counter.
+func memberWithEvents(events int) blkid.MDSuperblock {
+	superblock := activeMember(1, 1)
+	superblock.Events = events
+
+	return superblock
+}
+
+// eventsClasses is the three-way reading of a member: data-bearing, dataless
+// (a superblock that never ran, or no superblock at all), and unknown, which
+// is neither and must never be treated as fresh.
+func eventsClasses() []struct {
+	name     string
+	events   int
+	hasData  bool
+	dataless bool
+} {
+	return []struct {
+		name     string
+		events   int
+		hasData  bool
+		dataless bool
+	}{
+		{name: "data-bearing", events: 42, hasData: true},
+		{name: "never ran", events: 0, dataless: true},
+		{name: "no superblock", events: blkid.EventsNone, dataless: true},
+		{name: "unknown", events: blkid.EventsUnknown},
+	}
+}
+
+// The transport split routes a connected remote by its events: data-bearing to
+// nonEmpty, dataless to empty, unknown to neither (a foreign superblock must
+// be neither assembled nor overwritten as a fresh spare).
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestConnectRemotePartitionsSplitsByEvents(t *testing.T) {
+	for _, class := range eventsClasses() {
+		t.Run(class.name, func(t *testing.T) {
+			volumeCR := gateVolumeCR(1, 1)
+			remote := reconnectedRemote()
+			remote.NVMEoFNamespaceID = 2
+			patches := gomonkey.ApplyFunc(ImportPartitions,
+				func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo) error {
+					return nil
+				})
+			patches.ApplyFunc(devicecache.GetDevices,
+				func(_ context.Context) ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{remote}, nil })
+			patches.ApplyFunc(nvmeof.MeasureControllerLatency,
+				func(_ context.Context, _ string) (time.Duration, error) { return 0, nil })
+			t.Cleanup(patches.Reset)
+			patchExamine(t, map[string]blkid.MDSuperblock{uuidB: memberWithEvents(class.events)})
+
+			empty, nonEmpty, err := ConnectRemotePartitions(context.Background(), []meshstorv1.MeshStorVolume{*volumeCR}, "node-this", nil)
+			if err != nil {
+				t.Fatalf("ConnectRemotePartitions() err = %v", err)
+			}
+			if (len(nonEmpty) == 1) != class.hasData || (len(empty) == 1) != class.dataless {
+				t.Fatalf("split for Events %d = empty %d, nonEmpty %d; want dataless %v, data-bearing %v",
+					class.events, len(empty), len(nonEmpty), class.dataless, class.hasData)
+			}
+		})
+	}
+}
+
+// The NodeStage local check treats a member as empty only when it is
+// dataless; an unknown counter keeps the create path closed.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestIsLocalPartitionsMDEventsCounterEmpty(t *testing.T) {
+	for _, class := range eventsClasses() {
+		t.Run(class.name, func(t *testing.T) {
+			volumeCR := gateVolumeCR(1, 1)
+			patchExamine(t, map[string]blkid.MDSuperblock{uuidA: memberWithEvents(class.events)})
+
+			empty, err := IsLocalPartitionsMDEventsCounterEmpty(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA)})
+			if err != nil {
+				t.Fatalf("IsLocalPartitionsMDEventsCounterEmpty() err = %v", err)
+			}
+			if empty != class.dataless {
+				t.Fatalf("empty = %v for Events %d, want %v", empty, class.events, class.dataless)
+			}
+		})
+	}
+}

@@ -232,10 +232,11 @@ func TestMDSysfsSubdir(t *testing.T) {
 func TestParseMDExamine(t *testing.T) {
 	t.Parallel()
 
-	// Real mdadm v4.6 --examine shapes. Events 0 or absent means no data was
-	// ever written; a Recovery Offset line marks a partial copy whatever the
-	// role, because the kernel writes MD_FEATURE_RECOVERY_OFFSET only while
-	// the member's In_sync flag is clear.
+	// Real mdadm v4.6 --examine shapes. Events 0 means no data was ever
+	// written; an absent or non-decimal Events line (v0.90 prints hi.lo) is
+	// unknown, never blank; a Recovery Offset line marks a partial copy
+	// whatever the role, because the kernel writes MD_FEATURE_RECOVERY_OFFSET
+	// only while the member's In_sync flag is clear.
 	testCases := []struct {
 		name   string
 		output string
@@ -244,32 +245,37 @@ func TestParseMDExamine(t *testing.T) {
 		{
 			name:   "active_in_sync",
 			output: "        Version : 1.2\n    Feature Map : 0x1\n         Events : 42\n   Device Role : Active device 1\n",
-			want:   MDSuperblock{EventsCounter: "42", Role: "Active device 1"},
+			want:   MDSuperblock{Events: 42, Role: "Active device 1"},
 		},
 		{
 			name:   "active_mid_recovery",
 			output: "    Feature Map : 0x3\nRecovery Offset : 12574720 sectors\n         Events : 42\n   Device Role : Active device 1\n",
-			want:   MDSuperblock{EventsCounter: "42", RecoveryOffset: true, Role: "Active device 1"},
+			want:   MDSuperblock{Events: 42, RecoveryOffset: true, Role: "Active device 1"},
 		},
 		{
 			name:   "completed_replacement",
 			output: "    Feature Map : 0x11\n         Events : 42\n   Device Role : Replacement device 1\n",
-			want:   MDSuperblock{EventsCounter: "42", Role: "Replacement device 1"},
+			want:   MDSuperblock{Events: 42, Role: "Replacement device 1"},
 		},
 		{
 			name:   "spare",
 			output: "    Feature Map : 0x0\n         Events : 7\n   Device Role : spare\n",
-			want:   MDSuperblock{EventsCounter: "7", Role: "spare"},
+			want:   MDSuperblock{Events: 7, Role: "spare"},
 		},
 		{
 			name:   "events_zero",
 			output: "         Events : 0\n   Device Role : Active device 0\n",
-			want:   MDSuperblock{EventsCounter: MDEventsCounterEmpty, Role: "Active device 0"},
+			want:   MDSuperblock{Events: 0, Role: "Active device 0"},
 		},
 		{
 			name:   "events_missing",
 			output: "        Version : 1.2\n",
-			want:   MDSuperblock{EventsCounter: MDEventsCounterEmpty},
+			want:   MDSuperblock{Events: EventsUnknown},
+		},
+		{
+			name:   "events_unparseable",
+			output: "        Version : 0.90.00\n         Events : 0.28\n",
+			want:   MDSuperblock{Events: EventsUnknown},
 		},
 	}
 	for _, testCase := range testCases {
@@ -279,6 +285,32 @@ func TestParseMDExamine(t *testing.T) {
 			got := parseMDExamine([]byte(testCase.output))
 			if got != testCase.want {
 				t.Fatalf("parseMDExamine() = %+v, want %+v", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestMDSuperblockIsEmpty(t *testing.T) {
+	t.Parallel()
+
+	// Dataless is "nothing on the media" or "a superblock that never ran"; an
+	// unknown counter is neither, so it can never be treated as fresh.
+	testCases := []struct {
+		name   string
+		events int
+		want   bool
+	}{
+		{name: "data_bearing", events: 42, want: false},
+		{name: "never_ran", events: 0, want: true},
+		{name: "no_superblock", events: EventsNone, want: true},
+		{name: "unknown", events: EventsUnknown, want: false},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			got := MDSuperblock{Events: testCase.events}.IsEmpty()
+			if got != testCase.want {
+				t.Fatalf("IsEmpty() = %v for Events %d, want %v", got, testCase.events, testCase.want)
 			}
 		})
 	}
@@ -328,8 +360,8 @@ func TestGetSuperblockStripe(t *testing.T) {
 	// replicaCount=1 volume is raid1 with 2 raid devices (sw=1) or raid10 n2
 	// with 4 (sw=2). Passing Spec.ReplicaCount through as copies would mis-map
 	// every role of every rc=1 volume, and this table is what catches that.
-	raid1 := MDSuperblock{EventsCounter: "42", RaidDisks: 2, Copies: 2}
-	raid10 := MDSuperblock{EventsCounter: "42", RaidDisks: 4, Copies: 2}
+	raid1 := MDSuperblock{Events: 42, RaidDisks: 2, Copies: 2}
+	raid10 := MDSuperblock{Events: 42, RaidDisks: 4, Copies: 2}
 	testCases := []struct {
 		name       string
 		superblock MDSuperblock
@@ -346,14 +378,14 @@ func TestGetSuperblockStripe(t *testing.T) {
 		{name: "replacement_maps_to_its_role", superblock: raid10, role: "Replacement device 3", raidDisks: 4, copies: 2, want: 2},
 		{name: "spare_has_no_stripe", superblock: raid10, role: "spare", raidDisks: 4, copies: 2, want: StripeNone},
 		{name: "journal_has_no_stripe", superblock: raid10, role: "Journal", raidDisks: 4, copies: 2, want: StripeNone},
-		{name: "blank_device_has_no_stripe", superblock: MDSuperblock{EventsCounter: MDEventsCounterEmpty}, raidDisks: 2, copies: 2, want: StripeNone},
+		{name: "blank_device_has_no_stripe", superblock: MDSuperblock{Events: EventsNone}, raidDisks: 2, copies: 2, want: StripeNone},
 		{name: "role_beyond_geometry_has_no_stripe", superblock: raid1, role: "Active device 7", raidDisks: 2, copies: 2, want: StripeNone},
 		{name: "garbage_role_has_no_stripe", superblock: raid1, role: "Active banana", raidDisks: 2, copies: 2, want: StripeNone},
 		{name: "trailing_token_has_no_stripe", superblock: raid1, role: "Active device 2 3", raidDisks: 2, copies: 2, want: StripeNone},
 		{name: "unknown_form_has_no_stripe", superblock: raid1, role: "Standby device 1", raidDisks: 2, copies: 2, want: StripeNone},
 		{name: "other_device_count_has_no_stripe", superblock: raid10, role: "Active device 0", raidDisks: 6, copies: 2, want: StripeNone},
 		{name: "other_mirror_depth_has_no_stripe", superblock: raid10, role: "Active device 0", raidDisks: 4, copies: 4, want: StripeNone},
-		{name: "unrecognized_geometry_has_no_stripe", superblock: MDSuperblock{EventsCounter: "42", RaidDisks: 4}, role: "Active device 0", raidDisks: 4, copies: 2, want: StripeNone},
+		{name: "unrecognized_geometry_has_no_stripe", superblock: MDSuperblock{Events: 42, RaidDisks: 4}, role: "Active device 0", raidDisks: 4, copies: 2, want: StripeNone},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -393,7 +425,7 @@ func TestIsIncompleteReplacement(t *testing.T) { //nolint:paralleltest,tparallel
 			})
 			defer patches.Reset()
 
-			device := DeviceInfo{Name: "nvme9n1p1", mdSuperblock: MDSuperblock{EventsCounter: MDEventsCounterUnknown}}
+			device := DeviceInfo{Name: "nvme9n1p1"}
 			got := device.IsIncompleteReplacement(t.Context())
 			if got != testCase.want {
 				t.Fatalf("IsIncompleteReplacement() = %v, want %v", got, testCase.want)
@@ -408,7 +440,7 @@ func TestIsIncompleteReplacement_ExamineFailureFailsOpen(t *testing.T) { //nolin
 	})
 	defer patches.Reset()
 
-	device := DeviceInfo{Name: "nvme9n1p1", mdSuperblock: MDSuperblock{EventsCounter: MDEventsCounterUnknown}}
+	device := DeviceInfo{Name: "nvme9n1p1"}
 	if device.IsIncompleteReplacement(t.Context()) {
 		t.Fatal("IsIncompleteReplacement() = true on an examine failure, want false: a transient error must never drop a re-add candidate")
 	}
@@ -424,12 +456,12 @@ func TestIsIncompleteReplacement_ReadsTheMediaNotTheMemo(t *testing.T) { //nolin
 	defer patches.Reset()
 	patchProbe(patches, make([]byte, mdSuperblockProbeSize), nil)
 
-	device := DeviceInfo{Name: "nvme9n1p1", mdSuperblock: MDSuperblock{EventsCounter: "42", RecoveryOffset: true, Role: "Replacement device 1"}}
+	device := DeviceInfo{Name: "nvme9n1p1", mdSuperblock: &MDSuperblock{Events: 42, RecoveryOffset: true, Role: "Replacement device 1"}}
 	if device.IsIncompleteReplacement(t.Context()) {
 		t.Fatal("IsIncompleteReplacement() = true from the memoized reading, want false: the media is blank now")
 	}
-	if device.mdSuperblock.EventsCounter != MDEventsCounterEmpty {
-		t.Fatalf("mdSuperblock.EventsCounter = %q after the re-read, want %q", device.mdSuperblock.EventsCounter, MDEventsCounterEmpty)
+	if device.mdSuperblock == nil || device.mdSuperblock.Events != EventsNone {
+		t.Fatalf("mdSuperblock = %+v after the re-read, want the no-superblock reading memoized", device.mdSuperblock)
 	}
 }
 
@@ -480,16 +512,16 @@ func TestExamineMDSuperblock_UnreadableSuperblockIsUnknown(t *testing.T) { //nol
 	defer patches.Reset()
 	patchProbe(patches, nil, errTestIO)
 
-	device := DeviceInfo{Name: "nvme9n1p1", mdSuperblock: MDSuperblock{EventsCounter: MDEventsCounterUnknown}}
+	device := DeviceInfo{Name: "nvme9n1p1"}
 	superblock, err := device.ExamineMDSuperblock(t.Context())
 	if !errors.Is(err, ErrSuperblockUnreadable) || !errors.Is(err, errTestIO) {
 		t.Fatalf("ExamineMDSuperblock() err = %v, want ErrSuperblockUnreadable wrapping the read error", err)
 	}
-	if superblock.EventsCounter != MDEventsCounterUnknown {
-		t.Fatalf("ExamineMDSuperblock() = %q, want %q (an unreadable member must never be classified empty)", superblock.EventsCounter, MDEventsCounterUnknown)
+	if superblock.Events != EventsUnknown {
+		t.Fatalf("ExamineMDSuperblock().Events = %d, want EventsUnknown (an unreadable member must never be classified empty)", superblock.Events)
 	}
-	if device.mdSuperblock.EventsCounter != MDEventsCounterUnknown {
-		t.Fatalf("mdSuperblock.EventsCounter memoized as %q after a failed read, want %q", device.mdSuperblock.EventsCounter, MDEventsCounterUnknown)
+	if device.mdSuperblock != nil {
+		t.Fatalf("mdSuperblock memoized as %+v after a failed read, want nil", device.mdSuperblock)
 	}
 }
 
@@ -500,19 +532,19 @@ func TestExamineMDSuperblock_NoSuperblockNoMagicIsEmpty(t *testing.T) { //nolint
 	defer patches.Reset()
 	invoked := patchProbe(patches, make([]byte, mdSuperblockProbeSize), nil)
 
-	device := DeviceInfo{Name: "nvme9n1p1", mdSuperblock: MDSuperblock{EventsCounter: MDEventsCounterUnknown}}
+	device := DeviceInfo{Name: "nvme9n1p1"}
 	superblock, err := device.ExamineMDSuperblock(t.Context())
 	if err != nil {
 		t.Fatalf("ExamineMDSuperblock() err = %v, want nil", err)
 	}
-	if superblock.EventsCounter != MDEventsCounterEmpty {
-		t.Fatalf("ExamineMDSuperblock() = %q, want %q", superblock.EventsCounter, MDEventsCounterEmpty)
+	if superblock.Events != EventsNone {
+		t.Fatalf("ExamineMDSuperblock().Events = %d, want EventsNone (no superblock on the media)", superblock.Events)
 	}
 	if !*invoked {
 		t.Fatal("readMediaRegion not invoked: mdadm's message alone must not certify a device empty")
 	}
-	if device.mdSuperblock.EventsCounter != MDEventsCounterEmpty {
-		t.Fatalf("mdSuperblock.EventsCounter = %q, want %q memoized", device.mdSuperblock.EventsCounter, MDEventsCounterEmpty)
+	if device.mdSuperblock == nil || device.mdSuperblock.Events != EventsNone {
+		t.Fatalf("mdSuperblock = %+v, want the no-superblock reading memoized", device.mdSuperblock)
 	}
 }
 
@@ -529,16 +561,16 @@ func TestExamineMDSuperblock_NoSuperblockButMagicIsUnknown(t *testing.T) { //nol
 	defer patches.Reset()
 	patchProbe(patches, mdMagicRegion(), nil)
 
-	device := DeviceInfo{Name: "nvme9n1p1", mdSuperblock: MDSuperblock{EventsCounter: MDEventsCounterUnknown}}
+	device := DeviceInfo{Name: "nvme9n1p1"}
 	superblock, err := device.ExamineMDSuperblock(t.Context())
 	if !errors.Is(err, ErrSuperblockMagicPresent) {
 		t.Fatalf("ExamineMDSuperblock() err = %v, want ErrSuperblockMagicPresent", err)
 	}
-	if superblock.EventsCounter != MDEventsCounterUnknown {
-		t.Fatalf("ExamineMDSuperblock() = %q, want %q (MD magic on media contradicts mdadm's no-superblock verdict)", superblock.EventsCounter, MDEventsCounterUnknown)
+	if superblock.Events != EventsUnknown {
+		t.Fatalf("ExamineMDSuperblock().Events = %d, want EventsUnknown (MD magic on media contradicts mdadm's no-superblock verdict)", superblock.Events)
 	}
-	if device.mdSuperblock.EventsCounter != MDEventsCounterUnknown {
-		t.Fatalf("mdSuperblock.EventsCounter memoized as %q, want %q", device.mdSuperblock.EventsCounter, MDEventsCounterUnknown)
+	if device.mdSuperblock != nil {
+		t.Fatalf("mdSuperblock memoized as %+v, want nil", device.mdSuperblock)
 	}
 }
 
@@ -549,19 +581,19 @@ func TestExamineMDSuperblock_OtherExamineFailureSkipsProbe(t *testing.T) { //nol
 	defer patches.Reset()
 	invoked := patchProbe(patches, make([]byte, mdSuperblockProbeSize), nil)
 
-	device := DeviceInfo{Name: "nvme9n1p1", mdSuperblock: MDSuperblock{EventsCounter: MDEventsCounterUnknown}}
+	device := DeviceInfo{Name: "nvme9n1p1"}
 	superblock, err := device.ExamineMDSuperblock(t.Context())
 	if err == nil {
 		t.Fatal("ExamineMDSuperblock() err = nil, want the mdadm exit error")
 	}
-	if superblock.EventsCounter != MDEventsCounterUnknown {
-		t.Fatalf("ExamineMDSuperblock() = %q, want %q", superblock.EventsCounter, MDEventsCounterUnknown)
+	if superblock.Events != EventsUnknown {
+		t.Fatalf("ExamineMDSuperblock().Events = %d, want EventsUnknown", superblock.Events)
 	}
 	if *invoked {
 		t.Fatal("readMediaRegion invoked for an mdadm failure other than \"No md superblock detected\"")
 	}
-	if device.mdSuperblock.EventsCounter != MDEventsCounterUnknown {
-		t.Fatalf("mdSuperblock.EventsCounter memoized as %q, want %q", device.mdSuperblock.EventsCounter, MDEventsCounterUnknown)
+	if device.mdSuperblock != nil {
+		t.Fatalf("mdSuperblock memoized as %+v, want nil", device.mdSuperblock)
 	}
 }
 
@@ -569,11 +601,11 @@ func TestExamineMDSuperblock_ExamineSuccessSkipsProbe(t *testing.T) { //nolint:p
 	testCases := []struct {
 		name   string
 		output string
-		want   string
+		want   int
 	}{
-		{name: "events_present", output: "          Level : raid10\n         Events : 42\n", want: "42"},
-		{name: "events_zero", output: "          Level : raid10\n         Events : 0\n", want: MDEventsCounterEmpty},
-		{name: "events_missing", output: "          Level : raid10\n", want: MDEventsCounterEmpty},
+		{name: "events_present", output: "          Level : raid10\n         Events : 42\n", want: 42},
+		{name: "events_zero", output: "          Level : raid10\n         Events : 0\n", want: 0},
+		{name: "events_missing", output: "          Level : raid10\n", want: EventsUnknown},
 	}
 	for _, testCase := range testCases { //nolint:paralleltest // gomonkey patches package-level funcs
 		t.Run(testCase.name, func(t *testing.T) {
@@ -583,19 +615,19 @@ func TestExamineMDSuperblock_ExamineSuccessSkipsProbe(t *testing.T) { //nolint:p
 			defer patches.Reset()
 			invoked := patchProbe(patches, nil, errTestIO)
 
-			device := DeviceInfo{Name: "nvme9n1p1", mdSuperblock: MDSuperblock{EventsCounter: MDEventsCounterUnknown}}
+			device := DeviceInfo{Name: "nvme9n1p1"}
 			superblock, err := device.ExamineMDSuperblock(t.Context())
 			if err != nil {
 				t.Fatalf("ExamineMDSuperblock() err = %v, want nil", err)
 			}
-			if superblock.EventsCounter != testCase.want {
-				t.Fatalf("ExamineMDSuperblock() = %q, want %q", superblock.EventsCounter, testCase.want)
+			if superblock.Events != testCase.want {
+				t.Fatalf("ExamineMDSuperblock().Events = %d, want %d", superblock.Events, testCase.want)
 			}
 			if *invoked {
 				t.Fatal("readMediaRegion invoked although mdadm read the superblock itself")
 			}
-			if device.mdSuperblock.EventsCounter != testCase.want {
-				t.Fatalf("mdSuperblock.EventsCounter = %q, want %q memoized", device.mdSuperblock.EventsCounter, testCase.want)
+			if device.mdSuperblock == nil || device.mdSuperblock.Events != testCase.want {
+				t.Fatalf("mdSuperblock = %+v, want Events %d memoized", device.mdSuperblock, testCase.want)
 			}
 		})
 	}
@@ -610,7 +642,7 @@ func TestExamineMDSuperblock_ReadsOnceForEveryField(t *testing.T) { //nolint:par
 	})
 	defer patches.Reset()
 
-	device := DeviceInfo{Name: "nvme9n1p1", mdSuperblock: MDSuperblock{EventsCounter: MDEventsCounterUnknown}}
+	device := DeviceInfo{Name: "nvme9n1p1"}
 	first, err := device.ExamineMDSuperblock(t.Context())
 	if err != nil {
 		t.Fatalf("ExamineMDSuperblock() err = %v, want nil", err)
@@ -619,7 +651,7 @@ func TestExamineMDSuperblock_ReadsOnceForEveryField(t *testing.T) { //nolint:par
 	if err != nil {
 		t.Fatalf("second ExamineMDSuperblock() err = %v, want nil", err)
 	}
-	want := MDSuperblock{EventsCounter: "42", RecoveryOffset: true, Role: "Active device 1", RaidDisks: 4, Copies: 2}
+	want := MDSuperblock{Events: 42, RecoveryOffset: true, Role: "Active device 1", RaidDisks: 4, Copies: 2}
 	if first != want || second != want {
 		t.Fatalf("ExamineMDSuperblock() = %+v then %+v, want %+v both times", first, second, want)
 	}

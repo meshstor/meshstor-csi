@@ -100,12 +100,14 @@ func ConnectRemotePartitions(
 			csilog.LogErrorS(ctx, err, "failed to examine NVMEoF partition MD superblock", "partition", mountedPartition.Name)
 			continue
 		}
-		if superblock.EventsCounter == blkid.MDEventsCounterEmpty {
+		switch {
+		case superblock.Events > 0:
+			nonEmptyPartitions = append(nonEmptyPartitions, mountedPartition)
+		case superblock.IsEmpty():
 			emptyPartitions = append(emptyPartitions, mountedPartition)
-			continue
+		default: // an unknown counter is a foreign superblock: neither assembled nor overwritten as a spare
+			csilog.LogErrorS(ctx, nil, "NVMEoF partition has no readable events counter; skipping", "partition", mountedPartition.Name)
 		}
-
-		nonEmptyPartitions = append(nonEmptyPartitions, mountedPartition)
 	}
 
 	return emptyPartitions, nonEmptyPartitions, nil

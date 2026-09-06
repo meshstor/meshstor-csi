@@ -122,7 +122,7 @@ func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshst
 		if err != nil {
 			return true, err
 		}
-		if superblock.EventsCounter == blkid.MDEventsCounterEmpty {
+		if superblock.IsEmpty() {
 			return true, nil
 		}
 	}

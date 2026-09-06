@@ -141,8 +141,9 @@ func TestAssembleMDDevice_ConcurrentCallsGetUniqueNames(t *testing.T) {
 	patches.ApplyFunc(nvmeof.NicePartitionName, func(_ blkid.DeviceInfo, _ string) string {
 		return "x"
 	})
-	// The choke point reads a fresh CR, re-verifies live state and records a
-	// bump: an owned never-formatted CR, no live devices, a no-op bump.
+	// The choke point reads a fresh CR, re-verifies live state, examines each
+	// member and records a bump: an owned never-formatted CR, no live devices,
+	// a data-bearing reading for the fixture, a no-op bump.
 	patches.ApplyMethodFunc(&k8s.Client{}, "GetVolume", func(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) {
 		volumeCR := &meshstorv1.MeshStorVolume{}
 		volumeCR.Status.NodeName = "local-node"
@@ -154,6 +155,9 @@ func TestAssembleMDDevice_ConcurrentCallsGetUniqueNames(t *testing.T) {
 	})
 	patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations", func(_ context.Context, _ string, _ string, _ string, _ bool) error {
 		return nil
+	})
+	patches.ApplyMethodFunc(&blkid.DeviceInfo{}, "ExamineMDSuperblock", func(_ context.Context) (blkid.MDSuperblock, error) {
+		return blkid.MDSuperblock{Events: 42}, nil
 	})
 	patches.ApplyFunc(mdraid.CalculateNextDeviceName, nextNameFromRegistry(&regMu, materialized))
 	patches.ApplyFunc(mdraid.Assemble, func(_ context.Context, deviceName string, _ []string) error {

@@ -511,7 +511,10 @@ func AssembleMDDevice(
 		if examineErr != nil {
 			return "", fmt.Errorf("%w: %w", ErrExamineMDSuperblockFailed, examineErr)
 		}
-		if superblock.EventsCounter == blkid.MDEventsCounterEmpty {
+		if superblock.Events == blkid.EventsUnknown {
+			csilog.LogWarningS(ctx, "member has no readable events counter; not assembling from it", "partition", nvmeof.NicePartitionName(*partition, localNodeID))
+		}
+		if superblock.Events <= 0 {
 			continue
 		}
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))

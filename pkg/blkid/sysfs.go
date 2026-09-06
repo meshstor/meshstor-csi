@@ -716,7 +716,6 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		MDAction:               mdAction,
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
 		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),
-		mdSuperblock:           MDSuperblock{EventsCounter: MDEventsCounterUnknown},
 	}
 }
 

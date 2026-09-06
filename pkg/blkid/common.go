@@ -56,7 +56,7 @@ type DeviceInfo struct {
 	MajMin                 string
 	NVMEoFNamespaceID      uint32
 	NVMEoFQualifiedName    string
-	mdSuperblock           MDSuperblock
+	mdSuperblock           *MDSuperblock // memoized ExamineMDSuperblock reading; nil until one succeeds
 	MDState                string
 	MDAction               string
 	MDMembers              map[string]string
@@ -84,8 +84,6 @@ const (
 	TransportNVME          = "nvme"
 	TransportNVMEoF        = "nvmeof"
 	NVMEoFSubsystemPrefix  = "nqn.2025-12.io.meshstor"
-	MDEventsCounterUnknown = "unknown"
-	MDEventsCounterEmpty   = "empty"
 	MDMemberStateMissing   = "missing"
 	MDMemberStateIdleSpare = "idle-spare"
 )
@@ -342,19 +340,29 @@ func MDSysfsSubdir(name string) string {
 }
 
 type MDSuperblock struct {
-	EventsCounter  string
+	Events         int // the events counter as printed; 0 never ran, EventsNone no superblock, EventsUnknown an absent or non-decimal line
 	RecoveryOffset bool
 	Role           string
 	RaidDisks      int
 	Copies         int
 }
 
-const StripeNone = -1
+const (
+	StripeNone    = -1
+	EventsUnknown = -1
+	EventsNone    = -2
+)
+
+// IsEmpty reports a member with no data on it: no superblock on the media, or
+// one that never ran. An unknown counter is neither and never reads as fresh.
+func (superblock MDSuperblock) IsEmpty() bool {
+	return superblock.Events == 0 || superblock.Events == EventsNone
+}
 
 // ExamineMDSuperblock reads the member's superblock with `mdadm --examine` and
 // returns the events counter, the recovery offset and the device role from
-// that one reading. The reading is memoized on the DeviceInfo; Unknown is
-// never memoized so the next call retries.
+// that one reading. The reading is memoized on the DeviceInfo; a failed read
+// memoizes nothing, so the next call retries.
 //
 // mdadm --examine cannot be trusted to tell "blank" from "unreadable": its
 // Examine.c calls guess_super(), which invokes every load_super with devname
@@ -378,10 +386,10 @@ const StripeNone = -1
 // it does not re-validate the superblock, and it says nothing about v0.90 or
 // v1.0/1.1 layouts, which MeshStor never creates.
 func (di *DeviceInfo) ExamineMDSuperblock(ctx context.Context) (MDSuperblock, error) {
-	if di.mdSuperblock.EventsCounter != MDEventsCounterUnknown {
-		return di.mdSuperblock, nil
+	if di.mdSuperblock != nil {
+		return *di.mdSuperblock, nil
 	}
-	unknown := MDSuperblock{EventsCounter: MDEventsCounterUnknown}
+	unknown := MDSuperblock{Events: EventsUnknown}
 
 	devicePath := filepath.Join("/dev", filepath.Base(di.Name))
 	// NOTE: a child stuck in a D-state read cannot be bounded from here: ctx
@@ -390,9 +398,10 @@ func (di *DeviceInfo) ExamineMDSuperblock(ctx context.Context) (MDSuperblock, er
 	cmd := exec.CommandContext(ctx, "mdadm", "--examine", devicePath) //nolint:gosec // it should be safe with filepath.Base
 	output, err := cmd.CombinedOutput()
 	if err == nil {
-		di.mdSuperblock = parseMDExamine(output)
+		superblock := parseMDExamine(output)
+		di.mdSuperblock = &superblock
 
-		return di.mdSuperblock, nil
+		return superblock, nil
 	}
 
 	var exitErr *exec.ExitError
@@ -408,13 +417,13 @@ func (di *DeviceInfo) ExamineMDSuperblock(ctx context.Context) (MDSuperblock, er
 	if hasMDSuperblockMagic(region) {
 		return unknown, fmt.Errorf("%w: %s", ErrSuperblockMagicPresent, devicePath)
 	}
-	di.mdSuperblock = MDSuperblock{EventsCounter: MDEventsCounterEmpty}
+	di.mdSuperblock = &MDSuperblock{Events: EventsNone}
 
-	return di.mdSuperblock, nil
+	return *di.mdSuperblock, nil
 }
 
 func parseMDExamine(examineOutput []byte) MDSuperblock {
-	superblock := MDSuperblock{EventsCounter: MDEventsCounterEmpty}
+	superblock := MDSuperblock{Events: EventsUnknown}
 	var level, layout string
 	for line := range strings.SplitSeq(string(examineOutput), "\n") {
 		key, value, found := strings.Cut(line, ":")
@@ -424,8 +433,9 @@ func parseMDExamine(examineOutput []byte) MDSuperblock {
 		value = strings.TrimSpace(value)
 		switch strings.TrimSpace(key) {
 		case "Events":
-			if value != "" && value != "0" {
-				superblock.EventsCounter = value
+			events, atoiErr := strconv.Atoi(value)
+			if atoiErr == nil && events >= 0 {
+				superblock.Events = events
 			}
 		case "Recovery Offset":
 			superblock.RecoveryOffset = true
@@ -507,7 +517,7 @@ func hasMDSuperblockMagic(region []byte) bool {
 // member, and zeroAndAddSpare wipes the superblock before re-adding the same
 // DeviceInfo value, so a memoized reading may predate the wipe.
 func (di *DeviceInfo) IsIncompleteReplacement(ctx context.Context) bool {
-	di.mdSuperblock = MDSuperblock{EventsCounter: MDEventsCounterUnknown}
+	di.mdSuperblock = nil
 	superblock, err := di.ExamineMDSuperblock(ctx)
 	if err != nil {
 		return false

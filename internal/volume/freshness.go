@@ -98,7 +98,7 @@ func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		}
 		stripe := superblock.GetSuperblockStripe(raidDisks, copies)
 		if stripe == blkid.StripeNone {
-			if superblock.EventsCounter != blkid.MDEventsCounterEmpty {
+			if superblock.Events > 0 {
 				csilog.LogWarningS(ctx, "gate: data-bearing candidate maps to no stripe; witnesses nothing",
 					"partitionUUID", candidate.PartitionUUID, "role", superblock.Role, "raidDisks", superblock.RaidDisks, "copies", superblock.Copies)
 			}
@@ -118,7 +118,7 @@ func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		if candidate.MDUUID != "" && !volumeid.IsMDUUIDMatch(candidate.MDUUID, mdDeviceUUID) {
 			continue
 		}
-		if superblock.EventsCounter == blkid.MDEventsCounterEmpty || superblock.RecoveryOffset {
+		if superblock.Events <= 0 || superblock.RecoveryOffset {
 			continue
 		}
 		witnessed[stripe] = true

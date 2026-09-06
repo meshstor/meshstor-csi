@@ -6,6 +6,7 @@ package volume //nolint:testpackage // patches unexported collaborators
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -27,6 +28,8 @@ type chokepointRecord struct {
 	assembled bool
 	stopped   bool
 	bumped    bool
+	argv      []string
+	readings  map[string]blkid.MDSuperblock // the examine stub's readings by PartitionUUID; tests may add to it
 }
 
 // patchChokepoint stubs the choke point's collaborators: CR read, device scan,
@@ -34,15 +37,20 @@ type chokepointRecord struct {
 // stripe-1 member.
 func patchChokepoint(t *testing.T, volumeCR *meshstorv1.MeshStorVolume, liveDevices []blkid.DeviceInfo, bumpErr error) *chokepointRecord {
 	t.Helper()
-	record := &chokepointRecord{}
-	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: activeMember(1, 1)})
+	record := &chokepointRecord{readings: map[string]blkid.MDSuperblock{uuidA: activeMember(1, 1)}}
+	patchExamine(t, record.readings)
 	withFakeMountPoints(t, nil)
 	patches := gomonkey.ApplyMethodFunc(&k8s.Client{}, "GetVolume",
 		func(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) { return volumeCR, nil })
 	patches.ApplyFunc(devicecache.GetDevices,
 		func(_ context.Context) ([]blkid.DeviceInfo, error) { return liveDevices, nil })
 	patches.ApplyFunc(mdraid.Assemble,
-		func(_ context.Context, _ string, _ []string) error { record.assembled = true; return nil })
+		func(_ context.Context, _ string, paths []string) error {
+			record.assembled = true
+			record.argv = slices.Clone(paths) // the caller's backing array may live on its stack
+
+			return nil
+		})
 	patches.ApplyFunc(mdraid.Stop,
 		func(_ context.Context, _ string) error { record.stopped = true; return nil })
 	patches.ApplyFunc(UnmountMDDevice,
@@ -242,6 +250,29 @@ func TestChokepointFencesBeforeAssembling(t *testing.T) {
 	}
 	if !record.stopped {
 		t.Fatal("dead array must be stopped before the gate fences")
+	}
+}
+
+// A member whose counter is unknown is neither data-bearing nor blank: it is
+// kept out of the assemble argv rather than handed to mdadm.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointKeepsAnUnknownMemberOutOfTheArgv(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 1)
+	record := patchChokepoint(t, volumeCR, nil, nil)
+	unknown := activeMember(1, 1)
+	unknown.Events = blkid.EventsUnknown
+	record.readings[uuidC] = unknown
+	stranger := candidateWithUUID(uuidC)
+	stranger.Name = "nvme0n1p2"
+
+	_, err := AssembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, "md", "internal",
+		[]blkid.DeviceInfo{candidateWithUUID(uuidA), stranger}, nil)
+	if err != nil {
+		t.Fatalf("assemble errored: %v", err)
+	}
+	if len(record.argv) != 1 || record.argv[0] != "/dev/nvme0n1p1" {
+		t.Fatalf("argv = %v, want only the data-bearing member", record.argv)
 	}
 }
 
