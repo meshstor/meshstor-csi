@@ -5,6 +5,7 @@ package volume
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -113,6 +114,8 @@ func ClassifyMDDevices(ctx context.Context, devices []blkid.DeviceInfo) (map[str
 // IntegrateNonEmptyPartitions adds non-empty remote partitions to existing
 // healthy MD devices or queues them for assembly. Returns a map of volume IDs
 // to partitions that need new MD device assembly.
+//
+//nolint:funlen // one routing decision per partition: no array, full array, stale start, re-add
 func IntegrateNonEmptyPartitions(
 	ctx context.Context,
 	nonEmptyPartitions []blkid.DeviceInfo,
@@ -145,6 +148,34 @@ func IntegrateNonEmptyPartitions(
 			// All members are present, no need to add the partition, member replacement is handled by ProcessMemberReplacements.
 			continue
 		}
+		// A member with more events than the running array marks the array as a
+		// stale start (udev auto-assembly of the first member the kernel saw);
+		// neither mdadm nor the kernel compares events on a hot-add.
+		behind, err := runningArrayIsBehind(volCtx, &partition, mdDevice)
+		if err != nil {
+			csilog.LogErrorS(volCtx, err, "failed to compare events with the MD device; not adding",
+				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
+
+			continue
+		}
+		if behind {
+			mountPath, mountErr := IsMountedDevice(mdDevice.Name)
+			if mountErr != nil {
+				csilog.LogErrorS(volCtx, mountErr, "failed to check if MD device is mounted", "mdDeviceName", mdDevice.Name)
+
+				continue
+			}
+			if mountPath != "" {
+				csilog.LogErrorS(volCtx, nil, "mounted MD device is behind a reconnected member; manual intervention is necessary", "mdDeviceName", mdDevice.Name, "mountPath", mountPath)
+
+				continue
+			}
+			csilog.LogErrorS(volCtx, nil, "MD device is behind a reconnected member; queuing a gated reassembly instead of adding",
+				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
+			assembleMDDevices[volumeCR.GetName()] = append(assembleMDDevices[volumeCR.GetName()], partition)
+
+			continue
+		}
 		err = AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, false, nil, []blkid.DeviceInfo{partition})
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "partition", nvmeof.NicePartitionName(partition, localNodeID))
@@ -153,6 +184,40 @@ func IntegrateNonEmptyPartitions(
 	}
 
 	return assembleMDDevices
+}
+
+// runningArrayIsBehind reports whether a candidate's superblock carries more
+// events than the running array it would join, read from one in_sync member.
+// Only positive counters are comparable: the sentinels sort below every real
+// counter and must never read as "behind".
+func runningArrayIsBehind(ctx context.Context, candidate *blkid.DeviceInfo, mdDevice blkid.DeviceInfo) (bool, error) {
+	candidateSuperblock, err := candidate.ExamineMDSuperblock(ctx)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrExamineMDSuperblockFailed, err)
+	}
+	if candidateSuperblock.Events <= 0 {
+		return false, fmt.Errorf("%w: %s: no data-bearing events counter (%d)", ErrExamineMDSuperblockFailed, candidate.Name, candidateSuperblock.Events)
+	}
+	for memberName, memberState := range mdDevice.MDMembers {
+		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
+			continue
+		}
+		member, err := volumeid.FindPartitionByDeviceName(ctx, memberName)
+		if err != nil {
+			return false, err
+		}
+		memberSuperblock, err := member.ExamineMDSuperblock(ctx)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", ErrExamineMDSuperblockFailed, err)
+		}
+		if memberSuperblock.Events <= 0 {
+			return false, fmt.Errorf("%w: %s: no data-bearing events counter (%d)", ErrExamineMDSuperblockFailed, memberName, memberSuperblock.Events)
+		}
+
+		return candidateSuperblock.Events > memberSuperblock.Events, nil
+	}
+
+	return false, fmt.Errorf("%w: %s has no in_sync member", ErrMDDeviceNotFound, mdDevice.Name)
 }
 
 // IntegrateEmptyPartitions adds empty (fresh) remote partitions to existing
