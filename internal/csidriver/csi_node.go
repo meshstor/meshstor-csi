@@ -396,7 +396,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 // against Status.NodeName: a retry after an attempt that already cleared
 // NodeName would find no volume and fall into the missing-CR branch.
 //
-// Order of operations regardless of CR presence: unmount staging → stop MD.
+// Order of operations regardless of CR presence: unmount staging → bump the
+// generation ranks (best-effort) → stop MD.
 // Then:
 //   - CR present: clear Status.NodeName LAST. Cleared first, a retry that
 //     looked the volume up by NodeName would take the missing-CR branch,
@@ -469,6 +470,11 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		if unmountErr != nil {
 			csilog.LogErrorS(ctx, unmountErr, "failed to clear residual mounts before stop", "mdDeviceName", mdDevice.Name)
 			return nil, status.Errorf(codes.Internal, "Failed to clear residual mounts before stop: %v", unmountErr)
+		}
+		devicecache.Invalidate(ctx)
+		bumpErr := n.k8sClient.BumpObservedGenerations(ctx, req.GetVolumeId(), n.nodeID, mdDevice.Name, false)
+		if bumpErr != nil {
+			csilog.LogWarningS(ctx, "skipping the unstage generation bump", "mdDeviceName", mdDevice.Name, "error", bumpErr.Error())
 		}
 		stopErr := mdraid.Stop(ctx, mdDevice.Name)
 		if stopErr != nil {
