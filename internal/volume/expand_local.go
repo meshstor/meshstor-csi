@@ -173,7 +173,7 @@ func tryGrowInPlace(
 // actionable set (its member carries want_replacement / its spare is
 // spare,replacement), so a routine Probe during resync is a no-op for it.
 //
-//nolint:funlen // single sequential loop, still readable
+//nolint:funlen,gocognit // single sequential loop, still readable; the wholeness guard adds one refusal branch
 func ExpandLocalPartitions(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -191,15 +191,38 @@ func ExpandLocalPartitions(
 		return err
 	}
 
+	deviceByName, err := deviceInfoByName(ctx)
+	if err != nil {
+		return err
+	}
+	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
+	inSyncByStripe := presentColumnsCount(*mdDevice, deviceByName, stripeWidth)
+	arrayIsWhole := true
+	for stripe := 1; stripe <= stripeWidth; stripe++ {
+		if inSyncByStripe[stripe] < volumeCR.Spec.ReplicaCount {
+			arrayIsWhole = false
+
+			break
+		}
+	}
+
 	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
 	for _, member := range filterUndersizedNotReplacing(mdMembers, targetSize) {
 		// Grow-in-place first: it resizes by the member's on-disk ParentName/
-		// PartitionUUID and needs no column at all.
+		// PartitionUUID, needs no column at all and touches no MD membership, so
+		// a degraded array still takes it.
 		grown, growErr := tryGrowInPlace(ctx, k8sClient, volumeCR, localNode.NodeID, member, targetSize)
 		if growErr != nil {
 			return growErr
 		}
 		if grown {
+			continue
+		}
+
+		if !arrayIsWhole {
+			csilog.LogWarningS(ctx, "array is missing in-sync members; refusing stage-and-replace expansion until it heals",
+				"mdDevice", mdDevice.Name, "member", member.Name, "replicaCount", volumeCR.Spec.ReplicaCount)
+
 			continue
 		}
 

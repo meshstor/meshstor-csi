@@ -288,6 +288,7 @@ func TestExpandLocalPartitions_SkipsWhenAlreadyExpanded(t *testing.T) { //nolint
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-already-expanded"
+	volumeCR.Spec.ReplicaCount = 1
 	volumeCR.Spec.StripeWidth = 1
 
 	patches := gomonkey.NewPatches()
@@ -304,6 +305,12 @@ func TestExpandLocalPartitions_SkipsWhenAlreadyExpanded(t *testing.T) { //nolint
 				MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
 			}, nil
 		})
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
+			}, nil
+		})
 	t.Cleanup(patches.Reset)
 
 	err := ExpandLocalPartitions(ctx, nil, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
@@ -317,6 +324,7 @@ func TestExpandLocalPartitions_GrowsInPlace(t *testing.T) { //nolint:paralleltes
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-grow-inplace"
+	volumeCR.Spec.ReplicaCount = 1
 	volumeCR.Spec.StripeWidth = 1
 
 	growCalled := false
@@ -337,6 +345,12 @@ func TestExpandLocalPartitions_GrowsInPlace(t *testing.T) { //nolint:paralleltes
 			return &blkid.DeviceInfo{
 				Name:      "md0",
 				MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+			}, nil
+		})
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
 			}, nil
 		})
 	patches.ApplyFunc(goparted.GrowPartition,
@@ -365,6 +379,7 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-replace"
+	volumeCR.Spec.ReplicaCount = 1
 	volumeCR.Spec.StripeWidth = 1
 
 	replaceCalled := false
@@ -391,6 +406,12 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 			return &blkid.DeviceInfo{
 				Name:      "md0",
 				MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+			}, nil
+		})
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
 			}, nil
 		})
 	patches.ApplyFunc(goparted.GrowPartition,
@@ -444,6 +465,7 @@ func TestExpandLocalPartitions_MidReplaceIsNoOp(t *testing.T) { //nolint:paralle
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-mid-replace"
+	volumeCR.Spec.ReplicaCount = 1
 	volumeCR.Spec.StripeWidth = 1
 
 	stageCalled := false
@@ -464,6 +486,13 @@ func TestExpandLocalPartitions_MidReplaceIsNoOp(t *testing.T) { //nolint:paralle
 					"nvme0n1p1": "in_sync,want_replacement",
 					"nvme1n1p1": "spare,replacement",
 				},
+			}, nil
+		})
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync,want_replacement", Slot: 0, Stripe: 1},
+				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "spare,replacement", Slot: 1, Stripe: 1},
 			}, nil
 		})
 	patches.ApplyFunc(findOrStageExpansionSpare,
@@ -499,6 +528,7 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-retry-replace"
+	volumeCR.Spec.ReplicaCount = 1
 	volumeCR.Spec.StripeWidth = 1
 
 	addMemberCalled := false
@@ -521,6 +551,15 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 					"nvme0n1p1": "in_sync",
 					"nvme1n1p1": "spare",
 				},
+			}, nil
+		})
+	// Array is whole (the sole in_sync member covers column 1 for rc=1), so the
+	// guard does not fire and the retry reaches the alreadyMember/ReplaceMember path.
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
+				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "spare", Slot: 1, Stripe: 1},
 			}, nil
 		})
 	patches.ApplyFunc(goparted.GrowPartition,
@@ -577,6 +616,7 @@ func TestExpandLocalPartitions_PostReplaceFaultyIsNoOp(t *testing.T) { //nolint:
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-post-replace-faulty"
+	volumeCR.Spec.ReplicaCount = 1
 	volumeCR.Spec.StripeWidth = 1
 
 	replaceCalled := false
@@ -596,6 +636,15 @@ func TestExpandLocalPartitions_PostReplaceFaultyIsNoOp(t *testing.T) { //nolint:
 					"nvme0n1p1": "faulty",
 					"nvme1n1p1": "in_sync",
 				},
+			}, nil
+		})
+	// Array is whole for rc=1 (the in_sync spare covers column 1), so the guard
+	// does not fire — the no-op is decided by the in_sync-spare skip, not a refusal.
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "faulty", Slot: 0, Stripe: 1},
+				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "in_sync", Slot: 1, Stripe: 1},
 			}, nil
 		})
 	// In-place grow fails (no free space) so the loop would otherwise reach ReplaceMember.
@@ -637,6 +686,7 @@ func TestExpandLocalPartitions_UndecodableMemberDoesNotAbort(t *testing.T) { //n
 	ctx := context.Background()
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = "pvc-undecodable-uuid"
+	volumeCR.Spec.ReplicaCount = 1
 	volumeCR.Spec.StripeWidth = 1
 	localNode := nodeinfo.NodeInfo{NodeID: "node-a"}
 
@@ -652,6 +702,12 @@ func TestExpandLocalPartitions_UndecodableMemberDoesNotAbort(t *testing.T) { //n
 	patches.ApplyFunc(FindMDDeviceByVolumeID,
 		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{"nvme0n1p1": "in_sync"}}, nil
+		})
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
+			}, nil
 		})
 	patches.ApplyFunc(filterMDMembers,
 		func(parts []blkid.DeviceInfo, _ *blkid.DeviceInfo) []blkid.DeviceInfo { return parts })
@@ -670,5 +726,174 @@ func TestExpandLocalPartitions_UndecodableMemberDoesNotAbort(t *testing.T) { //n
 	}
 	if !grewCalled {
 		t.Fatal("expected tryGrowInPlace to be attempted before the yy decode")
+	}
+}
+
+// TestExpandLocalPartitions_RefusesAddOnDegradedArray verifies that on a DEGRADED
+// rc>=2 array (a mirror peer faulty), the unpinned `--add` in the stage-and-replace
+// path is refused: the kernel would seat the expansion spare into the dead peer's
+// free role, co-locating both copies of that mirror on this node (HA anti-affinity
+// violation). A refusal is a skipped Probe tick, not an error.
+//
+// presentColumnsCount reads member STATE from the array's mdDevice.MDMembers map
+// and only the COLUMN from the member's own DeviceInfo.Stripe — so the faulty peer
+// MUST be marked faulty in the array map, not merely on its DeviceInfo, or the guard
+// reads the array as whole and this test cannot detect its own bug.
+func TestExpandLocalPartitions_RefusesAddOnDegradedArray(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-degraded-refuse"
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
+
+	stageCalled := false
+	addMemberCalled := false
+	replaceCalled := false
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, MDState: "in_sync"},
+			}, nil
+		})
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name:      "md0",
+				MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "faulty"}, // faulty peer in the ARRAY map
+			}, nil
+		})
+	// STATE comes from MDMembers above; only COLUMN (Stripe) is read here.
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
+				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "faulty", Slot: 1, Stripe: 1}, // still slot-bound
+			}, nil
+		})
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			return errNoFreeSpaceForExpansion // in-place grow fails, would fall through to stage-and-replace
+		})
+	patches.ApplyFunc(findOrStageExpansionSpare,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			stageCalled = true
+
+			return &blkid.DeviceInfo{Name: "nvme2n1p1", PartitionUUID: "77777701-cccc-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
+		})
+	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
+		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+			return volumeCR, nil
+		})
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, _ int) error {
+		addMemberCalled = true
+
+		return nil
+	})
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, _ string, _ string) error {
+			replaceCalled = true
+
+			return nil
+		})
+	patches.ApplyFunc((*k8s.Client).RequestVolumePartitionStateUpdate,
+		func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
+			return nil
+		})
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+	if err != nil {
+		t.Fatalf("a refused expansion tick must return nil, got %v", err)
+	}
+	if stageCalled {
+		t.Fatal("findOrStageExpansionSpare must NOT be called while the array is degraded (guard fires before staging)")
+	}
+	if addMemberCalled {
+		t.Fatal("AddMember must NOT be called on a degraded rc>=2 array — the spare would seat into the dead peer's role")
+	}
+	if replaceCalled {
+		t.Fatal("ReplaceMember must NOT be called on a degraded array")
+	}
+}
+
+// TestExpandLocalPartitions_AllowsAddOnHealthyRC1 verifies the guard does NOT wedge
+// a healthy rc=1 array. Such an array is BORN with a structural "missing" pad
+// (created 1-real + 1-missing), so the unpinned `--add` seats the expansion partition
+// into that pad — mirroring the sole local copy onto the larger partition, same node,
+// no cross-node mirror to co-locate. The add must proceed.
+func TestExpandLocalPartitions_AllowsAddOnHealthyRC1(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-healthy-rc1"
+	volumeCR.Spec.ReplicaCount = 1
+	volumeCR.Spec.StripeWidth = 1
+
+	addMemberCount := 0
+	replaceCalled := false
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, MDState: "in_sync"},
+			}, nil
+		})
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name:      "md0",
+				MDMembers: map[string]string{"nvme0n1p1": "in_sync"}, // the other role is the structural missing pad
+			}, nil
+		})
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
+			}, nil
+		})
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			return errNoFreeSpaceForExpansion // in-place grow fails, fall through to stage-and-replace
+		})
+	patches.ApplyFunc(findOrStageExpansionSpare,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
+		})
+	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
+		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+			return volumeCR, nil
+		})
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, _ int) error {
+		addMemberCount++
+
+		return nil
+	})
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, _ string, _ string) error {
+			replaceCalled = true
+
+			return nil
+		})
+	patches.ApplyFunc((*k8s.Client).RequestVolumePartitionStateUpdate,
+		func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
+			return nil
+		})
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if addMemberCount != 1 {
+		t.Fatalf("expected AddMember to be called once on a healthy rc=1 array, got %d", addMemberCount)
+	}
+	if !replaceCalled {
+		t.Fatal("expected ReplaceMember to be called after the add on a healthy rc=1 array")
 	}
 }
