@@ -297,108 +297,16 @@ func TestFilterFreshLocalPartitions_NoStaleWhenAbsent(t *testing.T) {
 	}
 }
 
-// TestCountLocalPartitions_FiltersStateDeleting is the regression test for
-// the 1c1d-pod-recycle data-loss bug: counting a StateDeleting local
-// partition deflates expectedRemoteCount in WaitForPartitionsConnected
-// and lets the wait exit before the surviving remote member connects.
-func TestCountLocalPartitions_FiltersStateDeleting(t *testing.T) {
-	t.Parallel()
-
-	const localNode = "node-local"
-	tests := []struct {
-		name      string
-		partition []meshstorv1.MeshStorVolumePartition
-		want      int
-	}{
-		{
-			name: "deleting_local_is_excluded",
-			partition: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: localNode, PartitionUUID: "u1", State: k8s.StateDeleting},
-			},
-			want: 0,
-		},
-		{
-			name: "synced_local_is_counted",
-			partition: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: localNode, PartitionUUID: "u1", State: k8s.StateSynced},
-			},
-			want: 1,
-		},
-		{
-			name: "remote_partitions_not_counted_regardless_of_state",
-			partition: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: "node-remote", PartitionUUID: "u1", State: k8s.StateSynced},
-				{NodeID: "node-remote", PartitionUUID: "u2", State: k8s.StateDeleting},
-			},
-			want: 0,
-		},
-		{
-			name: "mixed_local_states_counts_only_non_deleting",
-			partition: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: localNode, PartitionUUID: "u1", State: k8s.StateSynced},
-				{NodeID: localNode, PartitionUUID: "u2", State: k8s.StateDeleting},
-				{NodeID: localNode, PartitionUUID: "u3", State: k8s.StateSyncing},
-			},
-			want: 2,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			volumeCR := &meshstorv1.MeshStorVolume{
-				Status: meshstorv1.MeshStorVolumeStatus{Partitions: tt.partition},
-			}
-			got := countLocalPartitions(volumeCR, localNode)
-			if got != tt.want {
-				t.Fatalf("countLocalPartitions = %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
-// TestCountLocalPartitions_FiltersStateReplacing is the regression test for the
-// 1c1d-pod-recycle data-loss recurrence (logs: recycle-cycle-2 written and
-// read-back OK, then genuinely absent after the next recycle). After a
-// single-replica volume relocates away from a node, the leftover local member
-// is marked StateReplacing by initiateFailRemove and only later StateDeleting by
-// completeFailRemove. If the pod relocates BACK onto that node during the
-// StateReplacing window, counting the stale leftover deflates expectedRemoteCount
-// to 0 in WaitForPartitionsConnected, so NodeStage stops waiting for the
-// authoritative remote member and assembles from the stale local copy — splitting
-// the volume into two divergent copies. A StateReplacing local leftover must be
-// excluded from the count, exactly like the already-filtered StateDeleting.
-func TestCountLocalPartitions_FiltersStateReplacing(t *testing.T) {
-	t.Parallel()
-
-	const localNode = "node-local"
-	// Mid-relocation CR: the leftover local member (StateReplacing) is being
-	// decommissioned; the authoritative copy is the Synced remote member.
-	volumeCR := &meshstorv1.MeshStorVolume{
-		Status: meshstorv1.MeshStorVolumeStatus{
-			Partitions: []meshstorv1.MeshStorVolumePartition{
-				{NodeID: localNode, PartitionUUID: "uuid-leftover", State: k8s.StateReplacing},
-				{NodeID: "node-remote", PartitionUUID: "uuid-survivor", State: k8s.StateSynced},
-			},
-		},
-	}
-
-	got := countLocalPartitions(volumeCR, localNode)
-	if got != 0 {
-		t.Fatalf("countLocalPartitions = %d, want 0: a StateReplacing local leftover must not be counted; "+
-			"counting it deflates expectedRemoteCount and assembles from the stale local copy", got)
-	}
-}
-
 // TestFilterFreshLocalPartitions_SoleReplacingMemberKept pins the data-safety
-// counterpart of the countLocalPartitions StateReplacing fix: a StateReplacing
-// member may be the ONLY copy with the latest data (its Synced sibling can vanish
-// after initiateFailRemove marks it). It must therefore stay assembly-eligible —
-// FilterFreshLocalPartitions must KEEP it (return it fresh, not stale), so the
-// degraded-assemble path can still mount it. countLocalPartitions only stops it
-// from suppressing the remote-keeper wait; it must never be dropped from assembly.
-// Guards against a future "exclude StateReplacing everywhere" change that would
-// reintroduce the single-replica data loss.
+// counterpart of leaving Replacing remotes out of the WaitForPartitionsConnected
+// member count: a StateReplacing member may be the ONLY copy with the latest data
+// (its Synced sibling can vanish after initiateFailRemove marks it). It must
+// therefore stay assembly-eligible — FilterFreshLocalPartitions must KEEP it
+// (return it fresh, not stale), so the degraded-assemble path can still mount it.
+// The wait only stops a Replacing remote from stalling every stage; a Replacing
+// member must never be dropped from assembly. Guards against a future "exclude
+// StateReplacing everywhere" change that would reintroduce the single-replica
+// data loss.
 func TestFilterFreshLocalPartitions_SoleReplacingMemberKept(t *testing.T) {
 	t.Parallel()
 

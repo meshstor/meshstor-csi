@@ -24,7 +24,7 @@ import (
 
 //nolint:gochecknoglobals // tunable from tests; see transport_test.go
 var (
-	partitionConnectionTimeout      = 30 * time.Second
+	partitionConnectionTimeout      = 60 * time.Second
 	partitionConnectionPollInterval = 1 * time.Second
 	staleDisconnectSettleTime       = 1 * time.Second
 )
@@ -113,9 +113,9 @@ func ConnectRemotePartitions(
 	return emptyPartitions, nonEmptyPartitions, nil
 }
 
-// WaitForPartitionsConnected polls until enough remote partitions are
-// connected via NVMe-oF and (optionally) until enough CR partitions are in
-// mountable states, or partitionConnectionTimeout (default 30s) elapses.
+// WaitForPartitionsConnected polls until every remote member on a Ready node
+// is connected via NVMe-oF, or partitionConnectionTimeout (default 30s)
+// elapses. The wait is advisory: AssembleMDDevice's gate judges freshness.
 // Returns whatever was last observed at timeout; only initial CR fetch /
 // Connect errors propagate.
 //
@@ -143,30 +143,27 @@ func WaitForPartitionsConnected(
 			csilog.LogWarningS(ctx, "failed to re-fetch volume CR during partition connection wait", "error", err)
 			continue
 		}
-		expectedMemberCount := volumeCR.Spec.ReplicaCount * volumeCR.Spec.StripeWidth
-
-		mountableCount := 0
-		for _, partition := range volumeCR.Status.Partitions {
-			if partition.State == k8s.StateRequested ||
-				(slices.Contains(k8s.MountablePartitionStates, partition.State) && partition.State != k8s.StateReplacing) {
-				mountableCount++
-			}
-		}
-
-		if mountableCount < expectedMemberCount {
-			continue
-		}
 
 		devicecache.Invalidate(ctx)
 		emptyPartitions, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, localNodeID, nodes)
 		if err != nil {
-			csilog.LogWarningS(ctx, "failed to connect remote partitions after wait", "error", err)
+			csilog.LogWarningS(ctx, "failed to connect remote partitions during wait", "error", err)
 			return nil, nil, nil
 		}
 
-		connectedCount := len(emptyPartitions) + len(nonEmptyPartitions)
-		expectedRemoteCount := expectedMemberCount - countLocalPartitions(volumeCR, localNodeID)
-		if connectedCount < expectedRemoteCount {
+		// Every remote member that can connect must be connected: one on a node
+		// that is not Ready cannot, and a Replacing leftover must not stall
+		// every stage; a copy either of them holds alone is the gate's business.
+		waitedRemoteCount := 0
+		for _, partition := range volumeCR.Status.Partitions {
+			if partition.NodeID == localNodeID || partition.State == k8s.StateReplacing || !nodes[partition.NodeID].Ready {
+				continue
+			}
+			if partition.State == k8s.StateRequested || slices.Contains(k8s.MountablePartitionStates, partition.State) {
+				waitedRemoteCount++
+			}
+		}
+		if len(emptyPartitions)+len(nonEmptyPartitions) < waitedRemoteCount {
 			continue
 		}
 
@@ -353,37 +350,6 @@ func ImportPartitions(
 	}
 
 	return nil
-}
-
-// countLocalPartitions returns the number of CR partitions on the local node
-// that still represent a ready member for sizing the remote-partition wait.
-// Entries in StateDeleting (failed+removed on the previous owner, awaiting
-// physical deletion) and StateReplacing (an excess member marked for fail-remove
-// by initiateFailRemove, not yet StateDeleting) are both skipped. Either one is a
-// decommissioning leftover from a prior placement; counting it deflates
-// expectedRemoteCount in WaitForPartitionsConnected and lets the wait exit before
-// the surviving remote member connects, so NodeStage assembles from the stale
-// local copy and forks the single replica into two divergent copies (the
-// 1c1d-pod-recycle data-loss path). This mirrors the mountableCount gate, which
-// already excludes StateReplacing.
-//
-// A StateReplacing member is NOT dropped from assembly — FilterFreshLocalPartitions
-// keeps it eligible — so when it is genuinely the only copy with the latest data
-// (no surviving remote keeper) it is still assembled. Skipping it here only
-// governs whether we WAIT for a remote keeper when one exists.
-func countLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localNodeID string) int {
-	count := 0
-	for _, partition := range volumeCR.Status.Partitions {
-		if partition.NodeID != localNodeID {
-			continue
-		}
-		if partition.State == k8s.StateDeleting || partition.State == k8s.StateReplacing {
-			continue
-		}
-		count++
-	}
-
-	return count
 }
 
 // rescanSubsystemForNode re-lists connected subsystems and rescans the one
