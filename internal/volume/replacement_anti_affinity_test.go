@@ -72,8 +72,8 @@ func TestNodeHoldsMemberInColumn_UnknownLocalColumnBlocks(t *testing.T) {
 		MDMembers: map[string]string{"nvme0n1p1": blkid.MDMemberStateIdleSpare, "nvme1n1": mdraid.MemberStateInSync},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "", Slot: -1, Stripe: -1, MediaUnreadable: true},
-		"nvme1n1":   {Name: "nvme1n1", PartitionUUID: testColumn1AUUID, Slot: 0, Stripe: 1, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "", Slot: -1, Column: -1, MediaUnreadable: true},
+		"nvme1n1":   {Name: "nvme1n1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
 	}
 
 	if !nodeHoldsMemberInColumn(mdDevice, deviceByName, testNodeA, testNodeA, 2, "", "") {
@@ -83,7 +83,7 @@ func TestNodeHoldsMemberInColumn_UnknownLocalColumnBlocks(t *testing.T) {
 
 // TestNodeHoldsMemberInColumn_PositionedBlankUUIDOtherColumnDoesNotBlock: a
 // host-local member whose identity is unreadable but which the kernel holds in
-// a known slot HAS a column — its physical Stripe wins over the blank UUID — so
+// a known slot HAS a column — its physical Column wins over the blank UUID — so
 // it blocks only its own column, not every column.
 func TestNodeHoldsMemberInColumn_PositionedBlankUUIDOtherColumnDoesNotBlock(t *testing.T) {
 	t.Parallel()
@@ -93,12 +93,12 @@ func TestNodeHoldsMemberInColumn_PositionedBlankUUIDOtherColumnDoesNotBlock(t *t
 		MDMembers: map[string]string{"nvme0n1p1": mdraid.MemberStateInSync, "nvme1n1": mdraid.MemberStateInSync},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "", Slot: 2, Stripe: 2, MediaUnreadable: true},
-		"nvme1n1":   {Name: "nvme1n1", PartitionUUID: testColumn1AUUID, Slot: 0, Stripe: 1, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "", Slot: 2, Column: 2, MediaUnreadable: true},
+		"nvme1n1":   {Name: "nvme1n1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
 	}
 
 	if nodeHoldsMemberInColumn(mdDevice, deviceByName, testNodeA, testNodeA, 1, "", "") {
-		t.Fatal("nodeHoldsMemberInColumn() = true for column 1; the only local member is positioned in column 2 (Stripe wins over its blank UUID)")
+		t.Fatal("nodeHoldsMemberInColumn() = true for column 1; the only local member is positioned in column 2 (Column wins over its blank UUID)")
 	}
 	if !nodeHoldsMemberInColumn(mdDevice, deviceByName, testNodeA, testNodeA, 2, "", "") {
 		t.Fatal("nodeHoldsMemberInColumn() = false for column 2; the local member is physically positioned there")
@@ -116,9 +116,9 @@ func TestNodeHoldsMemberInColumn_RemoteNodeQuery(t *testing.T) {
 		MDMembers: map[string]string{"a2": mdraid.MemberStateInSync, "b1": mdraid.MemberStateInSync, "c2": mdraid.MemberStateInSync},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"a2": {Name: "a2", PartitionUUID: testColumn2AUUID, Slot: 2, Stripe: 2},
-		"b1": {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 0, Stripe: 1, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
-		"c2": {Name: "c2", PartitionUUID: testColumn2BUUID, Slot: 3, Stripe: 2, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"a2": {Name: "a2", PartitionUUID: testColumn2AUUID, Slot: 2, Column: 2},
+		"b1": {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 0, Column: 1, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"c2": {Name: "c2", PartitionUUID: testColumn2BUUID, Slot: 3, Column: 2, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
 	}
 
 	if !nodeHoldsMemberInColumn(mdDevice, deviceByName, testNodeA, testNodeB, 1, "", "") {
@@ -151,7 +151,7 @@ func TestNodeHoldsMemberInColumn_UnknownOwnerOnEitherSideCounts(t *testing.T) {
 			t.Parallel()
 			mdDevice := blkid.DeviceInfo{Name: testMDName, MDMembers: map[string]string{"x1": mdraid.MemberStateInSync}}
 			deviceByName := map[string]blkid.DeviceInfo{
-				"x1": {Name: "x1", PartitionUUID: testColumn1AUUID, Slot: 0, Stripe: 1, NVMEoFQualifiedName: test.memberNQN},
+				"x1": {Name: "x1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, NVMEoFQualifiedName: test.memberNQN},
 			}
 			for _, nodeID := range test.queriedNodes {
 				if !nodeHoldsMemberInColumn(mdDevice, deviceByName, testNodeA, nodeID, 1, "", "") {
@@ -176,9 +176,9 @@ func TestNodeHoldsMemberInColumn_PairingIsExempt(t *testing.T) {
 		MDMembers: map[string]string{"a1": mdraid.MemberStateFaulty, "a1s": blkid.MDMemberStateIdleSpare, "c1": mdraid.MemberStateInSync},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Stripe: 1},
-		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Stripe: -1},
-		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Stripe: 1, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1},
+		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1},
+		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
 	}
 
 	if nodeHoldsMemberInColumn(mdDevice, deviceByName, testNodeA, testNodeA, 1, "a1s", "a1") {
@@ -245,9 +245,9 @@ func TestInitiateReplaceMember_RefusesSameNodeCoLocation(t *testing.T) { //nolin
 		MDMembers: map[string]string{"a1": mdraid.MemberStateInSync, "b1": mdraid.MemberStateFaulty, "a1s": blkid.MDMemberStateIdleSpare},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Stripe: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
-		"b1":  {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 1, Stripe: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
-		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Stripe: -1, Holders: []string{testMDName}},
+		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
+		"b1":  {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1, Holders: []string{testMDName}},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
 
@@ -272,9 +272,9 @@ func TestInitiateReplaceMember_RefusesRemoteSpareOwnerCoLocation(t *testing.T) {
 		MDMembers: map[string]string{"b1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateFaulty, "b1s": blkid.MDMemberStateIdleSpare},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"b1":  {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 0, Stripe: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
-		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Stripe: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"b1s": {Name: "b1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Stripe: -1, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"b1":  {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"b1s": {Name: "b1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Column: -1, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
 
@@ -298,9 +298,9 @@ func TestInitiateReplaceMember_SameNodeCandidateIsNotACoLocation(t *testing.T) {
 		MDMembers: map[string]string{"a1": mdraid.MemberStateFaulty, "c1": mdraid.MemberStateInSync, "a1s": blkid.MDMemberStateIdleSpare},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Stripe: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}},
-		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Stripe: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Stripe: -1, Holders: []string{testMDName}},
+		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}},
+		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1, Holders: []string{testMDName}},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
 
@@ -324,9 +324,9 @@ func TestInitiateReplaceMember_DoomedLocalRelocatesOntoRemoteSpare(t *testing.T)
 		MDMembers: map[string]string{"a1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync, "b1s": blkid.MDMemberStateIdleSpare},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Stripe: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
-		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Stripe: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"b1s": {Name: "b1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Stripe: -1, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
+		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"b1s": {Name: "b1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Column: -1, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
 	}
 	volumeCR := replaceVolumeCR()
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -359,10 +359,10 @@ func TestInitiateReplaceMember_UnknownColumnOnSpareNodeDefers(t *testing.T) { //
 		},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"b1":        {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 0, Stripe: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
-		"c1":        {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Stripe: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"a1s":       {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Stripe: -1, Holders: []string{testMDName}},
-		"nvme0n1p9": {Name: "nvme0n1p9", PartitionUUID: "", Slot: -1, Stripe: -1, Holders: []string{testMDName}, MediaUnreadable: true},
+		"b1":        {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"c1":        {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"a1s":       {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1, Holders: []string{testMDName}},
+		"nvme0n1p9": {Name: "nvme0n1p9", PartitionUUID: "", Slot: -1, Column: -1, Holders: []string{testMDName}, MediaUnreadable: true},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
 
@@ -386,9 +386,9 @@ func TestInitiateReplaceMember_UnknownSpareOwnerDefers(t *testing.T) { //nolint:
 		MDMembers: map[string]string{"a1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateFaulty, "x1s": blkid.MDMemberStateIdleSpare},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Stripe: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
-		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Stripe: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"x1s": {Name: "x1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Stripe: -1, Holders: []string{testMDName}, NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:" + testNodeB},
+		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
+		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"x1s": {Name: "x1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Column: -1, Holders: []string{testMDName}, NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:" + testNodeB},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
 
@@ -413,9 +413,9 @@ func TestProcessPartitionReplacement_ExpandingDispatchesToExpansionOnly(t *testi
 		MDMembers: map[string]string{"a1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync, "a1s": blkid.MDMemberStateIdleSpare},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Stripe: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
-		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Stripe: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Stripe: -1, Holders: []string{testMDName}},
+		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
+		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1, Holders: []string{testMDName}},
 	}
 	volumeCR := replaceVolumeCR()
 	volumeCR.Status.Phase = k8s.PhaseExpanding

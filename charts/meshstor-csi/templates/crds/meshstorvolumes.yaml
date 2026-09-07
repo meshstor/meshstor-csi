@@ -161,6 +161,8 @@ spec:
                   description: MeshStorVolumePartition defines the status of a particular
                     partition of the volume.
                   properties:
+                    column:
+                      type: integer
                     generation:
                       format: int64
                       type: integer
@@ -181,8 +183,6 @@ spec:
                       type: integer
                     state:
                       type: string
-                    stripe:
-                      type: integer
                     updatedAt:
                       format: date-time
                       type: string

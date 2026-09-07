@@ -1,7 +1,7 @@
 // Copyright 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package blkid //nolint:testpackage // tests unexported decodeRAID10/stripeForSlot
+package blkid //nolint:testpackage // tests unexported decodeRAID10/columnForSlot
 
 import "testing"
 
@@ -38,7 +38,7 @@ func TestDecodeRAID10(t *testing.T) {
 	}
 }
 
-func TestStripeForSlot(t *testing.T) {
+func TestColumnForSlot(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -64,9 +64,9 @@ func TestStripeForSlot(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := stripeForSlot(tt.slot, tt.raidDisks, tt.copies, tt.ok)
+			got := columnForSlot(tt.slot, tt.raidDisks, tt.copies, tt.ok)
 			if got != tt.want {
-				t.Fatalf("stripeForSlot(%d, %d, %d, %t) = %d, want %d",
+				t.Fatalf("columnForSlot(%d, %d, %d, %t) = %d, want %d",
 					tt.slot, tt.raidDisks, tt.copies, tt.ok, got, tt.want)
 			}
 		})

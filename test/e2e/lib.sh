@@ -1858,7 +1858,7 @@ snapshot_msvol_partitions() {
 		| sort
 }
 
-# partition_uuid_for_column resolves the GPT partition UUID backing stripe column
+# partition_uuid_for_column resolves the GPT partition UUID backing column
 # <yy> of <vol> on <node>, from the msvol CR. Echoes the UUID (rc 0) or nothing
 # (rc 1) if no such column exists on that node.
 partition_uuid_for_column() {
@@ -2135,7 +2135,7 @@ assert_msvol_partition_set_consistent() {
 }
 
 # _node_aligned_copies_ok is a quiet predicate: rc 0 iff exactly <n> nodes each
-# hold a COMPLETE copy of <vol> (one member per stripe column 1..stripeWidth) and
+# hold a COMPLETE copy of <vol> (one member per column 1..stripeWidth) and
 # NO node is a partial/fragment (or holds a duplicate column). stripeWidth is read
 # from the volume spec.
 _node_aligned_copies_ok() {
@@ -2226,7 +2226,7 @@ wait_relocated() {
 }
 
 # wait_replacement_logged polls the csi-plugin log on <owner> (the array owner) for
-# the durable "partition replacement initiated" line for <vol> -- the slot/SK
+# the durable "partition replacement initiated" line for <vol> -- the slot/column-key
 # preserving relocate-seat --replace. Unlike wait_replacement_initiated, it does
 # NOT constrain which node the replaced member sits on: in a doomed-copy
 # relocation the replaced survivor is on the DRAINED node, not the owner, so the
@@ -2297,7 +2297,7 @@ derive_fs_uuid() {
 	printf '77777901-%s\n' "${volume_id:13:27}"
 }
 
-# partition_uuid_seq decodes the stripe column (YY / PartitionUUIDSeq) encoded in
+# partition_uuid_seq decodes the column (YY / PartitionUUIDSeq) encoded in
 # a partition UUID's first group "777777YY". Echoes the integer YY (hex-decoded).
 partition_uuid_seq() {
 	local uuid="$1"
@@ -2354,7 +2354,7 @@ resolve_md_member_device() {
 	' _ "${md_name}" "${partition_uuid}"
 }
 
-# wipe_one_column is the deterministic doomed-copy trigger. It removes stripe
+# wipe_one_column is the deterministic doomed-copy trigger. It removes
 # column <yy> of <vol> contributed by <member_node> from the live array, tears
 # down that partition's NVMe-oF export, and DELETES its backing GPT partition, so
 # the node genuinely cannot host the column. A mere wipefs is NOT enough: the
@@ -2685,7 +2685,7 @@ wait_pvc_capacity() {
 
 # expand_outcome classifies how the controller handled an expand. Call it AFTER
 # resize_pvc to tell the "stripeWidth>1 expand is prohibited" case apart from an
-# in-progress expand, so a multi-stripe expand test can SKIP (and run again
+# in-progress expand, so a multi-column expand test can SKIP (and run again
 # automatically once the limitation is lifted) instead of hanging until
 # wait_pvc_capacity's long timeout.
 #

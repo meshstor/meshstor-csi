@@ -63,7 +63,7 @@ type DeviceInfo struct {
 	LogicalSectorSize      uint16
 	Holders                []string
 	Slot                   int
-	Stripe                 int
+	Column                 int
 	MDRaidDisks            int
 	MDCopies               int
 	MDMemberSlots          map[string]int
@@ -242,13 +242,13 @@ func decodeRAID10(layout int) (int, bool) {
 	return copies, ok
 }
 
-// stripeForSlot maps a member's raw RAID slot to its 1-based mirror column
+// columnForSlot maps a member's raw RAID slot to its 1-based mirror column
 // [1, stripeWidth], given the array's role count (raidDisks) and copies-per-column
 // from decodeRAID10. RAID1 callers pass copies == raidDisks, so every in-range slot
 // lands in column 1. Returns -1 (fail closed) when the geometry is invalid
 // (ok==false or copies < 1), the slot is unpositioned (< 0), or the slot is outside
 // the array's role space (>= raidDisks). The copies < 1 guard prevents a divide by zero.
-func stripeForSlot(slot, raidDisks, copies int, ok bool) int { //nolint:revive // ok is decodeRAID10's validity gate, not a mode switch; fail-closed geometry requires it
+func columnForSlot(slot, raidDisks, copies int, ok bool) int { //nolint:revive // ok is decodeRAID10's validity gate, not a mode switch; fail-closed geometry requires it
 	if !ok || copies < 1 || slot < 0 || slot >= raidDisks {
 		return -1
 	}
@@ -348,7 +348,7 @@ type MDSuperblock struct {
 }
 
 const (
-	StripeNone    = -1
+	ColumnNone    = -1
 	EventsUnknown = -1
 	EventsNone    = -2
 )
@@ -450,7 +450,7 @@ func parseMDExamine(examineOutput []byte) MDSuperblock {
 		default:
 		}
 	}
-	// the mirror depth stripeForSlot divides by: raid1 mirrors every device,
+	// the mirror depth columnForSlot divides by: raid1 mirrors every device,
 	// raid10 only in the near=N layout (far and offset do not stripe that way)
 	switch level {
 	case "raid1":
@@ -467,26 +467,26 @@ func parseMDExamine(examineOutput []byte) MDSuperblock {
 	return superblock
 }
 
-// GetSuperblockStripe returns the 1-based stripe (mirror column) the
+// GetSuperblockColumn returns the 1-based mirror column the
 // superblock's Device Role places the member in under the spec's geometry, or
-// StripeNone: a blank device, a spare, a Journal, a role outside the array, or
-// a superblock of another geometry, whose role would land in another array's
-// stripe. A complete replacement is a full copy of its stripe and maps like an
+// ColumnNone: a blank device, a spare, a Journal, a role outside the array, or
+// a superblock of another geometry, whose role is only meaningful under that
+// geometry. A complete replacement is a full copy of its column and maps like an
 // active member.
-func (superblock MDSuperblock) GetSuperblockStripe(raidDisks, copies int) int {
+func (superblock MDSuperblock) GetSuperblockColumn(raidDisks, copies int) int {
 	number, found := strings.CutPrefix(superblock.Role, "Active device ")
 	if !found {
 		number, found = strings.CutPrefix(superblock.Role, "Replacement device ")
 	}
 	role, err := strconv.Atoi(number)
 	if !found || err != nil {
-		return StripeNone
+		return ColumnNone
 	}
 	if superblock.RaidDisks != raidDisks || superblock.Copies != copies {
-		return StripeNone
+		return ColumnNone
 	}
 
-	return stripeForSlot(role, raidDisks, copies, true)
+	return columnForSlot(role, raidDisks, copies, true)
 }
 
 // hasMDSuperblockMagic reports whether region (the bytes at the v1.2

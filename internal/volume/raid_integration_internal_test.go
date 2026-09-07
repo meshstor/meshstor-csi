@@ -19,7 +19,7 @@ import (
 // testMember0 is the in-array member name reused across the serialized-add tests.
 const testMember0 = "nvme0n1p3"
 
-// yyUUID builds a valid meshstor partition UUID for stripe slot yy.
+// yyUUID builds a valid meshstor partition UUID for column yy.
 // Format: 777777YY-XXXX-44a4-9b2a-07d927c803a7 (36 chars).
 func yyUUID(yy int) string {
 	return fmt.Sprintf("777777%02d-aaaa-44a4-9b2a-07d927c803a7", yy)
@@ -55,7 +55,7 @@ func TestAddFreshSpareSerialized_HappyPath(t *testing.T) { //nolint:paralleltest
 	// missing slot 1 in the same column.
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
 		return []blkid.DeviceInfo{
-			{Name: testMember0, Slot: 0, Stripe: 1, PartitionUUID: yyUUID(1)},
+			{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)},
 		}, nil
 	})
 	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
@@ -92,7 +92,7 @@ func TestAddFreshSpareSerialized_HappyPath(t *testing.T) { //nolint:paralleltest
 }
 
 // TestAddFreshSpareSerialized_SkipsColumnWithoutSurvivor verifies the load-bearing
-// gate: when the target stripe column has NO surviving member, there is no rebuild
+// gate: when the target column has NO surviving member, there is no rebuild
 // source, so the helper must add NOTHING and leave the column for a later Probe.
 // The sole member sits in column 2 (slot 2); the lowest missing slot is 0
 // (column 1), which is entirely absent.
@@ -122,7 +122,7 @@ func TestAddFreshSpareSerialized_SkipsColumnWithoutSurvivor(t *testing.T) { //no
 	// Member occupies slot 2 (column 2); column 1 (slots 0,1) is fully missing.
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
 		return []blkid.DeviceInfo{
-			{Name: testMember0, Slot: 2, Stripe: 2, PartitionUUID: yyUUID(2)},
+			{Name: testMember0, Slot: 2, Column: 2, PartitionUUID: yyUUID(2)},
 		}, nil
 	})
 	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
@@ -229,8 +229,8 @@ func TestAddFreshSpareSerialized_UnenumerableMemberKeepsSlotBusy(t *testing.T) {
 	// The vanished member is NOT enumerable: absent from the device cache.
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
 		return []blkid.DeviceInfo{
-			{Name: testMember0, Slot: 1, Stripe: 1, PartitionUUID: yyUUID(1)},
-			{Name: column2Member, Slot: 3, Stripe: 2, PartitionUUID: yyUUID(2)},
+			{Name: testMember0, Slot: 1, Column: 1, PartitionUUID: yyUUID(1)},
+			{Name: column2Member, Slot: 3, Column: 2, PartitionUUID: yyUUID(2)},
 		}, nil
 	})
 	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
@@ -289,7 +289,7 @@ func TestAddFreshSpareSerialized_UnenumerableMemberFillsArray(t *testing.T) { //
 
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
 		return []blkid.DeviceInfo{
-			{Name: testMember0, Slot: 1, Stripe: 1, PartitionUUID: yyUUID(1)},
+			{Name: testMember0, Slot: 1, Column: 1, PartitionUUID: yyUUID(1)},
 		}, nil
 	})
 	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
@@ -378,9 +378,9 @@ func TestLowestMissingSlot(t *testing.T) {
 }
 
 // TestPresentColumnsCount pins the survivor accounting the add path relies on:
-// members are grouped by DeviceInfo.Stripe, and ONLY in-sync members count (a
+// members are grouped by DeviceInfo.Column, and ONLY in-sync members count (a
 // still-syncing member is not a complete rebuild source). Out-of-range and
-// unpositioned (Stripe==-1) members are skipped.
+// unpositioned (Column==-1) members are skipped.
 func TestPresentColumnsCount(t *testing.T) {
 	t.Parallel()
 
@@ -395,11 +395,11 @@ func TestPresentColumnsCount(t *testing.T) {
 		},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"insync-col1":       {Name: "insync-col1", Stripe: 1},
-		"syncing-col2":      {Name: "syncing-col2", Stripe: 2},
-		"insync-col2":       {Name: "insync-col2", Stripe: 2},
-		"unpositioned":      {Name: "unpositioned", Stripe: -1},
-		"syncing-only-col3": {Name: "syncing-only-col3", Stripe: 3},
+		"insync-col1":       {Name: "insync-col1", Column: 1},
+		"syncing-col2":      {Name: "syncing-col2", Column: 2},
+		"insync-col2":       {Name: "insync-col2", Column: 2},
+		"unpositioned":      {Name: "unpositioned", Column: -1},
+		"syncing-only-col3": {Name: "syncing-only-col3", Column: 3},
 	}
 
 	got := presentColumnsCount(mdDevice, deviceByName, 3)

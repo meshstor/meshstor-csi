@@ -321,7 +321,7 @@ func TestParseMDExamineGeometry(t *testing.T) {
 
 	// mdadm prints the raid10 layout in its human form and no Layout line for
 	// raid1 (pinned on real arrays by TestArbitrateExamineDeviceRoleAndGeometry).
-	// Only raid1 and a raid10 near layout have the mirror depth stripeForSlot
+	// Only raid1 and a raid10 near layout have the mirror depth columnForSlot
 	// divides by; anything else reads as 0 and never matches a volume spec.
 	testCases := []struct {
 		name      string
@@ -352,7 +352,7 @@ func TestParseMDExamineGeometry(t *testing.T) {
 	}
 }
 
-func TestGetSuperblockStripe(t *testing.T) {
+func TestGetSuperblockColumn(t *testing.T) {
 	t.Parallel()
 
 	// The (raidDisks, copies) pairs are what DetermineRAIDLevel yields for each
@@ -370,22 +370,22 @@ func TestGetSuperblockStripe(t *testing.T) {
 		copies     int
 		want       int
 	}{
-		{name: "rc1_sw1_role_0_is_stripe_1", superblock: raid1, role: "Active device 0", raidDisks: 2, copies: 2, want: 1},
-		{name: "rc1_sw1_role_1_is_stripe_1", superblock: raid1, role: "Active device 1", raidDisks: 2, copies: 2, want: 1},
-		{name: "rc1_sw2_role_1_is_stripe_1", superblock: raid10, role: "Active device 1", raidDisks: 4, copies: 2, want: 1},
-		{name: "rc1_sw2_role_2_is_stripe_2", superblock: raid10, role: "Active device 2", raidDisks: 4, copies: 2, want: 2},
-		{name: "rc2_sw2_role_3_is_stripe_2", superblock: raid10, role: "Active device 3", raidDisks: 4, copies: 2, want: 2},
+		{name: "rc1_sw1_role_0_is_column_1", superblock: raid1, role: "Active device 0", raidDisks: 2, copies: 2, want: 1},
+		{name: "rc1_sw1_role_1_is_column_1", superblock: raid1, role: "Active device 1", raidDisks: 2, copies: 2, want: 1},
+		{name: "rc1_sw2_role_1_is_column_1", superblock: raid10, role: "Active device 1", raidDisks: 4, copies: 2, want: 1},
+		{name: "rc1_sw2_role_2_is_column_2", superblock: raid10, role: "Active device 2", raidDisks: 4, copies: 2, want: 2},
+		{name: "rc2_sw2_role_3_is_column_2", superblock: raid10, role: "Active device 3", raidDisks: 4, copies: 2, want: 2},
 		{name: "replacement_maps_to_its_role", superblock: raid10, role: "Replacement device 3", raidDisks: 4, copies: 2, want: 2},
-		{name: "spare_has_no_stripe", superblock: raid10, role: "spare", raidDisks: 4, copies: 2, want: StripeNone},
-		{name: "journal_has_no_stripe", superblock: raid10, role: "Journal", raidDisks: 4, copies: 2, want: StripeNone},
-		{name: "blank_device_has_no_stripe", superblock: MDSuperblock{Events: EventsNone}, raidDisks: 2, copies: 2, want: StripeNone},
-		{name: "role_beyond_geometry_has_no_stripe", superblock: raid1, role: "Active device 7", raidDisks: 2, copies: 2, want: StripeNone},
-		{name: "garbage_role_has_no_stripe", superblock: raid1, role: "Active banana", raidDisks: 2, copies: 2, want: StripeNone},
-		{name: "trailing_token_has_no_stripe", superblock: raid1, role: "Active device 2 3", raidDisks: 2, copies: 2, want: StripeNone},
-		{name: "unknown_form_has_no_stripe", superblock: raid1, role: "Standby device 1", raidDisks: 2, copies: 2, want: StripeNone},
-		{name: "other_device_count_has_no_stripe", superblock: raid10, role: "Active device 0", raidDisks: 6, copies: 2, want: StripeNone},
-		{name: "other_mirror_depth_has_no_stripe", superblock: raid10, role: "Active device 0", raidDisks: 4, copies: 4, want: StripeNone},
-		{name: "unrecognized_geometry_has_no_stripe", superblock: MDSuperblock{Events: 42, RaidDisks: 4}, role: "Active device 0", raidDisks: 4, copies: 2, want: StripeNone},
+		{name: "spare_has_no_column", superblock: raid10, role: "spare", raidDisks: 4, copies: 2, want: ColumnNone},
+		{name: "journal_has_no_column", superblock: raid10, role: "Journal", raidDisks: 4, copies: 2, want: ColumnNone},
+		{name: "blank_device_has_no_column", superblock: MDSuperblock{Events: EventsNone}, raidDisks: 2, copies: 2, want: ColumnNone},
+		{name: "role_beyond_geometry_has_no_column", superblock: raid1, role: "Active device 7", raidDisks: 2, copies: 2, want: ColumnNone},
+		{name: "garbage_role_has_no_column", superblock: raid1, role: "Active banana", raidDisks: 2, copies: 2, want: ColumnNone},
+		{name: "trailing_token_has_no_column", superblock: raid1, role: "Active device 2 3", raidDisks: 2, copies: 2, want: ColumnNone},
+		{name: "unknown_form_has_no_column", superblock: raid1, role: "Standby device 1", raidDisks: 2, copies: 2, want: ColumnNone},
+		{name: "other_device_count_has_no_column", superblock: raid10, role: "Active device 0", raidDisks: 6, copies: 2, want: ColumnNone},
+		{name: "other_mirror_depth_has_no_column", superblock: raid10, role: "Active device 0", raidDisks: 4, copies: 4, want: ColumnNone},
+		{name: "unrecognized_geometry_has_no_column", superblock: MDSuperblock{Events: 42, RaidDisks: 4}, role: "Active device 0", raidDisks: 4, copies: 2, want: ColumnNone},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -393,9 +393,9 @@ func TestGetSuperblockStripe(t *testing.T) {
 
 			superblock := testCase.superblock
 			superblock.Role = testCase.role
-			got := superblock.GetSuperblockStripe(testCase.raidDisks, testCase.copies)
+			got := superblock.GetSuperblockColumn(testCase.raidDisks, testCase.copies)
 			if got != testCase.want {
-				t.Fatalf("GetSuperblockStripe() = %d, want %d", got, testCase.want)
+				t.Fatalf("GetSuperblockColumn() = %d, want %d", got, testCase.want)
 			}
 		})
 	}

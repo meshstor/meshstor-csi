@@ -36,7 +36,7 @@ func TestBuildObservedSnapshotIsComplete(t *testing.T) {
 	}
 }
 
-// A replaced-state entry re-enters the snapshot with its Slot/Stripe, not only
+// A replaced-state entry re-enters the snapshot with its Slot/Column, not only
 // its Generation: observed is the sole owner of those fields, so omitting them
 // from the full apply would have the apiserver delete them — and an entry
 // stripped of its column can no longer block that column's ceiling. A Deleting
@@ -44,10 +44,10 @@ func TestBuildObservedSnapshotIsComplete(t *testing.T) {
 func TestBuildObservedSnapshotReplacedStateEntryCarriesPosition(t *testing.T) {
 	t.Parallel()
 
-	slot, stripe, gen := 0, 1, int64(7)
+	slot, column, gen := 0, 1, int64(7)
 	latest := &meshstorv1.MeshStorVolume{}
 	latest.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "n1", NVMEoFNamespaceID: 1, State: StateDeleting, PartitionUUID: "77777701-aaaa-0000-0000-000000000001", Slot: &slot, Stripe: &stripe, Generation: &gen},
+		{NodeID: "n1", NVMEoFNamespaceID: 1, State: StateDeleting, PartitionUUID: "77777701-aaaa-0000-0000-000000000001", Slot: &slot, Column: &column, Generation: &gen},
 	}
 	observed, _ := buildObservedSnapshot(context.Background(), latest, nil, "ms0", false)
 	if len(observed) != 1 {
@@ -57,8 +57,8 @@ func TestBuildObservedSnapshotReplacedStateEntryCarriesPosition(t *testing.T) {
 	if entry.State != "" || entry.UpdatedAt != nil {
 		t.Fatalf("replaced-state entry claimed intent fields: %+v", entry)
 	}
-	if entry.Slot == nil || *entry.Slot != 0 || entry.Stripe == nil || *entry.Stripe != 1 {
-		t.Fatalf("replaced-state entry lost its column: slot=%v stripe=%v", entry.Slot, entry.Stripe)
+	if entry.Slot == nil || *entry.Slot != 0 || entry.Column == nil || *entry.Column != 1 {
+		t.Fatalf("replaced-state entry lost its column: slot=%v column=%v", entry.Slot, entry.Column)
 	}
 	if entry.Generation == nil || *entry.Generation != 7 {
 		t.Fatalf("replaced-state entry lost its rank: %v", entry.Generation)
@@ -78,7 +78,7 @@ func TestBuildObservedSnapshotNeverMatchesAnEntryWithoutIdentity(t *testing.T) {
 		{NodeID: "n1", NVMEoFNamespaceID: 1, State: StateRequested},
 	}
 	devices := []blkid.DeviceInfo{
-		{Name: "nvme0n1p1", PartitionUUID: "", MediaUnreadable: true, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 0, Stripe: 1},
+		{Name: "nvme0n1p1", PartitionUUID: "", MediaUnreadable: true, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 0, Column: 1},
 	}
 	observed, _ := buildObservedSnapshot(context.Background(), latest, devices, "ms0", false)
 	if len(observed) != 1 {
@@ -87,7 +87,7 @@ func TestBuildObservedSnapshotNeverMatchesAnEntryWithoutIdentity(t *testing.T) {
 	if observed[0].State != StateRequested {
 		t.Fatalf("identity-less entry matched an unreadable holder: state = %q, want %q carried", observed[0].State, StateRequested)
 	}
-	if observed[0].Slot != nil || observed[0].Stripe != nil || observed[0].Generation != nil {
+	if observed[0].Slot != nil || observed[0].Column != nil || observed[0].Generation != nil {
 		t.Fatalf("identity-less entry gained geometry or rank off a member that is not it: %+v", observed[0])
 	}
 }
@@ -115,8 +115,8 @@ func TestBuildObservedSnapshotVoidsAndReliftsAMovedMember(t *testing.T) {
 	if ranks["nb"] != 4 {
 		t.Fatalf("column-2 peer = %d, want 4 (the void is a transition; the peer lifts with the mover)", ranks["nb"])
 	}
-	if observed[0].Stripe == nil || *observed[0].Stripe != 2 {
-		t.Fatalf("moved member stripe = %v, want the fresh column 2", observed[0].Stripe)
+	if observed[0].Column == nil || *observed[0].Column != 2 {
+		t.Fatalf("moved member column = %v, want the fresh column 2", observed[0].Column)
 	}
 }
 
@@ -128,7 +128,7 @@ func TestBuildObservedSnapshotVoidsAMovedRebuildingMember(t *testing.T) {
 
 	latest := volumeWith(ranked("na", 1, columnOneA, 1, 7), ranked("nb", 2, columnTwoA, 2, 3))
 	devices := []blkid.DeviceInfo{
-		{Name: "moved", PartitionUUID: columnOneA, Holders: []string{"ms0"}, MDState: "spare", Slot: 2, Stripe: 2},
+		{Name: "moved", PartitionUUID: columnOneA, Holders: []string{"ms0"}, MDState: "spare", Slot: 2, Column: 2},
 		inSync("peer", columnTwoA, 3, 2),
 	}
 
@@ -143,7 +143,7 @@ func TestBuildObservedSnapshotVoidsAMovedRebuildingMember(t *testing.T) {
 	if ranks["nb"] != 4 {
 		t.Fatalf("column-2 peer = %d, want colMax[2]+1 = 4", ranks["nb"])
 	}
-	if observed[0].State != StateSyncing || observed[0].Stripe == nil || *observed[0].Stripe != 2 {
+	if observed[0].State != StateSyncing || observed[0].Column == nil || *observed[0].Column != 2 {
 		t.Fatalf("moved rebuilding member = %+v, want Syncing in column 2", observed[0])
 	}
 }
@@ -156,7 +156,7 @@ func TestBuildObservedSnapshotVoidsAMovedReplacedStateMember(t *testing.T) {
 
 	latest := volumeWith(meshstorv1.MeshStorVolumePartition{
 		NodeID: "na", NVMEoFNamespaceID: 1, PartitionUUID: columnOneA, State: StateWantReplacement,
-		Slot: internalPtrInt(0), Stripe: internalPtrInt(1), Generation: internalPtr64(7),
+		Slot: internalPtrInt(0), Column: internalPtrInt(1), Generation: internalPtr64(7),
 	})
 	devices := []blkid.DeviceInfo{inSync("moved", columnOneA, 2, 2)}
 
@@ -168,8 +168,8 @@ func TestBuildObservedSnapshotVoidsAMovedReplacedStateMember(t *testing.T) {
 	if entry.State != "" || entry.UpdatedAt != nil {
 		t.Fatalf("replaced-state entry claimed intent fields: %+v", entry)
 	}
-	if entry.Stripe == nil || *entry.Stripe != 2 {
-		t.Fatalf("moved replaced-state member stripe = %v, want the fresh column 2", entry.Stripe)
+	if entry.Column == nil || *entry.Column != 2 {
+		t.Fatalf("moved replaced-state member column = %v, want the fresh column 2", entry.Column)
 	}
 	if GenerationValue(entry) != 1 {
 		t.Fatalf("moved replaced-state member = %d, want colMax[2]+1 = 1 (7 keeps the stale rank in the wrong bucket; 0 voids without the same-apply lift)", GenerationValue(entry))
@@ -184,10 +184,10 @@ func TestBuildObservedSnapshotDoesNotVoidThroughAForeignHolder(t *testing.T) {
 
 	latest := volumeWith(meshstorv1.MeshStorVolumePartition{
 		NodeID: "na", NVMEoFNamespaceID: 1, PartitionUUID: columnOneA, State: StateDeleting,
-		Slot: internalPtrInt(0), Stripe: internalPtrInt(1), Generation: internalPtr64(7),
+		Slot: internalPtrInt(0), Column: internalPtrInt(1), Generation: internalPtr64(7),
 	})
 	devices := []blkid.DeviceInfo{
-		{Name: "nvme0n1p1", PartitionUUID: columnOneA, Holders: []string{"md9"}, MDState: "in_sync", Slot: 3, Stripe: 2},
+		{Name: "nvme0n1p1", PartitionUUID: columnOneA, Holders: []string{"md9"}, MDState: "in_sync", Slot: 3, Column: 2},
 	}
 
 	observed, liftable := buildObservedSnapshot(context.Background(), latest, devices, "ms0", false)
@@ -198,12 +198,12 @@ func TestBuildObservedSnapshotDoesNotVoidThroughAForeignHolder(t *testing.T) {
 	if GenerationValue(entry) != 7 {
 		t.Fatalf("Deleting blocker = %d, want 7: its rank was voided through a foreign array's geometry", GenerationValue(entry))
 	}
-	if entry.Slot == nil || *entry.Slot != 0 || entry.Stripe == nil || *entry.Stripe != 1 {
-		t.Fatalf("foreign-held entry lost its stored tuple: slot=%v stripe=%v", entry.Slot, entry.Stripe)
+	if entry.Slot == nil || *entry.Slot != 0 || entry.Column == nil || *entry.Column != 1 {
+		t.Fatalf("foreign-held entry lost its stored tuple: slot=%v column=%v", entry.Slot, entry.Column)
 	}
 }
 
-func TestMovedStripe(t *testing.T) {
+func TestMovedColumn(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -220,8 +220,8 @@ func TestMovedStripe(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := movedStripe(tt.written, tt.recorded); got != tt.want {
-				t.Fatalf("movedStripe = %v, want %v", got, tt.want)
+			if got := movedColumn(tt.written, tt.recorded); got != tt.want {
+				t.Fatalf("movedColumn = %v, want %v", got, tt.want)
 			}
 		})
 	}

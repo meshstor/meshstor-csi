@@ -155,9 +155,9 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// proceeded, CreateLocalPartitions + RequestVolumePartitions would record a
 	// fresh local partition under the same (nodeID, nvmeofNamespaceID) CR
 	// list-map key (NSID is the transport channel that doubles as the CR
-	// list-map key — assigned from the pool by stripe-slot position at request
+	// list-map key — assigned from the pool by column position at request
 	// time, before the UUID exists, so a fresh partition for the same slot is
-	// assigned the same NSID; the stripe key itself is YY-from-UUID, not the
+	// assigned the same NSID; the column key itself is YY-from-UUID, not the
 	// NSID), clobbering the stale entry's StateDeleting record and orphaning
 	// its kernel partition on disk. Bail with a retryable error: the deferred
 	// Unlock releases the volume lock so the reconciler's physical-removal pass

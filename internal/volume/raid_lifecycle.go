@@ -37,7 +37,7 @@ const keepAliveTimeout = 1 * time.Second
 //  3. Partition on a preferred-drain-source node (cordoned or unhealthy).
 //  4. Highest measured controller latency.
 //
-//nolint:funlen,gocognit // four-tier candidate selection; each tier adds a per-stripe YY guard
+//nolint:funlen,gocognit // four-tier candidate selection; each tier adds a per-column YY guard
 func FindFaultyOrSlowestPartition(
 	ctx context.Context,
 	localNodeID string,

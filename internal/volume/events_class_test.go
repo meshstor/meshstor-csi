@@ -27,7 +27,7 @@ func reconnectedRemote() blkid.DeviceInfo {
 	return remote
 }
 
-// memberWithEvents is a complete stripe-1 superblock at the given events counter.
+// memberWithEvents is a complete column-1 superblock at the given events counter.
 func memberWithEvents(events int) blkid.MDSuperblock {
 	superblock := activeMember(1, 1)
 	superblock.Events = events

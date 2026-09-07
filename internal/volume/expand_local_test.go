@@ -308,7 +308,7 @@ func TestExpandLocalPartitions_SkipsWhenAlreadyExpanded(t *testing.T) { //nolint
 	patches.ApplyFunc(deviceInfoByName,
 		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
 			return map[string]blkid.DeviceInfo{
-				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Column: 1},
 			}, nil
 		})
 	t.Cleanup(patches.Reset)
@@ -350,7 +350,7 @@ func TestExpandLocalPartitions_GrowsInPlace(t *testing.T) { //nolint:paralleltes
 	patches.ApplyFunc(deviceInfoByName,
 		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
 			return map[string]blkid.DeviceInfo{
-				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Column: 1},
 			}, nil
 		})
 	patches.ApplyFunc(goparted.GrowPartition,
@@ -411,7 +411,7 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 	patches.ApplyFunc(deviceInfoByName,
 		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
 			return map[string]blkid.DeviceInfo{
-				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Column: 1},
 			}, nil
 		})
 	patches.ApplyFunc(goparted.GrowPartition,
@@ -491,8 +491,8 @@ func TestExpandLocalPartitions_MidReplaceIsNoOp(t *testing.T) { //nolint:paralle
 	patches.ApplyFunc(deviceInfoByName,
 		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
 			return map[string]blkid.DeviceInfo{
-				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync,want_replacement", Slot: 0, Stripe: 1},
-				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "spare,replacement", Slot: 1, Stripe: 1},
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync,want_replacement", Slot: 0, Column: 1},
+				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "spare,replacement", Slot: 1, Column: 1},
 			}, nil
 		})
 	patches.ApplyFunc(findOrStageExpansionSpare,
@@ -558,8 +558,8 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 	patches.ApplyFunc(deviceInfoByName,
 		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
 			return map[string]blkid.DeviceInfo{
-				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
-				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "spare", Slot: 1, Stripe: 1},
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Column: 1},
+				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "spare", Slot: 1, Column: 1},
 			}, nil
 		})
 	patches.ApplyFunc(goparted.GrowPartition,
@@ -643,8 +643,8 @@ func TestExpandLocalPartitions_PostReplaceFaultyIsNoOp(t *testing.T) { //nolint:
 	patches.ApplyFunc(deviceInfoByName,
 		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
 			return map[string]blkid.DeviceInfo{
-				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "faulty", Slot: 0, Stripe: 1},
-				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "in_sync", Slot: 1, Stripe: 1},
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "faulty", Slot: 0, Column: 1},
+				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "in_sync", Slot: 1, Column: 1},
 			}, nil
 		})
 	// In-place grow fails (no free space) so the loop would otherwise reach ReplaceMember.
@@ -706,7 +706,7 @@ func TestExpandLocalPartitions_UndecodableMemberDoesNotAbort(t *testing.T) { //n
 	patches.ApplyFunc(deviceInfoByName,
 		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
 			return map[string]blkid.DeviceInfo{
-				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Column: 1},
 			}, nil
 		})
 	patches.ApplyFunc(filterMDMembers,
@@ -736,7 +736,7 @@ func TestExpandLocalPartitions_UndecodableMemberDoesNotAbort(t *testing.T) { //n
 // violation). A refusal is a skipped Probe tick, not an error.
 //
 // presentColumnsCount reads member STATE from the array's mdDevice.MDMembers map
-// and only the COLUMN from the member's own DeviceInfo.Stripe — so the faulty peer
+// and only the COLUMN from the member's own DeviceInfo.Column — so the faulty peer
 // MUST be marked faulty in the array map, not merely on its DeviceInfo, or the guard
 // reads the array as whole and this test cannot detect its own bug.
 func TestExpandLocalPartitions_RefusesAddOnDegradedArray(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
@@ -764,12 +764,12 @@ func TestExpandLocalPartitions_RefusesAddOnDegradedArray(t *testing.T) { //nolin
 				MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "faulty"}, // faulty peer in the ARRAY map
 			}, nil
 		})
-	// STATE comes from MDMembers above; only COLUMN (Stripe) is read here.
+	// STATE comes from MDMembers above; only COLUMN is read here.
 	patches.ApplyFunc(deviceInfoByName,
 		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
 			return map[string]blkid.DeviceInfo{
-				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
-				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "faulty", Slot: 1, Stripe: 1}, // still slot-bound
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Column: 1},
+				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "faulty", Slot: 1, Column: 1}, // still slot-bound
 			}, nil
 		})
 	patches.ApplyFunc(goparted.GrowPartition,
@@ -852,7 +852,7 @@ func TestExpandLocalPartitions_AllowsAddOnHealthyRC1(t *testing.T) { //nolint:pa
 	patches.ApplyFunc(deviceInfoByName,
 		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
 			return map[string]blkid.DeviceInfo{
-				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Stripe: 1},
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Column: 1},
 			}, nil
 		})
 	patches.ApplyFunc(goparted.GrowPartition,

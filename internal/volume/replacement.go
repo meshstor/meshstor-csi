@@ -296,12 +296,12 @@ func isPartitionInArray(mdMembers map[string]string, deviceByName map[string]blk
 	return false
 }
 
-// overProvisionedStripes returns the set of mirror columns that have more than
+// overProvisionedColumns returns the set of mirror columns that have more than
 // replicaCount in-array members. Each member is placed by volumeid.MirrorColumn:
 // a positioned member by its PHYSICAL column, an unpositioned spare by its
 // intended UUID-YY. Members whose column resolves neither way are ignored — they
 // cannot be safely classified, so they never make a column look over-provisioned.
-func overProvisionedStripes(
+func overProvisionedColumns(
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
 	replicaCount int,
@@ -606,9 +606,9 @@ func initiateReplaceMember(
 		return nil
 	}
 
-	// Iterate idle spares: for each, find a candidate in the SAME stripe (YY).
-	// Iterating (not first-only) avoids a livelock when the first spare's stripe
-	// has no replaceable member — service another stripe's spare instead. Still
+	// Iterate idle spares: for each, find a candidate in the SAME column (YY).
+	// Iterating (not first-only) avoids a livelock when the first spare's column
+	// has no replaceable member — service another column's spare instead. Still
 	// one --replace per Probe; just the right one.
 	for _, spare := range mdraid.FindIdleSpareMembers(mdDevice.MDMembers) {
 		sparePartition, found := deviceByName[spare]
@@ -629,11 +629,11 @@ func initiateReplaceMember(
 			return nil // non-fatal: retry on next Probe
 		}
 		if candidate == nil {
-			// This spare's stripe has nothing to replace, or the only candidate is
+			// This spare's column has nothing to replace, or the only candidate is
 			// the spare itself (the disappeared-block-device fallback, where
 			// FindFaultyOrSlowestPartition cannot see an MD slot whose underlying
 			// device vanished and falls back to the slowest remote — possibly the
-			// spare). Try the next spare's stripe; ProcessMDDevice handles a truly
+			// spare). Try the next spare's column; ProcessMDDevice handles a truly
 			// stuck array via evict + stop + reassemble.
 			continue
 		}
@@ -719,8 +719,8 @@ func completeReplaceMember(
 
 // initiateFailRemove starts the fail+remove path for replicaCount = 1.
 // Waits for all members to sync, then marks an excess remote partition
-// StateReplacing — but only from a stripe that is over-provisioned (more than
-// replicaCount members), so the last member of a correctly-provisioned stripe
+// StateReplacing — but only from a column that is over-provisioned (more than
+// replicaCount members), so the last member of a correctly-provisioned column
 // is never removed.
 func initiateFailRemove(
 	ctx context.Context,
@@ -744,9 +744,9 @@ func initiateFailRemove(
 	// fail-removed (the stripeWidth>1 data-loss path). Keys on the physical
 	// column of positioned members (volumeid.MirrorColumn); the last in_sync
 	// copy of a column is re-checked below and again before the --fail.
-	overProvisioned := overProvisionedStripes(mdDevice, deviceByName, volumeCR.Spec.ReplicaCount)
+	overProvisioned := overProvisionedColumns(mdDevice, deviceByName, volumeCR.Spec.ReplicaCount)
 	if len(overProvisioned) == 0 {
-		return nil // excess total count, but no single stripe is over-provisioned
+		return nil // excess total count, but no single column is over-provisioned
 	}
 
 	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR, "", overProvisioned)
@@ -755,7 +755,7 @@ func initiateFailRemove(
 		return nil // non-fatal: retry on next Probe
 	}
 	if candidate == nil {
-		return nil // no removable candidate in an over-provisioned stripe
+		return nil // no removable candidate in an over-provisioned column
 	}
 
 	csilog.LogInfoS(ctx, "marking excess member for removal",
@@ -838,8 +838,8 @@ func completeFailRemove(
 
 // findRevivableHostOrphan returns the first CR-only orphan on the workload host
 // eligible for in-place revival: StateMissing/StateFaulty, not a kernel member,
-// and whose stripe slot (YY, decoded from the PartitionUUID) has no in-array
-// local member. This preserves per-node fault isolation: a stripe must never have
+// and whose column (YY, decoded from the PartitionUUID) has no in-array
+// local member. This preserves per-node fault isolation: a column must never have
 // two replicas on the same node. Returns nil when none qualifies.
 func findRevivableHostOrphan(
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -863,7 +863,7 @@ func findRevivableHostOrphan(
 			continue // undecodable YY — cannot safely re-slot this orphan
 		}
 		if nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, localNodeID, orphanYY, "", "") {
-			continue // fault isolation: stripe already has a live member on the host
+			continue // fault isolation: column already has a live member on the host
 		}
 
 		return partition
@@ -877,7 +877,7 @@ func findRevivableHostOrphan(
 // guarantees the array is fully synced and every kernel member is resolvable.
 //
 // It finds a CR-only orphan on the host (StateMissing/StateFaulty, not a kernel
-// member) whose physical partition still exists on disk and whose stripe slot
+// member) whose physical partition still exists on disk and whose column
 // (YY, decoded from the PartitionUUID) has no in-array local member, zeroes the
 // partition's stale superblock, and adds it back as an idle spare. The existing
 // initiateReplaceMember then relocates a remote member onto it (mdadm --replace
@@ -888,7 +888,7 @@ func findRevivableHostOrphan(
 // orphan is surplus and zeroing it cannot lose data; redundancy never drops below
 // replicaCount during the subsequent --replace. Safe at any StripeWidth: the
 // follow-on relocation (initiateReplaceMember) is strictly same-YY, so a revived
-// stripe-YY spare can only drive a --replace against a stripe-YY member. A
+// column-YY spare can only drive a --replace against a column-YY member. A
 // partition that still has a holder is never wiped.
 //
 // Returns (true, err) when it acted (one Probe step), (false, nil) otherwise. A

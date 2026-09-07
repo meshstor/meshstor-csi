@@ -19,7 +19,7 @@ import (
 
 const (
 	oneGiB = 1 << 30
-	// Same stripe column (YY=01), different random XXXX — the shape an expansion
+	// Same column (YY=01), different random XXXX — the shape an expansion
 	// or replacement spare has next to the member it replaces. Sorting partition
 	// UUIDs (what FindPartitionsByVolumeID hands the caller) breaks the tie on
 	// that random segment, so the spare can sort ahead of the live member.

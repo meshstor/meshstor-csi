@@ -174,8 +174,8 @@ func (in *MeshStorVolumePartition) DeepCopyInto(out *MeshStorVolumePartition) {
 		*out = new(int)
 		**out = **in
 	}
-	if in.Stripe != nil {
-		in, out := &in.Stripe, &out.Stripe
+	if in.Column != nil {
+		in, out := &in.Column, &out.Column
 		*out = new(int)
 		**out = **in
 	}

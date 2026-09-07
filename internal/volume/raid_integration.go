@@ -241,14 +241,14 @@ func runningArrayIsBehind(ctx context.Context, candidate *blkid.DeviceInfo, mdDe
 //     batch AddPartitionsToMDDevice(..., empty=true, ...) so it becomes an idle
 //     spare for a later expansion `--replace`. This path is intentionally NOT
 //     serialized: the follow-on `--replace` inherits the replaced member's
-//     superblock role, so the stripe key (SK) is preserved without per-tick
+//     superblock role, so the column key is preserved without per-tick
 //     role verification.
 //   - Array NOT full (a genuine raid role is missing) — the HEAL case. Eligible
 //     fresh spares are accumulated per MD device and added one slot at a time
-//     via addFreshSpareSerialized, which gates each add on the target stripe
-//     column still holding a surviving member (a rebuild source) and seats only
+//     via addFreshSpareSerialized, which gates each add on the target column
+//     still holding a surviving member (a rebuild source) and seats only
 //     the spare whose on-disk YY matches that column, so a fresh `--add` can
-//     never silently seat a spare in the wrong stripe.
+//     never silently seat a spare in the wrong column.
 //
 //nolint:funlen // cohesive routing: classify each partition then serialize the per-MD heal
 func IntegrateEmptyPartitions(
@@ -297,7 +297,7 @@ func IntegrateEmptyPartitions(
 		mdDevice := group.mdDevice
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.GetName())
 		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
-			// Direct batch add: the follow-on `--replace` is SK-preserving via superblock roles.
+			// Direct batch add: the follow-on `--replace` is column-key-preserving via superblock roles.
 			err := AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, group.spares)
 			if err != nil {
 				csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "mdDevice", mdDevice.Name)

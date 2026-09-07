@@ -454,11 +454,11 @@ func TestMirrorColumn(t *testing.T) {
 		wantDiverged bool
 		wantOK       bool
 	}{
-		{"positioned, UUID agrees", blkid.DeviceInfo{Stripe: 1, PartitionUUID: uuidYY1}, 1, false, true},
-		{"positioned, UUID disagrees", blkid.DeviceInfo{Stripe: 1, PartitionUUID: uuidYY2}, 1, true, true},
-		{"positioned, UUID undecodable (GPT corruption)", blkid.DeviceInfo{Stripe: 1, PartitionUUID: corrupt}, 1, true, true},
-		{"unpositioned, UUID decodable (fallback)", blkid.DeviceInfo{Stripe: -1, PartitionUUID: uuidYY2}, 2, false, true},
-		{"neither (fail closed)", blkid.DeviceInfo{Stripe: -1, PartitionUUID: corrupt}, 0, false, false},
+		{"positioned, UUID agrees", blkid.DeviceInfo{Column: 1, PartitionUUID: uuidYY1}, 1, false, true},
+		{"positioned, UUID disagrees", blkid.DeviceInfo{Column: 1, PartitionUUID: uuidYY2}, 1, true, true},
+		{"positioned, UUID undecodable (GPT corruption)", blkid.DeviceInfo{Column: 1, PartitionUUID: corrupt}, 1, true, true},
+		{"unpositioned, UUID decodable (fallback)", blkid.DeviceInfo{Column: -1, PartitionUUID: uuidYY2}, 2, false, true},
+		{"neither (fail closed)", blkid.DeviceInfo{Column: -1, PartitionUUID: corrupt}, 0, false, false},
 	}
 	for _, c := range cases {
 		gotCol, gotDiverged, gotOK := volumeid.MirrorColumn(c.device)

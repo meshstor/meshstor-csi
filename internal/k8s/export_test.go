@@ -15,7 +15,7 @@ import (
 // it applies a hand-crafted observed body under FieldManagerObserved with
 // ForceOwnership, skipping the ownership and resourceVersion conditions of
 // UpdateVolumePartitionStatesByMDName. Bodies carry observed-owned fields only
-// (NodeID, NVMEoFNamespaceID, State, Slot, Stripe, Generation, UpdatedAt) and
+// (NodeID, NVMEoFNamespaceID, State, Slot, Column, Generation, UpdatedAt) and
 // omit entries in ReplacedPartitionStates.
 func (c *Client) ApplyVolumeObservedPartitions(
 	ctx context.Context,

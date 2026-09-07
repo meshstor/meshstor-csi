@@ -298,7 +298,7 @@ func (c *Client) ReapVolumeStatusPartitions(ctx context.Context, name string, re
 // ReplacedPartitionStates. Exported so the observed Apply body never
 // claims ownership of intent-owned state transitions. Filtered entries are
 // not lost: buildObservedSnapshot re-admits each one as a generation-only
-// entry ({NodeID, NVMEoFNamespaceID, Slot, Stripe, Generation}, State == "")
+// entry ({NodeID, NVMEoFNamespaceID, Slot, Column, Generation}, State == "")
 // so observed keeps ownership of its rank and column without touching
 // intent's .state.
 func FilterObservedPartitions(partitions []meshstorv1.MeshStorVolumePartition) []meshstorv1.MeshStorVolumePartition {
@@ -336,7 +336,7 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 
 	for _, device := range collectMirrorDivergences(devices, mdDeviceName, &c.divergenceWarned) {
 		csilog.LogWarningS(ctx, "mirror-column divergence: physical MD slot disagrees with GPT UUID-YY (GPT corruption or misassembly)",
-			"device", device.Name, "stripe", device.Stripe, "partitionUUID", device.PartitionUUID)
+			"device", device.Name, "column", device.Column, "partitionUUID", device.PartitionUUID)
 	}
 
 	return c.applyObservedSnapshot(ctx, volumeCR.Name, latest.ResourceVersion, observed)
@@ -370,12 +370,12 @@ func (c *Client) applyObservedSnapshot(ctx context.Context, volumeName string, r
 
 // buildObservedSnapshot converts the latest CR + live device view into the
 // full observed apply body: full entries for non-replaced partitions (state
-// translation, slot/stripe observation, carry-forward) followed by
-// generation-only entries ({NodeID, NVMEoFNamespaceID, Slot, Stripe,
+// translation, slot/column observation, carry-forward) followed by
+// generation-only entries ({NodeID, NVMEoFNamespaceID, Slot, Column,
 // Generation}, everything else zero/nil) for replaced-state partitions, so SSA
 // ownership of their Generation and column is retained without touching
 // intent's .state. Generation is carried forward for EVERY entry from the
-// latest read — unlike Slot/Stripe it is never overwritten for unreachable
+// latest read — unlike Slot/Column it is never overwritten for unreachable
 // members; that retention is what lets colMax see them. The one exception is
 // a member observed in another mirror column than the one recorded beside its
 // rank: the rank was minted in that column and is voided on the move, and the
@@ -394,12 +394,12 @@ func buildObservedSnapshot(
 	observed := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
 	members := make([]blkid.DeviceInfo, 0, len(latest.Status.Partitions))
 	for _, entry := range FilterObservedPartitions(latest.Status.Partitions) {
-		slot, stripe := entry.Slot, entry.Stripe
+		slot, column := entry.Slot, entry.Column
 		newState := ""
 		member, partitionFound := matchLiveMember(devices, mdDeviceName, entry.PartitionUUID)
 		if partitionFound {
 			slot = carryForwardObserved(member.Slot, entry.Slot, 0)
-			stripe = carryForwardObserved(member.Stripe, entry.Stripe, 1)
+			column = carryForwardObserved(member.Column, entry.Column, 1)
 			newState = observedMemberState(ctx, mdDeviceName, member.MDState)
 		}
 		if !partitionFound && slices.Contains(MountedPartitionStates, entry.State) {
@@ -428,13 +428,13 @@ func buildObservedSnapshot(
 		}
 
 		generation := entry.Generation
-		if movedStripe(stripe, entry.Stripe) {
+		if movedColumn(column, entry.Column) {
 			// A rank is written together with its column; a rank whose column changes is void.
 			generation = nil
 			transitioned = true
 			csilog.LogWarningS(ctx, "member moved mirror columns; voiding its carried generation",
 				"partition", nvmeof.NiceMeshstorPartitionName(entry),
-				"recordedStripe", *entry.Stripe, "observedStripe", *stripe)
+				"recordedColumn", *entry.Column, "observedColumn", *column)
 		}
 
 		members = append(members, member)
@@ -443,7 +443,7 @@ func buildObservedSnapshot(
 			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
 			State:             newState,
 			Slot:              slot,
-			Stripe:            stripe,
+			Column:            column,
 			Generation:        generation,
 			UpdatedAt:         updatedAt,
 		})
@@ -453,9 +453,9 @@ func buildObservedSnapshot(
 	// (FilterObservedPartitions) so intent keeps authority over their .state.
 	// They must still re-enter the snapshot as generation-only entries: a full
 	// observed apply that omitted them would release observed's ownership of
-	// their .generation/.slot/.stripe and the apiserver would delete the
+	// their .generation/.slot/.column and the apiserver would delete the
 	// fields — dropping the rank that survives the replaced state AND the
-	// column it is ranked in. Ranks are bucketed by the recorded Stripe, so an
+	// column it is ranked in. Ranks are bucketed by the recorded Column, so an
 	// entry stripped of its column could no longer BLOCK that column's ceiling
 	// until the decommission bump lifts the survivors past it. Their position
 	// is observed through the same holder-scoped match as full entries — a
@@ -466,20 +466,20 @@ func buildObservedSnapshot(
 		if !slices.Contains(ReplacedPartitionStates, entry.State) {
 			continue
 		}
-		slot, stripe := entry.Slot, entry.Stripe
+		slot, column := entry.Slot, entry.Column
 		member, partitionFound := matchLiveMember(devices, mdDeviceName, entry.PartitionUUID)
 		if partitionFound {
 			slot = carryForwardObserved(member.Slot, entry.Slot, 0)
-			stripe = carryForwardObserved(member.Stripe, entry.Stripe, 1)
+			column = carryForwardObserved(member.Column, entry.Column, 1)
 		}
 		generation := entry.Generation
-		if movedStripe(stripe, entry.Stripe) {
+		if movedColumn(column, entry.Column) {
 			// A rank is written together with its column; a rank whose column changes is void.
 			generation = nil
 			transitioned = true
 			csilog.LogWarningS(ctx, "member moved mirror columns; voiding its carried generation",
 				"partition", nvmeof.NiceMeshstorPartitionName(entry),
-				"recordedStripe", *entry.Stripe, "observedStripe", *stripe)
+				"recordedColumn", *entry.Column, "observedColumn", *column)
 		}
 
 		members = append(members, member)
@@ -487,7 +487,7 @@ func buildObservedSnapshot(
 			NodeID:            entry.NodeID,
 			NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
 			Slot:              slot,
-			Stripe:            stripe,
+			Column:            column,
 			Generation:        generation,
 		})
 	}
@@ -495,14 +495,14 @@ func buildObservedSnapshot(
 	liftable := 0
 	colMax := ColMaxByColumn(latest.Status.Partitions)
 	for idx, member := range members {
-		if !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) || member.Slot < 0 || member.Stripe < 1 {
+		if !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) || member.Slot < 0 || member.Column < 1 {
 			continue
 		}
 		liftable++
 		if !forceLift && !transitioned {
 			continue
 		}
-		lifted := colMax[member.Stripe] + 1
+		lifted := colMax[member.Column] + 1
 		if lifted <= GenerationValue(observed[idx]) {
 			continue
 		}
@@ -561,12 +561,12 @@ func observedMemberState(ctx context.Context, mdDeviceName string, mdState strin
 }
 
 // carryForwardObserved picks the pointer to write for an observed-only,
-// carried-forward partition field (Slot, Stripe). A fresh reading >= minReliable
+// carried-forward partition field (Slot, Column). A fresh reading >= minReliable
 // is authoritative and written as-is (reliable -> reliable updates are fine). An
 // unreliable fresh reading (< minReliable — the -1 sentinel from an unpositioned,
 // syncing, or unreadable-geometry member) must never overwrite a stored reliable
 // value: the stored value is carried forward when it holds one, otherwise the
-// field clears to nil/absent. Slots are 0-based (minReliable=0); Stripe mirror
+// field clears to nil/absent. Slots are 0-based (minReliable=0); mirror
 // columns are 1-based (minReliable=1).
 func carryForwardObserved(fresh int, stored *int, minReliable int) *int {
 	if fresh >= minReliable {
@@ -581,14 +581,14 @@ func carryForwardObserved(fresh int, stored *int, minReliable int) *int {
 	return nil
 }
 
-// movedStripe reports a column about to be written that differs from the one
+// movedColumn reports a column about to be written that differs from the one
 // recorded beside the entry's rank. Either side missing is not a move.
-func movedStripe(written *int, recorded *int) bool {
+func movedColumn(written *int, recorded *int) bool {
 	return written != nil && recorded != nil && *written != *recorded
 }
 
 type mirrorDivergence struct {
-	stripe        int
+	column        int
 	partitionUUID string
 }
 
@@ -608,7 +608,7 @@ func collectMirrorDivergences(devices []blkid.DeviceInfo, mdDeviceName string, w
 			warned.Delete(device.Name)
 			continue
 		}
-		current := mirrorDivergence{stripe: device.Stripe, partitionUUID: device.PartitionUUID}
+		current := mirrorDivergence{column: device.Column, partitionUUID: device.PartitionUUID}
 		prev, wasWarned := warned.Load(device.Name)
 		if wasWarned && prev == current {
 			continue
@@ -1131,7 +1131,7 @@ func (c *Client) ClearVolumeNodeName(ctx context.Context, name, nodeID string) e
 // "these are the complete entries I own"; without per-partition scoping,
 // applying partition B would drop partition A from the list.
 //
-// Slot and Stripe are observed-only; intent unconditionally nils both so
+// Slot and Column are observed-only; intent unconditionally nils both so
 // callers re-applying entries copied from a CR read
 // (RequestVolumePartitionStateUpdate, UpdatePartitionSize, reconciler re-adds)
 // can never seize or replay them into the intent apply body.
@@ -1153,7 +1153,7 @@ func (c *Client) ApplyVolumeIntentPartition(
 	}
 
 	partition.Slot = nil
-	partition.Stripe = nil
+	partition.Column = nil
 
 	if partition.UpdatedAt == nil {
 		now := metav1.Time{Time: time.Now()}
@@ -1228,8 +1228,8 @@ func NewVolumeStatusApplyObj(name string, partitions []meshstorv1.MeshStorVolume
 		if partition.Slot != nil {
 			entry["slot"] = int64(*partition.Slot)
 		}
-		if partition.Stripe != nil {
-			entry["stripe"] = int64(*partition.Stripe)
+		if partition.Column != nil {
+			entry["column"] = int64(*partition.Column)
 		}
 		if partition.Generation != nil {
 			entry["generation"] = *partition.Generation

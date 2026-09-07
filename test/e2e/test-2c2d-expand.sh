@@ -11,21 +11,21 @@
 # the RAID10 n2 layout (replicaCount=2, stripeWidth=2): two copies, each striped
 # across two distinct local drives, for 4 real members and no placeholders.
 #
-# Expansion at stripeWidth>1 is PER-STRIPE: every YY slot (YY=1, YY=2) on every
+# Expansion at stripeWidth>1 is PER-COLUMN: every YY slot (YY=1, YY=2) on every
 # node must independently reach the new per-partition size (capacityBytes /
-# stripeWidth), via grow-in-place or mdadm --replace. The per-stripe-expand
+# stripeWidth), via grow-in-place or mdadm --replace. The per-column-expand
 # rewrite drives each slot from a direct per-YY-slot classification rather than
-# aggregate counts, so a multi-stripe layout is the configuration that actually
+# aggregate counts, so a multi-column layout is the configuration that actually
 # exercises it. This test validates, while a workload writes continuously:
 #
 # 1. RAID10 geometry at creation: level=raid10, raid_disks=4, near_copies=2,
 #    4/4 active devices, 4 partitions on distinct drives.
-# 2. In-place expansion (1Gi -> 2Gi): both stripes grow with I/O continuity.
+# 2. In-place expansion (1Gi -> 2Gi): both columns grow with I/O continuity.
 # 3. Blocker volume: 1Gi volume on all nodes consumes free space.
 # 4. Blocked expansion (2Gi -> 3Gi): preflight gated on per-partition headroom.
 # 5. Idempotency (3Gi -> 3Gi): re-patching to same size is a no-op.
 # 6. Expansion with disruption (3Gi -> 4Gi + CSI restart).
-# 7. Per-stripe at-target: after the final expand, all 4 MD members have
+# 7. Per-column at-target: after the final expand, all 4 MD members have
 #    reached the per-partition target size (proves every slot expanded).
 #
 # Capacity note: the per-partition size is capacityBytes / stripeWidth, so a
@@ -107,16 +107,16 @@ find_md_on_node() {
 			   done" 2>/dev/null || true
 }
 
-# verify_md_members_at_target proves per-stripe expansion: it counts how many of
+# verify_md_members_at_target proves per-column expansion: it counts how many of
 # the array's members reached min_bytes on disk. stripeWidth=2 with
-# replicaCount=2 means 4 members (2 stripes x 2 copies), and EACH must
+# replicaCount=2 means 4 members (2 columns x 2 copies), and EACH must
 # independently reach the per-partition target after expansion. sysfs `size` is
 # always in 512-byte sectors regardless of the device's logical block size.
 # Arguments: $1 = label, $2 = node, $3 = md array name, $4 = min bytes/member,
 #            $5 = expected member count.
 verify_md_members_at_target() {
 	local label="$1" node="$2" md_name="$3" min_bytes="$4" expected="$5"
-	log "--- Verifying per-stripe member sizes: ${label} ---"
+	log "--- Verifying per-column member sizes: ${label} ---"
 	ok=true
 
 	local sizes
@@ -237,7 +237,7 @@ check "status.totalDevices" "${total}" '[ "${total}" = "4" ]'
 check "status.failedDevices" "${failed:-0}" '[ "${failed:-0}" = "0" ]'
 check "status.downDevices" "${down:-0}" '[ "${down:-0}" = "0" ]'
 
-# 4 partitions total (2 stripes x 2 copies).
+# 4 partitions total (2 columns x 2 copies).
 partition_count=$(kubectl get msvol "${vol_name}" \
 	-o jsonpath='{range .status.partitions[*]}{.nodeID}{"\n"}{end}' 2>/dev/null \
 	| grep -c . || echo 0)
@@ -287,7 +287,7 @@ write_checksum_data "${initial_pod}" "pre-expand" 1
 #  Phase 2: In-place expansion 1Gi -> 2Gi
 # ==========================================================================
 
-log "Expanding 1Gi -> 2Gi (in-place, both stripes)"
+log "Expanding 1Gi -> 2Gi (in-place, both columns)"
 resize_pvc "${pvc}" "2Gi"
 
 # ControllerExpandVolume currently forbids expansion at stripeWidth>1
@@ -407,17 +407,17 @@ wait_csi_ready
 verify_expand "3Gi->4Gi+restart" "4Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
 
 # ==========================================================================
-#  Phase 7: Per-stripe at-target verification
+#  Phase 7: Per-column at-target verification
 # ==========================================================================
 
-# Prove every stripe slot expanded: at stripeWidth=2 / replicaCount=2 the array
+# Prove every column expanded: at stripeWidth=2 / replicaCount=2 the array
 # has 4 members, and each must independently reach the per-partition target
 # (4Gi/2 = 2Gi). A loose per-member threshold could pass at the prior 3Gi step's
 # 1.5Gi/member, so require >=90% of the new 2Gi target (1.8Gi).
 node=$(get_workload_node "${wl_name}")
 md_name=$(find_md_on_node "${node}" "${vol_name}")
 if [ -z "${md_name}" ]; then
-	fail "${TEST_NAME}: no MD array with derived uuid on ${node} for per-stripe check"
+	fail "${TEST_NAME}: no MD array with derived uuid on ${node} for per-column check"
 else
 	per_part_target=$(($(parse_human_size "4Gi") / 2))
 	min_member=$((per_part_target * MEMBER_AT_TARGET_PCT / 100))

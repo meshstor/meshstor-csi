@@ -552,7 +552,7 @@ func TestRequestMissingPartitions_TwoDoomedRemotePartials(t *testing.T) {
 }
 
 // TestRequestMissingPartitions_DoomedLocalCopyRelocated covers a degraded copy on
-// the workload (local) node: it lost a stripe column past the Missing->Deleting
+// the workload (local) node: it lost a column past the Missing->Deleting
 // grace, so it cannot be healed in place. The reconciler must (1) provision a
 // fresh full copy on a remote node to restore redundancy and (2) mark the local
 // survivor StateWantReplacement so the volume side relocates it onto that fresh

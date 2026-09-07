@@ -8,7 +8,7 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-// slotsNeedingExpansion returns the per-node stripe-slot indices YY in
+// slotsNeedingExpansion returns the per-node column indices YY in
 // [1, stripeWidth] for which no partition in `present` both decodes to that YY
 // and reaches targetSize. It is the PROVIDER's provisioning primitive: the
 // provider has no MD array, so "satisfied" is purely on-disk partition size. A

@@ -32,7 +32,7 @@ var (
 // ExpandRemotePartitions expands the provider's local partitions for a remote
 // volume in PhaseExpanding, in two separate passes:
 //
-//  1. PROVISION — for each stripe slot with no at-target partition on disk
+//  1. PROVISION — for each column with no at-target partition on disk
 //     (slotsNeedingExpansion), grow the undersized original in place (and
 //     re-export it) or stage an at-target same-YY spare.
 //  2. REGISTER — an idempotent sweep: every at-target on-disk partition whose
@@ -125,7 +125,7 @@ func ExpandRemotePartitions(
 	return nil
 }
 
-// tryGrowProviderSlot grows the undersized original partition for stripe slot yy
+// tryGrowProviderSlot grows the undersized original partition for column yy
 // in place (and re-exports it), if such a StateSynced original exists in the CR
 // for this node. Returns true when it grew (the slot is now satisfied), false
 // when there is no growable original for yy or the grow was not possible — the

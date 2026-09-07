@@ -31,17 +31,17 @@ func volumeWith(partitions ...meshstorv1.MeshStorVolumePartition) *meshstorv1.Me
 	return latest
 }
 
-// ranked returns a Synced entry recorded at {Stripe: stripe, Generation: generation}.
-func ranked(nodeID string, nsid uint32, partitionUUID string, stripe int, generation int64) meshstorv1.MeshStorVolumePartition {
+// ranked returns a Synced entry recorded at {Column: column, Generation: generation}.
+func ranked(nodeID string, nsid uint32, partitionUUID string, column int, generation int64) meshstorv1.MeshStorVolumePartition {
 	return meshstorv1.MeshStorVolumePartition{
 		NodeID: nodeID, NVMEoFNamespaceID: nsid, PartitionUUID: partitionUUID, State: StateSynced,
-		Stripe: internalPtrInt(stripe), Generation: internalPtr64(generation),
+		Column: internalPtrInt(column), Generation: internalPtr64(generation),
 	}
 }
 
 // inSync returns a positioned in_sync member of ms0.
-func inSync(name string, partitionUUID string, slot int, stripe int) blkid.DeviceInfo {
-	return blkid.DeviceInfo{Name: name, PartitionUUID: partitionUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: slot, Stripe: stripe}
+func inSync(name string, partitionUUID string, slot int, column int) blkid.DeviceInfo {
+	return blkid.DeviceInfo{Name: name, PartitionUUID: partitionUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: slot, Column: column}
 }
 
 func ranksByNode(observed []meshstorv1.MeshStorVolumePartition) map[string]int64 {
@@ -54,7 +54,7 @@ func ranksByNode(observed []meshstorv1.MeshStorVolumePartition) map[string]int64
 }
 
 // The lift arithmetic under a forced lift (the explicit bump): the in_sync
-// member goes to colMax+1 for its column and carries the Slot/Stripe of the
+// member goes to colMax+1 for its column and carries the Slot/Column of the
 // reading that justified it; the rebuilding member keeps its carried rank
 // (stays behind — that is the fence) and is not counted liftable.
 func TestBuildObservedSnapshotForcedLiftRanksInSyncMembers(t *testing.T) {
@@ -64,7 +64,7 @@ func TestBuildObservedSnapshotForcedLiftRanksInSyncMembers(t *testing.T) {
 	devices := []blkid.DeviceInfo{
 		{Name: "ms0", MDMembers: map[string]string{"good": "in_sync", "laggard": "spare"}},
 		inSync("good", columnOneA, 0, 1),
-		{Name: "laggard", PartitionUUID: columnOneB, Holders: []string{"ms0"}, MDState: "spare", Slot: 1, Stripe: 1},
+		{Name: "laggard", PartitionUUID: columnOneB, Holders: []string{"ms0"}, MDState: "spare", Slot: 1, Column: 1},
 	}
 
 	observed, liftable := buildObservedSnapshot(context.Background(), latest, devices, "ms0", true)
@@ -78,8 +78,8 @@ func TestBuildObservedSnapshotForcedLiftRanksInSyncMembers(t *testing.T) {
 	if ranks["n2"] != 2 {
 		t.Fatalf("excluded member = %d, want unchanged 2 (stays behind)", ranks["n2"])
 	}
-	if observed[0].Slot == nil || *observed[0].Slot != 0 || observed[0].Stripe == nil || *observed[0].Stripe != 1 {
-		t.Fatalf("lifted entry geometry = slot %v stripe %v, want the live reading 0/1", observed[0].Slot, observed[0].Stripe)
+	if observed[0].Slot == nil || *observed[0].Slot != 0 || observed[0].Column == nil || *observed[0].Column != 1 {
+		t.Fatalf("lifted entry geometry = slot %v column %v, want the live reading 0/1", observed[0].Slot, observed[0].Column)
 	}
 }
 
@@ -113,7 +113,7 @@ func TestBuildObservedSnapshotLiftsOnTransition(t *testing.T) {
 	devices := []blkid.DeviceInfo{
 		inSync("a", columnOneA, 0, 1),
 		inSync("b", columnOneB, 1, 1),
-		{Name: "c", PartitionUUID: columnOneC, Holders: []string{"ms0"}, MDState: "spare", Slot: 2, Stripe: 1},
+		{Name: "c", PartitionUUID: columnOneC, Holders: []string{"ms0"}, MDState: "spare", Slot: 2, Column: 1},
 	}
 
 	observed, _ := buildObservedSnapshot(context.Background(), latest, devices, "ms0", false)
@@ -142,7 +142,7 @@ func TestBuildObservedSnapshotIgnoresTheArraysStaleMemberMap(t *testing.T) {
 	devices := []blkid.DeviceInfo{
 		{Name: "ms0", MDMembers: map[string]string{"good": "in_sync", "departed": "in_sync"}},
 		inSync("good", columnOneA, 0, 1),
-		{Name: "departed", PartitionUUID: columnOneB, Holders: nil, MDState: "", Slot: -1, Stripe: -1},
+		{Name: "departed", PartitionUUID: columnOneB, Holders: nil, MDState: "", Slot: -1, Column: -1},
 	}
 
 	observed, liftable := buildObservedSnapshot(context.Background(), latest, devices, "ms0", false)
@@ -174,14 +174,14 @@ func TestBuildObservedSnapshotLiftsByPhysicalColumn(t *testing.T) {
 }
 
 // A replaced-state entry that names a live in_sync member is lifted, and
-// receives that member's Slot/Stripe, without gaining a state or a stamp: an
+// receives that member's Slot/Column, without gaining a state or a stamp: an
 // entry with a rank and no column could not block its column, and observed is
 // the sole owner of those fields while intent keeps the state.
 func TestBuildObservedSnapshotLiftsReplacedStateEntry(t *testing.T) {
 	t.Parallel()
 
 	latest := volumeWith(meshstorv1.MeshStorVolumePartition{
-		NodeID: "n1", NVMEoFNamespaceID: 1, PartitionUUID: columnOneA, State: StateDeleting, Stripe: internalPtrInt(1), Generation: internalPtr64(2),
+		NodeID: "n1", NVMEoFNamespaceID: 1, PartitionUUID: columnOneA, State: StateDeleting, Column: internalPtrInt(1), Generation: internalPtr64(2),
 	})
 	devices := []blkid.DeviceInfo{inSync("leaving", columnOneA, 1, 1)}
 
@@ -196,13 +196,13 @@ func TestBuildObservedSnapshotLiftsReplacedStateEntry(t *testing.T) {
 	if GenerationValue(entry) != 3 {
 		t.Fatalf("replaced-state entry rank = %d, want the lift to 3", GenerationValue(entry))
 	}
-	if entry.Slot == nil || *entry.Slot != 1 || entry.Stripe == nil || *entry.Stripe != 1 {
-		t.Fatalf("replaced-state entry did not receive its column: slot=%v stripe=%v", entry.Slot, entry.Stripe)
+	if entry.Slot == nil || *entry.Slot != 1 || entry.Column == nil || *entry.Column != 1 {
+		t.Fatalf("replaced-state entry did not receive its column: slot=%v column=%v", entry.Slot, entry.Column)
 	}
 }
 
 // A member is ranked only from a reading that carries its whole tuple: an
-// in_sync member whose Slot or Stripe could not be read from the array's sysfs
+// in_sync member whose Slot or Column could not be read from the array's sysfs
 // (reshape in flight, unreadable attribute) has no column to rank in and is
 // not lifted — fail closed rather than mint a rank against a guessed column.
 // With no liftable member the snapshot reports 0, the bump's refusal signal.
@@ -210,7 +210,7 @@ func TestBuildObservedSnapshotSkipsMembersWithUnreadableGeometry(t *testing.T) {
 	t.Parallel()
 
 	latest := volumeWith(ranked("na", 1, columnOneA, 1, 4), ranked("nb", 2, columnOneB, 1, 4))
-	devices := []blkid.DeviceInfo{inSync("nostripe", columnOneA, 1, -1), inSync("noslot", columnOneB, -1, 1)}
+	devices := []blkid.DeviceInfo{inSync("nocolumn", columnOneA, 1, -1), inSync("noslot", columnOneB, -1, 1)}
 
 	observed, liftable := buildObservedSnapshot(context.Background(), latest, devices, "ms0", true)
 	if liftable != 0 {
@@ -222,31 +222,31 @@ func TestBuildObservedSnapshotSkipsMembersWithUnreadableGeometry(t *testing.T) {
 	}
 }
 
-// The ceiling is bucketed by the RECORDED Stripe — the column the kernel placed
+// The ceiling is bucketed by the RECORDED Column — the column the kernel placed
 // the member in — never by the UUID's intended YY. An entry with no identity or
 // no reliable recorded column can neither witness nor block.
-func TestColMaxByColumnKeysByRecordedStripe(t *testing.T) {
+func TestColMaxByColumnKeysByRecordedColumn(t *testing.T) {
 	t.Parallel()
 
 	partitions := []meshstorv1.MeshStorVolumePartition{
 		// Diverged: UUID-YY says column 1, the kernel put it in column 2.
-		{NodeID: "node-a", NVMEoFNamespaceID: 1, PartitionUUID: columnOneA, Stripe: internalPtrInt(2), Generation: internalPtr64(7)},
-		{NodeID: "node-a", NVMEoFNamespaceID: 2, PartitionUUID: columnOneB, Stripe: internalPtrInt(1), Generation: internalPtr64(3)},
+		{NodeID: "node-a", NVMEoFNamespaceID: 1, PartitionUUID: columnOneA, Column: internalPtrInt(2), Generation: internalPtr64(7)},
+		{NodeID: "node-a", NVMEoFNamespaceID: 2, PartitionUUID: columnOneB, Column: internalPtrInt(1), Generation: internalPtr64(3)},
 		// Never positioned: no recorded column, no rank — contributes nothing anywhere.
 		{NodeID: "node-b", NVMEoFNamespaceID: 3, PartitionUUID: columnThreeA},
-		// Reap-race zombie: a rank and a stripe but NO identity. Must neither
+		// Reap-race zombie: a rank and a column but NO identity. Must neither
 		// bucket nor block, or a deleted partition's ghost fences its column.
-		{NodeID: "node-b", NVMEoFNamespaceID: 4, Stripe: internalPtrInt(1), Generation: internalPtr64(99)},
-		// Stripe 0 is not a column the kernel ever reports: unreliable, skipped.
-		{NodeID: "node-c", NVMEoFNamespaceID: 5, PartitionUUID: columnOneC, Stripe: internalPtrInt(0), Generation: internalPtr64(5)},
+		{NodeID: "node-b", NVMEoFNamespaceID: 4, Column: internalPtrInt(1), Generation: internalPtr64(99)},
+		// Column 0 is not a column the kernel ever reports: unreliable, skipped.
+		{NodeID: "node-c", NVMEoFNamespaceID: 5, PartitionUUID: columnOneC, Column: internalPtrInt(0), Generation: internalPtr64(5)},
 	}
 
 	colMax := ColMaxByColumn(partitions)
 	if colMax[1] != 3 {
-		t.Fatalf("colMax[1] = %d, want 3 (zombie 99 and stripe-0 entry 5 must not bucket; the diverged member's 7 belongs to column 2)", colMax[1])
+		t.Fatalf("colMax[1] = %d, want 3 (zombie 99 and column-0 entry 5 must not bucket; the diverged member's 7 belongs to column 2)", colMax[1])
 	}
 	if colMax[2] != 7 {
-		t.Fatalf("colMax[2] = %d, want 7 (recorded stripe beats UUID-YY)", colMax[2])
+		t.Fatalf("colMax[2] = %d, want 7 (recorded column beats UUID-YY)", colMax[2])
 	}
 	if len(colMax) != 2 {
 		t.Fatalf("entries without identity or a recorded column leaked into colMax: %v", colMax)

@@ -317,7 +317,7 @@ func TestFindFaultyOrSlowestPartition_AllowedYYFilter(t *testing.T) {
 		yy2 = "77777702-cccc-44a4-9b2a-07d927c803a7"
 	)
 
-	// Two faulty remote members, stripes YY=1 and YY=2; allowedYY decides which is returned.
+	// Two faulty remote members, columns YY=1 and YY=2; allowedYY decides which is returned.
 	devices := []blkid.DeviceInfo{
 		{Name: "m1", PartitionUUID: yy1, MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-a"},
 		{Name: "m2", PartitionUUID: yy2, MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-b"},
@@ -367,9 +367,9 @@ func TestFindFaultyOrSlowestPartition_AllowedYYFilter(t *testing.T) {
 func TestFindFaultyOrSlowestPartition_PhysicalColumnWins(t *testing.T) {
 	ctx := context.Background()
 	devices := []blkid.DeviceInfo{
-		// physical column 1 (Stripe), but UUID says YY=2 — divergence.
+		// physical column 1 (Column), but UUID says YY=2 — divergence.
 		{
-			Name: "m1", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7", Stripe: 1,
+			Name: "m1", PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7", Column: 1,
 			MDState: "faulty", Holders: []string{"md0"}, NVMEoFQualifiedName: "nqn.remote.node-a",
 		},
 	}

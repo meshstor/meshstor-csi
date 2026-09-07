@@ -376,7 +376,7 @@ func TestCompleteReplaceMemberAlreadyRemoved(t *testing.T) {
 	}
 }
 
-func TestOverProvisionedStripes(t *testing.T) {
+func TestOverProvisionedColumns(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -393,7 +393,7 @@ func TestOverProvisionedStripes(t *testing.T) {
 		want         map[int]bool
 	}{
 		{
-			name:         "stripe_over_provisioned",
+			name:         "column_over_provisioned",
 			mdMembers:    map[string]string{"m0": "in_sync", "m1": "in_sync", "m2": "in_sync"},
 			deviceByName: map[string]blkid.DeviceInfo{"m0": {PartitionUUID: yy1a}, "m1": {PartitionUUID: yy1b}, "m2": {PartitionUUID: yy2a}},
 			replicaCount: 1,
@@ -419,13 +419,13 @@ func TestOverProvisionedStripes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			mdDevice := blkid.DeviceInfo{MDMembers: tt.mdMembers}
-			got := overProvisionedStripes(mdDevice, tt.deviceByName, tt.replicaCount)
+			got := overProvisionedColumns(mdDevice, tt.deviceByName, tt.replicaCount)
 			if len(got) != len(tt.want) {
-				t.Fatalf("overProvisionedStripes() = %v, want %v", got, tt.want)
+				t.Fatalf("overProvisionedColumns() = %v, want %v", got, tt.want)
 			}
 			for yy := range tt.want {
 				if !got[yy] {
-					t.Fatalf("overProvisionedStripes() missing YY=%d; got %v", yy, got)
+					t.Fatalf("overProvisionedColumns() missing YY=%d; got %v", yy, got)
 				}
 			}
 		})
@@ -435,17 +435,17 @@ func TestOverProvisionedStripes(t *testing.T) {
 // A positioned member whose UUID decodes to the wrong column (physical=1, uuidYY=2)
 // plus a normal column-1 member must count as TWO members in physical column 1
 // (over-provisioned at replicaCount=1), not split across columns 1 and 2.
-func TestOverProvisionedStripes_BucketsByPhysicalColumn(t *testing.T) {
+func TestOverProvisionedColumns_BucketsByPhysicalColumn(t *testing.T) {
 	t.Parallel()
 	mdDevice := blkid.DeviceInfo{
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Stripe: 1},
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Column: 1},
 		// diverged: physically column 1, but UUID says YY=2
-		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "77777702-bbbb-44a4-9b2a-07d927c803a7", Stripe: 1},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "77777702-bbbb-44a4-9b2a-07d927c803a7", Column: 1},
 	}
-	over := overProvisionedStripes(mdDevice, deviceByName, 1)
+	over := overProvisionedColumns(mdDevice, deviceByName, 1)
 	if !over[1] {
 		t.Fatalf("expected physical column 1 flagged over-provisioned, got %v", over)
 	}
@@ -533,23 +533,23 @@ func TestInitiateReplaceMember_CandidateEqualsSpare(t *testing.T) {
 }
 
 //nolint:paralleltest // gomonkey patches global functions
-func TestInitiateFailRemove_OnlyOverProvisionedStripe(t *testing.T) {
+func TestInitiateFailRemove_OnlyOverProvisionedColumn(t *testing.T) {
 	ctx := context.Background()
 	k8sClient := &k8s.Client{}
 	const (
-		yy1a = "77777701-aaaa-44a4-9b2a-07d927c803a7" // stripe 1, remote, in_sync
-		yy1b = "77777701-bbbb-44a4-9b2a-07d927c803a7" // stripe 1, remote, in_sync (excess)
-		yy2a = "77777702-cccc-44a4-9b2a-07d927c803a7" // stripe 2, the only stripe-2 member
+		yy1a = "77777701-aaaa-44a4-9b2a-07d927c803a7" // column 1, remote, in_sync
+		yy1b = "77777701-bbbb-44a4-9b2a-07d927c803a7" // column 1, remote, in_sync (excess)
+		yy2a = "77777702-cccc-44a4-9b2a-07d927c803a7" // column 2, the only column-2 member
 	)
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Spec.ReplicaCount = 1
 	volumeCR.Spec.StripeWidth = 2
 
-	// Stripe 1 has 2 members (over-provisioned at replicaCount=1); stripe 2 has 1
-	// (correctly provisioned). Both a stripe-1 and the stripe-2 member are faulty,
-	// so only the per-stripe gate (not faultiness) decides: removal must target a
-	// stripe-1 member, never the lone stripe-2 member.
+	// Column 1 has 2 members (over-provisioned at replicaCount=1); column 2 has 1
+	// (correctly provisioned). Both a column-1 and the column-2 member are faulty,
+	// so only the per-column gate (not faultiness) decides: removal must target a
+	// column-1 member, never the lone column-2 member.
 	mdDevice := blkid.DeviceInfo{
 		Name:      "md0",
 		MDAction:  "idle",
@@ -588,7 +588,7 @@ func TestInitiateFailRemove_OnlyOverProvisionedStripe(t *testing.T) {
 		t.Fatalf("expected a removal (StateReplacing), got state %q", updatedState)
 	}
 	if updatedUUID != yy1a && updatedUUID != yy1b {
-		t.Fatalf("removal must target a stripe-1 member (%s/%s), got %q", yy1a, yy1b, updatedUUID)
+		t.Fatalf("removal must target a column-1 member (%s/%s), got %q", yy1a, yy1b, updatedUUID)
 	}
 }
 
@@ -635,20 +635,20 @@ func TestInitiateFailRemoveWaitsForSync(t *testing.T) {
 }
 
 //nolint:paralleltest // gomonkey patches global functions
-func TestInitiateReplaceMember_NoCrossStripeReplace(t *testing.T) {
+func TestInitiateReplaceMember_NoCrossColumnReplace(t *testing.T) {
 	ctx := context.Background()
 	k8sClient := &k8s.Client{}
 	const (
-		yy1member = "77777701-aaaa-44a4-9b2a-07d927c803a7" // in-array, stripe 1
-		yy2member = "77777702-cccc-44a4-9b2a-07d927c803a7" // faulty, stripe 2
-		yy1spare  = "77777701-bbbb-44a4-9b2a-07d927c803a7" // idle spare, stripe 1
+		yy1member = "77777701-aaaa-44a4-9b2a-07d927c803a7" // in-array, column 1
+		yy2member = "77777702-cccc-44a4-9b2a-07d927c803a7" // faulty, column 2
+		yy1spare  = "77777701-bbbb-44a4-9b2a-07d927c803a7" // idle spare, column 1
 	)
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Spec.ReplicaCount = 2
 	volumeCR.Spec.StripeWidth = 2
 
-	// Spare is for stripe 1; the only faulty member is stripe 2 → must NOT replace.
+	// Spare is for column 1; the only faulty member is column 2 → must NOT replace.
 	mdDevice := blkid.DeviceInfo{
 		Name:      "md0",
 		MDAction:  "idle",
@@ -676,18 +676,18 @@ func TestInitiateReplaceMember_NoCrossStripeReplace(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if replaceCalled {
-		t.Fatal("a stripe-1 spare must NOT --replace a stripe-2 member (cross-stripe replace)")
+		t.Fatal("a column-1 spare must NOT --replace a column-2 member (cross-column replace)")
 	}
 }
 
 //nolint:paralleltest // gomonkey patches global functions
-func TestInitiateReplaceMember_SameStripeReplaces(t *testing.T) {
+func TestInitiateReplaceMember_SameColumnReplaces(t *testing.T) {
 	ctx := context.Background()
 	k8sClient := &k8s.Client{}
 	const (
 		yy1good  = "77777701-aaaa-44a4-9b2a-07d927c803a7"
-		yy1bad   = "77777701-dddd-44a4-9b2a-07d927c803a7" // faulty, stripe 1, remote
-		yy1spare = "77777701-bbbb-44a4-9b2a-07d927c803a7" // idle spare, stripe 1
+		yy1bad   = "77777701-dddd-44a4-9b2a-07d927c803a7" // faulty, column 1, remote
+		yy1spare = "77777701-bbbb-44a4-9b2a-07d927c803a7" // idle spare, column 1
 	)
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
@@ -2337,8 +2337,8 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 		"node-slow": {Ready: true},
 	}
 
-	// All three members are stripe YY=1; at replicaCount=1 that stripe is
-	// over-provisioned, so the per-stripe gate admits a removal.
+	// All three members are column YY=1; at replicaCount=1 that column is
+	// over-provisioned, so the per-column gate admits a removal.
 	deviceByName := map[string]blkid.DeviceInfo{
 		testPartition0n1: devices[0],
 		testPartition1n1: devices[1],
@@ -2375,11 +2375,11 @@ func TestNodeHoldsMemberInColumn(t *testing.T) {
 	deviceByName := map[string]blkid.DeviceInfo{
 		// Host-local member physically in column 1 whose GPT UUID is CORRUPT
 		// (undecodable). The physical guard must still detect it.
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "corrupt-not-a-meshstor-uuid", Stripe: 1},
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "corrupt-not-a-meshstor-uuid", Column: 1},
 		// Remote member (owner node-a), physically column 1 — must NOT count for node-c.
 		"nvme1n1p1": {
 			Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7",
-			Stripe: 1, NVMEoFQualifiedName: remoteNQN,
+			Column: 1, NVMEoFQualifiedName: remoteNQN,
 		},
 	}
 
@@ -2517,7 +2517,7 @@ func TestReviveHostLocalOrphan_SkipsWhenNoDiskBacking(t *testing.T) {
 }
 
 //nolint:paralleltest // gomonkey patches global functions
-func TestReviveHostLocalOrphan_SkipsWhenHostHasStripeMember(t *testing.T) {
+func TestReviveHostLocalOrphan_SkipsWhenHostHasColumnMember(t *testing.T) {
 	ctx := context.Background()
 	k8sClient := &k8s.Client{}
 
@@ -2531,7 +2531,7 @@ func TestReviveHostLocalOrphan_SkipsWhenHostHasStripeMember(t *testing.T) {
 		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "uuid-a", State: k8s.StateSynced},
 		{NodeID: testNodeC, NVMEoFNamespaceID: 1, PartitionUUID: testHostOrphanUUID, State: k8s.StateMissing},
 	}
-	// Host node-c already has a live array member (YY=1) for the orphan's stripe.
+	// Host node-c already has a live array member (YY=1) for the orphan's column.
 	mdDevice := blkid.DeviceInfo{
 		Name:      testMDName,
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
@@ -2552,7 +2552,7 @@ func TestReviveHostLocalOrphan_SkipsWhenHostHasStripeMember(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if acted {
-		t.Fatal("expected acted=false when the host already has a live member for the stripe")
+		t.Fatal("expected acted=false when the host already has a live member for the column")
 	}
 	if called {
 		t.Fatal("must not revive when fault isolation would be violated")
@@ -2686,7 +2686,7 @@ func fullHealthyArray(raidDisks int, uuidA, uuidB string) (blkid.DeviceInfo, map
 		states[name] = mdraid.MemberStateInSync
 		slots[name] = slot
 		deviceByName[name] = blkid.DeviceInfo{
-			Name: name, PartitionUUID: uuids[slot], Slot: slot, Stripe: slot/2 + 1, MDState: mdraid.MemberStateInSync,
+			Name: name, PartitionUUID: uuids[slot], Slot: slot, Column: slot/2 + 1, MDState: mdraid.MemberStateInSync,
 			NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:" + testNodeA + ":" + testNodeC,
 		}
 	}

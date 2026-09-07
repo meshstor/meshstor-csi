@@ -26,10 +26,10 @@ var errExamine = errors.New("examine: transport error")
 
 // Gate fixture partition UUIDs, one literal each (goconst).
 const (
-	uuidA = "77777701-aaaa-44a4-9b2a-07d927c803a7" // node-this, stripe 1
-	uuidB = "77777701-bbbb-44a4-9b2a-07d927c803a7" // node-other, stripe 1
-	uuidC = "77777702-cccc-44a4-9b2a-07d927c803a7" // node-this, stripe 2
-	uuidD = "77777702-dddd-44a4-9b2a-07d927c803a7" // node-other, stripe 2
+	uuidA = "77777701-aaaa-44a4-9b2a-07d927c803a7" // node-this, column 1
+	uuidB = "77777701-bbbb-44a4-9b2a-07d927c803a7" // node-other, column 1
+	uuidC = "77777702-cccc-44a4-9b2a-07d927c803a7" // node-this, column 2
+	uuidD = "77777702-dddd-44a4-9b2a-07d927c803a7" // node-other, column 2
 )
 
 // fixtureCopies is the mirror depth of every fixture array: an rc=1 spec
@@ -37,7 +37,7 @@ const (
 const fixtureCopies = 2
 
 // gateVolumeCR builds a formatted rc=1 sw=1 CR owned by node-this: the local
-// member and one remote member, both Synced in stripe 1 — the 1c1d fork window.
+// member and one remote member, both Synced in column 1 — the 1c1d fork window.
 func gateVolumeCR(localGen, remoteGen int64) *meshstorv1.MeshStorVolume {
 	now := metav1.Now()
 	volumeCR := &meshstorv1.MeshStorVolume{}
@@ -49,11 +49,11 @@ func gateVolumeCR(localGen, remoteGen int64) *meshstorv1.MeshStorVolume {
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{
 			NodeID: "node-this", NVMEoFNamespaceID: 1, State: k8s.StateSynced,
-			PartitionUUID: uuidA, Stripe: ptrInt(1), Generation: ptr64(localGen),
+			PartitionUUID: uuidA, Column: ptrInt(1), Generation: ptr64(localGen),
 		},
 		{
 			NodeID: "node-other", NVMEoFNamespaceID: 2, State: k8s.StateSynced,
-			PartitionUUID: uuidB, Stripe: ptrInt(1), Generation: ptr64(remoteGen),
+			PartitionUUID: uuidB, Column: ptrInt(1), Generation: ptr64(remoteGen),
 		},
 	}
 
@@ -65,16 +65,16 @@ func gateVolumeCR(localGen, remoteGen int64) *meshstorv1.MeshStorVolume {
 func candidateWithUUID(partitionUUID string) blkid.DeviceInfo {
 	return blkid.DeviceInfo{
 		Name: "nvme0n1p1", DeviceType: blkid.TypePartition,
-		PartitionUUID: partitionUUID, Stripe: blkid.StripeNone,
+		PartitionUUID: partitionUUID, Column: blkid.ColumnNone,
 	}
 }
 
 // activeMember is the superblock of a complete in_sync member of the given
-// stripe on a stripeWidth-wide array of fixtureCopies mirrors.
-func activeMember(stripe, stripeWidth int) blkid.MDSuperblock {
+// column on a stripeWidth-wide array of fixtureCopies mirrors.
+func activeMember(column, stripeWidth int) blkid.MDSuperblock {
 	return blkid.MDSuperblock{
 		Events:    42,
-		Role:      fmt.Sprintf("Active device %d", (stripe-1)*fixtureCopies),
+		Role:      fmt.Sprintf("Active device %d", (column-1)*fixtureCopies),
 		RaidDisks: fixtureCopies * stripeWidth,
 		Copies:    fixtureCopies,
 	}
@@ -100,7 +100,7 @@ func patchExamine(t *testing.T, readings map[string]blkid.MDSuperblock) *int {
 	return &calls
 }
 
-// THE fork repro: the remote member holds the stripe's ceiling and is
+// THE fork repro: the remote member holds the column's ceiling and is
 // unreachable — the gate must fence instead of blessing the local copy.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
@@ -229,22 +229,22 @@ func TestGateExcludesDeletingCandidates(t *testing.T) {
 	}
 }
 
-// Coverage: a formatted volume whose entries carry no recorded stripe leaves
-// stripe 1 unattributable and fences, even with a data-bearing candidate present.
+// Coverage: a formatted volume whose entries carry no recorded column leaves
+// column 1 unattributable and fences, even with a data-bearing candidate present.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestGateFencesWhenStripeUnattributable(t *testing.T) {
+func TestGateFencesWhenColumnUnattributable(t *testing.T) {
 	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: activeMember(1, 1)})
 	volumeCR := gateVolumeCR(1, 1)
 	for idx := range volumeCR.Status.Partitions {
 		// No position and no rank: the backstop below stays out of the way.
-		volumeCR.Status.Partitions[idx].Stripe = nil
+		volumeCR.Status.Partitions[idx].Column = nil
 		volumeCR.Status.Partitions[idx].Generation = nil
 	}
 
 	eligible, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA)})
 	if !errors.Is(err, ErrFreshnessFenced) {
-		t.Fatalf("unattributable stripe must fence, got err = %v", err)
+		t.Fatalf("unattributable column must fence, got err = %v", err)
 	}
 	if !strings.Contains(err.Error(), "no attributable CR entry") {
 		t.Fatalf("want a coverage fence, got %v", err)
@@ -254,29 +254,29 @@ func TestGateFencesWhenStripeUnattributable(t *testing.T) {
 	}
 }
 
-// stripeWidth > 1: one stripe without a witness fences the whole volume.
+// stripeWidth > 1: one column without a witness fences the whole volume.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestGateFencesWholeVolumeOnOneStripe(t *testing.T) {
+func TestGateFencesWholeVolumeOnOneColumn(t *testing.T) {
 	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: activeMember(1, 2)})
 	volumeCR := gateVolumeCR(1, 1)
 	volumeCR.Spec.StripeWidth = 2
 	volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
 		NodeID: "node-other", NVMEoFNamespaceID: 3, State: k8s.StateSynced,
-		PartitionUUID: uuidD, Stripe: ptrInt(2), Generation: ptr64(4), // stripe 2, unreachable
+		PartitionUUID: uuidD, Column: ptrInt(2), Generation: ptr64(4), // column 2, unreachable
 	})
 
 	_, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA)})
 	if !errors.Is(err, ErrFreshnessFenced) {
-		t.Fatalf("stripe 2 has no reachable witness; whole volume must fence: %v", err)
+		t.Fatalf("column 2 has no reachable witness; whole volume must fence: %v", err)
 	}
-	if !strings.Contains(err.Error(), "stripe 2") {
-		t.Fatalf("want a stripe-2 fence, got %v", err)
+	if !strings.Contains(err.Error(), "column 2") {
+		t.Fatalf("want a column-2 fence, got %v", err)
 	}
 }
 
-// A reachable but stale member of a stripe whose ceiling is held by an
-// unreachable member cannot witness its stripe; a healthy stripe 1 does not
+// A reachable but stale member of a column whose ceiling is held by an
+// unreachable member cannot witness its column; a healthy column 1 does not
 // mask the fence.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
@@ -287,38 +287,38 @@ func TestGateFencesStaleReachableMemberBehindUnreachableCeiling(t *testing.T) {
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{
 			NodeID: "node-this", NVMEoFNamespaceID: 1, State: k8s.StateSynced,
-			PartitionUUID: uuidA, Stripe: ptrInt(1), Generation: ptr64(7), // reachable, at the ceiling
+			PartitionUUID: uuidA, Column: ptrInt(1), Generation: ptr64(7), // reachable, at the ceiling
 		},
 		{
 			NodeID: "node-other", NVMEoFNamespaceID: 2, State: k8s.StateSynced,
-			PartitionUUID: uuidB, Stripe: ptrInt(1), Generation: ptr64(7),
+			PartitionUUID: uuidB, Column: ptrInt(1), Generation: ptr64(7),
 		},
 		{
 			NodeID: "node-this", NVMEoFNamespaceID: 3, State: k8s.StateSynced,
-			PartitionUUID: uuidC, Stripe: ptrInt(2), Generation: ptr64(3), // reachable, STALE
+			PartitionUUID: uuidC, Column: ptrInt(2), Generation: ptr64(3), // reachable, STALE
 		},
 		{
 			NodeID: "node-other", NVMEoFNamespaceID: 4, State: k8s.StateSynced,
-			PartitionUUID: uuidD, Stripe: ptrInt(2), Generation: ptr64(7), // fresh, UNREACHABLE
+			PartitionUUID: uuidD, Column: ptrInt(2), Generation: ptr64(7), // fresh, UNREACHABLE
 		},
 	}
 
 	_, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA), candidateWithUUID(uuidC)})
 	if !errors.Is(err, ErrFreshnessFenced) {
-		t.Fatalf("stale stripe-2 copy must fence: err = %v", err)
+		t.Fatalf("stale column-2 copy must fence: err = %v", err)
 	}
-	if !strings.Contains(err.Error(), "stripe 2") || !strings.Contains(err.Error(), "generation 7") {
-		t.Fatalf("want a stripe-2 generation-7 fence, got %v", err)
+	if !strings.Contains(err.Error(), "column 2") || !strings.Contains(err.Error(), "generation 7") {
+		t.Fatalf("want a column-2 generation-7 fence, got %v", err)
 	}
 }
 
-// Rule (a) cross-check: a candidate whose superblock role names stripe 2 while
-// its CR entry still records stripe 1 (a completed recovery whose observe tick
-// never landed) must not witness stripe 2. Alone it fences; beside an honest
-// stripe-2 witness it passes and stays in the argv.
+// Rule (a) cross-check: a candidate whose superblock role names column 2 while
+// its CR entry still records column 1 (a completed recovery whose observe tick
+// never landed) must not witness column 2. Alone it fences; beside an honest
+// column-2 witness it passes and stays in the argv.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestGateRecordedStripeDisagreeingWithTheRoleDisqualifies(t *testing.T) {
+func TestGateRecordedColumnDisagreeingWithTheRoleDisqualifies(t *testing.T) {
 	patchExamine(t, map[string]blkid.MDSuperblock{
 		uuidA: activeMember(1, 2),
 		uuidB: activeMember(2, 2),
@@ -329,15 +329,15 @@ func TestGateRecordedStripeDisagreeingWithTheRoleDisqualifies(t *testing.T) {
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{
 			NodeID: "node-this", NVMEoFNamespaceID: 1, State: k8s.StateSynced,
-			PartitionUUID: uuidA, Stripe: ptrInt(1), Generation: ptr64(7),
+			PartitionUUID: uuidA, Column: ptrInt(1), Generation: ptr64(7),
 		},
 		{
 			NodeID: "node-other", NVMEoFNamespaceID: 2, State: k8s.StateSynced,
-			PartitionUUID: uuidB, Stripe: ptrInt(2), Generation: ptr64(7),
+			PartitionUUID: uuidB, Column: ptrInt(2), Generation: ptr64(7),
 		},
 		{
 			NodeID: "node-other", NVMEoFNamespaceID: 3, State: k8s.StateSynced,
-			PartitionUUID: uuidC, Stripe: ptrInt(1), Generation: ptr64(7),
+			PartitionUUID: uuidC, Column: ptrInt(1), Generation: ptr64(7),
 		},
 	}
 	candidateA := candidateWithUUID(uuidA)
@@ -350,7 +350,7 @@ func TestGateRecordedStripeDisagreeingWithTheRoleDisqualifies(t *testing.T) {
 	}
 	eligible, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateA, candidateB, candidateC})
 	if err != nil {
-		t.Fatalf("an honest stripe-2 witness must pass despite the disagreeing one: %v", err)
+		t.Fatalf("an honest column-2 witness must pass despite the disagreeing one: %v", err)
 	}
 	if len(eligible) != 3 {
 		t.Fatalf("eligible = %d, want 3 (witness disqualification is not argv exclusion)", len(eligible))
@@ -358,7 +358,7 @@ func TestGateRecordedStripeDisagreeingWithTheRoleDisqualifies(t *testing.T) {
 }
 
 // A complete replacement (Replacement device role, no Recovery Offset) is a
-// full copy of its stripe and witnesses.
+// full copy of its column and witnesses.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
 func TestGateCompleteReplacementWitnesses(t *testing.T) {
@@ -377,7 +377,7 @@ func TestGateCompleteReplacementWitnesses(t *testing.T) {
 }
 
 // A mid-copy replacement (Replacement device role with a Recovery Offset)
-// holds only part of its stripe and must not witness.
+// holds only part of its column and must not witness.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
 func TestGateMidCopyReplacementDoesNotWitness(t *testing.T) {
@@ -393,8 +393,8 @@ func TestGateMidCopyReplacementDoesNotWitness(t *testing.T) {
 	}
 }
 
-// A superblock that maps to no stripe (here a spare) never witnesses; as the
-// sole candidate of a ranked stripe it fences.
+// A superblock that maps to no column (here a spare) never witnesses; as the
+// sole candidate of a ranked column it fences.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
 func TestGateSpareNeverWitnesses(t *testing.T) {
@@ -405,12 +405,12 @@ func TestGateSpareNeverWitnesses(t *testing.T) {
 
 	_, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA)})
 	if !errors.Is(err, ErrFreshnessFenced) {
-		t.Fatalf("a candidate with no stripe must never witness: %v", err)
+		t.Fatalf("a candidate with no column must never witness: %v", err)
 	}
 }
 
 // An unverifiable candidate is disqualified as a witness but stays in the
-// argv (witness ⊆ argv) when an honest member witnesses its stripe.
+// argv (witness ⊆ argv) when an honest member witnesses its column.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
 func TestGateUnverifiableCandidateStaysInArgv(t *testing.T) {
@@ -419,38 +419,38 @@ func TestGateUnverifiableCandidateStaysInArgv(t *testing.T) {
 
 	eligible, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA), candidateWithUUID(uuidB)})
 	if err != nil {
-		t.Fatalf("stripe 1 has an honest witness; the gate must pass: %v", err)
+		t.Fatalf("column 1 has an honest witness; the gate must pass: %v", err)
 	}
 	if len(eligible) != 2 {
 		t.Fatalf("an unverifiable candidate must remain in argv: eligible = %d, want 2", len(eligible))
 	}
 }
 
-// A candidate carries a stale pre-stop sysfs Stripe (1) while its superblock
-// records stripe 2. The gate maps it by the superblock, never by
-// DeviceInfo.Stripe — otherwise stripe 2 would lose its only witness.
+// A candidate carries a stale pre-stop sysfs Column (1) while its superblock
+// records column 2. The gate maps it by the superblock, never by
+// DeviceInfo.Column — otherwise column 2 would lose its only witness.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestGateIgnoresCandidateStripeSnapshot(t *testing.T) {
+func TestGateIgnoresCandidateColumnSnapshot(t *testing.T) {
 	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: activeMember(1, 2), uuidD: activeMember(2, 2)})
 	volumeCR := gateVolumeCR(1, 1)
 	volumeCR.Spec.StripeWidth = 2
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{
 			NodeID: "node-this", NVMEoFNamespaceID: 1, State: k8s.StateSynced,
-			PartitionUUID: uuidA, Stripe: ptrInt(1), Generation: ptr64(5),
+			PartitionUUID: uuidA, Column: ptrInt(1), Generation: ptr64(5),
 		},
 		{
 			NodeID: "node-other", NVMEoFNamespaceID: 2, State: k8s.StateSynced,
-			PartitionUUID: uuidD, Stripe: ptrInt(2), Generation: ptr64(5),
+			PartitionUUID: uuidD, Column: ptrInt(2), Generation: ptr64(5),
 		},
 	}
 	candidateD := candidateWithUUID(uuidD)
-	candidateD.Stripe = 1 // STALE pre-stop snapshot; the superblock says 2
+	candidateD.Column = 1 // STALE pre-stop snapshot; the superblock says 2
 
 	eligible, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA), candidateD})
 	if err != nil {
-		t.Fatalf("candidate must map by superblock (stripe 2), not its stale Stripe (1): %v", err)
+		t.Fatalf("candidate must map by superblock (column 2), not its stale Column (1): %v", err)
 	}
 	if len(eligible) != 2 {
 		t.Fatalf("eligible = %d, want 2", len(eligible))
@@ -459,7 +459,7 @@ func TestGateIgnoresCandidateStripeSnapshot(t *testing.T) {
 
 // The gate compares each superblock against the geometry the spec yields:
 // rc=1 sw=2 is a 4-device 2-copy raid10. Passing Spec.ReplicaCount through as
-// the mirror depth would map every reading to no stripe and fence. One
+// the mirror depth would map every reading to no column and fence. One
 // examine per candidate.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
@@ -470,24 +470,24 @@ func TestGateDerivesTheSuperblockGeometryFromTheSpec(t *testing.T) {
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{
 			NodeID: "node-this", NVMEoFNamespaceID: 1, State: k8s.StateSynced,
-			PartitionUUID: uuidA, Stripe: ptrInt(1), Generation: ptr64(1),
+			PartitionUUID: uuidA, Column: ptrInt(1), Generation: ptr64(1),
 		},
 		{
 			NodeID: "node-other", NVMEoFNamespaceID: 2, State: k8s.StateSynced,
-			PartitionUUID: uuidD, Stripe: ptrInt(2), Generation: ptr64(1),
+			PartitionUUID: uuidD, Column: ptrInt(2), Generation: ptr64(1),
 		},
 	}
 
 	_, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA), candidateWithUUID(uuidD)})
 	if err != nil {
-		t.Fatalf("rc=1 sw=2 with both stripes witnessed must pass: %v", err)
+		t.Fatalf("rc=1 sw=2 with both columns witnessed must pass: %v", err)
 	}
 	if *examined != 2 {
 		t.Fatalf("examined = %d, want 2: one examine per candidate", *examined)
 	}
 }
 
-// A formatted stripe that never bumped (ceiling 0) still assembles when a
+// A formatted column that never bumped (ceiling 0) still assembles when a
 // complete reachable member is present — the upgrade-while-unmounted posture.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
@@ -504,47 +504,47 @@ func TestGatePassesAtCeilingZeroWithCompleteCandidate(t *testing.T) {
 	}
 }
 
-// A recorded stripe outside 1..stripeWidth is impossible geometry — a corrupt
+// A recorded column outside 1..stripeWidth is impossible geometry — a corrupt
 // or hand-edited status — and fences.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestGateFencesOnImpossibleStripe(t *testing.T) {
+func TestGateFencesOnImpossibleColumn(t *testing.T) {
 	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: activeMember(1, 2)})
 	volumeCR := gateVolumeCR(1, 1)
 	volumeCR.Spec.StripeWidth = 2
-	volumeCR.Status.Partitions[1].Stripe = ptrInt(7) // stripe 7 on a 2-wide volume
+	volumeCR.Status.Partitions[1].Column = ptrInt(7) // column 7 on a 2-wide volume
 
 	_, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA)})
 	if !errors.Is(err, ErrFreshnessFenced) {
-		t.Fatalf("an out-of-range recorded stripe must fence: %v", err)
+		t.Fatalf("an out-of-range recorded column must fence: %v", err)
 	}
-	if !strings.Contains(err.Error(), "impossible stripe 7") {
+	if !strings.Contains(err.Error(), "impossible column 7") {
 		t.Fatalf("want a range fence, got %v", err)
 	}
 }
 
-// A ranked identity-carrying entry with no recorded stripe violates the
+// A ranked identity-carrying entry with no recorded column violates the
 // rank-with-position invariant and fences. The same entry without identity
-// is exempt: it can neither block a stripe nor witness one.
+// is exempt: it can neither block a column nor witness one.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestGateFencesOnRankWithoutStripe(t *testing.T) {
+func TestGateFencesOnRankWithoutColumn(t *testing.T) {
 	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: activeMember(1, 1)})
 
 	volumeCR := gateVolumeCR(1, 1)
-	volumeCR.Status.Partitions[1].Stripe = nil
+	volumeCR.Status.Partitions[1].Column = nil
 	volumeCR.Status.Partitions[1].Generation = ptr64(5)
 	_, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA)})
 	if !errors.Is(err, ErrFreshnessFenced) {
-		t.Fatalf("a ranked entry with no stripe must fence: %v", err)
+		t.Fatalf("a ranked entry with no column must fence: %v", err)
 	}
-	if !strings.Contains(err.Error(), "generation 5") || !strings.Contains(err.Error(), "no recorded stripe") {
-		t.Fatalf("want a rank-without-stripe fence, got %v", err)
+	if !strings.Contains(err.Error(), "generation 5") || !strings.Contains(err.Error(), "no recorded column") {
+		t.Fatalf("want a rank-without-column fence, got %v", err)
 	}
 
 	exemptCR := gateVolumeCR(1, 1)
 	exemptCR.Status.Partitions[1].PartitionUUID = ""
-	exemptCR.Status.Partitions[1].Stripe = nil
+	exemptCR.Status.Partitions[1].Column = nil
 	exemptCR.Status.Partitions[1].Generation = ptr64(5)
 	eligible, err := evaluateFreshnessGate(context.Background(), exemptCR, []blkid.DeviceInfo{candidateWithUUID(uuidA)})
 	if err != nil {

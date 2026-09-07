@@ -196,10 +196,10 @@ func ExpandLocalPartitions(
 		return err
 	}
 	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
-	inSyncByStripe := presentColumnsCount(*mdDevice, deviceByName, stripeWidth)
+	inSyncByColumn := presentColumnsCount(*mdDevice, deviceByName, stripeWidth)
 	arrayIsWhole := true
-	for stripe := 1; stripe <= stripeWidth; stripe++ {
-		if inSyncByStripe[stripe] < volumeCR.Spec.ReplicaCount {
+	for column := 1; column <= stripeWidth; column++ {
+		if inSyncByColumn[column] < volumeCR.Spec.ReplicaCount {
 			arrayIsWhole = false
 
 			break

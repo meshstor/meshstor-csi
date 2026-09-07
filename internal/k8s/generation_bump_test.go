@@ -28,13 +28,13 @@ func TestColMaxByColumn(t *testing.T) {
 	t.Parallel()
 
 	partitions := []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "n1", NVMEoFNamespaceID: 1, PartitionUUID: "77777701-aaaa-0000-0000-000000000001", Stripe: ptrInt(1), Generation: ptr64(3)},
+		{NodeID: "n1", NVMEoFNamespaceID: 1, PartitionUUID: "77777701-aaaa-0000-0000-000000000001", Column: ptrInt(1), Generation: ptr64(3)},
 		// Deleting still raises colMax (fail closed).
-		{NodeID: "n2", NVMEoFNamespaceID: 1, PartitionUUID: "77777701-bbbb-0000-0000-000000000001", Stripe: ptrInt(1), Generation: ptr64(5), State: k8s.StateDeleting},
+		{NodeID: "n2", NVMEoFNamespaceID: 1, PartitionUUID: "77777701-bbbb-0000-0000-000000000001", Column: ptrInt(1), Generation: ptr64(5), State: k8s.StateDeleting},
 		// nil ⇒ 0.
-		{NodeID: "n1", NVMEoFNamespaceID: 2, PartitionUUID: "77777702-cccc-0000-0000-000000000001", Stripe: ptrInt(2)},
+		{NodeID: "n1", NVMEoFNamespaceID: 2, PartitionUUID: "77777702-cccc-0000-0000-000000000001", Column: ptrInt(2)},
 		// No identity ⇒ excluded, whatever rank and column it carries.
-		{NodeID: "n3", NVMEoFNamespaceID: 1, PartitionUUID: "", State: k8s.StateRequested, Stripe: ptrInt(1), Generation: ptr64(99)},
+		{NodeID: "n3", NVMEoFNamespaceID: 1, PartitionUUID: "", State: k8s.StateRequested, Column: ptrInt(1), Generation: ptr64(99)},
 	}
 	colMax := k8s.ColMaxByColumn(partitions)
 	if colMax[1] != 5 {
@@ -98,7 +98,7 @@ func TestEnvtest_BumpRefusesWhenNotOwner(t *testing.T) {
 const liftConflictUUID = "77777701-aaaa-4000-8000-000000000001"
 
 // seedRankedVolume builds a volume owned by node-a with one Synced column-1
-// entry (liftConflictUUID) recorded at {Stripe: 1, Generation: 5}, so a lift
+// entry (liftConflictUUID) recorded at {Column: 1, Generation: 5}, so a lift
 // of that entry lands at colMax[1]+1 = 6. Returns a device-cache-bearing
 // context for the bump under test.
 func seedRankedVolume(t *testing.T, cli client.Client, meshstor *k8s.Client, name string) context.Context {
@@ -116,7 +116,7 @@ func seedRankedVolume(t *testing.T, cli client.Client, meshstor *k8s.Client, nam
 		t.Fatalf("seed intent: %v", err)
 	}
 	err = meshstor.ApplyVolumeObservedPartitions(ctx, name, []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", NVMEoFNamespaceID: 1, State: k8s.StateSynced, Stripe: ptrInt(1), Generation: ptr64(5)},
+		{NodeID: "node-a", NVMEoFNamespaceID: 1, State: k8s.StateSynced, Column: ptrInt(1), Generation: ptr64(5)},
 	})
 	if err != nil {
 		t.Fatalf("seed observed: %v", err)
@@ -158,11 +158,11 @@ func seedLiftConflictScenario(t *testing.T, cli client.Client, meshstor *k8s.Cli
 	}
 
 	// A live single-member MD, in_sync, matching the entry by UUID. Slot 0 /
-	// Stripe 1 are not decoration: a bump ranks a member only from a reading
+	// Column 1 are not decoration: a bump ranks a member only from a reading
 	// that carries its whole tuple, and refuses one that does not.
 	devicecache.Preload(ctx, []blkid.DeviceInfo{
 		{Name: "ms0", MDMembers: map[string]string{"nvme0n1p1": "in_sync"}},
-		{Name: "nvme0n1p1", PartitionUUID: liftConflictUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 0, Stripe: 1},
+		{Name: "nvme0n1p1", PartitionUUID: liftConflictUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 0, Column: 1},
 	})
 
 	return ctx, stale
@@ -230,8 +230,8 @@ func TestEnvtest_BumpLeavesADepartedMemberBehind(t *testing.T) {
 		}
 	}
 	err = meshstor.ApplyVolumeObservedPartitions(ctx, "pvc-departed", []meshstorv1.MeshStorVolumePartition{
-		{NodeID: "node-a", NVMEoFNamespaceID: 1, State: k8s.StateSynced, Stripe: ptrInt(1), Generation: ptr64(4)},
-		{NodeID: "node-b", NVMEoFNamespaceID: 1, State: k8s.StateSynced, Stripe: ptrInt(1), Generation: ptr64(4)},
+		{NodeID: "node-a", NVMEoFNamespaceID: 1, State: k8s.StateSynced, Column: ptrInt(1), Generation: ptr64(4)},
+		{NodeID: "node-b", NVMEoFNamespaceID: 1, State: k8s.StateSynced, Column: ptrInt(1), Generation: ptr64(4)},
 	})
 	if err != nil {
 		t.Fatalf("seed observed: %v", err)
@@ -241,8 +241,8 @@ func TestEnvtest_BumpLeavesADepartedMemberBehind(t *testing.T) {
 	// reading shows it holds nothing — it left the array mid-scan.
 	devicecache.Preload(ctx, []blkid.DeviceInfo{
 		{Name: "ms0", MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"}},
-		{Name: "nvme0n1p1", PartitionUUID: mirrorAUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 0, Stripe: 1},
-		{Name: "nvme1n1p1", PartitionUUID: mirrorBUUID, Holders: nil, MDState: "", Slot: -1, Stripe: -1},
+		{Name: "nvme0n1p1", PartitionUUID: mirrorAUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 0, Column: 1},
+		{Name: "nvme1n1p1", PartitionUUID: mirrorBUUID, Holders: nil, MDState: "", Slot: -1, Column: -1},
 	})
 
 	err = meshstor.BumpObservedGenerations(ctx, "pvc-departed", "node-a", "ms0", true)
@@ -268,7 +268,7 @@ func TestEnvtest_BumpLeavesADepartedMemberBehind(t *testing.T) {
 }
 
 // A bump ranks a member only from a reading that carries its whole tuple. The
-// array's only in_sync member reads its slot but not its column (Stripe -1: the
+// array's only in_sync member reads its slot but not its column (Column -1: the
 // array's raid_disks/layout could not be read — a reshape in flight, an
 // unreadable attribute), so there is nothing the bump can safely rank: it must
 // fail rather than mint a rank against a guessed column, and write NOTHING —
@@ -281,7 +281,7 @@ func TestEnvtest_BumpRefusesToRankUnreadableGeometry(t *testing.T) {
 	ctx := seedRankedVolume(t, cli, meshstor, "pvc-nogeometry")
 	devicecache.Preload(ctx, []blkid.DeviceInfo{
 		{Name: "ms0", MDMembers: map[string]string{"nvme0n1p1": "in_sync"}},
-		{Name: "nvme0n1p1", PartitionUUID: liftConflictUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 0, Stripe: -1},
+		{Name: "nvme0n1p1", PartitionUUID: liftConflictUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 0, Column: -1},
 	})
 	var before meshstorv1.MeshStorVolume
 	err := cli.Get(ctx, client.ObjectKey{Name: "pvc-nogeometry"}, &before)

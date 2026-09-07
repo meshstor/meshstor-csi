@@ -34,7 +34,7 @@ type chokepointRecord struct {
 
 // patchChokepoint stubs the choke point's collaborators: CR read, device scan,
 // mount table (empty), mdadm, bump; the local candidate reads as a complete
-// stripe-1 member.
+// column-1 member.
 func patchChokepoint(t *testing.T, volumeCR *meshstorv1.MeshStorVolume, liveDevices []blkid.DeviceInfo, bumpErr error) *chokepointRecord {
 	t.Helper()
 	record := &chokepointRecord{readings: map[string]blkid.MDSuperblock{uuidA: activeMember(1, 1)}}
@@ -192,7 +192,7 @@ func TestChokepointReassemblesAnUnmountedArray(t *testing.T) {
 }
 
 // THE udev repro: the first partition the kernel saw was auto-assembled into a
-// running array, but the stripe's ceiling lives on an unreachable member. The
+// running array, but the column's ceiling lives on an unreachable member. The
 // stale array is torn down and fenced, never returned or bumped.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
@@ -229,7 +229,7 @@ func TestChokepointStopsArrayOnBumpFailure(t *testing.T) {
 	}
 }
 
-// The fence: the stripe's ceiling witness is unreachable, so mdadm is never
+// The fence: the column's ceiling witness is unreachable, so mdadm is never
 // reached. A dead pre-existing array is still stopped first, so a witness it
 // holds hostage is free for the caller's next retry.
 //

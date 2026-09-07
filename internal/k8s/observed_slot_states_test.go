@@ -89,9 +89,9 @@ func TestEnvtest_UpdatePartitionStates_RecordsSlot(t *testing.T) {
 // Slot (>= 0) already stored in the CR is NOT dropped when a later observe tick
 // reads an unreliable -1 (an unpositioned member, or one not matched this tick).
 // A fresh reliable read still updates it. Mirrors
-// TestEnvtest_UpdatePartitionStates_PreservesStripeOnDrop.
+// TestEnvtest_UpdatePartitionStates_PreservesColumnOnDrop.
 //
-//nolint:paralleltest,dupl // envtest apiserver is shared per-process; structurally mirrors TestEnvtest_UpdatePartitionStates_PreservesStripeOnDrop
+//nolint:paralleltest,dupl // envtest apiserver is shared per-process; structurally mirrors TestEnvtest_UpdatePartitionStates_PreservesColumnOnDrop
 func TestEnvtest_UpdatePartitionStates_PreservesSlotOnDrop(t *testing.T) {
 	ctx := devicecache.NewContext(context.Background())
 	cli := testenv.Start(t)

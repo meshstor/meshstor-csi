@@ -694,7 +694,7 @@ func requestMissingPartitionsForVolume(
 	for nodeID := range activePerNode {
 		missing := 0
 		// YY (PartitionUUIDSeq) is 1-based: a complete copy holds one member for
-		// every stripe column yy in [1, stripeWidth]. A node is a full copy only
+		// every column yy in [1, stripeWidth]. A node is a full copy only
 		// when it covers all of them.
 		for yy := 1; yy <= volumeCR.Spec.StripeWidth; yy++ {
 			_, found := activePerNode[nodeID][yy]
@@ -791,8 +791,8 @@ func selectAndRequestPartitions(
 
 	// Step 6-7: Append and apply each new StateRequested entry via
 	// intent-owner SSA so ownership is scoped to the new list-map keys.
-	// Full copy per node: a fresh node always gets one member of every stripe
-	// column (a complete, stripe-key-aligned copy), never a partial subset, so a
+	// Full copy per node: a fresh node always gets one member of every column
+	// (a complete, column-key-aligned copy), never a partial subset, so a
 	// single survivor node can rebuild a degraded array (HA invariant). Open one
 	// fresh node per missing copy (deficit).
 	requestedNodes := 0
@@ -815,8 +815,8 @@ func selectAndRequestPartitions(
 		}
 		requestedNodes++
 	}
-	csilog.LogInfoS(volCtx, "requested missing partition columns",
-		"deficit", deficit, "columns", requestedNodes)
+	csilog.LogInfoS(volCtx, "requested missing partition copies",
+		"deficit", deficit, "copies", requestedNodes)
 
 	// Mark the surviving members of doomed copies for eviction, after the fresh
 	// replacement copies are provisioned above. Only data-bearing members

@@ -95,7 +95,7 @@ assert_msvol_partition_nodes_excludes "${TEST_NAME}" "${vol_name}" "${node_b}"
 assert_msvol_partition_nodes_includes "${TEST_NAME}" "${vol_name}" "${node_c}"
 
 # ---------- assert the relocate-seat --replace fired (durable log) ----------
-# By convergence the slot/SK-preserving --replace of B's YY1 survivor onto C has
+# By convergence the slot/column-key-preserving --replace of B's YY1 survivor onto C has
 # been logged; grep for the durable line (already present, so a short window
 # suffices). MMT is referenced so shellcheck/readers see it is intentional.
 log "Confirming relocate-seat --replace logged on owner ${node_a} (grace was ${MMT}s)"

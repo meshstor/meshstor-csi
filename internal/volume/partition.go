@@ -46,8 +46,8 @@ func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions 
 // would create a fresh local partition that reuses the stale partition's
 // (nodeID, nvmeofNamespaceID) CR list-map key — the NSID is the transport
 // channel that doubles as the CR list-map key, assigned from the pool by
-// stripe-slot position at request time, so a fresh partition for the same slot
-// is assigned the same NSID (the stripe key itself is YY-from-UUID, not the
+// column position at request time, so a fresh partition for the same slot
+// is assigned the same NSID (the column key itself is YY-from-UUID, not the
 // NSID) — and the SSA write would clobber the stale entry's StateDeleting
 // bookkeeping, stranding its kernel partition as an orphan on disk (the leak
 // detected by the e2e unknown-partition check). Deferring lets the reconciler

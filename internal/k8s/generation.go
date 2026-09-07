@@ -36,10 +36,10 @@ func GenerationValue(partition meshstorv1.MeshStorVolumePartition) int64 {
 func ColMaxByColumn(partitions []meshstorv1.MeshStorVolumePartition) map[int]int64 {
 	colMax := make(map[int]int64)
 	for _, partition := range partitions {
-		if partition.PartitionUUID == "" || partition.Stripe == nil || *partition.Stripe < 1 {
+		if partition.PartitionUUID == "" || partition.Column == nil || *partition.Column < 1 {
 			continue
 		}
-		column := *partition.Stripe
+		column := *partition.Column
 		generation := GenerationValue(partition)
 		current, seen := colMax[column]
 		if !seen || generation > current {

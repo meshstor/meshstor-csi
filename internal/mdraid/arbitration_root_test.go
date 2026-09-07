@@ -314,7 +314,7 @@ func TestRootArbitration_BadListedDeviceAbortsAssembly(t *testing.T) {
 }
 
 // TestArbitrateExamineDeviceRoleAndGeometry pins the `mdadm --examine` output
-// forms blkid.parseMDExamine reads for GetSuperblockStripe: the "Device Role" line (Active /
+// forms blkid.parseMDExamine reads for GetSuperblockColumn: the "Device Role" line (Active /
 // spare), "Raid Level", "Raid Devices", and the raid10 "Layout" line in its
 // HUMAN form ("near=2" — mdadm never prints the CLI form "n2" here), with NO
 // Layout line at all on raid1. Fails loud if the real kernel+mdadm emit
@@ -373,7 +373,7 @@ func TestArbitrateExamineDeviceRoleAndGeometry(t *testing.T) { //nolint:parallel
 	}
 	// Assert the LINE TERMINATOR, not a prefix: parseMDExamine reads the mirror
 	// depth from the exact "near=N" value, so a trailing ", far=1" or "offset="
-	// clause would leave EVERY raid10 candidate without a stripe — every stripe
+	// clause would leave EVERY raid10 candidate without a column — every column
 	// of every sw>=2 volume unwitnessed, a permanent fence for the whole striped
 	// class. A strings.Contains prefix check could not detect that.
 	if !strings.Contains(examine10, "Layout : near=2\n") {

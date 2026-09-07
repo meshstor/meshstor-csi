@@ -79,14 +79,14 @@ func CreateMDDevice(
 
 // InterleaveMDPartitions orders partitions for `mdadm --create` so that RAID10
 // mirror group k holds exactly the YY=k+1 partition of every node. Members are
-// grouped by the stripe slot YY decoded from their PartitionUUID (NOT by NSID):
+// grouped by the column YY decoded from their PartitionUUID (NOT by NSID):
 // for layout n{effectiveReplicaCount}, consecutive effectiveReplicaCount devices
 // form one mirror group. Local partitions are placed first in each group for
 // lower read latency. Members are kept when they belong to volumeID as either a
 // local meshstor partition or a remote NVMe-oF import (FindPartitionsByVolumeID is
 // local-only and must NOT be used here — a remote-only node has only imports); a
 // member whose UUID does not decode to a valid YY is skipped (fail-closed); a
-// stripe slot with more than effectiveReplicaCount members, or a member whose
+// column with more than effectiveReplicaCount members, or a member whose
 // decoded YY falls outside [1, stripeWidth], returns nil (fail-closed) rather than
 // silently dropping a member.
 //
@@ -103,7 +103,7 @@ func InterleaveMDPartitions(
 ) []string {
 	effectiveReplicaCount := max(replicaCount, 2) //nolint:mnd // match DetermineRAIDLevel: at least 2 replicas for resync support
 
-	// Group every member by its YY stripe slot, keeping only members that belong
+	// Group every member by its YY column, keeping only members that belong
 	// to this volume: a local meshstor GPT partition (IsMeshstorPartition) OR a
 	// remote member imported over NVMe-oF (IsMeshstorRemotePartition), whose UUID
 	// carries the volume's suffix. Unlike FindPartitionsByVolumeID — which is
@@ -139,23 +139,23 @@ func InterleaveMDPartitions(
 
 	// Any member decoding to a YY outside [1, stripeWidth] would be invisible to
 	// the YY=1..stripeWidth emit loop and silently dropped from --create. Fail
-	// closed (the SK invariant never assigns such a YY, so a hit means corruption).
+	// closed (the column-key invariant never assigns such a YY, so a hit means corruption).
 	for yy := range byYY {
 		if yy < 1 || yy > stripeWidth {
-			csilog.LogErrorS(ctx, nil, "stripe slot out of range; refusing to create",
+			csilog.LogErrorS(ctx, nil, "column out of range; refusing to create",
 				"yy", yy, "stripeWidth", stripeWidth)
 
 			return nil
 		}
 	}
 
-	// Emit mirror groups in stripe order YY=1..stripeWidth, padded to
+	// Emit mirror groups in column order YY=1..stripeWidth, padded to
 	// effectiveReplicaCount with "missing". An over-populated slot fails closed.
 	allPaths := make([]string, 0, effectiveReplicaCount*stripeWidth)
 	for yy := 1; yy <= stripeWidth; yy++ {
 		group := byYY[yy]
 		if len(group) > effectiveReplicaCount {
-			csilog.LogErrorS(ctx, nil, "stripe slot over-populated; refusing to create",
+			csilog.LogErrorS(ctx, nil, "column over-populated; refusing to create",
 				"yy", yy, "members", len(group), "want", effectiveReplicaCount)
 
 			return nil
@@ -229,16 +229,16 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 
 // addFreshSpareSerialized adds at most ONE fresh (empty-superblock) spare to an
 // MD device per call, targeting the lowest missing raid slot and choosing the
-// spare whose YY matches that slot's stripe column. It is Probe-iterative: the
+// spare whose YY matches that slot's column. It is Probe-iterative: the
 // reconciler calls it once per tick, so the array heals one slot at a time.
 //
-// Data-safety (MD data path): the add is gated on the target stripe column still
+// Data-safety (MD data path): the add is gated on the target column still
 // holding a surviving member (presentColumnsCount). A fresh `mdadm --add` lets
 // the kernel rebuild the new member from its mirror; with no survivor in that
 // column there is no rebuild source, so seating a blank spare would mirror zeroed
 // data. When the column is empty we add NOTHING and let a later Probe retry. The
 // chosen spare's own on-disk YY must match the target column, so `--add` can
-// never seat a spare into the wrong stripe.
+// never seat a spare into the wrong column.
 //
 // Slot occupancy comes from the array's own sysfs (LowestMissingSlot over
 // DeviceInfo.MDMemberSlots) while survivor counting comes from the device scan
@@ -325,8 +325,8 @@ func deviceInfoByName(ctx context.Context) (map[string]blkid.DeviceInfo, error) 
 }
 
 // presentColumnsCount counts SURVIVING members per mirror column, keyed by
-// DeviceInfo.Stripe. A member counts only when it is present in the device map,
-// carries a valid Stripe in [1, stripeWidth], AND its MD member state has the
+// DeviceInfo.Column. A member counts only when it is present in the device map,
+// carries a valid Column in [1, stripeWidth], AND its MD member state has the
 // InSync flag — an in-sync member is a complete rebuild source. A still-syncing
 // member (kernel spare flag) is not, and must not authorize seating a fresh spare.
 // addFreshSpareSerialized uses the per-column count to confirm the target column
@@ -338,13 +338,13 @@ func presentColumnsCount(mdDevice blkid.DeviceInfo, deviceByName map[string]blki
 		if !found {
 			continue
 		}
-		if partition.Stripe < 1 || partition.Stripe > stripeWidth {
+		if partition.Column < 1 || partition.Column > stripeWidth {
 			continue
 		}
 		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
 			continue
 		}
-		counts[partition.Stripe]++
+		counts[partition.Column]++
 	}
 
 	return counts

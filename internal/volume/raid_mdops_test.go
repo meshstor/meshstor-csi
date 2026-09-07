@@ -30,11 +30,11 @@ func TestInterleaveMDPartitions(t *testing.T) {
 	const volumeID = "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
 	const foreignVolumeID = "pvc-deadbeef-1111-2222-3333-444455556666"
 
-	// part builds a meshstor partition belonging to vol, in stripe slot yy, with
+	// part builds a meshstor partition belonging to vol, in column yy, with
 	// the 4-hex discriminator disc (keeps mirror members within a slot distinct)
 	// and, for members reached over NVMe-oF, namespace ID nsid. DeviceType plus the
 	// volume-suffixed UUID make the partition pass the membership filter; YY drives
-	// the stripe grouping. The label is irrelevant to this function and omitted.
+	// the column grouping. The label is irrelevant to this function and omitted.
 	part := func(name string, vol string, yy int, disc string, nsid uint32) blkid.DeviceInfo {
 		return blkid.DeviceInfo{
 			Name:              name,
@@ -181,7 +181,7 @@ func TestInterleaveMDPartitions(t *testing.T) {
 		{
 			// Members belonging to a different volume carry a different UUID suffix
 			// and must be excluded by the membership filter. Here YY=2 is foreign on
-			// both nodes, so that stripe slot stays unpopulated (missing, missing)
+			// both nodes, so that column stays unpopulated (missing, missing)
 			// rather than assembling another volume's data into this array.
 			name:         "foreign_volume_skipped",
 			replicaCount: 2,
@@ -216,10 +216,10 @@ func TestInterleaveMDPartitions(t *testing.T) {
 			},
 		},
 		{
-			// Over-populated stripe slot (three YY=1 members → exceeds
+			// Over-populated column (three YY=1 members → exceeds
 			// effectiveReplicaCount=2): must fail closed (return nil), never
 			// silently drop a member.
-			name:         "over_populated_stripe_fails_closed",
+			name:         "over_populated_column_fails_closed",
 			replicaCount: 1,
 			stripeWidth:  1,
 			localPartitions: []blkid.DeviceInfo{
@@ -231,7 +231,7 @@ func TestInterleaveMDPartitions(t *testing.T) {
 			expectedPaths:       nil,
 		},
 		{
-			// Out-of-range stripe slot: a connected member decodes to YY=3 while
+			// Out-of-range column: a connected member decodes to YY=3 while
 			// stripeWidth=2. The emit loop only iterates YY=1..stripeWidth, so this
 			// member would be silently dropped from the --create layout. Must fail
 			// closed (return nil) instead, like the over-population check.
