@@ -87,7 +87,7 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 		unlockedVolumeCRs = append(unlockedVolumeCRs, volumeCR)
 	}
 
-	err = volume.AddImportedPartitions(ctx, k8sClient, unlockedVolumeCRs, nodeID, nodes)
+	err = volume.AddImportedPartitions(ctx, k8sClient, volumeLock, unlockedVolumeCRs, nodeID, nodes)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to add imported partitions")
 	}

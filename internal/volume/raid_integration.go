@@ -15,13 +15,16 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
+	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
+//nolint:funlen // one try-locked gate->assemble->bump sequence per queued volume
 func AddImportedPartitions(
 	ctx context.Context,
 	k8sClient *k8s.Client,
+	volumeLock *volumelock.Map,
 	volumeCRs []meshstorv1.MeshStorVolume,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
@@ -43,17 +46,26 @@ func AddImportedPartitions(
 
 	for volumeID, partitions := range assembleMDDevices {
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeID)
-		localPartitions, err := volumeid.FindPartitionsByVolumeID(volCtx, volumeID)
-		if err != nil {
-			csilog.LogErrorS(volCtx, err, "failed to find partitions by volume ID")
-			continue
-		}
 		volumeCRIndex := slices.IndexFunc(volumeCRs, func(v meshstorv1.MeshStorVolume) bool { return v.Name == volumeID })
 		if volumeCRIndex < 0 {
 			csilog.LogWarningS(volCtx, "volume CR not found, skipping assemble", "volumeID", volumeID)
 			continue
 		}
 		volumeCR := &volumeCRs[volumeCRIndex]
+		// The lock holder (NodeStage, unstage, expand, ...) may be stopping or
+		// assembling this very array; the try-lock keeps the two apart.
+		err = volumeLock.Lock(volumeID)
+		if err != nil {
+			csilog.LogInfoS(volCtx, "volume is locked by a lifecycle call, skipping assemble this tick")
+			continue
+		}
+		localPartitions, err := volumeid.FindPartitionsByVolumeID(volCtx, volumeID)
+		if err != nil {
+			volumeLock.Unlock(volumeID)
+			csilog.LogErrorS(volCtx, err, "failed to find partitions by volume ID")
+
+			continue
+		}
 		if len(localPartitions) > 0 && !HasAllLocalPartitions(volumeCR, localPartitions) {
 			csilog.LogWarningS(volCtx, "local partitions count does not match stripeWidth",
 				"localPartitions", len(localPartitions), "stripeWidth", max(volumeCR.Spec.StripeWidth, 1))
@@ -68,6 +80,7 @@ func AddImportedPartitions(
 			localPartitions,
 			partitions,
 		)
+		volumeLock.Unlock(volumeID)
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to assemble MD device")
 			continue
