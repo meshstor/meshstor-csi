@@ -667,8 +667,9 @@ func initiateReplaceMember(
 	return nil
 }
 
-// completeReplaceMember finishes a --replace operation by removing the old
-// member once the kernel marks it faulty (replacement sync completed).
+// completeReplaceMember finishes a --replace operation once the kernel marks
+// the old member faulty (replacement sync completed): ranks the survivors
+// above it, then removes it.
 func completeReplaceMember(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -693,6 +694,14 @@ func completeReplaceMember(
 
 	if !mdraid.IsMemberFaulty(memberState) {
 		return nil // replacement sync still in progress, wait
+	}
+
+	bumpErr := k8sClient.BumpObservedGenerations(ctx, volumeCR.Name, localNodeID, mdDevice.Name, false)
+	if bumpErr != nil {
+		csilog.LogWarningS(ctx, "deferring the replaced member's removal: generation bump failed",
+			"partition", nvmeof.NiceMeshstorPartitionName(*replacing), "error", bumpErr.Error())
+
+		return nil // non-fatal: retry on next Probe
 	}
 
 	err := mdraid.RemoveMember(ctx, mdDevice.Name, partition.Name)
@@ -764,7 +773,8 @@ func initiateFailRemove(
 }
 
 // completeFailRemove finishes the fail+remove path by failing the member,
-// removing it from the array, and transitioning to StateDeleting.
+// ranking the survivors above it, removing it from the array, and
+// transitioning to StateDeleting.
 func completeFailRemove(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -803,6 +813,14 @@ func completeFailRemove(
 
 			return nil // non-fatal: retry on next Probe
 		}
+	}
+
+	bumpErr := k8sClient.BumpObservedGenerations(ctx, volumeCR.Name, localNodeID, mdDevice.Name, false)
+	if bumpErr != nil {
+		csilog.LogWarningS(ctx, "deferring the failed member's removal: generation bump failed",
+			"partition", nvmeof.NiceMeshstorPartitionName(*replacing), "error", bumpErr.Error())
+
+		return nil // non-fatal: retry on next Probe
 	}
 
 	err := mdraid.RemoveMember(ctx, mdDevice.Name, partition.Name)

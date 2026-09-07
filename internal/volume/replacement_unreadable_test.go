@@ -165,6 +165,8 @@ func TestCompleteReplaceMember_FoundMemberCompletesDespiteUnidentifiedSibling(t 
 
 		return nil
 	})
+	patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations",
+		func(_ context.Context, _ string, _ string, _ string, _ bool) error { return nil })
 	t.Cleanup(patches.Reset)
 
 	err := completeReplaceMember(context.Background(), nil, volumeCR, mdDevice, deviceByName, testNodeA, replacing)

@@ -304,6 +304,8 @@ func TestCompleteFailRemoveIdempotent(t *testing.T) {
 			patches.ApplyFunc(mdraid.RemoveMember, func(_ context.Context, _ string, _ string) error {
 				return tt.removeMemberErr
 			})
+			patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations",
+				func(_ context.Context, _ string, _ string, _ string, _ bool) error { return nil })
 			patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
 				func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, state string) error {
 					if state == k8s.StateDeleting {
