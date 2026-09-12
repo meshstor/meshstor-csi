@@ -25,37 +25,6 @@ func requireRoot(t *testing.T) {
 	}
 }
 
-// newLoopDevice creates a sparse backing file of sizeMB and attaches a loop
-// device to it. Returns the /dev/loopN path and registers detach+remove
-// cleanup.
-func newLoopDevice(t *testing.T, sizeMB int) string {
-	t.Helper()
-	backing := filepath.Join(t.TempDir(), "backing.img")
-	err := os.Truncate(backing, 0)
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatalf("truncate: %v", err)
-	}
-	imgFile, err := os.Create(backing) //nolint:gosec // test backing file under t.TempDir
-	if err != nil {
-		t.Fatalf("create backing: %v", err)
-	}
-	err = imgFile.Truncate(int64(sizeMB) * 1024 * 1024)
-	if err != nil {
-		t.Fatalf("sparse truncate: %v", err)
-	}
-	_ = imgFile.Close()
-	out, err := exec.Command("losetup", "--find", "--show", backing).CombinedOutput() //nolint:gosec,noctx // test loop-device setup
-	if err != nil {
-		t.Fatalf("losetup: %v: %s", err, out)
-	}
-	loopPath := strings.TrimSpace(string(out))
-	// exec.Command (not CommandContext): cleanup runs after the test's ctx is
-	// cancelled, so a ctx-bound detach would fail closed on a live loop device.
-	t.Cleanup(func() { _ = exec.Command("losetup", "-d", loopPath).Run() }) //nolint:gosec,noctx // teardown must outlive ctx
-
-	return loopPath
-}
-
 func mdadmExamine(t *testing.T, devicePath string) string {
 	t.Helper()
 	out, _ := exec.Command("mdadm", "--examine", devicePath).CombinedOutput() //nolint:gosec,noctx // test-only inspection of a loop device
@@ -89,8 +58,8 @@ func TestRootArbitration_ForkedSuperblocksHigherEventsWins(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
-	loopA := newLoopDevice(t, 64)
-	loopB := newLoopDevice(t, 64)
+	loopA := claimPartition(t, 64)
+	loopB := claimPartition(t, 64)
 	arrayUUID := "77777801-dead-beef-0001-000000000001"
 
 	// Create a 2-member RAID1, let both members share history.
@@ -169,8 +138,8 @@ func TestRootArbitration_InterruptedRecoveryCarriesRecoveryOffset(t *testing.T) 
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
-	loopA := newLoopDevice(t, 256)
-	loopB := newLoopDevice(t, 256)
+	loopA := claimPartition(t, 256)
+	loopB := claimPartition(t, 256)
 	arrayUUID := "77777801-dead-beef-0002-000000000002"
 
 	err := mdraid.Create(ctx, "md211", arrayUUID, 2, 1, "md", "internal", []string{loopA, loopB})
@@ -290,8 +259,8 @@ func TestRootArbitration_BadListedDeviceAbortsAssembly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
-	loopA := newLoopDevice(t, 64)
-	loopB := newLoopDevice(t, 64)
+	loopA := claimPartition(t, 64)
+	loopB := claimPartition(t, 64)
 	arrayUUID := "77777801-dead-beef-0003-000000000003"
 
 	err := mdraid.Create(ctx, "md221", arrayUUID, 2, 1, "md", "internal", []string{loopA, loopB})
@@ -323,8 +292,8 @@ func TestArbitrateExamineDeviceRoleAndGeometry(t *testing.T) { //nolint:parallel
 	requireRoot(t)
 
 	// raid1 (the sw=1 class, incl. the flagship 1c1d geometry).
-	loopA := newLoopDevice(t, 64)
-	loopB := newLoopDevice(t, 64)
+	loopA := claimPartition(t, 64)
+	loopB := claimPartition(t, 64)
 	out, err := exec.Command("mdadm", //nolint:gosec,noctx // root arbitration test
 		"--create", "--run", "--force", "--level=1", "--raid-devices=2",
 		"--metadata=1.2", "--homehost=any", "--assume-clean",
@@ -347,8 +316,8 @@ func TestArbitrateExamineDeviceRoleAndGeometry(t *testing.T) { //nolint:parallel
 	}
 
 	// raid10 n2 (the sw>=2 class) + a spare.
-	loops := []string{newLoopDevice(t, 64), newLoopDevice(t, 64), newLoopDevice(t, 64), newLoopDevice(t, 64)}
-	spare := newLoopDevice(t, 64)
+	loops := []string{claimPartition(t, 64), claimPartition(t, 64), claimPartition(t, 64), claimPartition(t, 64)}
+	spare := claimPartition(t, 64)
 	create10 := append([]string{
 		"--create", "--run", "--force", "--level=10", "--raid-devices=4",
 		"--layout=n2", "--metadata=1.2", "--homehost=any", "--assume-clean", "/dev/md232",
@@ -395,9 +364,9 @@ func TestArbitrateExamineDeviceRoleAndGeometry(t *testing.T) { //nolint:parallel
 func TestArbitrateExamineReplacementRoleForm(t *testing.T) { //nolint:paralleltest // real mdadm state
 	requireRoot(t)
 
-	loopA := newLoopDevice(t, 256)
-	loopB := newLoopDevice(t, 256)
-	target := newLoopDevice(t, 256)
+	loopA := claimPartition(t, 256)
+	loopB := claimPartition(t, 256)
+	target := claimPartition(t, 256)
 	out, err := exec.Command("mdadm", //nolint:gosec,noctx // root arbitration test
 		"--create", "--run", "--force", "--level=1", "--raid-devices=2",
 		"--metadata=1.2", "--homehost=any", "--assume-clean",

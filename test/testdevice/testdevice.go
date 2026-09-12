@@ -6,6 +6,7 @@
 package testdevice
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,19 +82,34 @@ func lockPath(deviceName string) string {
 func LockDevice(t *testing.T, deviceName string) {
 	t.Helper()
 
+	release, err := LockDeviceProcess(deviceName)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Releasing closes the descriptor, so the lock never outlives the test even
+	// if it panics.
+	t.Cleanup(release)
+}
+
+// LockDeviceProcess blocks until the caller owns deviceName and returns the
+// release func. LockDevice is the per-test form; a TestMain that provisions
+// partitions has no *testing.T and must hold the device for the whole binary,
+// because the arrays it builds on those partitions keep the parent table busy
+// against any other process's partprobe.
+func LockDeviceProcess(deviceName string) (func(), error) {
 	path := lockPath(deviceName)
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, lockFileMode) //nolint:gosec // lock file path is derived from the test device name
 	if err != nil {
-		t.Fatalf("open device lock %s: %v", path, err)
+		return nil, fmt.Errorf("open device lock %s: %w", path, err)
 	}
 
 	err = unix.Flock(int(file.Fd()), lockMode) //nolint:gosec // a file descriptor always fits an int
 	if err != nil {
 		_ = file.Close() // the lock was never taken
-		t.Fatalf("lock device %s: %v", deviceName, err)
+
+		return nil, fmt.Errorf("lock device %s: %w", deviceName, err)
 	}
 
-	// Closing the descriptor releases the flock, so the lock never outlives the
-	// test even if it panics.
-	t.Cleanup(func() { _ = file.Close() }) // closing releases the lock
+	return func() { _ = file.Close() }, nil
 }
