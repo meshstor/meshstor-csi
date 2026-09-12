@@ -523,5 +523,13 @@ func (di *DeviceInfo) IsIncompleteReplacement(ctx context.Context) bool {
 		return false
 	}
 
+	return superblock.IsIncompleteReplacement()
+}
+
+// IsIncompleteReplacement reports a reading that records a replacement role
+// with a recovery offset still outstanding. Callers that already hold a
+// superblock use this directly; DeviceInfo.IsIncompleteReplacement re-reads the
+// media first and documents when that matters.
+func (superblock MDSuperblock) IsIncompleteReplacement() bool {
 	return superblock.RecoveryOffset && strings.Contains(strings.ToLower(superblock.Role), "replacement")
 }

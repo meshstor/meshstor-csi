@@ -517,6 +517,12 @@ func AssembleMDDevice(
 		if superblock.Events <= 0 {
 			continue
 		}
+		if superblock.IsIncompleteReplacement() {
+			csilog.LogWarningS(ctx, "skipping assembly of incomplete replacement partition; the kernel would resume the relocation",
+				"partition", nvmeof.NicePartitionName(*partition, localNodeID))
+
+			continue
+		}
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 		allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(*partition, localNodeID))
 	}
