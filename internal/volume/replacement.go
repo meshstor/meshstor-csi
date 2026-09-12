@@ -6,6 +6,7 @@ package volume
 import (
 	"context"
 	"slices"
+	"time"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -836,10 +837,21 @@ func completeFailRemove(
 	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
 }
 
+func isReclaimableOrphan(partition *meshstorv1.MeshStorVolumePartition, memberMissingTimeout time.Duration) bool {
+	if partition.State == k8s.StateMissing || partition.State == k8s.StateFaulty {
+		return true
+	}
+	if partition.State != k8s.StateCreated || partition.UpdatedAt == nil {
+		return false
+	}
+
+	return time.Since(partition.UpdatedAt.Time) >= memberMissingTimeout
+}
+
 // findRevivableHostOrphan returns the first CR-only orphan on the workload host
-// eligible for in-place revival: StateMissing/StateFaulty, not a kernel member,
-// and whose column (YY, decoded from the PartitionUUID) has no in-array
-// local member. This preserves per-node fault isolation: a column must never have
+// eligible for in-place revival: reclaimable per isReclaimableOrphan, not a
+// kernel member, and whose column (YY, decoded from the PartitionUUID) has no
+// in-array local member. This preserves per-node fault isolation: a column must never have
 // two replicas on the same node. Returns nil when none qualifies.
 func findRevivableHostOrphan(
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -847,12 +859,13 @@ func findRevivableHostOrphan(
 	deviceByName map[string]blkid.DeviceInfo,
 	localNodeID string,
 ) *meshstorv1.MeshStorVolumePartition {
+	memberMissingTimeout := k8s.GetMemberMissingTimeout(volumeCR)
 	for i := range volumeCR.Status.Partitions {
 		partition := &volumeCR.Status.Partitions[i]
 		if partition.NodeID != localNodeID {
 			continue
 		}
-		if partition.State != k8s.StateMissing && partition.State != k8s.StateFaulty {
+		if !isReclaimableOrphan(partition, memberMissingTimeout) {
 			continue
 		}
 		if isPartitionInArray(mdDevice.MDMembers, deviceByName, partition.PartitionUUID) {
@@ -876,8 +889,8 @@ func findRevivableHostOrphan(
 // reusing its stale local partition in place. The caller (initiateRetireOrphan)
 // guarantees the array is fully synced and every kernel member is resolvable.
 //
-// It finds a CR-only orphan on the host (StateMissing/StateFaulty, not a kernel
-// member) whose physical partition still exists on disk and whose column
+// It finds a CR-only orphan on the host (reclaimable per isReclaimableOrphan,
+// not a kernel member) whose physical partition still exists on disk and whose column
 // (YY, decoded from the PartitionUUID) has no in-array local member, zeroes the
 // partition's stale superblock, and adds it back as an idle spare. The existing
 // initiateReplaceMember then relocates a remote member onto it (mdadm --replace
@@ -1047,21 +1060,17 @@ func initiateRetireOrphan(
 	}
 
 	// Guard 3: pick a remote candidate that is in CR but not in the kernel
-	// array. Only StateMissing and StateFaulty are eligible — they are the two
-	// CR states that mean "kernel decided this member is gone." Other states
-	// (Synced, Created, Syncing, IdleSpare) on a partition that is absent from
-	// the kernel array indicate a transient mismatch between observed and intent
-	// — wait for the next observation pass rather than retiring something that
-	// may be about to re-appear. Host orphans are handled above by
-	// reviveHostLocalOrphan.
+	// array and whose state makes it reclaimable (isReclaimableOrphan). Host
+	// orphans are handled above by reviveHostLocalOrphan.
 	//
 	// Prefer Missing first (strongest signal of disconnection);
 	// deterministic tiebreak by NodeID then PartitionUUID so concurrent
 	// Probes converge.
+	memberMissingTimeout := k8s.GetMemberMissingTimeout(volumeCR)
 	var candidate *meshstorv1.MeshStorVolumePartition
 	for i := range volumeCR.Status.Partitions {
 		partition := &volumeCR.Status.Partitions[i]
-		if partition.State != k8s.StateMissing && partition.State != k8s.StateFaulty {
+		if !isReclaimableOrphan(partition, memberMissingTimeout) {
 			continue
 		}
 		if partition.NodeID == localNodeID {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/agiledragon/gomonkey/v2"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -47,6 +48,8 @@ const (
 
 // testHostOrphanUUID is the partition UUID of the workload host's stale local
 // orphan used by the host-local revival tests.
+const testOrphanBUUID = "uuid-b-orphan"
+
 const testHostOrphanUUID = "77777701-c0c0-44a4-9b2a-07d927c803a7" // YY=1 (sw==1)
 
 //nolint:funlen // table-driven test
@@ -1498,7 +1501,7 @@ func TestInitiateRetireOrphan_RetiresMissingOrphan(t *testing.T) {
 	volumeCR.Status.NodeName = testNodeC // workload host
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced},
-		{NodeID: testNodeB, PartitionUUID: "uuid-b-orphan", State: k8s.StateMissing},
+		{NodeID: testNodeB, PartitionUUID: testOrphanBUUID, State: k8s.StateMissing},
 		{NodeID: testNodeC, PartitionUUID: "uuid-c", State: k8s.StateSynced},
 	}
 
@@ -1532,7 +1535,7 @@ func TestInitiateRetireOrphan_RetiresMissingOrphan(t *testing.T) {
 	if !acted {
 		t.Fatal("expected acted=true when an orphan exists")
 	}
-	if updatedUUID != "uuid-b-orphan" {
+	if updatedUUID != testOrphanBUUID {
 		t.Fatalf("expected uuid-b-orphan retired, got %q", updatedUUID)
 	}
 	if updatedState != k8s.StateDeleting {
@@ -1551,7 +1554,7 @@ func TestInitiateRetireOrphan_RefusesDuringSync(t *testing.T) {
 	volumeCR.Status.NodeName = testNodeC
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced},
-		{NodeID: testNodeB, PartitionUUID: "uuid-b-orphan", State: k8s.StateMissing},
+		{NodeID: testNodeB, PartitionUUID: testOrphanBUUID, State: k8s.StateMissing},
 		{NodeID: testNodeC, PartitionUUID: "uuid-c", State: k8s.StateSyncing},
 	}
 
@@ -1811,7 +1814,7 @@ func TestProcessPartitionReplacement_RetiresOrphanInPreference(t *testing.T) {
 	volumeCR.Status.NodeName = testNodeC
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced},
-		{NodeID: testNodeB, PartitionUUID: "uuid-b-orphan", State: k8s.StateMissing},
+		{NodeID: testNodeB, PartitionUUID: testOrphanBUUID, State: k8s.StateMissing},
 		{NodeID: testNodeC, PartitionUUID: "uuid-c", State: k8s.StateSynced},
 	}
 
@@ -1852,7 +1855,7 @@ func TestProcessPartitionReplacement_RetiresOrphanInPreference(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if updatedUUID != "uuid-b-orphan" {
+	if updatedUUID != testOrphanBUUID {
 		t.Fatalf("expected uuid-b-orphan retired, got %q", updatedUUID)
 	}
 	if updatedState != k8s.StateDeleting {
@@ -1989,7 +1992,7 @@ func TestInitiateRetireOrphan_RefusesIncompleteDeviceCache(t *testing.T) {
 	// Real surplus: 3 CR entries, kernel has 2.
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced},
-		{NodeID: testNodeB, PartitionUUID: "uuid-b-orphan", State: k8s.StateMissing},
+		{NodeID: testNodeB, PartitionUUID: testOrphanBUUID, State: k8s.StateMissing},
 		{NodeID: testNodeC, PartitionUUID: "uuid-c", State: k8s.StateSynced},
 	}
 
@@ -2076,6 +2079,125 @@ func TestInitiateRetireOrphan_SkipsSyncedOrphan(t *testing.T) {
 	}
 }
 
+// TestInitiateRetireOrphan_RetiresStaleCreatedRemoteOrphan pins the fix for the
+// StateCreated black hole reproduced live. StateCreated is written
+// by NodeStageVolume, the reconciler and the expansion paths, and nothing ever
+// transitions a partition out of it: buildObservedSnapshot only converts an
+// array-absent entry to Missing when its state is in MountedPartitionStates,
+// which StateCreated is not, so the entry is carried forward verbatim forever
+// while every reclamation path waits for Missing/Faulty. The CR then holds more
+// partitions than replicaCount*stripeWidth permanently.
+//
+// A create intent that is still unconsummated after memberMissingTimeout, with
+// the array already at its full in-sync complement (guard 1), is surplus: the
+// same reasoning and the same clock the Missing path already uses.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateRetireOrphan_RetiresStaleCreatedRemoteOrphan(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-orphan-created"
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Spec.MemberMissingTimeout = 60
+	volumeCR.Status.NodeName = testNodeC
+	stale := metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced},
+		{NodeID: testNodeB, PartitionUUID: testOrphanBUUID, State: k8s.StateCreated, UpdatedAt: &stale},
+		{NodeID: testNodeC, PartitionUUID: "uuid-c", State: k8s.StateSynced},
+	}
+
+	mdDevice := blkid.DeviceInfo{
+		Name:      "md0",
+		MDAction:  "idle",
+		MDState:   "active",
+		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-a"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-c"},
+	}
+
+	var updatedUUID, updatedState string
+	patches := gomonkey.NewPatches()
+	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+			updatedUUID, updatedState = partitionUUID, state
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !acted {
+		t.Fatal("expected acted=true for a stale, array-absent Created orphan")
+	}
+	if updatedUUID != testOrphanBUUID || updatedState != k8s.StateDeleting {
+		t.Fatalf("expected uuid-b-orphan -> %q, got %q -> %q", k8s.StateDeleting, updatedUUID, updatedState)
+	}
+}
+
+// TestInitiateRetireOrphan_SkipsUnripeCreatedOrphan is the companion that must
+// keep passing. A partition is legitimately Created and array-absent between its
+// creation and its `mdadm --add`, and an entry with no UpdatedAt carries no clock
+// at all — neither may be retired.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateRetireOrphan_SkipsUnripeCreatedOrphan(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now()}
+	for name, updatedAt := range map[string]*metav1.Time{"fresh": &fresh, "noClock": nil} {
+		ctx := context.Background()
+		k8sClient := &k8s.Client{}
+
+		volumeCR := &meshstorv1.MeshStorVolume{}
+		volumeCR.Spec.ReplicaCount = 2
+		volumeCR.Spec.StripeWidth = 1
+		volumeCR.Spec.MemberMissingTimeout = 60
+		volumeCR.Status.NodeName = testNodeC
+		volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+			{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced},
+			{NodeID: testNodeB, PartitionUUID: "uuid-b", State: k8s.StateCreated, UpdatedAt: updatedAt},
+			{NodeID: testNodeC, PartitionUUID: "uuid-c", State: k8s.StateSynced},
+		}
+
+		mdDevice := blkid.DeviceInfo{
+			Name:      "md0",
+			MDAction:  "idle",
+			MDState:   "active",
+			MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
+		}
+		deviceByName := map[string]blkid.DeviceInfo{
+			"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-a"},
+			"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-c"},
+		}
+
+		called := false
+		patches := gomonkey.NewPatches()
+		patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+			func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
+				called = true
+
+				return nil
+			})
+
+		acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
+		patches.Reset()
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if acted || called {
+			t.Fatalf("%s: expected no action — an unripe Created entry may still be about to join the array", name)
+		}
+	}
+}
+
+//nolint:paralleltest // gomonkey patches global functions
 //nolint:paralleltest // gomonkey patches global functions
 func TestInitiateRetireOrphan_RetiresFaultyOrphan(t *testing.T) {
 	ctx := context.Background()
@@ -2466,6 +2588,67 @@ func TestReviveHostLocalOrphan_RevivesEligibleOrphan(t *testing.T) {
 	}
 	if updatedUUID != testHostOrphanUUID || updatedState != k8s.StateIdleSpare {
 		t.Fatalf("expected uuid-c-orphan → %q, got %q → %q", k8s.StateIdleSpare, updatedUUID, updatedState)
+	}
+}
+
+// TestReviveHostLocalOrphan_RevivesStaleCreatedHostOrphan covers the shape the
+// live reproduction actually produced: the orphan sits on the
+// workload host itself, which is exactly what reviveHostLocalOrphan exists for,
+// and was still refused purely because its state was Created rather than
+// Missing/Faulty. Reviving beats retiring here — it re-establishes the host's
+// local replica in place instead of deleting it and re-carving a partition.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestReviveHostLocalOrphan_RevivesStaleCreatedHostOrphan(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+
+	volumeCR, mdDevice, deviceByName := reviveScenario(1)
+	volumeCR.Spec.MemberMissingTimeout = 60
+	stale := metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
+	hostOrphan := &volumeCR.Status.Partitions[2]
+	hostOrphan.State, hostOrphan.UpdatedAt = k8s.StateCreated, &stale
+
+	var addedUUIDs []string
+	var updatedUUID, updatedState string
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme2n1p3", ParentName: testDevice2n1, PartitionUUID: testHostOrphanUUID},
+			}, nil
+		})
+	patches.ApplyFunc(goparted.ZeroSuperblock, func(_ context.Context, _ string, _ string) error { return nil })
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
+	patches.ApplyFunc(AddPartitionsToMDDevice,
+		func(_ context.Context, _ string, _ string, _ string, _ bool, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+			for _, partition := range localPartitions {
+				addedUUIDs = append(addedUUIDs, partition.PartitionUUID)
+			}
+
+			return nil
+		})
+	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+			updatedUUID, updatedState = partitionUUID, state
+
+			return nil
+		})
+
+	acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !acted {
+		t.Fatal("expected acted=true for a stale, array-absent Created host orphan")
+	}
+	if len(addedUUIDs) != 1 || addedUUIDs[0] != testHostOrphanUUID {
+		t.Fatalf("expected the host orphan re-added as a fresh spare, got %v", addedUUIDs)
+	}
+	if updatedUUID != testHostOrphanUUID || updatedState != k8s.StateIdleSpare {
+		t.Fatalf("expected %s -> %q, got %q -> %q", testHostOrphanUUID, k8s.StateIdleSpare, updatedUUID, updatedState)
 	}
 }
 
