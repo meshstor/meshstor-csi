@@ -6,11 +6,18 @@
 // fake controller-runtime client does not model these semantics; tests that
 // verify SSA field-manager behavior or CRD-level validation MUST use this
 // helper instead.
+//
+// One apiserver+etcd serves the whole test binary. Booting a control plane
+// costs seconds while the API calls a test actually makes cost milliseconds,
+// so a per-test control plane spends ~99% of the run on teardown and reboot.
+// Start wipes the CRs instead, which buys the same isolation for ~10ms.
 package testenv
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -24,9 +31,26 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 )
 
-// Start boots an envtest apiserver+etcd with the MeshStor CRDs loaded,
-// registers env.Stop via t.Cleanup, and returns a controller-runtime
-// client with both the meshstor and core k8s schemes registered.
+// The one control plane per test binary, booted on first Start and stopped by
+// Main. Tests sharing it MUST stay sequential: they address fixtures by fixed
+// names and Start wipes those names out from under any concurrent peer.
+//
+//nolint:gochecknoglobals // a control plane per test binary is process-wide by construction
+var shared struct {
+	once   sync.Once
+	env    *envtest.Environment
+	client client.Client
+	err    error
+}
+
+// Start returns a controller-runtime client for the shared envtest apiserver,
+// booting it on first use, and leaves the cluster empty of MeshStor CRs so the
+// calling test opens on a clean slate regardless of what ran before it — even
+// a test that panicked past its own cleanup.
+//
+// Test binaries that call Start MUST stop the control plane from TestMain:
+//
+//	func TestMain(m *testing.M) { testenv.Main(m) }
 //
 // Requires KUBEBUILDER_ASSETS to point at a directory containing
 // kube-apiserver and etcd binaries. `make test` resolves this via
@@ -35,7 +59,41 @@ import (
 //	KUBEBUILDER_ASSETS="$(setup-envtest use 1.34.x -p path)" go test ./...
 func Start(t *testing.T) client.Client { //nolint:ireturn // controller-runtime client.Client is an interface by design
 	t.Helper()
-	crdDir := repoCRDDir(t)
+	shared.once.Do(boot)
+	if shared.err != nil {
+		t.Fatalf("envtest start: %v", shared.err)
+	}
+
+	err := wipe(shared.client)
+	if err != nil {
+		t.Fatalf("wipe envtest cluster: %v", err)
+	}
+
+	return shared.client
+}
+
+// Main runs the package's tests and then stops the shared control plane.
+// Without it the apiserver and etcd children outlive the test binary. Go exits
+// with the code m.Run recorded, so a caller needs no os.Exit of its own.
+func Main(m *testing.M) {
+	m.Run()
+	if shared.env == nil {
+		return
+	}
+	_ = shared.env.Stop()
+}
+
+// boot brings up the apiserver+etcd with the MeshStor CRDs loaded. It records
+// its failure rather than aborting so every Start reports the same cause;
+// sync.Once would otherwise leave later callers looking at a nil client.
+func boot() {
+	crdDir, err := repoCRDDir()
+	if err != nil {
+		shared.err = err
+
+		return
+	}
+
 	env := &envtest.Environment{
 		CRDDirectoryPaths: []string{
 			filepath.Join(crdDir, "csi.meshstor.io_meshstorvolumes.yaml"),
@@ -45,25 +103,44 @@ func Start(t *testing.T) client.Client { //nolint:ireturn // controller-runtime 
 	}
 	cfg, err := env.Start()
 	if err != nil {
-		t.Fatalf("envtest start: %v", err)
+		shared.err = fmt.Errorf("start control plane: %w", err)
+
+		return
 	}
-	t.Cleanup(func() { _ = env.Stop() })
+	shared.env = env
 
 	scheme := runtime.NewScheme()
 	err = k8sscheme.AddToScheme(scheme)
 	if err != nil {
-		t.Fatalf("add core scheme: %v", err)
+		shared.err = fmt.Errorf("add core scheme: %w", err)
+
+		return
 	}
 	err = meshstorv1.AddToScheme(scheme)
 	if err != nil {
-		t.Fatalf("add meshstor scheme: %v", err)
-	}
-	cli, err := client.New(cfg, client.Options{Scheme: scheme})
-	if err != nil {
-		t.Fatalf("new client: %v", err)
+		shared.err = fmt.Errorf("add meshstor scheme: %w", err)
+
+		return
 	}
 
-	return cli
+	shared.client, shared.err = client.New(cfg, client.Options{Scheme: scheme})
+}
+
+// wipe deletes every MeshStor CR. Both kinds are cluster-scoped and carry no
+// finalizers, so the delete is synchronous and the SSA field-manager history a
+// previous test wrote dies with the object it was recorded on.
+func wipe(cli client.Client) error {
+	ctx := context.Background()
+	err := cli.DeleteAllOf(ctx, &meshstorv1.MeshStorVolume{})
+	if err != nil {
+		return fmt.Errorf("delete volumes: %w", err)
+	}
+	err = cli.DeleteAllOf(ctx, &meshstorv1.MeshStorNodeDevice{})
+	if err != nil {
+		return fmt.Errorf("delete node devices: %w", err)
+	}
+
+	return nil
 }
 
 // SeedVolume creates a minimal MeshStorVolume: replicaCount=2,
@@ -113,12 +190,11 @@ func ApplyPartition( //nolint:revive // force is a test-only knob for apply sema
 	return cli.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(obj), opts...)
 }
 
-func repoCRDDir(t *testing.T) string {
-	t.Helper()
+func repoCRDDir() (string, error) {
 	abs, err := filepath.Abs(filepath.Join("..", "..", "config", "crd"))
 	if err != nil {
-		t.Fatalf("resolve CRD dir: %v", err)
+		return "", fmt.Errorf("resolve CRD dir: %w", err)
 	}
 
-	return abs
+	return abs, nil
 }
