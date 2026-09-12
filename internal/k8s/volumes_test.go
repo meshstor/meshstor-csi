@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/prometheus/procfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -425,6 +426,90 @@ func TestRequestVolumePartitions_AppliesLocalAndRequested(t *testing.T) {
 
 	got := getVolume(t, cli)
 	assert.Equal(t, k8s.PhaseRequested, got.Status.Phase)
+}
+
+// TestRequestVolumePartitions_PreservesExistingLocalPartitionState pins the
+// re-stage clobber found in a live reproduction. Every
+// NodeStageVolume rebuilds the staging node's CR entries from the on-disk
+// partitions; stamping StateCreated on an entry that already exists force-owns
+// .state and destroys what it held. Losing StateReplacing is the worst case: it
+// makes findReplacingPartition blind, so completeReplaceMember never writes
+// StateDeleting, and it drops the member out of ReplacedPartitionStates, so
+// ProcessMDDevice's generic faulty-member removal no longer skips it and evicts
+// it from the array with no CR write at all. The entry is then an array-absent
+// StateCreated orphan, which no reaper can see.
+//
+//nolint:paralleltest // gomonkey is process-global
+func TestRequestVolumePartitions_PreservesExistingLocalPartitionState(t *testing.T) {
+	//nolint:paralleltest // gomonkey is process-global
+	for _, priorState := range []string{k8s.StateReplacing, k8s.StateSynced, k8s.StateMissing} {
+		t.Run(priorState, func(t *testing.T) {
+			vol := makeVolume(
+				meshstorv1.MeshStorVolumePartition{
+					NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-remote", State: k8s.StateSynced,
+				},
+				meshstorv1.MeshStorVolumePartition{
+					NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-local", State: priorState,
+				},
+			)
+			cli := newFakeClientWithVolume(t, vol)
+
+			appliedState := make(map[string]string)
+			patches := gomonkey.ApplyMethodFunc(cli, "ApplyVolumeIntentPartition",
+				func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+					appliedState[partition.PartitionUUID] = partition.State
+
+					return nil
+				})
+			t.Cleanup(patches.Reset)
+
+			_, err := cli.RequestVolumePartitions(
+				context.Background(),
+				vol,
+				testNodeA,
+				[]string{testNodeA, "node-b"},
+				[]blkid.DeviceInfo{{PartitionUUID: "u-local", Size: 4096}},
+				2, 1,
+			)
+			require.NoError(t, err)
+
+			assert.Equal(t, priorState, appliedState["u-local"],
+				"a re-stage must carry an existing local partition's state forward, not restate it as Created")
+		})
+	}
+}
+
+// TestRequestVolumePartitions_NewLocalPartitionIsCreated is the companion that
+// must keep passing: a local partition with no CR entry yet is genuinely new and
+// still enters as StateCreated.
+//
+//nolint:paralleltest // gomonkey is process-global
+func TestRequestVolumePartitions_NewLocalPartitionIsCreated(t *testing.T) {
+	vol := makeVolume(meshstorv1.MeshStorVolumePartition{
+		NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-remote", State: k8s.StateSynced,
+	})
+	cli := newFakeClientWithVolume(t, vol)
+
+	appliedState := make(map[string]string)
+	patches := gomonkey.ApplyMethodFunc(cli, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			appliedState[partition.PartitionUUID] = partition.State
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	_, err := cli.RequestVolumePartitions(
+		context.Background(),
+		vol,
+		testNodeA,
+		[]string{testNodeA, "node-b"},
+		[]blkid.DeviceInfo{{PartitionUUID: "u-fresh", Size: 4096}},
+		2, 1,
+	)
+	require.NoError(t, err)
+
+	assert.Equal(t, k8s.StateCreated, appliedState["u-fresh"])
 }
 
 func TestRequestVolumePartitions_NotEnoughNodesReturnsError(t *testing.T) {

@@ -787,17 +787,28 @@ func (c *Client) RequestVolumePartitions(
 		if err != nil {
 			return 0, err
 		}
+		priorByUUID := make(map[string]meshstorv1.MeshStorVolumePartition, len(planned))
+		for _, entry := range planned {
+			if entry.NodeID != nodeID || entry.PartitionUUID == "" || entry.State == "" {
+				continue
+			}
+			priorByUUID[entry.PartitionUUID] = entry
+		}
 		planned = slices.DeleteFunc(planned, func(p meshstorv1.MeshStorVolumePartition) bool {
 			return p.NodeID == nodeID
 		})
 		for driveIndex, localPartition := range localPartitions {
-			planned = append(planned, meshstorv1.MeshStorVolumePartition{
+			entry := meshstorv1.MeshStorVolumePartition{
 				NodeID:            nodeID,
 				PartitionUUID:     localPartition.PartitionUUID,
 				NVMEoFNamespaceID: nsids[driveIndex],
 				Size:              *resource.NewQuantity(int64(localPartition.Size), resource.BinarySI), //nolint:gosec // size is always positive
 				State:             StateCreated,
-			})
+			}
+			if prior, found := priorByUUID[localPartition.PartitionUUID]; found {
+				entry.State, entry.UpdatedAt = prior.State, prior.UpdatedAt
+			}
+			planned = append(planned, entry)
 		}
 	}
 
