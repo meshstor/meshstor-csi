@@ -28,7 +28,10 @@ func decommissionFixture(memberState string) (*meshstorv1.MeshStorVolume, blkid.
 		Name: decommissionMDDevice, MDState: "active", MDAction: "idle",
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": memberState},
 	}
-	deviceByName := map[string]blkid.DeviceInfo{"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: uuidB}}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: uuidA, Slot: 0, Column: 1, MDState: "in_sync"},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: uuidB, Slot: 1, Column: 1, MDState: memberState},
+	}
 
 	return volumeCR, mdDevice, deviceByName
 }

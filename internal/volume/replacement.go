@@ -104,8 +104,10 @@ func findReplacingPartition(partitions []meshstorv1.MeshStorVolumePartition) *me
 // cancelReplacementIfObsolete reverts a StateReplacing partition back to its
 // kernel-observed state when the conditions that triggered the replacement no
 // longer hold. This can happen when ReplicaCount is increased (the former
-// excess member is now needed) or a node is un-cordoned after drain was
-// initiated. Returns (true, nil) when cancellation occurred.
+// excess member is now needed), a node is un-cordoned after drain was
+// initiated, or — on the replicaCount=1 fail+remove path — the member became
+// the last in_sync copy of its mirror column. Returns (true, nil) when
+// cancellation occurred.
 func cancelReplacementIfObsolete(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -121,6 +123,25 @@ func cancelReplacementIfObsolete(
 
 	if mdraid.IsMemberFaulty(memberState) || mdraid.IsMemberBeingReplaced(memberState) {
 		return false, nil // kernel-side operation in progress, don't cancel
+	}
+
+	// The fail+remove path (replicaCount=1) chose this member because its
+	// column was over-provisioned. If its same-column sibling has since failed
+	// or left, the member is now the column's last in_sync copy: it is no
+	// longer excess (whatever the array-wide member count says), completion
+	// could never --fail it (mdadm refuses), and leaving it Replacing wedges
+	// the volume — completion erroring every Probe, the phase stuck, no other
+	// candidate ever picked. Cancel; a later Probe picks a candidate from a
+	// column that still is over-provisioned. A column that cannot be
+	// determined is treated the same way, fail closed.
+	if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
+		siblings, known := inSyncSiblingsInColumn(mdDevice, deviceByName, *partition)
+		if !known || siblings == 0 {
+			csilog.LogInfoS(ctx, "cancelling replacement, member is the last in_sync copy of its mirror column",
+				"partition", nvmeof.NiceMeshstorPartitionName(*replacing), "inSyncSiblings", siblings, "columnKnown", known)
+
+			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateSynced)
+		}
 	}
 
 	if mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
@@ -221,6 +242,44 @@ func findMDMemberByUUIDMap(mdMembers map[string]string, deviceByName map[string]
 	}
 
 	return nil, ""
+}
+
+// inSyncSiblingsInColumn returns how many surviving members other than the
+// candidate itself the candidate's mirror column holds — the copies that would
+// remain if the candidate were failed. It answers "may this member be --failed
+// without leaving its column empty": mdadm refuses such a --fail outright
+// (is_remove_safe), and one that reached the kernel would make raid1/raid10 set
+// MD_BROKEN — the member is not even marked faulty, but md rejects every write
+// to the array from then on. The candidate's column is its physical Column,
+// falling back to its UUID-encoded YY when it is unpositioned
+// (volumeid.MirrorColumn); ok=false when neither yields a column, and callers
+// must then fail closed. Siblings are matched by NAME (the candidate never
+// counts itself, whatever its own flags say), placed by their physical Column,
+// and count only when the ARRAY's own member state carries in_sync — the same
+// survivor rule presentColumnsCount applies on the assemble side: a rebuilding
+// spare has no complete copy, and a member whose block device is not in the scan
+// (Column stays unset, matching no valid column) cannot be leaned on.
+func inSyncSiblingsInColumn(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, candidate blkid.DeviceInfo) (int, bool) {
+	column, _, ok := volumeid.MirrorColumn(candidate)
+	if !ok {
+		return 0, false
+	}
+	siblings := 0
+	for memberName, memberState := range mdDevice.MDMembers {
+		if memberName == candidate.Name {
+			continue
+		}
+		member, found := deviceByName[memberName]
+		if !found || member.Column != column {
+			continue
+		}
+		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
+			continue
+		}
+		siblings++
+	}
+
+	return siblings, true
 }
 
 // unidentifiedMDMembers returns the kernel members of mdMembers whose
@@ -408,11 +467,27 @@ func initiateExpansionReplacement(
 	if old == nil {
 		return nil // no expansion pair ready, fall through
 	}
+	oldDevice, oldState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, old.PartitionUUID)
+	if oldDevice == nil {
+		return nil
+	}
 
 	if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
 		// fail+remove path: wait for sync, then mark old as replacing
 		if !mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 			return nil // rebuild still in progress, wait
+		}
+		// The mark hands the member to completeFailRemove's --fail, so it must
+		// leave its column another in_sync copy (the expansion member, once the
+		// array's own view places it there); see initiateFailRemove.
+		if !mdraid.IsMemberFaulty(oldState) {
+			siblings, known := inSyncSiblingsInColumn(mdDevice, deviceByName, *oldDevice)
+			if !known || siblings == 0 {
+				csilog.LogInfoS(ctx, "expansion: not marking undersized member yet, its mirror column shows no other in_sync copy",
+					"partition", nvmeof.NiceMeshstorPartitionName(*old), "inSyncSiblings", siblings, "columnKnown", known)
+
+				return nil // wait for the expansion member to be seen positioned in the column
+			}
 		}
 
 		csilog.LogInfoS(ctx, "expansion: marking undersized member for fail+remove",
@@ -422,11 +497,6 @@ func initiateExpansionReplacement(
 	}
 
 	// mdadm --replace old --with spare
-	oldDevice, _ := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, old.PartitionUUID)
-	if oldDevice == nil {
-		return nil
-	}
-
 	err := mdraid.ReplaceMember(ctx, mdDevice.Name, oldDevice.Name, spare)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "expansion: failed to initiate member replacement",
@@ -721,8 +791,9 @@ func completeReplaceMember(
 // initiateFailRemove starts the fail+remove path for replicaCount = 1.
 // Waits for all members to sync, then marks an excess remote partition
 // StateReplacing — but only from a column that is over-provisioned (more than
-// replicaCount members), so the last member of a correctly-provisioned column
-// is never removed.
+// replicaCount members) and only when the column keeps another in_sync copy
+// without the candidate, so the last (in_sync) member of a column is never
+// removed.
 func initiateFailRemove(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -744,7 +815,8 @@ func initiateFailRemove(
 	// guarantees the last member of a correctly-provisioned column is never
 	// fail-removed (the stripeWidth>1 data-loss path). Keys on the physical
 	// column of positioned members (volumeid.MirrorColumn); the last in_sync
-	// copy of a column is re-checked below and again before the --fail.
+	// copy of a column is re-checked once the candidate is chosen and again
+	// before the --fail (completeFailRemove).
 	overProvisioned := overProvisionedColumns(mdDevice, deviceByName, volumeCR.Spec.ReplicaCount)
 	if len(overProvisioned) == 0 {
 		return nil // excess total count, but no single column is over-provisioned
@@ -757,6 +829,24 @@ func initiateFailRemove(
 	}
 	if candidate == nil {
 		return nil // no removable candidate in an over-provisioned column
+	}
+
+	// overProvisionedColumns counts every member of the column, so a column
+	// {in_sync copy, rebuilding spare} looks over-provisioned while the in_sync
+	// copy is the only complete one. Marking it would only ping-pong: completion
+	// may never --fail the last in_sync copy of a column, and
+	// cancelReplacementIfObsolete releases such a mark on the next Probe — one
+	// CR write per tick, no progress. Mark only a member whose column keeps
+	// another in_sync copy without it. A candidate the kernel already holds
+	// faulty is removed without a --fail, so the guard does not apply to it.
+	if !mdraid.IsMemberFaulty(mdDevice.MDMembers[candidate.Name]) {
+		siblings, known := inSyncSiblingsInColumn(mdDevice, deviceByName, *candidate)
+		if !known || siblings == 0 {
+			csilog.LogInfoS(ctx, "not marking excess member: its mirror column shows no other in_sync copy",
+				"partition", nvmeof.NicePartitionName(*candidate, localNodeID), "inSyncSiblings", siblings, "columnKnown", known)
+
+			return nil // wait: the column's other member is still rebuilding, or not placeable this tick
+		}
 	}
 
 	csilog.LogInfoS(ctx, "marking excess member for removal",
@@ -775,7 +865,8 @@ func initiateFailRemove(
 
 // completeFailRemove finishes the fail+remove path by failing the member,
 // ranking the survivors above it, removing it from the array, and
-// transitioning to StateDeleting.
+// transitioning to StateDeleting. It never --fails a member that is the last
+// in_sync copy of its mirror column.
 func completeFailRemove(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -807,6 +898,22 @@ func completeFailRemove(
 	// Skip --fail if the member is already faulty (e.g. previous Probe failed
 	// the member but the subsequent --remove did not succeed).
 	if !mdraid.IsMemberFaulty(memberState) {
+		// Never --fail the last in_sync copy of a mirror column: mdadm refuses
+		// it, and one that reached the kernel would set MD_BROKEN (writes
+		// rejected until the array is stopped). Mostly belt and braces: the
+		// caller runs cancelReplacementIfObsolete first on this same snapshot,
+		// and it cancels this very condition for every member it does not skip
+		// — so this is reached only for a want_replacement member (its
+		// --replace will mark it faulty, and the faulty branch removes it) or
+		// if that dispatch ever changes. Either way the entry is held
+		// Replacing, unfailed and not ranked past.
+		siblings, known := inSyncSiblingsInColumn(mdDevice, deviceByName, *partition)
+		if !known || siblings == 0 {
+			csilog.LogWarningS(ctx, "not failing member: it would leave its mirror column without an in_sync copy",
+				"partition", nvmeof.NiceMeshstorPartitionName(*replacing), "inSyncSiblings", siblings, "columnKnown", known)
+
+			return nil
+		}
 		err := mdraid.FailMember(ctx, mdDevice.Name, partition.Name)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to fail member",

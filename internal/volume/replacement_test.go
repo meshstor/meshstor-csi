@@ -286,14 +286,19 @@ func TestCompleteFailRemoveIdempotent(t *testing.T) {
 				{PartitionUUID: "uuid-1", State: k8s.StateReplacing},
 			}
 
-			// 2 members = excess for replicaCount=1; local member always in_sync
+			// 2 members in the ONE column = excess for replicaCount=1; the sibling
+			// nvme1n1p1 is an in_sync survivor of that column, so failing the
+			// candidate is safe.
 			mdDevice := blkid.DeviceInfo{
 				Name:      "md0",
 				MDAction:  "idle",
 				MDState:   "active",
 				MDMembers: map[string]string{"nvme0n1p1": tt.memberState, "nvme1n1p1": "in_sync"},
 			}
-			deviceByName := map[string]blkid.DeviceInfo{"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-1"}}
+			deviceByName := map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-1", Slot: 0, Column: 1, MDState: tt.memberState},
+				"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-2", Slot: 1, Column: 1, MDState: "in_sync"},
+			}
 			replacing := &volumeCR.Status.Partitions[0]
 
 			failCalled := false
@@ -1097,7 +1102,8 @@ func TestCancelReplacementIfObsoleteSkipsActiveReplace(t *testing.T) {
 func TestCancelReplacementIfObsoleteSkipsExcessMembers(t *testing.T) {
 	t.Parallel()
 
-	// Still has excess members — replacement is still needed
+	// Still has excess members — and the candidate's column keeps the local
+	// in_sync copy without it — replacement is still needed
 	replacing := &meshstorv1.MeshStorVolumePartition{
 		PartitionUUID: "uuid-remote",
 		State:         k8s.StateReplacing,
@@ -1114,8 +1120,8 @@ func TestCancelReplacementIfObsoleteSkipsExcessMembers(t *testing.T) {
 		},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
-		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-local"},
-		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-remote"},
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-local", Slot: 0, Column: 1},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "uuid-remote", Slot: 1, Column: 1},
 	}
 
 	cancelled, err := cancelReplacementIfObsolete(context.Background(), nil, volumeCR, mdDevice, deviceByName, replacing)
@@ -1456,9 +1462,10 @@ func TestProcessPartitionReplacement_ExpansionFailRemove(t *testing.T) { //nolin
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(devicecache.GetDevices,
 		func(_ context.Context) ([]blkid.DeviceInfo, error) {
+			// both positioned in_sync in the single mirror column
 			return []blkid.DeviceInfo{
-				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
-				{Name: testDevice2n1, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Slot: 0, Column: 1},
+				{Name: testDevice2n1, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Slot: 1, Column: 1},
 			}, nil
 		})
 
@@ -1890,9 +1897,10 @@ func TestProcessPartitionReplacement_ReplicaCount1OverReplicated(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(devicecache.GetDevices,
 		func(_ context.Context) ([]blkid.DeviceInfo, error) {
+			// both positioned in_sync in the single mirror column
 			return []blkid.DeviceInfo{
-				{Name: "nvme0n1p1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
-				{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme0n1p1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Slot: 0, Column: 1},
+				{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Slot: 1, Column: 1},
 			}, nil
 		})
 
@@ -2385,12 +2393,15 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 		},
 	}
 
+	// all three positioned in_sync in the single mirror column
 	devices := []blkid.DeviceInfo{
-		{Name: testPartition0n1, Holders: []string{testMDName}, MDState: "in_sync", PartitionUUID: "77777701-1111-44a4-9b2a-07d927c803a7"},
+		{Name: testPartition0n1, Holders: []string{testMDName}, MDState: "in_sync", Slot: 0, Column: 1, PartitionUUID: "77777701-1111-44a4-9b2a-07d927c803a7"},
 		{
 			Name:                testPartition1n1,
 			Holders:             []string{testMDName},
 			MDState:             "in_sync",
+			Slot:                1,
+			Column:              1,
 			PartitionUUID:       "77777701-2222-44a4-9b2a-07d927c803a7",
 			NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-want:local-node",
 		},
@@ -2398,6 +2409,8 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 			Name:                testPartition2n1,
 			Holders:             []string{testMDName},
 			MDState:             "in_sync",
+			Slot:                2,
+			Column:              1,
 			PartitionUUID:       "77777701-3333-44a4-9b2a-07d927c803a7",
 			NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:node-slow:local-node",
 		},
