@@ -189,7 +189,7 @@ parse_human_size() {
 
 _TEST_LOG_DIR=""
 _LOG_PIDS=""
-_LOG_START_TIME=""
+_LOG_START_EPOCH=""
 
 # write_version_header writes the container's "Driver version info" startup
 # line as the first line of the given log file, so each per-test log records
@@ -210,6 +210,12 @@ write_version_header() {
 # start_log_collection creates a temporary directory and tails logs from
 # the controller and all node pods into separate files. Call this at the
 # beginning of each test.
+#
+# The tailers follow with --tail=0 rather than filtering on a start
+# timestamp. --since-time is absolute and is evaluated against the cluster's
+# own log timestamps, so any offset between this workstation's clock and the
+# cluster's silently captures nothing at all; --tail=0 means "everything from
+# now on" with no timestamp arithmetic, which is exactly what is wanted here.
 start_log_collection() {
 	local test_name="$1"
 
@@ -220,7 +226,7 @@ start_log_collection() {
 	_TEST_LOG_DIR="${E2E_LOG_BASE}/${test_name}"
 	mkdir -p "${_TEST_LOG_DIR}"
 	_LOG_PIDS=""
-	_LOG_START_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+	_LOG_START_EPOCH=$(date +%s)
 
 	local controller_pods node_pods log_file
 	controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_CONTROLLER_SELECTOR}" \
@@ -232,7 +238,7 @@ start_log_collection() {
 		log_file="${_TEST_LOG_DIR}/controller-${pod}.log"
 		write_version_header "${pod}" "${log_file}"
 		kubectl logs -f -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
-			--since-time="${_LOG_START_TIME}" \
+			--tail=0 \
 			>>"${log_file}" 2>&1 &
 		_LOG_PIDS="${_LOG_PIDS} $!"
 	done
@@ -241,7 +247,7 @@ start_log_collection() {
 		log_file="${_TEST_LOG_DIR}/node-${pod}.log"
 		write_version_header "${pod}" "${log_file}"
 		kubectl logs -f -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
-			--since-time="${_LOG_START_TIME}" \
+			--tail=0 \
 			>>"${log_file}" 2>&1 &
 		_LOG_PIDS="${_LOG_PIDS} $!"
 	done
@@ -249,6 +255,40 @@ start_log_collection() {
 	local count
 	count=$(echo ${_LOG_PIDS} | wc -w)
 	log "Log collection started in ${_TEST_LOG_DIR} (${count} tailers)"
+}
+
+# warn_on_empty_log_capture reports preserved pod logs that hold nothing but
+# the version header write_version_header put there. That is what a silently
+# broken capture looks like from the outside: the files exist and are kept, so
+# they read as evidence, while containing no driver output at all. A failed
+# test that preserves empty logs is worse than useless.
+warn_on_empty_log_capture() {
+	local empty=0 f lines threshold
+	for f in "${_TEST_LOG_DIR}"/controller-*.log "${_TEST_LOG_DIR}"/node-*.log; do
+		[ -e "${f}" ] || continue
+
+		# A tailer file carries the version header as line 1, so one line
+		# means no driver output; the -final.log snapshots have no header,
+		# so only a genuinely empty one counts.
+		threshold=1
+		case "${f}" in
+		*-final.log) threshold=0 ;;
+		esac
+
+		lines=$(wc -l <"${f}" 2>/dev/null) || lines=0
+		if [ "${lines}" -le "${threshold}" ]; then
+			empty=$((empty + 1))
+		fi
+	done
+
+	if [ "${empty}" -eq 0 ]; then
+		return
+	fi
+
+	log "WARNING: ${empty} preserved pod log(s) captured no driver output"
+	log "WARNING: these logs are not evidence - check that the csi-plugin"
+	log "WARNING: containers were running, and check clock skew between this"
+	log "WARNING: host and the cluster"
 }
 
 # stop_log_collection kills all background log tailers and captures a final
@@ -268,9 +308,18 @@ stop_log_collection() {
 		return
 	fi
 
-	# Capture a final snapshot to cover pods that restarted mid-test.
-	if [ -n "${_LOG_START_TIME}" ]; then
-		local controller_pods node_pods
+	# Capture a final snapshot to cover pods that restarted mid-test. This
+	# one does need a start point, since it must cover the whole test rather
+	# than follow from now, so it asks for a DURATION: kubectl resolves
+	# --since against the cluster's clock, and the elapsed time is a
+	# difference between two readings of this host's clock, so a constant
+	# offset cancels out. A few seconds of margin keeps the window inclusive.
+	if [ -n "${_LOG_START_EPOCH}" ]; then
+		local controller_pods node_pods since_seconds
+		since_seconds=$(($(date +%s) - _LOG_START_EPOCH + 10))
+		if [ "${since_seconds}" -lt 1 ]; then
+			since_seconds=1
+		fi
 		controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_CONTROLLER_SELECTOR}" \
 			-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || true
 		node_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
@@ -278,13 +327,13 @@ stop_log_collection() {
 
 		for pod in ${controller_pods}; do
 			kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
-				--since-time="${_LOG_START_TIME}" \
+				--since="${since_seconds}s" \
 				>"${_TEST_LOG_DIR}/controller-${pod}-final.log" 2>/dev/null || true
 		done
 
 		for pod in ${node_pods}; do
 			kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
-				--since-time="${_LOG_START_TIME}" \
+				--since="${since_seconds}s" \
 				>"${_TEST_LOG_DIR}/node-${pod}-final.log" 2>/dev/null || true
 		done
 	fi
@@ -305,6 +354,13 @@ stop_log_collection() {
 	assert_no_new_unknown_partitions || unknown_status=1
 	if [ "${unknown_status}" -ne 0 ] && [ "${exit_code}" -eq 0 ]; then
 		exit_code=1
+	fi
+
+	# Warn before the sweep below deletes the evidence. Ordering matters:
+	# empty snapshots are the clearest symptom of a broken capture, and
+	# deleting them first is what kept this invisible for so long.
+	if [ "${exit_code}" -ne 0 ]; then
+		warn_on_empty_log_capture
 	fi
 
 	# Remove empty log files to reduce noise.
@@ -774,8 +830,50 @@ detect_sector_size() {
 setup_test_env() {
 	setup_namespace
 	wait_csi_ready
+	check_clock_skew
 	detect_sector_size
 	setup_storageclass
+}
+
+# check_clock_skew compares this host's clock against a cluster node's and
+# refuses to run when they disagree. No part of the harness depends on the two
+# agreeing any more, but a skewed host makes every harness timestamp misleading
+# against the driver's own klog lines, and a run nobody can read afterwards is
+# not worth the hour it takes. Abort rather than produce one.
+#
+# When the cluster clock cannot be read at all the check is skipped rather than
+# fatal: an un-execable pod says nothing about the clock, and failing the suite
+# over it would trade one unreadable run for no run at all. The skip is logged,
+# never silent.
+check_clock_skew() {
+	local pod cluster_epoch skew
+	pod=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
+		-o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || true
+	if [ -z "${pod}" ]; then
+		log "WARNING: no node pod to read the cluster clock from - clock check skipped"
+		return
+	fi
+
+	cluster_epoch=$(kubectl exec -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin \
+		-- date +%s 2>/dev/null) || true
+	case "${cluster_epoch}" in
+	'' | *[!0-9]*)
+		log "WARNING: could not read the cluster clock from ${pod} - clock check skipped"
+		return
+		;;
+	esac
+
+	skew=$(($(date +%s) - cluster_epoch))
+	if [ "${skew}" -lt 0 ]; then
+		skew=$((-skew))
+	fi
+	if [ "${skew}" -le 5 ]; then
+		return
+	fi
+
+	log "ERROR: this host's clock differs from the cluster's by ${skew}s"
+	log "ERROR: harness timestamps would not line up with driver klog times"
+	die "fix the clock before running e2e: sudo timedatectl set-ntp true"
 }
 
 cleanup_workloads() {
