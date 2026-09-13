@@ -39,6 +39,14 @@ const (
 	MemberStateIdleSpare = blkid.MDMemberStateIdleSpare
 )
 
+// Array states (array_state sysfs, DeviceInfo.MDState) the driver acts on, from
+// https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c (array_states[]).
+const (
+	MDArrayStateActive = "active"
+	MDArrayStateClean  = "clean"
+	MDArrayStateBroken = "broken"
+)
+
 // HasMemberStateFlag checks if a comma-separated member state string contains
 // a specific flag. The kernel exposes MD member state via sysfs as a
 // comma-separated list of flags (e.g. "in_sync,want_replacement").
@@ -84,8 +92,9 @@ func IsUnsyncedReplacementMember(memberState string) bool {
 		!HasMemberStateFlag(memberState, MemberStateInSync)
 }
 
-// HasActiveMembers checks if an MD device has at least one member carrying the
-// in_sync flag — i.e. a member that holds usable data and can serve I/O.
+// HasActiveMembers checks if an MD device is alive: it is not broken and has
+// at least one member carrying the in_sync flag — i.e. a member that holds
+// usable data and can serve I/O.
 //
 // "Non-faulty" is not enough: a spare member is not faulty but has no data,
 // and the kernel cannot promote it to in_sync without an existing in_sync
@@ -95,7 +104,17 @@ func IsUnsyncedReplacementMember(memberState string) bool {
 // it as the only data source. Treating that state as "active" strands
 // consumer pods on a broken array indefinitely, so we require an actual
 // in_sync member here.
+//
+// An in_sync member is not enough either: an array in MDArrayStateBroken keeps
+// its in_sync flags but serves no writes, and nothing clears that but a stop.
+// Reporting it alive would leave a dead FS mounted forever and let
+// NodeStageVolume's already-staged early exit hand it to new pods, so it is
+// reported inactive and ProcessMDDevice takes the evict + stop + reassemble
+// path, the same one an all-faulty array takes.
 func HasActiveMembers(mdDevice blkid.DeviceInfo) bool {
+	if mdDevice.MDState == MDArrayStateBroken {
+		return false
+	}
 	for _, memberState := range mdDevice.MDMembers {
 		if HasMemberStateFlag(memberState, MemberStateInSync) {
 			return true
@@ -270,7 +289,7 @@ func AreDeviceMembersSynced(mdDevice blkid.DeviceInfo, replicaCount int, stripeW
 	}
 
 	// array_state must be "active" or "clean"
-	if mdDevice.MDState != "active" && mdDevice.MDState != "clean" {
+	if mdDevice.MDState != MDArrayStateActive && mdDevice.MDState != MDArrayStateClean {
 		return false
 	}
 

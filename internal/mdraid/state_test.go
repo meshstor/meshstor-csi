@@ -219,6 +219,32 @@ func TestHasActiveMembers(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			// array_state "broken": raid1/raid10 refused to fail the last in_sync
+			// copy of a mirror and md now rejects every write. The members keep
+			// their in_sync flags, so member state alone would call the array
+			// alive and leave a dead FS mounted; the only recovery is stop +
+			// reassemble, so it must read as inactive.
+			name: "broken_array_with_in_sync_members",
+			mdDevice: blkid.DeviceInfo{
+				MDState: mdraid.MDArrayStateBroken,
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
+				},
+			},
+			want: false,
+		},
+		{
+			name: "clean_array_with_in_sync_members",
+			mdDevice: blkid.DeviceInfo{
+				MDState: mdraid.MDArrayStateClean,
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+				},
+			},
+			want: true,
+		},
 	}
 
 	for _, tt := range tests {
