@@ -359,6 +359,13 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 		csilog.LogInfoS(ctx, "formatted MD device")
 
+		devicecache.Invalidate(ctx)
+		err = n.k8sClient.BumpObservedGenerations(ctx, req.GetVolumeId(), n.nodeID, mdDeviceName, true)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to rank the new array before arming the freshness gate", "mdDeviceName", mdDeviceName)
+			return nil, status.Errorf(codes.Unavailable, "Failed to rank the new array: %v", err)
+		}
+
 		err = n.k8sClient.UpdateVolumeFormattedAt(ctx, volumeCR)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to update volume CR formatted at")
