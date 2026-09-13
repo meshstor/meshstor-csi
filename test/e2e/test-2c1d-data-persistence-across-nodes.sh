@@ -46,8 +46,10 @@
 init_test
 
 TEST_NAME="2c1d-data-persistence-across-nodes"
+SC_NAME="mesh-tcp-2c1d-cross-node-e2e"
 wl_name="cross-node"
 pvc="e2e-pvc-${wl_name}"
+MMT=60 # driver-enforced floor for memberMissingTimeout (internal/k8s/types.go)
 
 # ---------- cleanup ----------
 cleanup_cross_node() {
@@ -58,6 +60,7 @@ cleanup_cross_node() {
 	done
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
+	delete_storageclass "${SC_NAME}" 2>/dev/null || true
 }
 _TEST_CLEANUP_FN=cleanup_cross_node
 
@@ -75,7 +78,16 @@ _TEST_CLEANUP_FN=cleanup_cross_node
 # rather than the spacious 4096-LBS drive), 16Gi has nowhere to land and
 # CreateVolume rejects it with FailedPrecondition; 12Gi still fits with
 # ~10% headroom while staying slow enough to rebuild observably.
-create_workload "${wl_name}" "${STORAGE_CLASS}" "12Gi"
+# The cross-node hop leaves a partition behind on the intermediate node: the
+# replacement it started is cancelled two seconds later by the round-trip, so
+# its target never joins the array and stays a CR-only orphan in StateCreated.
+# isReclaimableOrphan (internal/volume/replacement.go) reclaims a StateCreated
+# orphan only once memberMissingTimeout has elapsed, so the suite default of
+# 900s would make the round-trip heal below a 15-minute wall-clock wait. A
+# test-owned StorageClass at the 60s floor exercises exactly the same retire
+# path on the same schedule, minus the wait.
+create_storageclass "${SC_NAME}" "${REPLICA_COUNT}" "${STRIPE_WIDTH}" "" "" "" "${MMT}"
+create_workload "${wl_name}" "${SC_NAME}" "12Gi"
 wait_workload_ready "${wl_name}"
 
 original_node=$(get_workload_node "${wl_name}")
@@ -249,11 +261,18 @@ verify_checksum_data "${rt_pod}" "cross-node" \
 # count == EXPECTED_DEVICES on EXPECTED_DEVICES distinct nodes, one of which
 # MUST be the workload node (a local replica is re-established). WHICH remote
 # is retained (and the exact UUID set) depends on FindFaultyOrSlowestPartition's
-# latency ranking and is not deterministic. Timeout is 600s because a full 50Gi
-# rebuild can run right up against 300s plus the post-rebuild cleanup.
-wait_msvol_heal "${vol_name}" 600 \
+# latency ranking and is not deterministic.
+#
+# This also waits out the partition cleanup on the intermediate node: the
+# reconciler removes the on-disk partition BEFORE reaping its CR entry
+# (RemoveLocalPartition, then CleanupLocalVolumeCR), so partitions ==
+# EXPECTED_DEVICES is reached only once no stale partition is left on any
+# disk. The gate is the ${MMT}s memberMissingTimeout plus a Probe tick, or a
+# 12Gi rebuild when the round-trip cannot reuse the host's own member; 300s
+# leaves both several times over.
+wait_msvol_heal "${vol_name}" 300 \
 	|| {
-		fail "${TEST_NAME}-roundtrip: partition set did not stabilise within 600s"
+		fail "${TEST_NAME}-roundtrip: partition set did not stabilise within 300s"
 		exit 1
 	}
 assert_msvol_partition_set_consistent "${TEST_NAME}-roundtrip" "${vol_name}"

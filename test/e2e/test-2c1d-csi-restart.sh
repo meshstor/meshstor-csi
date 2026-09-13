@@ -74,19 +74,19 @@ run_disruption() {
 # ==========================================================================
 
 run_during_create() {
-	local sc_name="mesh-tcp-during-create-e2e"
+	local SC_NAME="mesh-tcp-during-create-e2e"
 	local wl_name="during-create"
 	local pvc="e2e-pvc-${wl_name}"
 
 	cleanup_during_create() {
 		delete_workload "${wl_name}" 2>/dev/null || true
 		delete_pvc "${pvc}" 2>/dev/null || true
-		delete_storageclass "${sc_name}" 2>/dev/null || true
+		delete_storageclass "${SC_NAME}" 2>/dev/null || true
 	}
 	_TEST_CLEANUP_FN=cleanup_during_create
 
-	create_storageclass "${sc_name}" "${REPLICA_COUNT}" "${STRIPE_WIDTH}"
-	create_workload "${wl_name}" "${sc_name}"
+	create_storageclass "${SC_NAME}" "${REPLICA_COUNT}" "${STRIPE_WIDTH}"
+	create_workload "${wl_name}" "${SC_NAME}"
 
 	# Restart controller while CreateVolume is in flight.
 	sleep 2
