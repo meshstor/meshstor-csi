@@ -439,6 +439,10 @@ check "status.totalDevices" "${final_total}" '[ "${final_total}" = "2" ]'
 check "status.failedDevices" "${final_failed}" '[ "${final_failed:-0}" = "0" ]'
 check "partition states" "${final_states}" '[ "${final_states}" = "Synced Synced" ]'
 
+# The lost column was re-established by the revive's add: it must have landed
+# in that column, not in the lowest free slot of whichever column had one.
+assert_msvol_columns_match_uuid "${TEST_NAME}" "${vol_name}" "${new_node}"
+
 refusals_after=$(count_csi_log "failed to fail member")
 check "no refused --fail retries" "${refusals_before}->${refusals_after}" '[ "${refusals_after}" = "${refusals_before}" ]'
 

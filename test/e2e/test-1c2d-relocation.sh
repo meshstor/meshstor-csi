@@ -218,6 +218,16 @@ done
 assert_msvol_partition_nodes_excludes "${TEST_NAME}" "${vol_name}" "${original_node}"
 assert_msvol_partition_nodes_includes "${TEST_NAME}" "${vol_name}" "${new_node}"
 
+# Per-column placement: each of new_node's two members must sit in the mirror
+# column its UUID names. A column-blind add would leave one column empty and
+# the other doubled while the CR still reads two Synced rows; and both locals
+# must actually have been seated (no Created row left behind).
+assert_msvol_columns_match_uuid "${TEST_NAME}" "${vol_name}" "${new_node}"
+created_rows=$(kubectl get msvol "${vol_name}" \
+	-o jsonpath="{range .status.partitions[?(@.nodeID=='${new_node}')]}{.state}{\"\n\"}{end}" 2>/dev/null \
+	| grep -c '^Created$' || true)
+check "unseated Created rows on ${new_node}" "${created_rows}" '[ "${created_rows:-0}" = "0" ]'
+
 # Read final state. (Drive-distinctness is verified in Phase 6 from the
 # MD slaves on the host — the MeshStorVolumePartition status struct does
 # not expose the host device name.)

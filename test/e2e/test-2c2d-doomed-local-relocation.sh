@@ -109,6 +109,7 @@ wipe_one_column "${node_a}" "${vol_name}" 2
 wait_relocated "${vol_name}" 900 "${node_a}" "${node_c}" 2 \
 	|| fail "${TEST_NAME}: volume did not relocate ${node_a}->${node_c} within 900s"
 assert_node_aligned_copies "${TEST_NAME}" "${vol_name}" 2
+assert_msvol_columns_match_uuid "${TEST_NAME}" "${vol_name}" "${node_c}"
 # Headline: the workload node ends all-remote (no local member).
 assert_msvol_partition_nodes_excludes "${TEST_NAME}-allremote" "${vol_name}" "${node_a}"
 assert_msvol_partition_nodes_includes "${TEST_NAME}-allremote" "${vol_name}" "${node_b}"
@@ -165,6 +166,7 @@ else
 fi
 rm -f "${_fault_log}"
 assert_node_aligned_copies "${TEST_NAME}-reschedule" "${vol_name}" 2
+assert_msvol_columns_match_uuid "${TEST_NAME}-reschedule" "${vol_name}" "${new_node}"
 assert_msvol_partition_nodes_includes "${TEST_NAME}-reschedule" "${vol_name}" "${new_node}"
 
 # ---------- final integrity + no orphans ----------

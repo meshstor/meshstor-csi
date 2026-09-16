@@ -2417,10 +2417,74 @@ derive_fs_uuid() {
 }
 
 # partition_uuid_seq decodes the column (YY / PartitionUUIDSeq) encoded in
-# a partition UUID's first group "777777YY". Echoes the integer YY (hex-decoded).
+# a partition UUID's first group "777777YY". Echoes the integer YY. The driver
+# formats YY as two DECIMAL digits (volumeid: "%02d"), so decode it as decimal:
+# a hex decode agrees only for YY <= 9.
 partition_uuid_seq() {
 	local uuid="$1"
-	printf '%d\n' "$((16#${uuid:6:2}))"
+	printf '%d\n' "$((10#${uuid:6:2}))"
+}
+
+# assert_msvol_columns_match_uuid asserts that <node>'s rows of <vol> form a
+# complete, correctly placed copy: every status.partitions[] row on <node> that
+# carries an observed column sits in the mirror column its partition UUID names
+# (YY of "777777YY-..."), those columns are exactly 1..stripeWidth (one member
+# per column, none doubled, none missing), and at least one row was checked.
+# On the meshstor md fork an unpinned `mdadm --add` seats a fresh partition into
+# the lowest free slot of ANY column, which the CR then reports as a complete
+# copy; the driver pins every fresh add into its own column, and this turns
+# that into a check. A row without a column (a Created row not yet seated)
+# skips the per-row check but still leaves its column missing from the set.
+# Best-effort on top: the volume owner's csi-plugin log (csilog prefixes every
+# line with pvc=<vol>) must carry no mirror-column divergence line for <vol>;
+# the alarm is deduplicated and a container restart drops earlier lines.
+assert_msvol_columns_match_uuid() {
+	local test_name="$1" vol_name="$2" node="$3"
+	local rows uuid column yy checked=0 mismatched="" columns=""
+	rows=$(kubectl get msvol "${vol_name}" \
+		-o jsonpath="{range .status.partitions[?(@.nodeID=='${node}')]}{.partitionUUID}{\" \"}{.column}{\"\n\"}{end}" 2>/dev/null) || true
+	while read -r uuid column; do
+		if [ -z "${uuid}" ] || [ -z "${column}" ]; then
+			continue
+		fi
+		yy=$(partition_uuid_seq "${uuid}")
+		checked=$((checked + 1))
+		columns="${columns}${column} "
+		[ "${column}" = "${yy}" ] || mismatched="${mismatched} ${uuid}:column=${column},uuid-yy=${yy}"
+	done <<EOF
+${rows}
+EOF
+	local stripe_width want_columns got_columns
+	stripe_width=$(get_msvol_field "${vol_name}" '{.spec.stripeWidth}')
+	want_columns=$(seq 1 "${stripe_width:-1}" | paste -sd' ' -)
+	got_columns=$(printf '%s' "${columns}" | tr ' ' '\n' | grep . | sort -n | uniq | paste -sd' ' -)
+	local owner pod divergences=0
+	owner=$(get_msvol_field "${vol_name}" '{.status.nodeName}')
+	pod=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
+		--field-selector="spec.nodeName=${owner}" \
+		-o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || true
+	if [ -n "${pod}" ]; then
+		divergences=$(kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin 2>/dev/null \
+			| grep -F "mirror-column divergence" | grep -cF "${vol_name}" || true)
+	fi
+	if [ "${checked}" -lt 1 ]; then
+		fail "${test_name}: no row of ${vol_name} on ${node} carries an observed column (rows: $(printf '%s' "${rows}" | tr '\n' ';'))"
+		return 1
+	fi
+	if [ -n "${mismatched}" ]; then
+		fail "${test_name}: ${node} member(s) seated outside their UUID column:${mismatched}"
+		return 1
+	fi
+	if [ "${got_columns}" != "${want_columns}" ]; then
+		fail "${test_name}: ${node} holds members in columns [${got_columns}], want exactly one per column [${want_columns}]"
+		return 1
+	fi
+	if [ "${divergences:-0}" != "0" ]; then
+		fail "${test_name}: ${owner} logged ${divergences} mirror-column divergence line(s) for ${vol_name}"
+		return 1
+	fi
+	pass "${test_name}: ${node} holds one member in each of columns [${want_columns}], each in its UUID column, no divergence logged"
+	return 0
 }
 
 # find_volume_md_on_node echoes the MD/MS device basename (e.g. md0 or ms0) that
