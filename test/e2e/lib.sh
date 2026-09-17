@@ -1945,6 +1945,27 @@ msvol_partition_states() {
 		| sort | paste -sd' ' -
 }
 
+# watch_msvol_member_faults records, until killed, every partition of <vol>
+# seen in a state a healthy owner handoff never produces (Faulty, Missing,
+# Deleting), one "<uuid>@<node>=<state>" line per sighting in <outfile>. Run
+# it in the background across a reschedule and assert the file stayed empty:
+# a new owner that claimed the volume while the old owner's array still ran
+# used to fault the very members it then assembled (the owner-claim unexport
+# race), which the final placement assertion only caught minutes later.
+watch_msvol_member_faults() {
+	local vol_name="$1" outfile="$2" faulted
+	: >"${outfile}"
+	while true; do
+		faulted=$(kubectl get msvol "${vol_name}" \
+			-o jsonpath='{range .status.partitions[*]}{.partitionUUID}@{.nodeID}={.state}{"\n"}{end}' 2>/dev/null \
+			| grep -E '=(Faulty|Missing|Deleting)$' || true)
+		if [ -n "${faulted}" ]; then
+			echo "${faulted}" >>"${outfile}"
+		fi
+		sleep 2
+	done
+}
+
 # snapshot_msvol_partitions prints sorted, newline-separated
 # "<nodeID> <partitionUUID>" lines from status.partitions[*]. Captures
 # both location and identity so a silent rebuild (UUID change) is

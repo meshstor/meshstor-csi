@@ -32,6 +32,9 @@ pvc="e2e-pvc-${wl_name}"
 MMT=60
 
 cleanup_doomed_local() {
+	if [ -n "${_fault_watcher_pid:-}" ]; then
+		kill "${_fault_watcher_pid}" 2>/dev/null || true
+	fi
 	all_nodes=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
 	for n in ${all_nodes}; do kubectl uncordon "${n}" 2>/dev/null || true; done
 	delete_workload "${wl_name}" 2>/dev/null || true
@@ -138,6 +141,9 @@ assert_no_interruption "${TEST_NAME}-relocate" "${before}" "${mid}" "${vol_name}
 
 # ---------- reschedule off A to re-localize ----------
 log "Rescheduling the pod off ${node_a} to re-establish a local copy"
+_fault_log=$(mktemp)
+watch_msvol_member_faults "${vol_name}" "${_fault_log}" &
+_fault_watcher_pid=$!
 cordon_node "${node_a}"
 old_pod=$(get_workload_pod "${wl_name}")
 kubectl delete pod -n "${TEST_NAMESPACE}" "${old_pod}" --grace-period=0
@@ -149,6 +155,15 @@ uncordon_node "${node_a}"
 
 wait_node_aligned_copies "${vol_name}" 2 600 \
 	|| fail "${TEST_NAME}-reschedule: did not re-converge to 2 node-aligned copies within 600s"
+kill "${_fault_watcher_pid}" 2>/dev/null || true
+wait "${_fault_watcher_pid}" 2>/dev/null || true
+_fault_watcher_pid=""
+if [ -s "${_fault_log}" ]; then
+	fail "${TEST_NAME}-reschedule: members faulted across the owner handoff: $(sort -u "${_fault_log}" | paste -sd' ' -)"
+else
+	pass "${TEST_NAME}-reschedule: no member faulted across the owner handoff"
+fi
+rm -f "${_fault_log}"
 assert_node_aligned_copies "${TEST_NAME}-reschedule" "${vol_name}" 2
 assert_msvol_partition_nodes_includes "${TEST_NAME}-reschedule" "${vol_name}" "${new_node}"
 
