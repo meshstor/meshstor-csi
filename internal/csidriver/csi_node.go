@@ -172,6 +172,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		csilog.LogWarningS(ctx, "deferring NodeStage until reconciler removes stale local partition(s)")
 		return nil, status.Errorf(codes.Unavailable, "Stale local partition(s) pending reconciler removal; retry")
 	}
+	// This node's own partitions leave the export set only on its next Probe
+	// tick, unordered against the assemble below; a previous owner that still
+	// has one open over NVMe-oF would write into a member of this node's array.
+	err = volume.UnexportLocalPartitions(ctx, localPartitions, n.nodeID)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to unexport local partitions before assembly")
+		return nil, status.Errorf(codes.Unavailable, "Failed to unexport local partitions before assembly: %v", err)
+	}
 	isLocalPartitionsMDEventsCounterEmpty, err := volume.IsLocalPartitionsMDEventsCounterEmpty(ctx, volumeCR, localPartitions)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check partition MD events counter")

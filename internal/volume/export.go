@@ -5,6 +5,7 @@ package volume
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,8 +16,30 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
+
+// UnexportLocalPartitions drops every nvmet namespace that still exports one
+// of this node's partitions of a volume it is about to assemble. The owner's
+// own partitions never belong in the export set, but ExportPartitions drops
+// them only on the next Probe tick, unordered against the assemble; a previous
+// owner that still has one open over NVMe-oF would write into a member of the
+// new array. nvmet drains in-flight commands before the removal returns, so
+// once this returns the previous owner cannot write another byte.
+func UnexportLocalPartitions(ctx context.Context, localPartitions []blkid.DeviceInfo, localNodeID string) error {
+	for _, partition := range localPartitions {
+		removed, err := nvmeof.RemoveNamespaceByPartitionUUID(partition.PartitionUUID)
+		if err != nil {
+			return fmt.Errorf("unexport local partition %s: %w", nvmeof.NicePartitionName(partition, localNodeID), err)
+		}
+		if removed {
+			csilog.LogInfoS(ctx, "unexported local partition before assembly", "partition", nvmeof.NicePartitionName(partition, localNodeID))
+		}
+	}
+
+	return nil
+}
 
 func ExportPartitions(
 	ctx context.Context,

@@ -5,11 +5,67 @@ package volume_test
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
+
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volume"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
+
+// errRemoveNamespace stands in for a failed nvmet namespace removal.
+var errRemoveNamespace = errors.New("configfs: permission denied")
+
+// Every one of this node's partitions of the volume leaves the export set
+// before the array is built on it, so a previous owner that still has one open
+// over NVMe-oF cannot write into a member of the new array.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestUnexportLocalPartitions_RemovesEveryNamespace(t *testing.T) {
+	removed := []string{}
+	patches := gomonkey.ApplyFunc(nvmeof.RemoveNamespaceByPartitionUUID, func(partitionUUID string) (bool, error) {
+		removed = append(removed, partitionUUID)
+
+		return true, nil
+	})
+	t.Cleanup(patches.Reset)
+	localPartitions := []blkid.DeviceInfo{
+		{Name: "nvme0n1p1", PartitionUUID: "11111101-aaaa-44a4-9b2a-07d927c803a7"},
+		{Name: "nvme1n1p1", PartitionUUID: "11111102-aaaa-44a4-9b2a-07d927c803a7"},
+	}
+
+	err := volume.UnexportLocalPartitions(context.Background(), localPartitions, "node-this")
+	if err != nil {
+		t.Fatalf("unexport failed: %v", err)
+	}
+	want := []string{localPartitions[0].PartitionUUID, localPartitions[1].PartitionUUID}
+	if !slices.Equal(removed, want) {
+		t.Fatalf("removed = %v, want %v", removed, want)
+	}
+}
+
+// A removal that fails leaves a namespace possibly open on the previous owner;
+// the error wraps the cause and names the partition so the Stage fails closed.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestUnexportLocalPartitions_FailsClosedAndNamesThePartition(t *testing.T) {
+	patches := gomonkey.ApplyFunc(nvmeof.RemoveNamespaceByPartitionUUID, func(_ string) (bool, error) { return false, errRemoveNamespace })
+	t.Cleanup(patches.Reset)
+	localPartitions := []blkid.DeviceInfo{{Name: "nvme0n1p1", PartitionUUID: "11111101-aaaa-44a4-9b2a-07d927c803a7"}}
+
+	err := volume.UnexportLocalPartitions(context.Background(), localPartitions, "node-this")
+	if !errors.Is(err, errRemoveNamespace) {
+		t.Fatalf("err = %v, want it to wrap the removal error", err)
+	}
+	if !strings.Contains(err.Error(), "11111101-aaaa-44a4-9b2a-07d927c803a7@node-this") {
+		t.Fatalf("err = %q, want it to name the partition", err)
+	}
+}
 
 func TestConfigurePortsForTransport_EmptyAddresses(t *testing.T) {
 	t.Parallel()
