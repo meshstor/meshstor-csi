@@ -1085,9 +1085,10 @@ func (c *Client) UpdateVolumePhase(ctx context.Context, name, phase string) erro
 }
 
 // UpdateVolumeNodeName claims ownership of the volume by setting
-// Status.NodeName to nodeID — unless another node that is present and Ready
-// holds it, the rule the owner-release wait applies: only an absent or
-// NotReady owner, which will never run NodeUnstage, may be claimed over.
+// Status.NodeName to nodeID — unless another node holds it that Kubernetes has
+// not given up on, the rule the owner-release wait applies: only an absent
+// owner, or one out of service (IsNodeOutOfService), which will never run
+// NodeUnstage, may be claimed over.
 //
 // Two nodes that stage one volume at once both read it unowned. Claimed
 // unconditionally, both claims landed and the overwritten node went on to
@@ -1111,7 +1112,7 @@ func (c *Client) UpdateVolumeNodeName(ctx context.Context, name, nodeID string) 
 			if err != nil {
 				return err
 			}
-			if owner.Name != "" && IsNodeReady(owner) {
+			if owner.Name != "" && !IsNodeOutOfService(owner) {
 				return fmt.Errorf("%w: owner is %q, this node is %q", ErrNotVolumeOwner, latest.Status.NodeName, nodeID)
 			}
 		}

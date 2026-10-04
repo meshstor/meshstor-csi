@@ -44,10 +44,16 @@ type ownerWaitFixture struct {
 	claimed bool
 }
 
-func previousOwnerNode(conditionStatus corev1.ConditionStatus) corev1.Node {
+// previousOwnerNode's Ready condition changed seven minutes ago: longer than
+// Kubernetes waits before it force-detaches an unhealthy node's volumes, so a
+// NotReady owner from here counts as given up.
+func previousOwnerNode(conditionStatus corev1.ConditionStatus, taints ...corev1.Taint) corev1.Node {
 	return corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: stagePreviousOwner},
-		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: conditionStatus}}},
+		Spec:       corev1.NodeSpec{Taints: taints},
+		Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{
+			Type: corev1.NodeReady, Status: conditionStatus, LastTransitionTime: metav1.NewTime(time.Now().Add(-7 * time.Minute)),
+		}}},
 	}
 }
 
@@ -150,13 +156,40 @@ func TestStageDefersWhileALiveOwnerStillHoldsTheVolume(t *testing.T) {
 	}
 }
 
+// A kubelet that stopped reporting a minute ago may be rebooting or briefly
+// partitioned and may yet run NodeUnstage. Kubernetes gives such a node six
+// minutes before it force-detaches its volumes; the Stage defers behind it
+// for the same six minutes, exactly as behind a Ready owner.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestStageDefersWhileTheOwnerIsNotReadyForLessThanTheTimeout(t *testing.T) {
+	owner := previousOwnerNode(corev1.ConditionUnknown)
+	owner.Status.Conditions[0].LastTransitionTime = metav1.NewTime(time.Now().Add(-time.Minute))
+	fixture := &ownerWaitFixture{
+		owners: []string{stagePreviousOwner},
+		nodes:  map[string]corev1.Node{stagePreviousOwner: owner},
+	}
+	patchOwnerWait(t, fixture)
+
+	err := fixture.stage(t)
+	if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), stagePreviousOwner) {
+		t.Fatalf("want Unavailable naming %s, got %v", stagePreviousOwner, err)
+	}
+	if fixture.claimed {
+		t.Fatal("claimed the volume over an owner NotReady for only a minute")
+	}
+}
+
 // Without a live owner there is nothing to wait for: an unowned volume, one
-// this node already owns, and one held by a Node that is absent or NotReady
-// (kubelet there will never call NodeUnstage, so the claim's unexport is the
-// fence) are all claimed at once, exactly as before.
+// this node already owns, and one held by a Node that is absent, NotReady for
+// longer than Kubernetes waits before it force-detaches, or tainted
+// out-of-service (kubelet there will never call NodeUnstage, so the claim's
+// unexport is the fence) are all claimed at once.
 //
 //nolint:paralleltest // gomonkey patches process-global state
 func TestStageClaimsAtOnceWhenNoLiveOwnerHoldsTheVolume(t *testing.T) {
+	outOfServiceOwner := previousOwnerNode(corev1.ConditionTrue,
+		corev1.Taint{Key: corev1.TaintNodeOutOfService, Effect: corev1.TaintEffectNoExecute})
 	cases := []struct {
 		name      string
 		owner     string
@@ -167,6 +200,7 @@ func TestStageClaimsAtOnceWhenNoLiveOwnerHoldsTheVolume(t *testing.T) {
 		{name: "owned by this node", owner: stageNodeID, wantClaim: false},
 		{name: "owner NotReady", owner: stagePreviousOwner, nodes: map[string]corev1.Node{stagePreviousOwner: previousOwnerNode(corev1.ConditionFalse)}, wantClaim: true},
 		{name: "owner absent", owner: stagePreviousOwner, nodes: map[string]corev1.Node{}, wantClaim: true},
+		{name: "owner tainted out-of-service", owner: stagePreviousOwner, nodes: map[string]corev1.Node{stagePreviousOwner: outOfServiceOwner}, wantClaim: true},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

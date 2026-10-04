@@ -8,6 +8,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -41,6 +42,50 @@ func TestAlignToMiB(t *testing.T) {
 			actual := k8s.AlignToMiB(testCase.input)
 			if actual != testCase.expected {
 				t.Fatalf("AlignToMiB(%d)=%d, want %d", testCase.input, actual, testCase.expected)
+			}
+		})
+	}
+}
+
+// Kubernetes gives a node up in two ways: an operator adds the out-of-service
+// taint, or the Ready condition has not been True for the six minutes the
+// attach-detach controller waits before it force-detaches. The node lifecycle
+// controller stamps the transition when kubelet stops reporting, so a dead
+// node writes nothing. A node without a timed Ready condition is not given up:
+// that fails closed.
+func TestIsNodeOutOfService(t *testing.T) {
+	t.Parallel()
+
+	nodeReadyFor := func(conditionStatus corev1.ConditionStatus, since time.Duration) corev1.Node {
+		return corev1.Node{Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{
+			Type: corev1.NodeReady, Status: conditionStatus, LastTransitionTime: metav1.NewTime(time.Now().Add(-since)),
+		}}}}
+	}
+	tainted := nodeReadyFor(corev1.ConditionTrue, time.Minute)
+	tainted.Spec.Taints = []corev1.Taint{{Key: corev1.TaintNodeOutOfService, Effect: corev1.TaintEffectNoExecute}}
+	untimed := corev1.Node{Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}}}
+
+	testCases := []struct {
+		name     string
+		node     corev1.Node
+		expected bool
+	}{
+		{name: "ready", node: nodeReadyFor(corev1.ConditionTrue, 7*time.Minute), expected: false},
+		{name: "not_ready_for_a_minute", node: nodeReadyFor(corev1.ConditionFalse, time.Minute), expected: false},
+		{name: "not_ready_for_the_timeout", node: nodeReadyFor(corev1.ConditionFalse, 7*time.Minute), expected: true},
+		{name: "unknown_for_the_timeout", node: nodeReadyFor(corev1.ConditionUnknown, 7*time.Minute), expected: true},
+		{name: "tainted_out_of_service_while_ready", node: tainted, expected: true},
+		{name: "no_ready_condition", node: corev1.Node{}, expected: false},
+		{name: "not_ready_without_a_transition_time", node: untimed, expected: false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			actual := k8s.IsNodeOutOfService(testCase.node)
+			if actual != testCase.expected {
+				t.Fatalf("IsNodeOutOfService(%s)=%v, want %v", testCase.name, actual, testCase.expected)
 			}
 		})
 	}

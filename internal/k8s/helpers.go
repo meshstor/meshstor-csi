@@ -31,6 +31,33 @@ func IsNodeReady(node corev1.Node) bool {
 	return false
 }
 
+// nodeOutOfServiceTimeout is how long a node must stay not Ready before the
+// driver treats it as gone: the attach-detach controller's
+// maxWaitForUnmountDuration, a constant there as well.
+const nodeOutOfServiceTimeout = 6 * time.Minute
+
+// IsNodeOutOfService reports whether Kubernetes has given the node up: it
+// carries the out-of-service taint, or its Ready condition has not been True
+// for nodeOutOfServiceTimeout. The node lifecycle controller stamps that
+// transition when kubelet stops reporting, so a dead node writes nothing.
+// Without a timed Ready condition the node is not given up.
+func IsNodeOutOfService(node corev1.Node) bool {
+	for _, taint := range node.Spec.Taints {
+		if taint.Key == corev1.TaintNodeOutOfService {
+			return true
+		}
+	}
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == corev1.NodeReady {
+			return condition.Status != corev1.ConditionTrue &&
+				!condition.LastTransitionTime.IsZero() &&
+				time.Since(condition.LastTransitionTime.Time) >= nodeOutOfServiceTimeout
+		}
+	}
+
+	return false
+}
+
 const mib int64 = 1024 * 1024
 
 // AlignToMiB rounds the given byte count up to the nearest 1 MiB boundary.

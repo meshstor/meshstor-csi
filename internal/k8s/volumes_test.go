@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/prometheus/procfs"
@@ -115,15 +116,21 @@ func newFakeClientWithObjects(t *testing.T, funcs interceptor.Funcs, objects ...
 		WithStatusSubresource(&meshstorv1.MeshStorVolume{}).WithObjects(objects...).WithInterceptorFuncs(funcs).Build())
 }
 
+// makeNode's Ready condition changed seven minutes ago: longer than Kubernetes
+// waits before it force-detaches an unhealthy node's volumes, so a NotReady
+// node from here counts as given up.
 func makeNode(name string, ready corev1.ConditionStatus) *corev1.Node {
 	return &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready}}},
+		Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{
+			Type: corev1.NodeReady, Status: ready, LastTransitionTime: metav1.NewTime(time.Now().Add(-7 * time.Minute)),
+		}}},
 	}
 }
 
-// A Node that is absent or NotReady never runs NodeUnstage, so the stage that
-// found it so claims over it, as the owner-release wait already decided.
+// A Node that is absent, or NotReady for longer than Kubernetes waits before
+// it force-detaches, never runs NodeUnstage, so the stage that found it so
+// claims over it, as the owner-release wait already decided.
 func TestUpdateVolumeNodeName_ClaimsOverAnAbsentOrNotReadyOwner(t *testing.T) {
 	t.Parallel()
 	cases := map[string][]client.Object{
@@ -141,6 +148,23 @@ func TestUpdateVolumeNodeName_ClaimsOverAnAbsentOrNotReadyOwner(t *testing.T) {
 			assert.Equal(t, testNodeA, getVolume(t, cli).Status.NodeName)
 		})
 	}
+}
+
+// A kubelet that stopped reporting a minute ago may be rebooting or briefly
+// partitioned and may yet run NodeUnstage. Kubernetes gives such a node six
+// minutes before it force-detaches its volumes; the claim refuses it for the
+// same six minutes, exactly as it refuses a Ready owner.
+func TestUpdateVolumeNodeName_RefusesAnOwnerNotReadyForLessThanTheTimeout(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Status.NodeName = "node-rebooting"
+	owner := makeNode("node-rebooting", corev1.ConditionFalse)
+	owner.Status.Conditions[0].LastTransitionTime = metav1.NewTime(time.Now().Add(-time.Minute))
+	cli := newFakeClientWithObjects(t, interceptor.Funcs{}, vol, owner)
+
+	err := cli.UpdateVolumeNodeName(context.Background(), testVolumeName, testNodeA)
+	require.ErrorIs(t, err, k8s.ErrNotVolumeOwner)
+	assert.Equal(t, "node-rebooting", getVolume(t, cli).Status.NodeName)
 }
 
 func TestUpdateVolumeNodeName_IsANoOpForTheCurrentOwner(t *testing.T) {
