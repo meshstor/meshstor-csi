@@ -16,6 +16,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
@@ -41,11 +42,13 @@ func UnexportLocalPartitions(ctx context.Context, localPartitions []blkid.Device
 	return nil
 }
 
+//nolint:funlen // one linear pass: configure the desired exports, then prune, each gated by the frozen set
 func ExportPartitions(
 	ctx context.Context,
 	partitionsForExporting []nvmeof.Partition,
 	localNode nodeinfo.NodeInfo,
 	volumeCRs []meshstorv1.MeshStorVolume,
+	volumeLock *volumelock.Map,
 ) error {
 	partitionToVolume := make(map[string]string)
 	for _, cr := range volumeCRs {
@@ -55,6 +58,7 @@ func ExportPartitions(
 			}
 		}
 	}
+	frozen := make(map[string]bool)
 
 	portTCPIDs, portRDMAIDs, err := ConfigureExportPorts(ctx, localNode)
 	if err != nil {
@@ -63,6 +67,14 @@ func ExportPartitions(
 
 	namespacePaths := make([]string, 0, len(partitionsForExporting))
 	for _, partition := range partitionsForExporting {
+		volumeName := partitionToVolume[partition.PartitionUUID]
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeName)
+		if volumeLock.IsLocked(volumeName) {
+			frozen[volumeName] = true
+			csilog.LogInfoS(volCtx, "export frozen while a CSI call holds the volume", "partition", partition.PartitionUUID+"@"+localNode.NodeID)
+
+			continue
+		}
 		portIDs := portTCPIDs
 		if partition.NVMEoFTransport == network.TransportRDMA {
 			portIDs = portRDMAIDs
@@ -72,7 +84,6 @@ func ExportPartitions(
 			return err
 		}
 		if changed {
-			volCtx := csilog.ContextEnrichPVC(ctx, partitionToVolume[partition.PartitionUUID])
 			csilog.LogInfoS(volCtx, "exported partition", "partition", partition.PartitionUUID+"@"+localNode.NodeID, "transport", partition.NVMEoFTransport)
 		}
 		namespacePaths = append(namespacePaths, namespacePath)
@@ -80,14 +91,21 @@ func ExportPartitions(
 
 	filesForDeletion, _ := filepath.Glob(filepath.Join(nvmeof.TargetRootPath, "subsystems", "*", "namespaces", "*"))
 	for _, namespacePath := range filesForDeletion {
-		if !slices.Contains(namespacePaths, namespacePath) {
-			volCtx, partitionUUID := enrichContextFromNamespacePath(ctx, namespacePath, partitionToVolume)
-			err := os.RemoveAll(namespacePath)
-			if err != nil {
-				return err
-			}
-			csilog.LogInfoS(volCtx, "unexported partition", "partition", partitionUUID+"@"+localNode.NodeID)
+		if slices.Contains(namespacePaths, namespacePath) {
+			continue
 		}
+		volCtx, partitionUUID := enrichContextFromNamespacePath(ctx, namespacePath, partitionToVolume)
+		volumeName := partitionToVolume[partitionUUID]
+		if frozen[volumeName] || volumeLock.IsLocked(volumeName) {
+			csilog.LogInfoS(volCtx, "unexport frozen while a CSI call holds the volume", "partition", partitionUUID+"@"+localNode.NodeID)
+
+			continue
+		}
+		err := os.RemoveAll(namespacePath)
+		if err != nil {
+			return err
+		}
+		csilog.LogInfoS(volCtx, "unexported partition", "partition", partitionUUID+"@"+localNode.NodeID)
 	}
 
 	return nil

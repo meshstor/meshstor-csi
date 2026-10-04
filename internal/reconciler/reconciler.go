@@ -53,7 +53,7 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 
 	partitionsForExporting := CollectPartitionsForExporting(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
 
-	err = volume.ExportPartitions(ctx, partitionsForExporting, nodes[nodeID], volumeCRs)
+	err = volume.ExportPartitions(ctx, partitionsForExporting, nodes[nodeID], volumeCRs, volumeLock)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to export partitions")
 	}

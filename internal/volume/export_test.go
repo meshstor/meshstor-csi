@@ -6,20 +6,199 @@ package volume_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volume"
+	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 // errRemoveNamespace stands in for a failed nvmet namespace removal.
 var errRemoveNamespace = errors.New("configfs: permission denied")
+
+const (
+	exportNodeID       = "node-this"
+	exportOwnerID      = "node-owner"
+	exportLockedVolume = "pvc-locked"
+	exportLockedUUID   = "22222201-aaaa-44a4-9b2a-07d927c803a7"
+	exportStaleVolume  = "pvc-stale"
+	exportStaleUUID    = "22222202-aaaa-44a4-9b2a-07d927c803a7"
+)
+
+// exportFixture is a fake nvmet configfs tree with one namespace exporting
+// exportLockedUUID and one exporting exportStaleUUID, the CRs that own those
+// partitions, and a desired export set that names only exportLockedUUID. The
+// stale namespace must always be pruned; what happens to the locked volume's
+// namespace and export is what the tests assert. Port configuration and the
+// namespace create are stubbed, so only the glob and the removal touch disk.
+type exportFixture struct {
+	lockedNamespace string
+	staleNamespace  string
+	exported        []string
+	volumeCRs       []meshstorv1.MeshStorVolume
+	desired         []nvmeof.Partition
+	// onExport runs inside the stubbed namespace create, i.e. while the pass
+	// is between its configure and prune loops for everything not yet seen.
+	onExport func()
+}
+
+func fakeNamespace(t *testing.T, root string, nsid string, partitionUUID string) string {
+	t.Helper()
+	namespacePath := filepath.Join(root, "subsystems", "nqn.test", "namespaces", nsid)
+	err := os.MkdirAll(namespacePath, 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = os.WriteFile(filepath.Join(namespacePath, "device_path"), []byte("/dev/disk/by-partuuid/"+partitionUUID+"\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return namespacePath
+}
+
+func newExportFixture(t *testing.T) *exportFixture {
+	t.Helper()
+	root := t.TempDir()
+	savedRoot := nvmeof.TargetRootPath
+	nvmeof.TargetRootPath = root
+	t.Cleanup(func() { nvmeof.TargetRootPath = savedRoot })
+
+	fixture := &exportFixture{
+		lockedNamespace: fakeNamespace(t, root, "1", exportLockedUUID),
+		staleNamespace:  fakeNamespace(t, root, "2", exportStaleUUID),
+	}
+	lockedCR := meshstorv1.MeshStorVolume{}
+	lockedCR.Name = exportLockedVolume
+	lockedCR.Status.NodeName = exportOwnerID
+	lockedCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{{NodeID: exportNodeID, PartitionUUID: exportLockedUUID, NVMEoFNamespaceID: 1}}
+	staleCR := meshstorv1.MeshStorVolume{}
+	staleCR.Name = exportStaleVolume
+	staleCR.Status.NodeName = exportOwnerID
+	staleCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{{NodeID: exportNodeID, PartitionUUID: exportStaleUUID, NVMEoFNamespaceID: 2}}
+	fixture.volumeCRs = []meshstorv1.MeshStorVolume{lockedCR, staleCR}
+	fixture.desired = []nvmeof.Partition{{RemoteNodeID: exportOwnerID, PartitionUUID: exportLockedUUID, NVMEoFNamespaceID: 1, NVMEoFTransport: network.TransportTCP}}
+
+	patches := gomonkey.ApplyFunc(volume.ConfigureExportPorts,
+		func(_ context.Context, _ nodeinfo.NodeInfo) ([]string, []string, error) { return nil, nil, nil })
+	patches.ApplyFunc(nvmeof.ConfigurePartitionExport,
+		func(partition nvmeof.Partition, _ []string, _ string) (string, bool, error) {
+			fixture.exported = append(fixture.exported, partition.PartitionUUID)
+			if fixture.onExport != nil {
+				fixture.onExport()
+			}
+
+			return fixture.lockedNamespace, false, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	return fixture
+}
+
+func pathExists(t *testing.T, path string) bool {
+	t.Helper()
+	_, err := os.Stat(path)
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	t.Fatal(err)
+
+	return false
+}
+
+// A held volume lock means a CSI call on this node owns that volume's state
+// right now: a Stage that has removed its own exports, or an Unstage. A tick
+// that read the CR before the claim still wants those partitions exported to
+// the previous owner; it must neither recreate what the Stage removed nor
+// remove what the Stage may still rely on. Frozen: create nothing, remove
+// nothing, for that volume only.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_FreezesALockedVolume(t *testing.T) {
+	fixture := newExportFixture(t)
+	locks := &volumelock.Map{}
+	err := locks.Lock(exportLockedVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, locks)
+	if err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+	if len(fixture.exported) != 0 {
+		t.Fatalf("exported %v for a locked volume, want nothing created", fixture.exported)
+	}
+	if !pathExists(t, fixture.lockedNamespace) {
+		t.Fatal("the locked volume's existing namespace was removed")
+	}
+	if pathExists(t, fixture.staleNamespace) {
+		t.Fatal("the unlocked stale namespace was not pruned")
+	}
+}
+
+// A Stage can take a volume's lock while the pass is already running. Its
+// namespaces are not in the desired set (the Stage is on the node that is
+// taking the volume), so the prune loop would remove them; a lock seen at
+// prune time freezes them just as one seen at configure time does.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_FreezesAVolumeLockedDuringThePass(t *testing.T) {
+	fixture := newExportFixture(t)
+	locks := &volumelock.Map{}
+	fixture.onExport = func() {
+		err := locks.Lock(exportStaleVolume)
+		if err != nil {
+			t.Error(err)
+		}
+	}
+
+	err := volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, locks)
+	if err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+	if !slices.Equal(fixture.exported, []string{exportLockedUUID}) {
+		t.Fatalf("exported = %v, want the unlocked desired partition %s", fixture.exported, exportLockedUUID)
+	}
+	if !pathExists(t, fixture.staleNamespace) {
+		t.Fatal("the namespace of a volume locked during the pass was pruned")
+	}
+}
+
+// Without a lock the pass behaves as before: the desired set is exported and
+// everything else is pruned.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_ExportsAndPrunesUnlockedVolumes(t *testing.T) {
+	fixture := newExportFixture(t)
+
+	err := volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, &volumelock.Map{})
+	if err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+	if !slices.Equal(fixture.exported, []string{exportLockedUUID}) {
+		t.Fatalf("exported = %v, want %v", fixture.exported, []string{exportLockedUUID})
+	}
+	if !pathExists(t, fixture.lockedNamespace) {
+		t.Fatal("the desired namespace was removed")
+	}
+	if pathExists(t, fixture.staleNamespace) {
+		t.Fatal("the stale namespace was not pruned")
+	}
+}
 
 // Every one of this node's partitions of the volume leaves the export set
 // before the array is built on it, so a previous owner that still has one open
