@@ -12,12 +12,15 @@ import (
 	"github.com/prometheus/procfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -33,6 +36,7 @@ func newTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, meshstorv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	return scheme
 }
@@ -102,6 +106,93 @@ func TestUpdateVolumeNodeName_SetsOnlyNodeName(t *testing.T) {
 	got := getVolume(t, cli)
 	assert.Equal(t, testNodeA, got.Status.NodeName)
 	assert.Equal(t, k8s.PhaseSynced, got.Status.Phase)
+}
+
+func newFakeClientWithObjects(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) *k8s.Client {
+	t.Helper()
+
+	return k8s.NewClient(fake.NewClientBuilder().WithScheme(newTestScheme(t)).
+		WithStatusSubresource(&meshstorv1.MeshStorVolume{}).WithObjects(objects...).WithInterceptorFuncs(funcs).Build())
+}
+
+func makeNode(name string, ready corev1.ConditionStatus) *corev1.Node {
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready}}},
+	}
+}
+
+// A Node that is absent or NotReady never runs NodeUnstage, so the stage that
+// found it so claims over it, as the owner-release wait already decided.
+func TestUpdateVolumeNodeName_ClaimsOverAnAbsentOrNotReadyOwner(t *testing.T) {
+	t.Parallel()
+	cases := map[string][]client.Object{
+		"absent":   nil,
+		"NotReady": {makeNode("node-gone", corev1.ConditionFalse)},
+	}
+	for name, nodes := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vol := makeVolume()
+			vol.Status.NodeName = "node-gone"
+			cli := newFakeClientWithObjects(t, interceptor.Funcs{}, append(nodes, vol)...)
+
+			require.NoError(t, cli.UpdateVolumeNodeName(context.Background(), testVolumeName, testNodeA))
+			assert.Equal(t, testNodeA, getVolume(t, cli).Status.NodeName)
+		})
+	}
+}
+
+func TestUpdateVolumeNodeName_IsANoOpForTheCurrentOwner(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Status.NodeName = testNodeA
+	cli := newFakeClientWithObjects(t, interceptor.Funcs{}, vol, makeNode(testNodeA, corev1.ConditionTrue))
+
+	require.NoError(t, cli.UpdateVolumeNodeName(context.Background(), testVolumeName, testNodeA))
+	assert.Equal(t, testNodeA, getVolume(t, cli).Status.NodeName)
+}
+
+// Two nodes staging one never-formatted volume both see it unowned. The one
+// that claims second must not overwrite a live winner: both would go on to
+// create partitions, and the over-populated column deadlocks the first stage.
+func TestUpdateVolumeNodeName_RefusesAVolumeALiveNodeHolds(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Status.NodeName = "node-b"
+	cli := newFakeClientWithObjects(t, interceptor.Funcs{}, vol, makeNode("node-b", corev1.ConditionTrue))
+
+	err := cli.UpdateVolumeNodeName(context.Background(), testVolumeName, testNodeA)
+	require.ErrorIs(t, err, k8s.ErrNotVolumeOwner)
+	assert.Contains(t, err.Error(), "node-b", "the refusal must name the owner")
+	assert.Equal(t, "node-b", getVolume(t, cli).Status.NodeName)
+}
+
+// The live rival's claim lands between this node's read and its patch: the
+// optimistic lock must turn the patch into a conflict, and the re-read must
+// refuse instead of overwriting the rival.
+func TestUpdateVolumeNodeName_LosesARaceToALiveNodeBetweenReadAndPatch(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	raced := false
+	funcs := interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, inner client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if !raced {
+				raced = true
+				rival := &meshstorv1.MeshStorVolume{}
+				require.NoError(t, inner.Get(ctx, client.ObjectKey{Name: testVolumeName}, rival))
+				rival.Status.NodeName = "node-b"
+				require.NoError(t, inner.Status().Update(ctx, rival))
+			}
+
+			return inner.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+		},
+	}
+	cli := newFakeClientWithObjects(t, funcs, vol, makeNode("node-b", corev1.ConditionTrue))
+
+	err := cli.UpdateVolumeNodeName(context.Background(), testVolumeName, testNodeA)
+	require.ErrorIs(t, err, k8s.ErrNotVolumeOwner)
+	assert.Equal(t, "node-b", getVolume(t, cli).Status.NodeName, "the rival's claim must survive")
 }
 
 func TestApplyVolumeIntentPartition_CreatesNewEntry(t *testing.T) {

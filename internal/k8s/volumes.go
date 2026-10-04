@@ -1084,23 +1084,51 @@ func (c *Client) UpdateVolumePhase(ctx context.Context, name, phase string) erro
 	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
 }
 
-// UpdateVolumeNodeName patches Status.NodeName via JSON Merge Patch.
+// UpdateVolumeNodeName claims ownership of the volume by setting
+// Status.NodeName to nodeID — unless another node that is present and Ready
+// holds it, the rule the owner-release wait applies: only an absent or
+// NotReady owner, which will never run NodeUnstage, may be claimed over.
+//
+// Two nodes that stage one volume at once both read it unowned. Claimed
+// unconditionally, both claims landed and the overwritten node went on to
+// create partitions too, deadlocking the first stage of a never-formatted
+// volume on an over-populated column. The re-fetch refuses a live owner, the
+// optimistic-lock patch closes the window between the read and the patch,
+// and RetryOnConflict re-reads on a concurrent write, so the loser gets
+// ErrNotVolumeOwner naming the winner.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) UpdateVolumeNodeName(ctx context.Context, name, nodeID string) error {
-	base := &meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	patch := client.MergeFrom(base.DeepCopy())
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest, err := c.GetVolume(ctx, name)
+		if err != nil {
+			return err
+		}
+		if latest.Status.NodeName == nodeID {
+			return nil
+		}
+		if latest.Status.NodeName != "" {
+			owner, err := c.GetNode(ctx, latest.Status.NodeName)
+			if err != nil {
+				return err
+			}
+			if owner.Name != "" && IsNodeReady(owner) {
+				return fmt.Errorf("%w: owner is %q, this node is %q", ErrNotVolumeOwner, latest.Status.NodeName, nodeID)
+			}
+		}
 
-	updated := base.DeepCopy()
-	updated.Status.NodeName = nodeID
+		patch := client.MergeFromWithOptions(latest.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		updated := latest.DeepCopy()
+		updated.Status.NodeName = nodeID
 
-	return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+		return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+	})
 }
 
 // ClearVolumeNodeName releases ownership of the volume by emptying
 // Status.NodeName — but only while it is still nodeID (compare-and-swap).
 //
-// A node may unconditionally CLAIM ownership (UpdateVolumeNodeName sets
-// NodeName to itself), but it MUST only RELEASE ownership it still holds.
+// A node CLAIMS ownership only when no live node holds it
+// (UpdateVolumeNodeName), and it MUST only RELEASE ownership it still holds.
 // During a rapid relocation X→Y, Y's NodeStageVolume eagerly claims NodeName=Y
 // while X's NodeUnstageVolume is still tearing down. An unconditional clear
 // here clobbers Y's claim and strands NodeName="" — which orphans the volume:
