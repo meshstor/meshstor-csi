@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/samber/lo"
@@ -39,6 +40,12 @@ type nodeServer struct {
 }
 
 var _ csi.NodeServer = &nodeServer{}
+
+//nolint:gochecknoglobals
+var (
+	ownerReleaseTimeout      = 30 * time.Second
+	ownerReleasePollInterval = 1 * time.Second
+)
 
 // lastLoggedVolumeCondition deduplicates the "volume condition" log line emitted by NodeGetVolumeStats:
 // a new line is printed only when the condition message changes for a given volume.
@@ -80,6 +87,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, wrappedErr
 	}
 
+	volumeCR, wrappedErr := n.waitForOwnerRelease(ctx, req.GetVolumeId())
+	if wrappedErr != nil {
+		return nil, wrappedErr
+	}
+
 	wrappedErr = n.volumeLock.Lock(req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to lock volume")
@@ -114,12 +126,6 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			csilog.LogInfoS(ctx, "volume already staged at staging target path", "mdDeviceName", mdDevice.Name)
 			return &csi.NodeStageVolumeResponse{}, nil
 		}
-	}
-
-	volumeCR, wrappedErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
-	if wrappedErr != nil {
-		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
-		return nil, wrappedErr
 	}
 
 	// Eagerly claim ownership so remote-node reconcilers re-export to this node's NQN on their next Probe tick.
@@ -957,6 +963,41 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	}
 
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
+}
+
+func (n *nodeServer) waitForOwnerRelease(ctx context.Context, volumeID string) (*meshstorv1.MeshStorVolume, error) {
+	deadline := time.Now().Add(ownerReleaseTimeout)
+	waiting := false
+	for {
+		volumeCR, err := n.k8sClient.GetVolume(ctx, volumeID)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to get volume CR")
+			return nil, err
+		}
+		ownerNodeID := volumeCR.Status.NodeName
+		if ownerNodeID == "" || ownerNodeID == n.nodeID {
+			return volumeCR, nil
+		}
+		// GetNode returns a zero Node, not an error, for an absent one.
+		ownerNode, err := n.k8sClient.GetNode(ctx, ownerNodeID)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to get previous owner node", "previousOwner", ownerNodeID)
+			return nil, status.Errorf(codes.Unavailable, "Failed to get previous owner node %s: %v", ownerNodeID, err)
+		}
+		if ownerNode.Name == "" || !k8s.IsNodeReady(ownerNode) {
+			csilog.LogWarningS(ctx, "previous owner is gone or NotReady, claiming the volume without its release", "previousOwner", ownerNodeID)
+			return volumeCR, nil
+		}
+		if time.Now().After(deadline) {
+			csilog.LogWarningS(ctx, "deferring NodeStage until the previous owner releases the volume", "previousOwner", ownerNodeID)
+			return nil, status.Errorf(codes.Unavailable, "Volume is still owned by %s; retry after it releases", ownerNodeID)
+		}
+		if !waiting {
+			csilog.LogInfoS(ctx, "waiting for the previous owner to release the volume", "previousOwner", ownerNodeID)
+			waiting = true
+		}
+		time.Sleep(ownerReleasePollInterval)
+	}
 }
 
 func (n *nodeServer) validateNodeStageVolumeRequest(req *csi.NodeStageVolumeRequest) error {
