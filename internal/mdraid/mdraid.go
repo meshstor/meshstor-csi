@@ -342,7 +342,7 @@ var errMemberDidNotAppear = errors.New("member did not appear in MD device withi
 // given MD/MS device by polling sysfs. Returns nil once the member directory
 // /sys/block/<mdDevice>/<md|ms>/dev-<memberName> exists.
 func WaitForMember(ctx context.Context, mdDeviceName string, memberName string) error {
-	deadline := time.Now().Add(30 * time.Second) //nolint:mnd // timeout for member addition
+	deadline := time.Now().Add(5 * time.Second) //nolint:mnd // bound for a member that never appears; a real add surfaces it synchronously
 	memberDir := filepath.Join("/sys/block", mdDeviceName, blkid.MDSysfsSubdir(mdDeviceName), "dev-"+memberName)
 
 	for {
