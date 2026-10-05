@@ -755,6 +755,17 @@ func completeReplaceMember(
 		if holdCompletionForUnidentifiedHostMember(ctx, mdDevice, deviceByName, localNodeID, replacing) {
 			return nil // a local member's identity is unknown this tick — it may be ours; wait
 		}
+		candidate := blkid.DeviceInfo{PartitionUUID: replacing.PartitionUUID, Column: blkid.ColumnNone}
+		if replacing.Column != nil {
+			candidate.Column = *replacing.Column
+		}
+		siblings, known := inSyncSiblingsInColumn(mdDevice, deviceByName, candidate)
+		if !known || siblings < volumeCR.Spec.ReplicaCount {
+			csilog.LogWarningS(ctx, "replacing member is missing from a degraded array; releasing it as Missing instead of deleting it",
+				"partition", nvmeof.NiceMeshstorPartitionName(*replacing))
+
+			return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateMissing)
+		}
 		// Member already removed from the array (e.g. by a previous Probe
 		// that succeeded at --remove but failed to update the CR).
 		csilog.LogInfoS(ctx, "replacing member not found in MD array, transitioning to Deleting",

@@ -351,16 +351,25 @@ func TestCompleteReplaceMemberAlreadyRemoved(t *testing.T) {
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{PartitionUUID: "uuid-1", State: k8s.StateReplacing},
+		{PartitionUUID: "77777701-0001-4845-ac4d-951d23573858", State: k8s.StateReplacing},
 	}
 
+	// The replacement completed: its spare holds the source's slot, the
+	// source's column is fully redundant without it.
 	mdDevice := blkid.DeviceInfo{
 		Name:      "md0",
-		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+		MDAction:  "idle",
+		MDState:   "active",
+		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
 	}
 	// UUID map does NOT contain the replacing member — simulates already removed
-	deviceByName := map[string]blkid.DeviceInfo{"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-other"}}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "77777701-0a0a-4845-ac4d-951d23573858", Column: 1},
+		"nvme1n1p1": {Name: "nvme1n1p1", PartitionUUID: "77777701-0b0b-4845-ac4d-951d23573858", Column: 1},
+	}
 	replacing := &volumeCR.Status.Partitions[0]
 
 	stateUpdated := false

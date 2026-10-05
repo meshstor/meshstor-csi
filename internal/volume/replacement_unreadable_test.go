@@ -45,7 +45,7 @@ func unidentifiedMemberScenario(entryNodeID string) (*meshstorv1.MeshStorVolume,
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		testPartition0n1: {Name: testPartition0n1, DeviceTransport: blkid.TransportNVME, PartitionUUID: "", MediaUnreadable: true},
-		testPartition1n1: {Name: testPartition1n1, DeviceTransport: blkid.TransportNVME, PartitionUUID: testUnidentifiedSiblingUUID},
+		testPartition1n1: {Name: testPartition1n1, DeviceTransport: blkid.TransportNVME, PartitionUUID: testUnidentifiedSiblingUUID, Column: 1},
 	}
 
 	return volumeCR, mdDevice, deviceByName
