@@ -138,7 +138,7 @@ func TestIntegrateEmptyPartitions_BatchesFreshPartitionsForFullArray(t *testing.
 	var addedPartitions []blkid.DeviceInfo
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(volume.AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ []blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
 			addCalls++
 			addedPartitions = partitions
 
@@ -217,7 +217,7 @@ func TestIntegrateEmptyPartitions_SkipsPartitionNotInVolumeCR(t *testing.T) { //
 	addCalled := false
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(volume.AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			addCalled = true
 
 			return nil
@@ -284,7 +284,7 @@ func TestIntegrateEmptyPartitions_SelfHealsAfterPhaseFlip(t *testing.T) { //noli
 	var addedPartitions []blkid.DeviceInfo
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(volume.AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ []blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
 			addedPartitions = partitions
 
 			return nil

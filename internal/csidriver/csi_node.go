@@ -357,7 +357,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 	} else {
 		mdDeviceUUID := volumeid.GetMDDeviceUUID(req.GetVolumeId())
-		err = volume.AddPartitionsToMDDevice(ctx, n.nodeID, mdDeviceUUID, mdDeviceName, true, localPartitions, emptyPartitions)
+		err = volume.AddPartitionsToMDDevice(ctx, n.nodeID, mdDeviceUUID, mdDeviceName, localPartitions, emptyPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to add partitions to MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to add partitions to MD device: %v", err)

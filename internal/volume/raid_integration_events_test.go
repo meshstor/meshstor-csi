@@ -27,7 +27,7 @@ func mirrorVolumeCR() *meshstorv1.MeshStorVolume {
 
 // patchIntegration stubs the re-add path around IntegrateNonEmptyPartitions:
 // the device scan holds the running array's local member, the mount table is
-// empty, and AddPartitionsToMDDevice records the partitions it would add.
+// empty, and ReAddPartitionsToMDDevice records the partitions it would add.
 func patchIntegration(t *testing.T) *[]blkid.DeviceInfo {
 	t.Helper()
 	added := &[]blkid.DeviceInfo{}
@@ -36,8 +36,8 @@ func patchIntegration(t *testing.T) *[]blkid.DeviceInfo {
 		func(_ context.Context) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{candidateWithUUID(uuidA)}, nil
 		})
-	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
+	patches.ApplyFunc(ReAddPartitionsToMDDevice,
+		func(_ context.Context, _ string, _ string, _ string, partitions []blkid.DeviceInfo) error {
 			*added = append(*added, partitions...)
 
 			return nil

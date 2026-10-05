@@ -111,3 +111,33 @@ func TestIsLocalPartitionsMDEventsCounterEmpty(t *testing.T) {
 		})
 	}
 }
+
+// A remote carrying this array's superblock with the spare role and a live
+// events counter (a failed pin's leftover) holds no data: it is routed to
+// empty, so the pinned add overwrites it, never to nonEmpty, where `--re-add`
+// is "not possible" and `--assemble` lets the kernel seat it column-blind.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestConnectRemotePartitionsSpareRoleIsEmpty(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 1)
+	remote := reconnectedRemote()
+	remote.NVMEoFNamespaceID = 2
+	patches := gomonkey.ApplyFunc(ImportPartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo) error {
+			return nil
+		})
+	patches.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{remote}, nil })
+	patches.ApplyFunc(nvmeof.MeasureControllerLatency,
+		func(_ context.Context, _ string) (time.Duration, error) { return 0, nil })
+	t.Cleanup(patches.Reset)
+	patchExamine(t, map[string]blkid.MDSuperblock{uuidB: {Events: 42, Role: "spare", RaidDisks: 2, Copies: 2}})
+
+	empty, nonEmpty, err := ConnectRemotePartitions(context.Background(), []meshstorv1.MeshStorVolume{*volumeCR}, "node-this", nil)
+	if err != nil {
+		t.Fatalf("ConnectRemotePartitions() err = %v", err)
+	}
+	if len(empty) != 1 || len(nonEmpty) != 0 {
+		t.Fatalf("split = empty %d, nonEmpty %d; want the spare-role remote in empty only", len(empty), len(nonEmpty))
+	}
+}

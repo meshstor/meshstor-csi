@@ -148,3 +148,33 @@ func TestAssembleMDDevice_AssemblesCompletedReplacement(t *testing.T) {
 		t.Errorf("a completed replacement was dropped from the assemble: assembled=%v", *assembledPaths)
 	}
 }
+
+// TestAssembleMDDevice_SkipsSpareRoleMember: a partition carrying this array's
+// superblock with the spare role (a failed pin's leftover) holds no data, and
+// handed to `mdadm --assemble` the kernel seats it into the lowest free slot of
+// any column at start. It is left out and pinned by the add that follows.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAssembleMDDevice_SkipsSpareRoleMember(t *testing.T) {
+	ctx := context.Background()
+
+	assembledPaths := assembleSuperblocks(t, map[string]blkid.MDSuperblock{
+		"nvme0n1p1":   inSyncMember(),
+		"nvme1c0n1p1": {Events: 42, Role: "spare", RaidDisks: 2, Copies: 2},
+	})
+
+	localPartitions := []blkid.DeviceInfo{{Name: "nvme0n1p1", MDUUID: testAssembleMDUUID}}
+	nonEmptyPartitions := []blkid.DeviceInfo{{Name: "nvme1c0n1p1", MDUUID: testAssembleMDUUID}}
+
+	_, err := volume.AssembleMDDevice(ctx, &k8s.Client{}, "ms-01-03", "vol", "md", "internal", localPartitions, nonEmptyPartitions)
+	if err != nil {
+		t.Fatalf("AssembleMDDevice() returned error: %v", err)
+	}
+
+	if slices.Contains(*assembledPaths, "/dev/nvme1c0n1p1") {
+		t.Errorf("spare-role member was assembled (the kernel seats it column-blind at start): assembled=%v", *assembledPaths)
+	}
+	if !slices.Contains(*assembledPaths, "/dev/nvme0n1p1") {
+		t.Errorf("the in_sync local member was not assembled: assembled=%v", *assembledPaths)
+	}
+}

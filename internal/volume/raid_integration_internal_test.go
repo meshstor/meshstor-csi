@@ -414,3 +414,36 @@ func TestPresentColumnsCount(t *testing.T) {
 		t.Errorf("column 3 count = %d, want 0 (a column whose sole member is syncing has no survivor)", got[3])
 	}
 }
+
+// TestColumnFreeSlot pins the per-column slot choice the pinned add relies on:
+// the lowest free slot INSIDE the column's own slot range — never the global
+// lowest hole, which is what the kernel picks for an unpinned add.
+func TestColumnFreeSlot(t *testing.T) {
+	t.Parallel()
+
+	// replicaCount=1, stripeWidth=2: column 1 = slots {0,1}, column 2 = {2,3};
+	// one member per column, so each column keeps one free slot.
+	array := blkid.DeviceInfo{MDRaidDisks: 4, MDCopies: 2}
+
+	cases := []struct {
+		name string
+		yy   int
+		busy map[int]bool
+		want int
+	}{
+		{name: "column 1 offers its own free slot 1", yy: 1, busy: map[int]bool{0: true, 2: true}, want: 1},
+		{name: "column 2 offers slot 3, not the lower hole in column 1", yy: 2, busy: map[int]bool{0: true, 2: true}, want: 3},
+		{name: "a slot handed out earlier in the same call is not offered twice", yy: 1, busy: map[int]bool{0: true, 1: true, 2: true}, want: -1},
+		{name: "a column beyond the geometry has no slot", yy: 3, busy: map[int]bool{0: true, 2: true}, want: -1},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			got := columnFreeSlot(array, testCase.yy, testCase.busy)
+			if got != testCase.want {
+				t.Fatalf("columnFreeSlot(yy=%d) = %d, want %d", testCase.yy, got, testCase.want)
+			}
+		})
+	}
+}

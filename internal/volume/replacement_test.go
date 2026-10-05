@@ -2557,7 +2557,6 @@ func TestReviveHostLocalOrphan_RevivesEligibleOrphan(t *testing.T) {
 	mdDevice, deviceByName := fullHealthyArray(2, "uuid-a", "uuid-b")
 
 	var zeroedName, zeroedParent string
-	var addedEmpty bool
 	var addedUUIDs []string
 	var updatedUUID, updatedState string
 
@@ -2578,8 +2577,7 @@ func TestReviveHostLocalOrphan_RevivesEligibleOrphan(t *testing.T) {
 	// Post-add membership confirmation: the new member surfaces in the array.
 	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, empty bool, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
-			addedEmpty = empty
+		func(_ context.Context, _ string, _ string, _ string, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			for _, p := range localPartitions {
 				addedUUIDs = append(addedUUIDs, p.PartitionUUID)
 			}
@@ -2601,9 +2599,6 @@ func TestReviveHostLocalOrphan_RevivesEligibleOrphan(t *testing.T) {
 	}
 	if zeroedName != "nvme2n1p3" || zeroedParent != testDevice2n1 { //nolint:goconst // test device name
 		t.Fatalf("expected ZeroSuperblock(nvme2n1p3, nvme2n1), got (%q, %q)", zeroedName, zeroedParent)
-	}
-	if !addedEmpty {
-		t.Fatal("expected AddPartitionsToMDDevice with empty=true (mdadm --add as fresh spare)")
 	}
 	if len(addedUUIDs) != 1 || addedUUIDs[0] != testHostOrphanUUID {
 		t.Fatalf("expected uuid-c-orphan added as local partition, got %v", addedUUIDs)
@@ -2645,7 +2640,7 @@ func TestReviveHostLocalOrphan_RevivesStaleCreatedHostOrphan(t *testing.T) {
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ bool, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			for _, partition := range localPartitions {
 				addedUUIDs = append(addedUUIDs, partition.PartitionUUID)
 			}
@@ -2798,7 +2793,7 @@ func TestInitiateRetireOrphan_RevivesHostOrphan(t *testing.T) {
 	// Post-add membership confirmation: the new member surfaces in the array.
 	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			addCalled = true
 			return nil
 		})
@@ -2910,7 +2905,6 @@ func TestReviveHostLocalOrphan_RevivesWideStripeOrphan(t *testing.T) {
 	volumeCR, mdDevice, deviceByName := reviveScenario(2) // StripeWidth>1 now allowed
 
 	var zeroedName string
-	var addedEmpty bool
 	var addedUUIDs []string
 	var updatedUUID, updatedState string
 
@@ -2927,8 +2921,7 @@ func TestReviveHostLocalOrphan_RevivesWideStripeOrphan(t *testing.T) {
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, empty bool, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
-			addedEmpty = empty
+		func(_ context.Context, _ string, _ string, _ string, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			for _, p := range localPartitions {
 				addedUUIDs = append(addedUUIDs, p.PartitionUUID)
 			}
@@ -2952,8 +2945,8 @@ func TestReviveHostLocalOrphan_RevivesWideStripeOrphan(t *testing.T) {
 	if zeroedName != "nvme2n1p3" {
 		t.Fatalf("expected ZeroSuperblock(nvme2n1p3), got %q", zeroedName)
 	}
-	if !addedEmpty || len(addedUUIDs) != 1 || addedUUIDs[0] != testHostOrphanUUID {
-		t.Fatalf("expected the orphan re-added as a fresh idle spare, got empty=%v uuids=%v", addedEmpty, addedUUIDs)
+	if len(addedUUIDs) != 1 || addedUUIDs[0] != testHostOrphanUUID {
+		t.Fatalf("expected the orphan re-added as a fresh idle spare, got uuids=%v", addedUUIDs)
 	}
 	if updatedUUID != testHostOrphanUUID || updatedState != k8s.StateIdleSpare {
 		t.Fatalf("expected %s→%s, got %q→%q", testHostOrphanUUID, k8s.StateIdleSpare, updatedUUID, updatedState)
@@ -3011,7 +3004,7 @@ func TestReviveHostLocalOrphan_SkipsWhenAddSilentlySkipped(t *testing.T) {
 	// AddPartitionsToMDDevice silently skipped the add (returns nil), so the
 	// partition never joins: WaitForMember times out and the revival aborts.
 	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			return nil
 		})
 	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error {

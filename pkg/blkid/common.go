@@ -474,19 +474,28 @@ func parseMDExamine(examineOutput []byte) MDSuperblock {
 // geometry. A complete replacement is a full copy of its column and maps like an
 // active member.
 func (superblock MDSuperblock) GetSuperblockColumn(raidDisks, copies int) int {
+	slot := superblock.GetSuperblockSlot()
+	if slot < 0 || superblock.RaidDisks != raidDisks || superblock.Copies != copies {
+		return ColumnNone
+	}
+
+	return columnForSlot(slot, raidDisks, copies, true)
+}
+
+// GetSuperblockSlot returns the raid slot an "Active device N" or "Replacement
+// device N" role names, or -1 for a spare, faulty or journal role and a blank
+// device.
+func (superblock MDSuperblock) GetSuperblockSlot() int {
 	number, found := strings.CutPrefix(superblock.Role, "Active device ")
 	if !found {
 		number, found = strings.CutPrefix(superblock.Role, "Replacement device ")
 	}
-	role, err := strconv.Atoi(number)
-	if !found || err != nil {
-		return ColumnNone
-	}
-	if superblock.RaidDisks != raidDisks || superblock.Copies != copies {
-		return ColumnNone
+	slot, err := strconv.Atoi(number)
+	if !found || err != nil || slot < 0 {
+		return -1
 	}
 
-	return columnForSlot(role, raidDisks, copies, true)
+	return slot
 }
 
 // hasMDSuperblockMagic reports whether region (the bytes at the v1.2

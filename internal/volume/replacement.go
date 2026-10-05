@@ -1092,7 +1092,7 @@ func zeroAndAddSpare(ctx context.Context, localNodeID, mdDeviceName, mdDeviceUUI
 	}
 	devicecache.Invalidate(ctx)
 
-	err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDeviceName, true, []blkid.DeviceInfo{device}, nil)
+	err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDeviceName, []blkid.DeviceInfo{device}, nil)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to add revived orphan as spare",
 			"partition", nvmeof.NicePartitionName(device, localNodeID))

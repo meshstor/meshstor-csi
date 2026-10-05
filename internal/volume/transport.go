@@ -101,12 +101,12 @@ func ConnectRemotePartitions(
 			continue
 		}
 		switch {
-		case superblock.Events > 0:
-			nonEmptyPartitions = append(nonEmptyPartitions, mountedPartition)
-		case superblock.IsEmpty():
-			emptyPartitions = append(emptyPartitions, mountedPartition)
-		default: // an unknown counter is a foreign superblock: neither assembled nor overwritten as a spare
+		case superblock.Events == blkid.EventsUnknown: // a foreign superblock: neither assembled nor overwritten as a spare
 			csilog.LogErrorS(ctx, nil, "NVMEoF partition has no readable events counter; skipping", "partition", mountedPartition.Name)
+		case superblock.Events > 0 && superblock.GetSuperblockSlot() >= 0:
+			nonEmptyPartitions = append(nonEmptyPartitions, mountedPartition)
+		default: // blank, or a spare-role superblock that holds no data
+			emptyPartitions = append(emptyPartitions, mountedPartition)
 		}
 	}
 

@@ -799,3 +799,32 @@ func TestReadMediaRegion_HungOpenIsBounded(t *testing.T) {
 		t.Fatalf("readMediaRegion(hung device) returned after %v, want ~ctx deadline", time.Since(start))
 	}
 }
+
+func TestGetSuperblockSlot(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name string
+		role string
+		want int
+	}{
+		{name: "active_role_names_its_slot", role: "Active device 3", want: 3},
+		{name: "replacement_role_names_its_slot", role: "Replacement device 1", want: 1},
+		{name: "spare_has_no_slot", role: "spare", want: -1},
+		{name: "faulty_has_no_slot", role: "faulty", want: -1},
+		{name: "journal_has_no_slot", role: "Journal", want: -1},
+		{name: "blank_device_has_no_slot", role: "", want: -1},
+		{name: "negative_slot_is_refused", role: "Active device -1", want: -1},
+		{name: "trailing_token_is_refused", role: "Active device 2 3", want: -1},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := MDSuperblock{Role: testCase.role}.GetSuperblockSlot()
+			if got != testCase.want {
+				t.Fatalf("GetSuperblockSlot() = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+}

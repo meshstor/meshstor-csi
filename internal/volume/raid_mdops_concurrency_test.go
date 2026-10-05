@@ -157,7 +157,7 @@ func TestAssembleMDDevice_ConcurrentCallsGetUniqueNames(t *testing.T) {
 		return nil
 	})
 	patches.ApplyMethodFunc(&blkid.DeviceInfo{}, "ExamineMDSuperblock", func(_ context.Context) (blkid.MDSuperblock, error) {
-		return blkid.MDSuperblock{Events: 42}, nil
+		return blkid.MDSuperblock{Events: 42, Role: "Active device 0"}, nil
 	})
 	patches.ApplyFunc(mdraid.CalculateNextDeviceName, nextNameFromRegistry(&regMu, materialized))
 	patches.ApplyFunc(mdraid.Assemble, func(_ context.Context, deviceName string, _ []string) error {

@@ -189,7 +189,7 @@ func IntegrateNonEmptyPartitions(
 
 			continue
 		}
-		err = AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, false, nil, []blkid.DeviceInfo{partition})
+		err = ReAddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, []blkid.DeviceInfo{partition})
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
@@ -238,7 +238,7 @@ func runningArrayIsBehind(ctx context.Context, candidate *blkid.DeviceInfo, mdDe
 //
 //   - Array full (HasAllMembers) with at least one undersized member — the
 //     expansion-staging case. Each fresh partition is added directly via the
-//     batch AddPartitionsToMDDevice(..., empty=true, ...) so it becomes an idle
+//     AddPartitionsToMDDevice so it becomes an idle
 //     spare for a later expansion `--replace`. This path is intentionally NOT
 //     serialized: the follow-on `--replace` inherits the replaced member's
 //     superblock role, so the column key is preserved without per-tick
@@ -298,7 +298,7 @@ func IntegrateEmptyPartitions(
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.GetName())
 		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 			// Direct batch add: the follow-on `--replace` is column-key-preserving via superblock roles.
-			err := AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, true, nil, group.spares)
+			err := AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, nil, group.spares)
 			if err != nil {
 				csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "mdDevice", mdDevice.Name)
 			}
