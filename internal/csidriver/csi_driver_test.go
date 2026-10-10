@@ -582,6 +582,67 @@ func TestValidateVolumeCapabilitiesValidation(t *testing.T) {
 	}
 }
 
+// Per the CSI spec an unsupported capability is an answer, not an error: the
+// response leaves confirmed unset and says why. The answer must not depend on
+// the volume lookup, which also fails for a CR formatted with no partitions
+// left (a volume mid-deletion); a missing volume asked about supported
+// capabilities is still NOT_FOUND.
+func TestValidateVolumeCapabilitiesAnswersUnsupportedAsUnconfirmed(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	controller := newControllerWithObjects(t,
+		&meshstorv1.MeshStorVolume{ObjectMeta: metav1.ObjectMeta{Name: "pvc-1"}},
+		&meshstorv1.MeshStorVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-emptied"},
+			Spec:       meshstorv1.MeshStorVolumeSpec{FormattedAt: &metav1.Time{Time: time.Unix(1, 0)}},
+		},
+	)
+	xfsMount := &csi.VolumeCapability{
+		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+		AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"}},
+	}
+	ext4Mount := &csi.VolumeCapability{
+		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+		AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "ext4"}},
+	}
+
+	for _, volumeID := range []string{"pvc-1", "pvc-emptied"} {
+		resp, err := controller.ValidateVolumeCapabilities(ctx, &csi.ValidateVolumeCapabilitiesRequest{
+			VolumeId:           volumeID,
+			VolumeCapabilities: []*csi.VolumeCapability{xfsMount, ext4Mount},
+		})
+		if err != nil {
+			t.Fatalf("%s, unsupported capability: expected no error, got %v", volumeID, err)
+		}
+		if resp.GetConfirmed() != nil {
+			t.Fatalf("%s, unsupported capability: expected confirmed unset, got %v", volumeID, resp.GetConfirmed())
+		}
+		if !strings.Contains(resp.GetMessage(), "Only xfs filesystem is supported") {
+			t.Fatalf("%s, unsupported capability: message=%q, want the reason", volumeID, resp.GetMessage())
+		}
+	}
+
+	resp, err := controller.ValidateVolumeCapabilities(ctx, &csi.ValidateVolumeCapabilitiesRequest{
+		VolumeId:           "pvc-1",
+		VolumeCapabilities: []*csi.VolumeCapability{xfsMount},
+	})
+	if err != nil {
+		t.Fatalf("supported capability: expected no error, got %v", err)
+	}
+	if len(resp.GetConfirmed().GetVolumeCapabilities()) != 1 {
+		t.Fatalf("supported capability: expected it confirmed, got %v", resp)
+	}
+
+	_, err = controller.ValidateVolumeCapabilities(ctx, &csi.ValidateVolumeCapabilitiesRequest{
+		VolumeId:           "pvc-missing",
+		VolumeCapabilities: []*csi.VolumeCapability{xfsMount},
+	})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("missing volume: expected NotFound, got %v", err)
+	}
+}
+
 func TestControllerGetVolumeValidation(t *testing.T) {
 	t.Parallel()
 

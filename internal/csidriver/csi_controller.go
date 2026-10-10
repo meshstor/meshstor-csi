@@ -250,11 +250,13 @@ func (d *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req *
 		csilog.LogErrorS(ctx, nil, "volume capabilities is empty")
 		return nil, status.Error(codes.InvalidArgument, "volume capabilities is empty")
 	}
+	// An unsupported capability is an answer, not an error: the CSI spec has the
+	// plugin leave confirmed unset and say why.
 	for _, cap := range caps {
 		wrappedErr := ValidateVolumeCapability(cap)
 		if wrappedErr != nil {
-			csilog.LogErrorS(ctx, wrappedErr, "failed to validate volume capability")
-			return nil, wrappedErr
+			csilog.LogInfoS(ctx, "volume capability not supported", "reason", status.Convert(wrappedErr).Message())
+			return &csi.ValidateVolumeCapabilitiesResponse{Message: status.Convert(wrappedErr).Message()}, nil
 		}
 	}
 
