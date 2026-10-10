@@ -328,11 +328,12 @@ func ProcessMDDevice(
 		})
 		// Build a set of partition UUIDs in ReplacedPartitionStates so we can
 		// skip members that the reconciler's RemoveFaultyMembers should handle
-		// (it also transitions the CR state to StateDeleting).
+		// (it also transitions the CR state to StateDeleting). A member whose
+		// identity is unreadable is named through its entry (entryUUIDForMember).
 		replacedPartitionUUIDs := getReplacedPartitionUUIDs(volumeCR, crAssociated)
 		for memberName := range faultyMembersToRemove {
 			partition, _ := volumeid.FindPartitionByDeviceName(ctx, memberName)
-			if partition != nil && replacedPartitionUUIDs[partition.PartitionUUID] {
+			if partition != nil && replacedPartitionUUIDs[entryUUIDForMember(&volumeCR, device, deviceByName, *partition)] {
 				continue
 			}
 			if mountPath != "" {
