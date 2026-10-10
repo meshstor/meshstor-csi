@@ -13,13 +13,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 const (
-	testNodeA = "node-a"
-	testNodeC = "node-c"
+	testNodeA             = "node-a"
+	testNodeC             = "node-c"
+	testRequestVolumeName = "pvc-0000aaaa-aaaa-4aa4-9aa2-07d927c803a7"
 )
 
 // appliedHasRequest reports whether applied contains a StateRequested apply on
@@ -43,11 +47,13 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = testRequestVolumeName
 	volumeCR.Spec.ReplicaCount = 2
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI) // 1 GiB
 	volumeCR.Spec.MemberMissingTimeout = 900
 	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	volumeCR.Status.NodeName = testNodeA
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &fresh},
 		{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateMissing, UpdatedAt: &expired},
@@ -65,6 +71,14 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
+		})
+	// The owner's array is serving (an in_sync member): only then may the
+	// expiry retire a member absent past the timeout.
+	patches.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{{
+				Name: expiryMDName, DeviceType: blkid.TypeMD, MDUUID: volumeid.GetMDDeviceUUID(testRequestVolumeName), MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+			}}, nil
 		})
 	t.Cleanup(patches.Reset)
 

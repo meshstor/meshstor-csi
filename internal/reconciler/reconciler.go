@@ -639,9 +639,11 @@ func requestMissingPartitionsForVolume(
 	timeout := k8s.GetMemberMissingTimeout(volumeCR)
 	now := time.Now()
 
-	// Step 1: Expire timed-out Missing partitions to StateDeleting. Each
-	// transition is applied immediately via intent-owner SSA so ownership
-	// of the (nodeID, nvmeofNamespaceID) State is stolen from observed.
+	// Step 1: Expire timed-out Missing partitions to StateDeleting — unless
+	// volume.ExpiredMissingState holds them (no serving array on the owner, or
+	// the member is back in it). Each transition is applied immediately via
+	// intent-owner SSA so ownership of the (nodeID, nvmeofNamespaceID) State is
+	// stolen from observed.
 	for i := range volumeCR.Status.Partitions {
 		partition := &volumeCR.Status.Partitions[i]
 		if partition.State != k8s.StateMissing {
@@ -650,9 +652,16 @@ func requestMissingPartitionsForVolume(
 		if partition.UpdatedAt == nil || now.Sub(partition.UpdatedAt.Time) < timeout {
 			continue
 		}
-		csilog.LogInfoS(volCtx, "missing partition timed out, marking for deletion",
-			"partition", nvmeof.NiceMeshstorPartitionName(*partition))
-		partition.State = k8s.StateDeleting
+		expiredState := volume.ExpiredMissingState(volCtx, volumeCR, *partition)
+		if expiredState == k8s.StateMissing {
+			csilog.LogWarningS(volCtx, "missing partition timed out but cannot be shown absent; holding it",
+				"partition", nvmeof.NiceMeshstorPartitionName(*partition))
+
+			continue
+		}
+		csilog.LogInfoS(volCtx, "missing partition timed out, marking it",
+			"partition", nvmeof.NiceMeshstorPartitionName(*partition), "state", expiredState)
+		partition.State = expiredState
 		partition.UpdatedAt = &metav1.Time{Time: now}
 		err := k8sClient.ApplyVolumeIntentPartition(volCtx, volumeCR.Name, *partition)
 		if err != nil {
