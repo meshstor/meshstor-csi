@@ -22,6 +22,15 @@ const (
 	testUnreadableEntryUUID = "77777701-dddd-44a4-9b2a-07d927c803a7"
 )
 
+// unreadableHolder is a local partition that is a holder of testMDName at slot
+// but whose identity could not be read this scan.
+func unreadableHolder(name string, slot int, mdState string) blkid.DeviceInfo {
+	return blkid.DeviceInfo{
+		Name: name, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+		PartitionUUID: "", MediaUnreadable: true, Holders: []string{testMDName}, MDState: mdState, Slot: slot, Column: 1,
+	}
+}
+
 func intPtr(value int) *int {
 	return &value
 }
@@ -32,6 +41,14 @@ func intPtr(value int) *int {
 // reconnected and was re-added, and the next observed snapshot re-states it;
 // without a serving array on the owner — none, or one with no in_sync member
 // — nothing can be shown absent, so every entry holds.
+//
+// While the array runs, the one unreadable local holder at the entry's
+// recorded slot IS its member and the entry moves to WantReplacement instead,
+// so the data is copied off the unidentifiable partition before anything is
+// deleted; any unreadable holder of the array that cannot be attributed holds
+// the entry (Missing). An entry never observed positioned has no slot to
+// attribute by and no full copy to protect, so it is Deleting; remote entries
+// carry their sysfs nguid and never hide behind an unreadable local partition.
 //
 //nolint:paralleltest,funlen // gomonkey patches global functions
 func TestExpiredMissingState(t *testing.T) {
@@ -47,10 +64,65 @@ func TestExpiredMissingState(t *testing.T) {
 	testCases := []struct {
 		name      string
 		entry     meshstorv1.MeshStorVolumePartition
+		siblings  []meshstorv1.MeshStorVolumePartition
 		assembled bool
 		devices   []blkid.DeviceInfo
 		want      string
 	}{
+		{
+			name: "unique_unreadable_holder_at_slot_is_replaced", entry: localEntry, assembled: true,
+			devices: []blkid.DeviceInfo{unreadableHolder(testPartition0n1, 0, "in_sync"), readableSibling},
+			want:    k8s.StateWantReplacement,
+		},
+		{
+			// A stale sibling entry still records the slot (its own partition is
+			// gone, its entry not yet reaped): the holder may be either entry's
+			// member, the same ambiguity entryForMember refuses — hold.
+			name: "second_owner_entry_at_slot_holds", entry: localEntry, assembled: true,
+			siblings: []meshstorv1.MeshStorVolumePartition{{NodeID: testNodeA, NVMEoFNamespaceID: 2, PartitionUUID: testUnidentifiedSiblingUUID, State: k8s.StateMissing, Slot: intPtr(0)}},
+			devices:  []blkid.DeviceInfo{unreadableHolder(testPartition0n1, 0, "in_sync")},
+			want:     k8s.StateMissing,
+		},
+		{
+			// A Deleting entry at the slot is retired and claims nothing.
+			name: "retired_entry_at_slot_does_not_block", entry: localEntry, assembled: true,
+			siblings: []meshstorv1.MeshStorVolumePartition{{NodeID: testNodeA, NVMEoFNamespaceID: 2, PartitionUUID: testUnidentifiedSiblingUUID, State: k8s.StateDeleting, Slot: intPtr(0)}},
+			devices:  []blkid.DeviceInfo{unreadableHolder(testPartition0n1, 0, "in_sync")},
+			want:     k8s.StateWantReplacement,
+		},
+		{
+			// A sibling entry whose member the array carries by UUID is found,
+			// whatever slot it last recorded: it claims nothing at the slot.
+			name: "found_entry_at_slot_does_not_block", entry: localEntry, assembled: true,
+			siblings: []meshstorv1.MeshStorVolumePartition{{NodeID: testNodeA, NVMEoFNamespaceID: 2, PartitionUUID: testUnidentifiedSiblingUUID, State: k8s.StateSynced, Slot: intPtr(0)}},
+			devices:  []blkid.DeviceInfo{unreadableHolder(testPartition0n1, 0, "in_sync"), readableSibling},
+			want:     k8s.StateWantReplacement,
+		},
+		{
+			name: "two_unreadable_holders_at_slot_hold", entry: localEntry, assembled: true,
+			devices: []blkid.DeviceInfo{unreadableHolder(testPartition0n1, 0, "in_sync,want_replacement"), unreadableHolder(testPartition2n1, 0, "spare,replacement")},
+			want:    k8s.StateMissing,
+		},
+		{
+			// A slot is recorded on the first observe tick a member is positioned,
+			// so an entry without one was in the array for under a tick: it cannot
+			// be a column's only full copy, and Deleting never touches a nameless
+			// partition.
+			name: "entry_never_positioned_is_deleting", assembled: true,
+			entry:   meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: testUnreadableEntryUUID, State: k8s.StateMissing},
+			devices: []blkid.DeviceInfo{unreadableHolder(testPartition0n1, 0, "in_sync")},
+			want:    k8s.StateDeleting,
+		},
+		{
+			name: "unreadable_holder_at_another_slot_holds", entry: localEntry, assembled: true,
+			devices: []blkid.DeviceInfo{unreadableHolder(testPartition0n1, 1, "in_sync")},
+			want:    k8s.StateMissing,
+		},
+		{
+			name: "unreadable_partition_holding_nothing_is_not_a_member", entry: localEntry, assembled: true,
+			devices: []blkid.DeviceInfo{readableSibling, unreadableIdle},
+			want:    k8s.StateDeleting,
+		},
 		{
 			name: "all_readable_and_absent_is_deleting", entry: localEntry, assembled: true,
 			devices: []blkid.DeviceInfo{readableSibling},
@@ -92,6 +164,12 @@ func TestExpiredMissingState(t *testing.T) {
 			want: k8s.StateMissing,
 		},
 		{
+			name: "remote_entry_is_deleting_despite_unreadable_local_holder", assembled: true,
+			entry:   meshstorv1.MeshStorVolumePartition{NodeID: testNodeB, NVMEoFNamespaceID: 2, PartitionUUID: testUnidentifiedSiblingUUID, State: k8s.StateMissing, Slot: intPtr(0)},
+			devices: []blkid.DeviceInfo{unreadableHolder(testPartition0n1, 0, "in_sync")},
+			want:    k8s.StateDeleting,
+		},
+		{
 			// A reconnected remote namespace is re-added with no CR state written:
 			// its holder carries the entry's nguid and the next snapshot re-states it.
 			name: "remote_entry_recovered_holder_holds", assembled: true,
@@ -111,6 +189,11 @@ func TestExpiredMissingState(t *testing.T) {
 				PartitionUUID: testUnreadableEntryUUID, Holders: []string{testMDName}, MDState: "in_sync", Slot: 0, Column: 1,
 			}},
 			want: k8s.StateMissing,
+		},
+		{
+			name: "no_array_with_unidentified_local_partition_holds", entry: localEntry, assembled: false,
+			devices: []blkid.DeviceInfo{unreadableIdle},
+			want:    k8s.StateMissing,
 		},
 		{
 			name: "no_array_entry_never_positioned_holds", assembled: false,
@@ -137,7 +220,7 @@ func TestExpiredMissingState(t *testing.T) {
 			volumeCR := &meshstorv1.MeshStorVolume{}
 			volumeCR.Name = testUnreadableVolume
 			volumeCR.Status.NodeName = testNodeA
-			volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{testCase.entry}
+			volumeCR.Status.Partitions = append([]meshstorv1.MeshStorVolumePartition{testCase.entry}, testCase.siblings...)
 			// The array is faked from the holders among the devices: an in_sync
 			// holder makes it healthy, holders in any other state leave it
 			// assembled but not serving.

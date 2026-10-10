@@ -641,9 +641,11 @@ func requestMissingPartitionsForVolume(
 
 	// Step 1: Expire timed-out Missing partitions to StateDeleting — unless
 	// volume.ExpiredMissingState holds them (no serving array on the owner, or
-	// the member is back in it). Each transition is applied immediately via
-	// intent-owner SSA so ownership of the (nodeID, nvmeofNamespaceID) State is
-	// stolen from observed.
+	// the member is back in it) or marks them StateWantReplacement (the member
+	// is in the array but unidentifiable, so the data is copied off it before it
+	// is retired). Each transition is applied immediately via intent-owner SSA
+	// so ownership of the (nodeID, nvmeofNamespaceID) State is stolen from
+	// observed.
 	for i := range volumeCR.Status.Partitions {
 		partition := &volumeCR.Status.Partitions[i]
 		if partition.State != k8s.StateMissing {
@@ -669,12 +671,15 @@ func requestMissingPartitionsForVolume(
 		}
 	}
 
-	// Step 2: Count active partitions (not Deleting, not Replacing)
+	// Step 2: Count active partitions (not Deleting, not Replacing, not
+	// WantReplacement: a member marked for eviction is a copy on its way out,
+	// and a member the expiry above marked has nothing else of its node
+	// Deleting — the mark itself must open the deficit its replacement fills)
 	activePerNode := make(map[string]map[int]string, 0)
 	requestsPerNode := make(map[string]int, 0)
 	hasReplacing := false
 	for _, partition := range volumeCR.Status.Partitions {
-		if partition.State == k8s.StateDeleting {
+		if partition.State == k8s.StateDeleting || partition.State == k8s.StateWantReplacement {
 			continue
 		}
 		if partition.State == k8s.StateReplacing {

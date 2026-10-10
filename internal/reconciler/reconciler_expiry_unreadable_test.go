@@ -77,6 +77,125 @@ func stubExpiryEnvironment(t *testing.T, k8sClient *k8s.Client, mdDevice blkid.D
 	return applied
 }
 
+// The owner's only member is still serving in_sync at the entry's slot, but
+// its identity could not be read, so the UUID match left the entry Missing
+// until the timer ran out. The expiry must not delete a live member: it marks
+// the entry WantReplacement so the data is copied off the unidentifiable
+// partition first and the old member leaves through the replacement flow.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_ExpiredUnreadableHolderIsReplacedNotDeleted(t *testing.T) {
+	volumeCR := expiredVolume(expiredEntry(testNodeA, 1, expiryLocalUUID, 0))
+	mdDevice := blkid.DeviceInfo{Name: expiryMDName, MDMembers: map[string]string{"nvme0n1p1": "in_sync"}}
+	devices := []blkid.DeviceInfo{{
+		Name: "nvme0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+		PartitionUUID: "", MediaUnreadable: true, Holders: []string{expiryMDName}, MDState: "in_sync", Slot: 0, Column: 1,
+	}}
+	k8sClient := &k8s.Client{}
+	applied := stubExpiryEnvironment(t, k8sClient, mdDevice, devices)
+
+	nodes := map[string]nodeinfo.NodeInfo{testNodeA: {NodeID: testNodeA, Ready: true}}
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(*applied) != 1 || (*applied)[0].PartitionUUID != expiryLocalUUID || (*applied)[0].State != k8s.StateWantReplacement {
+		t.Fatalf("applied = %+v, want exactly {%s, WantReplacement}: the only copy is a live member whose identity is unreadable", *applied, expiryLocalUUID)
+	}
+}
+
+// Two unreadable holders share the entry's slot (a replacement in flight), so
+// the entry cannot be attributed: it is held Missing, never Deleting.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_AmbiguousUnreadableHoldersHoldTheEntry(t *testing.T) {
+	volumeCR := expiredVolume(expiredEntry(testNodeA, 1, expiryLocalUUID, 0))
+	mdDevice := blkid.DeviceInfo{Name: expiryMDName, MDMembers: map[string]string{"nvme0n1p1": "in_sync,want_replacement", "nvme1n1p1": "spare,replacement"}}
+	unreadable := func(name, mdState string) blkid.DeviceInfo {
+		return blkid.DeviceInfo{
+			Name: name, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+			PartitionUUID: "", MediaUnreadable: true, Holders: []string{expiryMDName}, MDState: mdState, Slot: 0, Column: 1,
+		}
+	}
+	k8sClient := &k8s.Client{}
+	applied := stubExpiryEnvironment(t, k8sClient, mdDevice, []blkid.DeviceInfo{unreadable("nvme0n1p1", "in_sync,want_replacement"), unreadable("nvme1n1p1", "spare,replacement")})
+
+	nodes := map[string]nodeinfo.NodeInfo{testNodeA: {NodeID: testNodeA, Ready: true}}
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(*applied) != 0 {
+		t.Fatalf("applied = %+v, want nothing: an entry that may be either unreadable holder is held, not deleted", *applied)
+	}
+}
+
+// A remote entry is identified by its nguid; an unreadable local holder is
+// never its member, so a remote entry keeps expiring to Deleting.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_RemoteEntryStillExpiresBesideUnreadableLocalHolder(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-time.Minute)}
+	local := meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: expiryLocalUUID, State: k8s.StateSynced, UpdatedAt: &fresh}
+	volumeCR := expiredVolume(local, expiredEntry("node-b", 2, expiryRemoteUUID, 0))
+	volumeCR.Spec.ReplicaCount = 2
+	mdDevice := blkid.DeviceInfo{Name: expiryMDName, MDMembers: map[string]string{"nvme0n1p1": "in_sync"}}
+	devices := []blkid.DeviceInfo{{
+		Name: "nvme0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+		PartitionUUID: "", MediaUnreadable: true, Holders: []string{expiryMDName}, MDState: "in_sync", Slot: 0, Column: 1,
+	}}
+	k8sClient := &k8s.Client{}
+	applied := stubExpiryEnvironment(t, k8sClient, mdDevice, devices)
+
+	nodes := map[string]nodeinfo.NodeInfo{testNodeA: {NodeID: testNodeA, Ready: true}, "node-b": {NodeID: "node-b", Ready: true}}
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(*applied) < 1 || (*applied)[0].PartitionUUID != expiryRemoteUUID || (*applied)[0].State != k8s.StateDeleting {
+		t.Fatalf("applied = %+v, want the remote entry's Missing→Deleting first", *applied)
+	}
+}
+
+// A WantReplacement entry is a copy on its way out and must not count as its
+// node's copy: a member the expiry marked has nothing else of its node
+// Deleting, so unless the mark itself opens the deficit no replacement copy
+// is ever provisioned. The owner becomes a deficit node and a fresh node is
+// requested, exactly as for a doomed copy.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_WantReplacementCopyOpensTheDeficit(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-time.Minute)}
+	slot := 0
+	owner := meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: expiryLocalUUID, State: k8s.StateWantReplacement, UpdatedAt: &fresh, Slot: &slot}
+	remote := meshstorv1.MeshStorVolumePartition{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: expiryRemoteUUID, State: k8s.StateSynced, UpdatedAt: &fresh}
+	volumeCR := expiredVolume(owner, remote)
+	volumeCR.Spec.ReplicaCount = 2
+
+	var applied []meshstorv1.MeshStorVolumePartition
+	k8sClient := &k8s.Client{}
+	patches := gomonkey.ApplyMethodFunc(k8sClient, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			applied = append(applied, partition)
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(nodeinfo.ScoreNodes,
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
+			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
+		})
+
+	nodes := map[string]nodeinfo.NodeInfo{testNodeA: {NodeID: testNodeA, Ready: true}, "node-b": {NodeID: "node-b", Ready: true}, testNodeC: {NodeID: testNodeC, Ready: true}}
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !appliedHasRequest(applied, testNodeC) {
+		t.Fatalf("applied = %+v, want a {%s, Requested} copy: the owner's WantReplacement member is not a copy to count on", applied, testNodeC)
+	}
+}
+
 // The owner's array is not serving (no in_sync member), so nothing can be
 // shown about an entry absent past the timeout: the reconciler evicts the
 // pods and stops such an array before kubelet's unstage clears the owner, and
