@@ -16,6 +16,12 @@ tests:
           path: metadata.name
           value: io.meshstor.csi.mesh
 
+  - it: lets kubelet apply a pod's fsGroup to every volume
+    asserts:
+      - equal:
+          path: spec.fsGroupPolicy
+          value: File
+
   - it: snapshot matches
     asserts:
       - matchSnapshot: {}

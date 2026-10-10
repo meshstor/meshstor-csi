@@ -12,4 +12,5 @@ snapshot matches:
       name: io.meshstor.csi.mesh
     spec:
       attachRequired: false
+      fsGroupPolicy: File
       podInfoOnMount: false
