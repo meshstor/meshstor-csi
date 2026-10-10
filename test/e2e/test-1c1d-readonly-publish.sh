@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: NodePublishVolume honours readonly volumeMount.
+# Test: NodePublishVolume honours a readonly publish.
 #
 # WHY THIS TEST EXISTS:
 # NodePublishVolume bind-mounts staging_target_path to
@@ -12,10 +12,14 @@
 # constraint is applied without affecting the staged mount. Per CSI
 # spec readonly is a per-publish concern; the staged FS mount is always rw.
 #
-# This test creates a pod with readOnly: true on the volumeMount and
-# asserts:
-#  1. Reads succeed (data is accessible).
-#  2. Writes fail with 'Read-only file system' (EROFS).
+# Kubelet sets req.readonly only from the pod volume's
+# persistentVolumeClaim.readOnly; a volumeMount readOnly alone is applied
+# by the container runtime and never reaches the driver. This test sets
+# both and asserts:
+#  1. The pod's target path carries exactly one mount, read-only: the
+#     driver's own bind, not a rw bind with a ro one stacked on top.
+#  2. Reads succeed (data is accessible).
+#  3. Writes fail with 'Read-only file system' (EROFS).
 
 . "$(dirname "$0")/lib.sh"
 init_test
@@ -115,6 +119,7 @@ spec:
   - name: data
     persistentVolumeClaim:
       claimName: ${pvc}
+      readOnly: true
 EOF
 
 elapsed=0
@@ -126,6 +131,21 @@ while [ "${elapsed}" -lt 180 ]; do
 	elapsed=$((elapsed + 3))
 done
 [ "${phase}" = "Running" ] || die "${TEST_NAME}: ro pod did not reach Running (phase=${phase})"
+
+# The driver's bind must be the only mount at the target and read-only per
+# mount (mountinfo field 6), whatever the container runtime adds on top.
+ro_node=$(kubectl -n "${TEST_NAMESPACE}" get pod "${wl_name}-ro" -o jsonpath='{.spec.nodeName}')
+ro_uid=$(kubectl -n "${TEST_NAMESPACE}" get pod "${wl_name}-ro" -o jsonpath='{.metadata.uid}')
+ro_target="/var/lib/kubelet/pods/${ro_uid}/volumes/kubernetes.io~csi/${pv_to_wait}/mount"
+# shellcheck disable=SC2016 # $5/$6 belong to the awk program, not the shell
+target_mount_opts=$(exec_on_csi_pod "${ro_node}" awk -v target="${ro_target}" '$5 == target {print $6}' /proc/self/mountinfo 2>/dev/null || true)
+target_mount_count=$(printf '%s\n' "${target_mount_opts}" | grep -c . || true)
+target_mount_list=$(printf '%s' "${target_mount_opts}" | tr '\n' ' ')
+if [ "${target_mount_count}" = "1" ] && [ "${target_mount_opts%%,*}" = "ro" ]; then
+	pass "${TEST_NAME}: target path carries one read-only mount (${target_mount_list})"
+else
+	fail "${TEST_NAME}: target path carries ${target_mount_count} mount(s) with options '${target_mount_list}', expected one read-only mount"
+fi
 
 # Read must succeed.
 seed=$(kubectl -n "${TEST_NAMESPACE}" exec "${wl_name}-ro" -- cat /data/seed.txt 2>/dev/null | tr -d '\r\n')
