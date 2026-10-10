@@ -553,8 +553,8 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 // Per CSI v1.x §5.1.7, multiple target_paths for one volume on the same node
 // are permitted under MULTI_NODE_* and SINGLE_NODE_MULTI_WRITER access modes.
 // The driver trusts the CO and bind-mounts the staged path to whatever
-// target_path it provides. Per-pod readonly is applied here (a remount,bind,ro
-// layered on top of the bind), not at Stage.
+// target_path it provides. Per-pod readonly is applied here (the bind itself is
+// remounted read-only), not at Stage.
 //
 //nolint:funlen // self-heal block is documented; splitting hurts readability
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {

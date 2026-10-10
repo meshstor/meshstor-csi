@@ -244,16 +244,15 @@ func IsBindMountedFromSource(sourcePath string, targetPath string) (bool, error)
 //
 //nolint:revive // readonly is not a control flag
 func BindMount(ctx context.Context, sourcePath string, targetPath string, readonly bool) error {
-	mounter := mountutils.New("")
-	err := mounter.Mount(sourcePath, targetPath, "", []string{"bind"})
+	// One call: mount-utils binds and then remounts with the extra options
+	// itself, and a second call with "bind" would stack another bind mount.
+	options := []string{"bind"}
+	if readonly {
+		options = append(options, "ro")
+	}
+	err := mountutils.New("").Mount(sourcePath, targetPath, "", options)
 	if err != nil {
 		return status.Errorf(codes.Internal, "Failed to bind-mount %s to %s: %v", sourcePath, targetPath, err)
-	}
-	if readonly {
-		err = mounter.Mount(sourcePath, targetPath, "", []string{"bind", "remount", "ro"})
-		if err != nil {
-			return status.Errorf(codes.Internal, "Failed to remount %s readonly: %v", targetPath, err)
-		}
 	}
 	csilog.LogInfoS(ctx, "bind-mounted", "source", sourcePath, "target", targetPath, "readonly", readonly)
 

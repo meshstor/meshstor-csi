@@ -4,8 +4,11 @@
 package volume //nolint:testpackage // tests unexported functions
 
 import (
+	"context"
+	"slices"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	mountutils "k8s.io/mount-utils"
 )
 
@@ -253,6 +256,48 @@ func TestPodMountPaths_StagingOnlyReturnsEmpty(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("expected no pod paths when only staging mount exists, got %v", got)
+	}
+}
+
+// A publish leaves exactly one mount at its target. Binding and then remounting
+// read-only as two mount-utils calls stacked a second bind on the first (each
+// call binds again), so a readonly unpublish removed only the top mount and
+// failed with EBUSY on the read-write one left underneath.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestBindMount_LeavesOneMountAtTarget(t *testing.T) {
+	testCases := []struct {
+		name     string
+		readonly bool
+	}{
+		{name: "read-write", readonly: false},
+		{name: "readonly", readonly: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fakeMounter := mountutils.NewFakeMounter(nil)
+			patches := gomonkey.ApplyFunc(mountutils.New, func(string) mountutils.Interface { return fakeMounter })
+			t.Cleanup(patches.Reset)
+
+			err := BindMount(context.Background(), "/staging/v1", "/pod/abc/mount", testCase.readonly)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			var targetMounts []mountutils.MountPoint
+			for _, mountPoint := range fakeMounter.MountPoints {
+				if mountPoint.Path == "/pod/abc/mount" {
+					targetMounts = append(targetMounts, mountPoint)
+				}
+			}
+			if len(targetMounts) != 1 {
+				t.Fatalf("expected one mount at the target, got %d: %v", len(targetMounts), targetMounts)
+			}
+			if slices.Contains(targetMounts[0].Opts, "ro") != testCase.readonly {
+				t.Fatalf("mount options %v, want ro=%v", targetMounts[0].Opts, testCase.readonly)
+			}
+		})
 	}
 }
 
