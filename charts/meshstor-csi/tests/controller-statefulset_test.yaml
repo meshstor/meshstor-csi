@@ -341,6 +341,15 @@ tests:
           path: spec.template.spec.containers[1].args
           content: --http-endpoint=:8081
 
+  - it: csi-provisioner records xfs as the fsType of provisioned PVs
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: csi-provisioner
+      - contains:
+          path: spec.template.spec.containers[1].args
+          content: --default-fstype=xfs
+
   - it: csi-provisioner exposes provisioner-hp port 8081
     asserts:
       - equal:

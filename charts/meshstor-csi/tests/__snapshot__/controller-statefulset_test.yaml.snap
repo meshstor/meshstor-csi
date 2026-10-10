@@ -78,6 +78,7 @@ snapshot matches:
                 - --v=5
                 - --leader-election
                 - --http-endpoint=:8081
+                - --default-fstype=xfs
               env:
                 - name: ADDRESS
                   value: /var/lib/csi/sockets/pluginproxy/csi.sock
