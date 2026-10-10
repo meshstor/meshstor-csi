@@ -259,6 +259,61 @@ func TestPodMountPaths_StagingOnlyReturnsEmpty(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // shares package-level listMountPoints seam
+func TestIsReadOnlyMountedTargetPath(t *testing.T) {
+	tests := []struct {
+		name        string
+		mountPoints []mountutils.MountPoint
+		want        bool
+	}{
+		{
+			name:        "read-only bind",
+			mountPoints: []mountutils.MountPoint{{Device: "/dev/md777", Path: "/pod/abc/mount", Opts: []string{"ro", "noatime"}}},
+			want:        true,
+		},
+		{
+			name:        "read-write bind",
+			mountPoints: []mountutils.MountPoint{{Device: "/dev/md777", Path: "/pod/abc/mount", Opts: []string{"rw", "noatime"}}},
+			want:        false,
+		},
+		{
+			name: "read-only bind stacked on a read-write one",
+			mountPoints: []mountutils.MountPoint{
+				{Device: "/dev/md777", Path: "/pod/abc/mount", Opts: []string{"rw"}},
+				{Device: "/dev/md777", Path: "/pod/abc/mount", Opts: []string{"ro"}},
+			},
+			want: true,
+		},
+		{
+			name: "read-write bind stacked on a read-only one",
+			mountPoints: []mountutils.MountPoint{
+				{Device: "/dev/md777", Path: "/pod/abc/mount", Opts: []string{"ro"}},
+				{Device: "/dev/md777", Path: "/pod/abc/mount", Opts: []string{"rw"}},
+			},
+			want: false,
+		},
+		{
+			name:        "only another path is read-only",
+			mountPoints: []mountutils.MountPoint{{Device: "/dev/md777", Path: "/pod/other/mount", Opts: []string{"ro"}}},
+			want:        false,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			withFakeMountPoints(t, testCase.mountPoints)
+
+			got, err := IsReadOnlyMountedTargetPath("/pod/abc/mount/")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != testCase.want {
+				t.Fatalf("IsReadOnlyMountedTargetPath = %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}
+
 // A publish leaves exactly one mount at its target. Binding and then remounting
 // read-only as two mount-utils calls stacked a second bind on the first (each
 // call binds again), so a readonly unpublish removed only the top mount and

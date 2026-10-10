@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -91,6 +92,26 @@ func IsMountedTargetPath(targetPath string) (string, error) {
 	}
 
 	return "", nil
+}
+
+// IsReadOnlyMountedTargetPath reports whether the mount a process opening
+// targetPath reaches is read-only. Mounts stacked on one path are listed in
+// mount order, so the last entry for the path is the top one.
+func IsReadOnlyMountedTargetPath(targetPath string) (bool, error) {
+	cleanTargetPath := filepath.Clean(targetPath)
+	mountPoints, err := listMountPoints()
+	if err != nil {
+		return false, err
+	}
+
+	readonly := false
+	for _, mountPoint := range mountPoints {
+		if filepath.Clean(mountPoint.Path) == cleanTargetPath {
+			readonly = slices.Contains(mountPoint.Opts, "ro")
+		}
+	}
+
+	return readonly, nil
 }
 
 // IsMountedDeviceAndPath reports whether the given MD device is mounted at the

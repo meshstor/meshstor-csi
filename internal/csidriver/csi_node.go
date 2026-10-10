@@ -577,15 +577,31 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
 	// Idempotency check: if target_path is already bind-mounted from
-	// staging_target_path (same underlying device), return OK.
+	// staging_target_path (same underlying device), return OK, unless the
+	// request is readonly and that bind is not.
 	alreadyPublished, err := volume.IsBindMountedFromSource(req.GetStagingTargetPath(), req.GetTargetPath())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check publish idempotency")
 		return nil, status.Errorf(codes.Internal, "Failed to check publish state: %v", err)
 	}
 	if alreadyPublished {
-		csilog.LogInfoS(ctx, "volume already published at target path")
-		return &csi.NodePublishVolumeResponse{}, nil
+		targetReadonly, readonlyErr := volume.IsReadOnlyMountedTargetPath(req.GetTargetPath())
+		if readonlyErr != nil {
+			csilog.LogErrorS(ctx, readonlyErr, "failed to check target path read-only state")
+			return nil, status.Errorf(codes.Internal, "Failed to check target path read-only state: %v", readonlyErr)
+		}
+		if targetReadonly || !req.GetReadonly() {
+			csilog.LogInfoS(ctx, "volume already published at target path")
+			return &csi.NodePublishVolumeResponse{}, nil
+		}
+		// A bind whose read-only remount never happened (it failed, or the
+		// plugin restarted in between) must not reach a readonly pod.
+		csilog.LogWarningS(ctx, "readonly publish found a read-write bind at target path, publishing it again")
+		err = volume.UnmountPath(ctx, req.GetTargetPath())
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to unmount read-write bind at target path")
+			return nil, status.Errorf(codes.Internal, "Failed to unmount read-write bind at target path: %v", err)
+		}
 	}
 
 	// Self-heal: pre-stage/publish-split, the old NodePublishVolume rebuilt
