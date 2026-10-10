@@ -490,6 +490,65 @@ func TestCreateVolumeValidation(t *testing.T) {
 	}
 }
 
+// A capability NodeStage would refuse must be refused at provisioning, so the
+// PVC stays Pending with the reason instead of binding a volume no pod can mount.
+func TestCreateVolumeRejectsUnsupportedCapability(t *testing.T) {
+	t.Parallel()
+
+	xfsMount := &csi.VolumeCapability{
+		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+		AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"}},
+	}
+	testCases := []struct {
+		name            string
+		capability      *csi.VolumeCapability
+		expectedMessage string
+	}{
+		{
+			name: "ext4_fs_type",
+			capability: &csi.VolumeCapability{
+				AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+				AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "ext4"}},
+			},
+			expectedMessage: "Only xfs filesystem is supported",
+		},
+		{
+			name: "block_access_type",
+			capability: &csi.VolumeCapability{
+				AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+				AccessType: &csi.VolumeCapability_Block{Block: &csi.VolumeCapability_BlockVolume{}},
+			},
+			expectedMessage: "Block volume capability is not supported",
+		},
+		{
+			name: "multi_node_access_mode",
+			capability: &csi.VolumeCapability{
+				AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER},
+				AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}},
+			},
+			expectedMessage: "Volume access mode not supported",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			// The supported capability goes first: every capability must pass, not just one.
+			_, err := (&controllerServer{}).CreateVolume(context.Background(), &csi.CreateVolumeRequest{
+				Name:               "test-vol",
+				VolumeCapabilities: []*csi.VolumeCapability{xfsMount, testCase.capability},
+			})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("expected InvalidArgument, got %v", err)
+			}
+			if !strings.Contains(status.Convert(err).Message(), testCase.expectedMessage) {
+				t.Fatalf("message=%q, want it to contain %q", status.Convert(err).Message(), testCase.expectedMessage)
+			}
+		})
+	}
+}
+
 func TestDeleteVolumeValidation(t *testing.T) {
 	t.Parallel()
 

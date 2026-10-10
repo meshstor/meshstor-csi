@@ -65,6 +65,16 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Error(codes.InvalidArgument, "Volume Capabilities cannot be empty")
 	}
 
+	// Refuse here what NodeStage would refuse (another fsType, block, a
+	// multi-node mode): otherwise the PVC binds and its pod never mounts.
+	for _, volumeCapability := range req.GetVolumeCapabilities() {
+		wrappedErr := ValidateVolumeCapability(volumeCapability)
+		if wrappedErr != nil {
+			csilog.LogErrorS(ctx, wrappedErr, "failed to validate volume capability")
+			return nil, wrappedErr
+		}
+	}
+
 	replicaCount, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.ReplicaCountContextKey)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to parse number of replicas")
