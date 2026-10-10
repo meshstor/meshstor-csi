@@ -116,7 +116,7 @@ func cancelReplacementIfObsolete(
 	deviceByName map[string]blkid.DeviceInfo,
 	replacing *meshstorv1.MeshStorVolumePartition,
 ) (bool, error) {
-	partition, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, replacing.PartitionUUID)
+	partition, memberState := findMDMemberForEntry(volumeCR, mdDevice, deviceByName, *replacing)
 	if partition == nil {
 		return false, nil // member already removed, let completion handle it
 	}
@@ -176,6 +176,12 @@ func recoverMissedCRUpdate(
 			// silently — the broken-MD path in ProcessMDDevice cleans this up.
 			continue
 		}
+		// A member whose identity is unreadable is marked through its entry
+		// (by slot); one with no entry to name cannot be recovered this tick.
+		entryUUID := entryUUIDForMember(volumeCR, mdDevice, deviceByName, partition)
+		if entryUUID == "" {
+			continue
+		}
 
 		// Phase 1: replacement still syncing — old member has want_replacement flag
 		if mdraid.IsMemberBeingReplaced(memberState) {
@@ -185,7 +191,7 @@ func recoverMissedCRUpdate(
 				volumeCR.Status.Phase = k8s.PhaseReplacing
 			}
 
-			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, partition.PartitionUUID, k8s.StateReplacing)
+			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, entryUUID, k8s.StateReplacing)
 		}
 
 		// Phase 2: replacement completed — old member is faulty, want_replacement cleared.
@@ -199,7 +205,7 @@ func recoverMissedCRUpdate(
 				volumeCR.Status.Phase = k8s.PhaseReplacing
 			}
 
-			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, partition.PartitionUUID, k8s.StateReplacing)
+			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, entryUUID, k8s.StateReplacing)
 		}
 	}
 
@@ -658,6 +664,8 @@ func matchExpansionMember(
 // --replace, unless the spare's node already holds another copy of that column.
 // A spare for column YY can only evict a member of column YY — never a member of
 // another column.
+//
+//nolint:funlen // one refusal per guard, each logged in place
 func initiateReplaceMember(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -717,6 +725,14 @@ func initiateReplaceMember(
 
 			continue
 		}
+		// A candidate whose identity is unreadable is marked through its entry
+		// (by slot); never start a --replace whose Replacing mark cannot land.
+		candidateUUID := entryUUIDForMember(volumeCR, mdDevice, deviceByName, *candidate)
+		if candidateUUID == "" {
+			csilog.LogWarningS(ctx, "skipping --replace: the candidate has no CR entry to mark", "candidate", nvmeof.NicePartitionName(*candidate, localNodeID))
+
+			continue
+		}
 
 		err = mdraid.ReplaceMember(ctx, mdDevice.Name, candidate.Name, spare)
 		if err != nil {
@@ -732,7 +748,7 @@ func initiateReplaceMember(
 
 		volumeCR.Status.Phase = k8s.PhaseReplacing
 
-		return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, candidate.PartitionUUID, k8s.StateReplacing)
+		return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, candidateUUID, k8s.StateReplacing)
 	}
 
 	return nil
@@ -750,7 +766,7 @@ func completeReplaceMember(
 	localNodeID string,
 	replacing *meshstorv1.MeshStorVolumePartition,
 ) error {
-	partition, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, replacing.PartitionUUID)
+	partition, memberState := findMDMemberForEntry(volumeCR, mdDevice, deviceByName, *replacing)
 	if partition == nil {
 		if holdCompletionForUnidentifiedHostMember(ctx, mdDevice, deviceByName, localNodeID, replacing) {
 			return nil // a local member's identity is unknown this tick — it may be ours; wait
@@ -860,6 +876,15 @@ func initiateFailRemove(
 		}
 	}
 
+	// A candidate whose identity is unreadable is marked through its entry
+	// (by slot); a candidate with no entry to mark is left for a later Probe.
+	candidateUUID := entryUUIDForMember(volumeCR, mdDevice, deviceByName, *candidate)
+	if candidateUUID == "" {
+		csilog.LogWarningS(ctx, "not marking excess member: it has no CR entry to mark", "partition", nvmeof.NicePartitionName(*candidate, localNodeID))
+
+		return nil
+	}
+
 	csilog.LogInfoS(ctx, "marking excess member for removal",
 		"partition", nvmeof.NicePartitionName(*candidate, localNodeID))
 
@@ -871,7 +896,7 @@ func initiateFailRemove(
 		volumeCR.Status.Phase = k8s.PhaseReplacing
 	}
 
-	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, candidate.PartitionUUID, k8s.StateReplacing)
+	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, candidateUUID, k8s.StateReplacing)
 }
 
 // completeFailRemove finishes the fail+remove path by failing the member,
@@ -895,7 +920,7 @@ func completeFailRemove(
 		return nil // rebuild still in progress, wait
 	}
 
-	partition, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, replacing.PartitionUUID)
+	partition, memberState := findMDMemberForEntry(volumeCR, mdDevice, deviceByName, *replacing)
 	if partition == nil {
 		if holdCompletionForUnidentifiedHostMember(ctx, mdDevice, deviceByName, localNodeID, replacing) {
 			return nil // a local member's identity is unknown this tick — it may be ours; wait

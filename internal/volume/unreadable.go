@@ -141,3 +141,64 @@ func unidentifiedMemberEntries(volumeCR *meshstorv1.MeshStorVolume, mdDevice blk
 
 	return entries
 }
+
+// findMDMemberForEntry returns the entry's kernel member and its state: the
+// member carrying the entry's PartitionUUID (findMDMemberByUUIDMap), or the
+// unidentified local member paired with the entry (unidentifiedMemberEntries).
+// nil when neither resolves: the member is gone, or an unidentified one cannot
+// be told apart from another.
+func findMDMemberForEntry(
+	volumeCR *meshstorv1.MeshStorVolume,
+	mdDevice blkid.DeviceInfo,
+	deviceByName map[string]blkid.DeviceInfo,
+	entry meshstorv1.MeshStorVolumePartition,
+) (*blkid.DeviceInfo, string) {
+	member, memberState := findMDMemberByUUIDMap(mdDevice.MDMembers, deviceByName, entry.PartitionUUID)
+	if member != nil {
+		return member, memberState
+	}
+	for memberName, paired := range unidentifiedMemberEntries(volumeCR, mdDevice, deviceByName) {
+		if paired.PartitionUUID == entry.PartitionUUID {
+			found := deviceByName[memberName]
+
+			return &found, mdDevice.MDMembers[memberName]
+		}
+	}
+
+	return nil, ""
+}
+
+// entryForMember returns the CR entry a kernel member belongs to: the entry
+// carrying the member's PartitionUUID, or — for an unidentified local member
+// — the entry paired with it (unidentifiedMemberEntries). ok=false when
+// neither resolves.
+func entryForMember(volumeCR *meshstorv1.MeshStorVolume, mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, member blkid.DeviceInfo) (meshstorv1.MeshStorVolumePartition, bool) {
+	if member.PartitionUUID != "" {
+		for _, entry := range volumeCR.Status.Partitions {
+			if entry.PartitionUUID == member.PartitionUUID {
+				return entry, true
+			}
+		}
+
+		return meshstorv1.MeshStorVolumePartition{}, false
+	}
+	entry, found := unidentifiedMemberEntries(volumeCR, mdDevice, deviceByName)[member.Name]
+
+	return entry, found
+}
+
+// entryUUIDForMember returns the PartitionUUID a state transition for member
+// must name: the member's own when it reads, else its entry's
+// (entryForMember), so the transition lands on the entry instead of being a
+// silent no-op on a blank UUID. "" when the member has no entry to name.
+func entryUUIDForMember(volumeCR *meshstorv1.MeshStorVolume, mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, member blkid.DeviceInfo) string {
+	if member.PartitionUUID != "" {
+		return member.PartitionUUID
+	}
+	entry, found := entryForMember(volumeCR, mdDevice, deviceByName, member)
+	if !found {
+		return ""
+	}
+
+	return entry.PartitionUUID
+}

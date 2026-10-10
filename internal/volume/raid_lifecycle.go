@@ -144,12 +144,15 @@ func FindFaultyOrSlowestPartition(
 	return slowestPartition, nil
 }
 
-// findWantReplacementCandidate scans the volume CR for partitions in
-// StateWantReplacement and returns the matching kernel member, or nil if none
-// match. Both local and remote members are eligible: a doomed-local copy is
-// relocated onto a fresh remote copy by marking its survivor WantReplacement, so
-// this pre-pass must be able to select that local member (the latency/drain
-// tiers remain remote-only). Tiebreak: NodeID asc, then PartitionUUID asc.
+// findWantReplacementCandidate returns the kernel member whose CR entry is in
+// StateWantReplacement, or nil if none. Both local and remote members are
+// eligible: a doomed-local copy is relocated onto a fresh remote copy by
+// marking its survivor WantReplacement, so this pre-pass must be able to
+// select that local member (the latency and drain tiers remain remote-only).
+// A member is paired with its entry by entryForMember against
+// the array in the same scan, so a local member whose identity is unreadable
+// this tick is still found through its entry's recorded slot. Tiebreak:
+// NodeID asc, then PartitionUUID asc.
 func findWantReplacementCandidate(
 	devices []blkid.DeviceInfo,
 	mdDeviceName string,
@@ -160,28 +163,18 @@ func findWantReplacementCandidate(
 		return nil
 	}
 
-	wantUUIDs := make(map[string]meshstorv1.MeshStorVolumePartition, len(volumeCR.Status.Partitions))
-	for _, partition := range volumeCR.Status.Partitions {
-		if partition.State != k8s.StateWantReplacement {
-			continue
-		}
-		if partition.PartitionUUID == "" {
-			continue
-		}
-		wantUUIDs[partition.PartitionUUID] = partition
+	deviceByName := make(map[string]blkid.DeviceInfo, len(devices))
+	for _, device := range devices {
+		deviceByName[device.Name] = device
 	}
-	if len(wantUUIDs) == 0 {
-		return nil
-	}
-
 	var best *blkid.DeviceInfo
 	var bestPartition meshstorv1.MeshStorVolumePartition
 	for _, device := range devices {
 		if !slices.Contains(device.Holders, mdDeviceName) {
 			continue
 		}
-		want, ok := wantUUIDs[device.PartitionUUID]
-		if !ok {
+		want, ok := entryForMember(volumeCR, deviceByName[mdDeviceName], deviceByName, device)
+		if !ok || want.State != k8s.StateWantReplacement {
 			continue
 		}
 		yy, _, yyOK := volumeid.MirrorColumn(device)
