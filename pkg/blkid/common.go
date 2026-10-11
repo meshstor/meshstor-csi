@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 var (
@@ -31,6 +33,9 @@ const (
 	mdSuperblockOffset    = 4096
 	mdSuperblockProbeSize = 4096
 	mdSuperblockMagic     = 0xa92b4efc
+	xfsSuperblockMagic    = "XFSB"
+	xfsUUIDOffset         = 32  // sb_uuid
+	xfsInProgressOffset   = 126 // sb_inprogress
 	gptProbeSize          = 32 * 1024
 	mediaProbeAlignment   = 4096
 	mediaProbeTimeout     = 10 * time.Second
@@ -518,6 +523,23 @@ func hasMDSuperblockMagic(region []byte) bool {
 	}
 
 	return binary.LittleEndian.Uint32(region[:4]) == mdSuperblockMagic
+}
+
+// GetXFSUUID returns the UUID of the XFS filesystem whose primary superblock
+// starts the device at devicePath, read off the media, or "" when there is
+// none. A superblock still flagged sb_inprogress counts as none: mkfs.xfs
+// clears the flag last and the kernel refuses to mount until it does, so such a
+// filesystem never held data. A failed read is an error, never "".
+func GetXFSUUID(ctx context.Context, devicePath string) (string, error) {
+	region, err := readMediaRegion(ctx, devicePath, 0, mediaProbeAlignment)
+	if err != nil {
+		return "", err
+	}
+	if len(region) <= xfsInProgressOffset || string(region[:len(xfsSuperblockMagic)]) != xfsSuperblockMagic || region[xfsInProgressOffset] != 0 {
+		return "", nil
+	}
+
+	return uuid.UUID(region[xfsUUIDOffset : xfsUUIDOffset+len(uuid.UUID{})]).String(), nil
 }
 
 // IsIncompleteReplacement reports whether this partition's on-disk MD

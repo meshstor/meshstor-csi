@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"github.com/google/uuid"
 )
 
 func TestFindKeyValue(t *testing.T) {
@@ -827,4 +828,59 @@ func TestGetSuperblockSlot(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GetXFSUUID names a filesystem off the media only once mkfs.xfs completed it.
+// A device it cannot read is an error, never blank: the caller runs mkfs.xfs -f
+// on blank.
+func TestGetXFSUUID(t *testing.T) {
+	t.Parallel()
+
+	fsUUID := uuid.MustParse("77777901-6223-44a4-9b2a-07d927c803a7")
+	superblock := func(magic string, inProgress byte) []byte {
+		region := make([]byte, 4096)
+		copy(region, magic)
+		copy(region[32:], fsUUID[:])
+		region[126] = inProgress
+
+		return region
+	}
+	testCases := []struct {
+		name   string
+		region []byte
+		want   string
+	}{
+		{name: "completed_filesystem_is_named", region: superblock("XFSB", 0), want: fsUUID.String()},
+		{name: "interrupted_mkfs_is_none", region: superblock("XFSB", 1)},
+		{name: "other_signature_is_none", region: superblock("XFSC", 0)},
+		{name: "blank_device_is_none", region: make([]byte, 4096)},
+		{name: "device_shorter_than_a_superblock_is_none", region: []byte("XFSB")},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			devicePath := filepath.Join(t.TempDir(), "md101")
+			err := os.WriteFile(devicePath, testCase.region, 0o600)
+			if err != nil {
+				t.Fatalf("write device image: %v", err)
+			}
+			got, err := GetXFSUUID(t.Context(), devicePath)
+			if err != nil {
+				t.Fatalf("GetXFSUUID() err = %v", err)
+			}
+			if got != testCase.want {
+				t.Fatalf("GetXFSUUID() = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+
+	t.Run("unreadable_device_is_an_error", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := GetXFSUUID(t.Context(), filepath.Join(t.TempDir(), "md101"))
+		if err == nil {
+			t.Fatal("GetXFSUUID() on an unreadable device returned no error")
+		}
+	})
 }

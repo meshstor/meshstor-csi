@@ -540,6 +540,14 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 }
 
 // FormatXFS runs mkfs.xfs. Details https://wiki.archlinux.org/title/XFS
+//
+// A device that already carries a completed XFS with fsUUID is left untouched:
+// fsUUID is derived from the volume ID, so that filesystem is the volume's own,
+// and its data must outlive a caller that lost track of the format (a CR whose
+// spec.formattedAt a restore or a lossy writer dropped). Anything else — no
+// signature, another filesystem's stale one, an interrupted mkfs.xfs — is
+// overwritten. A device whose superblock cannot be read is not formatted.
+//
 // Flag rationale:
 //
 //	-f                             force overwrite of any existing signature.
@@ -636,6 +644,14 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 func FormatXFS(ctx context.Context, deviceName string, fsUUID string, stripeWidth int) error {
 	deviceSize := blkid.GetDeviceSize(deviceName)
 	devicePath := filepath.Join("/dev", deviceName)
+
+	existingFSUUID, err := blkid.GetXFSUUID(ctx, devicePath)
+	if err != nil {
+		return fmt.Errorf("refusing to format %s, its superblock is unreadable: %w", devicePath, err)
+	}
+	if existingFSUUID != "" && strings.EqualFold(existingFSUUID, fsUUID) {
+		return nil
+	}
 
 	commandArgs := []string{
 		"mkfs.xfs", "-f",

@@ -6,9 +6,13 @@ package goparted //nolint:testpackage // testing unexported functions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -460,6 +464,88 @@ func TestBuildDynamicOpts(t *testing.T) {
 			}
 			if !reflect.DeepEqual(gotLog, tt.wantLogOpts) {
 				t.Fatalf("logOpts: got %v, want %v", gotLog, tt.wantLogOpts)
+			}
+		})
+	}
+}
+
+// xfsImage makes a sparse file big enough for mkfs.xfs and returns the name
+// FormatXFS resolves to it (the name climbs out of /dev) and its path.
+func xfsImage(t *testing.T) (string, string) {
+	t.Helper()
+	for _, tool := range []string{"mkfs.xfs", "xfs_db"} {
+		_, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s is not installed: %v", tool, err)
+		}
+	}
+	imagePath := filepath.Join(t.TempDir(), "xfs-image")
+	err := os.WriteFile(imagePath, nil, 0o600)
+	if err != nil {
+		t.Fatalf("create image: %v", err)
+	}
+	err = os.Truncate(imagePath, 512*1024*1024)
+	if err != nil {
+		t.Fatalf("size image: %v", err)
+	}
+
+	return ".." + imagePath, imagePath
+}
+
+func runXFSTool(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	output, err := exec.CommandContext(t.Context(), name, args...).CombinedOutput() //nolint:gosec // xfsprogs on the test's own image
+	if err != nil {
+		t.Fatalf("%s %v: %v: %s", name, args, err, output)
+	}
+
+	return strings.TrimSpace(string(output))
+}
+
+// FormatXFS must leave the filesystem a volume already carries alone: NodeStage
+// formats whenever spec.formattedAt is unset, and a CR that lost the field (a
+// restore, a lossy writer) would otherwise run mkfs.xfs -f over its data.
+// Whatever never held the volume's data is still formatted: a blank device,
+// another filesystem's stale signature, or an interrupted mkfs.xfs, which the
+// kernel refuses to mount.
+//
+//nolint:paralleltest // runs mkfs.xfs on a file image
+func TestFormatXFS_KeepsOnlyTheVolumesOwnFilesystem(t *testing.T) {
+	const (
+		fsUUID      = "77777901-6223-44a4-9b2a-07d927c803a7"
+		otherFSUUID = "77777901-ba5e-44a4-9b2a-07d927c803a7"
+		dataLabel   = "userdata"
+	)
+	tests := []struct {
+		name           string
+		existingFSUUID string
+		interruptMkfs  bool
+		wantLabel      string
+	}{
+		{"own filesystem is kept", fsUUID, false, dataLabel},
+		{"interrupted mkfs is redone", fsUUID, true, ""},
+		{"another filesystem is overwritten", otherFSUUID, false, ""},
+		{"blank device is formatted", "", false, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deviceName, imagePath := xfsImage(t)
+			if tt.existingFSUUID != "" {
+				runXFSTool(t, "mkfs.xfs", "-q", "-f", "-L", dataLabel, "-m", "uuid="+tt.existingFSUUID, imagePath)
+			}
+			if tt.interruptMkfs {
+				runXFSTool(t, "xfs_db", "-x", "-c", "sb 0", "-c", "write inprogress 1", imagePath)
+			}
+
+			err := FormatXFS(t.Context(), deviceName, fsUUID, 1)
+			if err != nil {
+				t.Fatalf("FormatXFS: %v", err)
+			}
+
+			got := runXFSTool(t, "xfs_db", "-r", "-c", "label", "-c", "uuid", "-c", "sb 0", "-c", "print inprogress", imagePath)
+			want := fmt.Sprintf("label = %q\nUUID = %s\ninprogress = 0", tt.wantLabel, fsUUID)
+			if got != want {
+				t.Fatalf("superblock after FormatXFS:\n%s\nwant:\n%s", got, want)
 			}
 		})
 	}
