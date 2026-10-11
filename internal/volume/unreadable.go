@@ -10,6 +10,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -112,11 +113,19 @@ func ExpiredMissingState(ctx context.Context, volumeCR *meshstorv1.MeshStorVolum
 // entry whose member the array carries by UUID is found, and whatever slot it
 // records claims nothing. A Deleting entry is retired and is not grouped, and
 // an entry never observed positioned has no slot to be grouped by.
+//
+// md unpositions a faulty member (slot "none", read as -1) as soon as no I/O
+// is pending on it, which is how a --replace or --fail leaves the member it
+// retires. Such a member is grouped at slot -1, and so is a WantReplacement or
+// Replacing entry that finds no member at its own slot, so a replaced entry
+// still pairs with the member it retires. Any other entry's failed member
+// serves no data, has nothing to copy off, and is left to the faulty sweep;
+// an unpositioned member that is not faulty (an idle spare) is not grouped.
 func unidentifiedMemberEntries(volumeCR *meshstorv1.MeshStorVolume, mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo) map[string]meshstorv1.MeshStorVolumePartition {
 	membersAtSlot := make(map[int][]string)
-	for memberName := range mdDevice.MDMembers {
+	for memberName, state := range mdDevice.MDMembers {
 		device, known := deviceByName[memberName]
-		if !known || !IsUnidentifiedLocalPartition(device) || device.Slot < 0 {
+		if !known || !IsUnidentifiedLocalPartition(device) || (device.Slot < 0 && !mdraid.IsMemberFaulty(state)) {
 			continue
 		}
 		membersAtSlot[device.Slot] = append(membersAtSlot[device.Slot], memberName)
@@ -130,7 +139,11 @@ func unidentifiedMemberEntries(volumeCR *meshstorv1.MeshStorVolume, mdDevice blk
 		if found != nil {
 			continue
 		}
-		entriesAtSlot[*entry.Slot] = append(entriesAtSlot[*entry.Slot], entry)
+		slot := *entry.Slot
+		if len(membersAtSlot[slot]) == 0 && (entry.State == k8s.StateWantReplacement || entry.State == k8s.StateReplacing) {
+			slot = -1
+		}
+		entriesAtSlot[slot] = append(entriesAtSlot[slot], entry)
 	}
 	entries := make(map[string]meshstorv1.MeshStorVolumePartition)
 	for slot, members := range membersAtSlot {

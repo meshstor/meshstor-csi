@@ -132,6 +132,16 @@ func TestExpiredMissingState(t *testing.T) {
 			want:    k8s.StateMissing,
 		},
 		{
+			// md unpositions a member that fails. A faulty member serves no data,
+			// so there is nothing to copy off it: only a replaced entry, whose
+			// completion ranks the survivors before retiring its member, claims a
+			// faulty unpositioned one. It may still be this entry's member: hold
+			// until the faulty sweep removes it.
+			name: "unpositioned_faulty_unreadable_holder_holds", entry: localEntry, assembled: true,
+			devices: []blkid.DeviceInfo{unreadableHolder(testPartition0n1, -1, "faulty"), readableSibling},
+			want:    k8s.StateMissing,
+		},
+		{
 			name: "unreadable_partition_holding_nothing_is_not_a_member", entry: localEntry, assembled: true,
 			devices: []blkid.DeviceInfo{readableSibling, unreadableIdle},
 			want:    k8s.StateDeleting,

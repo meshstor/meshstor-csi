@@ -102,6 +102,10 @@ func TestFindMDMemberForEntry(t *testing.T) {
 	t.Parallel()
 
 	identified := blkid.DeviceInfo{Name: testPartition1n1, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME, PartitionUUID: testUnidentifiedSiblingUUID, Slot: 1, Column: 1}
+	otherUnpositionedFaulty := unpositionedFaultyLocalMember()
+	otherUnpositionedFaulty.Name = testPartition2n1
+	unidentifiedIdleSpare := unidentifiedLocalMember(-1, blkid.MDMemberStateIdleSpare)
+	unidentifiedIdleSpare.Column = blkid.ColumnNone
 	testCases := []struct {
 		name      string
 		entry     meshstorv1.MeshStorVolumePartition
@@ -127,6 +131,28 @@ func TestFindMDMemberForEntry(t *testing.T) {
 			devices: []blkid.DeviceInfo{unidentifiedLocalMember(0, "in_sync,want_replacement"), {
 				Name: testPartition2n1, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME, PartitionUUID: "", MediaUnreadable: true, Holders: []string{testMDName}, Slot: 0,
 			}},
+		},
+		{
+			// Two faulty unpositioned unidentified members: either may be the
+			// entry's.
+			name: "two_unpositioned_faulty_members", entry: ownerEntry(testUnreadableEntryUUID, k8s.StateReplacing, intPtr(0)),
+			members: map[string]string{testPartition0n1: "faulty", testPartition2n1: "faulty"},
+			devices: []blkid.DeviceInfo{unpositionedFaultyLocalMember(), otherUnpositionedFaulty},
+		},
+		{
+			// A member still at the entry's slot is its member; a faulty
+			// unpositioned one beside it is another entry's retired member.
+			name: "member_at_slot_wins_over_unpositioned_faulty", entry: ownerEntry(testUnreadableEntryUUID, k8s.StateReplacing, intPtr(0)),
+			members:  map[string]string{testPartition0n1: "in_sync,want_replacement", testPartition2n1: "faulty"},
+			devices:  []blkid.DeviceInfo{unidentifiedLocalMember(0, "in_sync,want_replacement"), otherUnpositionedFaulty},
+			wantName: testPartition0n1, wantState: "in_sync,want_replacement",
+		},
+		{
+			// An idle spare is unpositioned too, but it is not faulty: it holds
+			// no data and nothing retired it, so it is no replaced entry's member.
+			name: "unpositioned_idle_spare_is_not_the_retired_member", entry: ownerEntry(testUnreadableEntryUUID, k8s.StateReplacing, intPtr(0)),
+			members: map[string]string{testPartition0n1: blkid.MDMemberStateIdleSpare},
+			devices: []blkid.DeviceInfo{unidentifiedIdleSpare},
 		},
 		{
 			name: "unidentified_member_at_another_slot", entry: ownerEntry(testUnreadableEntryUUID, k8s.StateReplacing, intPtr(1)),
@@ -383,6 +409,166 @@ func TestRecoverMissedCRUpdate_MarksTheUnidentifiedMembersEntryBySlot(t *testing
 	}
 }
 
+// unpositionedFaultyLocalMember is nvme0n1p1 as md leaves a faulty member: once
+// no I/O is pending on it, remove_spares sets its raid_disk to -1, so sysfs
+// reads slot "none" (Slot -1, no column) while it is still listed in the
+// array until --remove. A --replace ends this way: raid10 marks the old member
+// faulty when its replacement goes in_sync, and md unpositions it at once.
+func unpositionedFaultyLocalMember() blkid.DeviceInfo {
+	member := unidentifiedLocalMember(-1, "faulty")
+	member.Column = blkid.ColumnNone
+
+	return member
+}
+
+// recordRankAndRemove patches the generation bump and --remove to append to
+// one call log, so a test can tell whether the survivors were ranked before
+// the member left the array.
+func recordRankAndRemove(t *testing.T) *[]string {
+	t.Helper()
+	var calls []string
+	patches := gomonkey.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations", func(_ context.Context, _ string, _ string, _ string, _ bool) error {
+		calls = append(calls, "bump")
+
+		return nil
+	})
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(mdraid.RemoveMember, func(_ context.Context, _ string, member string) error {
+		calls = append(calls, "remove "+member)
+
+		return nil
+	})
+
+	return &calls
+}
+
+// The Replacing entry's member after its --replace completed is faulty and
+// unpositioned; it is the only local member that is unidentified. Completion
+// must still rank the survivors above it, then remove it and retire the entry —
+// not hold on the missed slot join until ProcessMDDevice's faulty sweep
+// removes it unranked.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestCompleteReplaceMember_RanksThenRemovesTheUnpositionedUnidentifiedReplacedMember(t *testing.T) {
+	devices := []blkid.DeviceInfo{
+		unpositionedFaultyLocalMember(),
+		remoteMember(testRemoteDevice1n1, testNodeB, testUnidentifiedRemoteUUID, 1, 1, "in_sync"),
+		remoteMember(testDevice2n1, testNodeC, testUnidentifiedSpareUUID, 0, 1, "in_sync"),
+	}
+	mdDevice := blkid.DeviceInfo{Name: testMDName, MDAction: "idle", MDState: "active", MDMembers: map[string]string{
+		testPartition0n1: "faulty", testRemoteDevice1n1: "in_sync", testDevice2n1: "in_sync",
+	}}
+	volumeCR := unidentifiedVolume(2, ownerEntry(testUnreadableEntryUUID, k8s.StateReplacing, intPtr(0)))
+	transitions := stubReplacementCalls(t, devices)
+	calls := recordRankAndRemove(t)
+
+	err := completeReplaceMember(context.Background(), nil, volumeCR, mdDevice, deviceMap(devices...), testNodeA, &volumeCR.Status.Partitions[0])
+	if err != nil {
+		t.Fatalf("completeReplaceMember() err = %v", err)
+	}
+	if !slices.Equal(*calls, []string{"bump", "remove " + testPartition0n1}) || transitions[testUnreadableEntryUUID] != k8s.StateDeleting {
+		t.Fatalf("calls=%v transitions=%v; want the survivors ranked, then the unpositioned faulty member %s removed and its entry Deleting", *calls, transitions, testPartition0n1)
+	}
+}
+
+// At replicaCount=1 a previous Probe failed the Replacing entry's member but
+// its --remove (or the bump before it) did not succeed; md has unpositioned
+// the faulty member since. The retry must finish the job — rank, remove,
+// Deleting — without a second --fail.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestCompleteFailRemove_RanksThenRemovesTheAlreadyFailedUnpositionedUnidentifiedMember(t *testing.T) {
+	devices := []blkid.DeviceInfo{
+		unpositionedFaultyLocalMember(),
+		remoteMember(testRemoteDevice1n1, testNodeB, testUnidentifiedRemoteUUID, 1, 1, "in_sync"),
+	}
+	mdDevice := blkid.DeviceInfo{Name: testMDName, MDAction: "idle", MDState: "clean", MDMembers: map[string]string{testPartition0n1: "faulty", testRemoteDevice1n1: "in_sync"}}
+	volumeCR := unidentifiedVolume(1, ownerEntry(testUnreadableEntryUUID, k8s.StateReplacing, intPtr(0)))
+	transitions := stubReplacementCalls(t, devices)
+	calls := recordRankAndRemove(t)
+	failed := ""
+	patches := gomonkey.ApplyFunc(mdraid.FailMember, func(_ context.Context, _ string, member string) error {
+		failed = member
+
+		return nil
+	})
+	t.Cleanup(patches.Reset)
+
+	err := completeFailRemove(context.Background(), nil, volumeCR, mdDevice, deviceMap(devices...), testNodeA, &volumeCR.Status.Partitions[0])
+	if err != nil {
+		t.Fatalf("completeFailRemove() err = %v", err)
+	}
+	if failed != "" || !slices.Equal(*calls, []string{"bump", "remove " + testPartition0n1}) || transitions[testUnreadableEntryUUID] != k8s.StateDeleting {
+		t.Fatalf("failed=%q calls=%v transitions=%v; want no second --fail, the survivors ranked, then %s removed and its entry Deleting", failed, *calls, transitions, testPartition0n1)
+	}
+}
+
+// A --replace of the unidentified WantReplacement member completed but its
+// Replacing mark was lost: the old member is faulty and unpositioned, the
+// array synced with an excess member. The recovery must mark the member's
+// entry Replacing so completion retires it, not skip a member whose slot no
+// longer names its entry.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRecoverMissedCRUpdate_MarksTheEntryOfTheUnpositionedUnidentifiedReplacedMember(t *testing.T) {
+	devices := []blkid.DeviceInfo{
+		unpositionedFaultyLocalMember(),
+		remoteMember(testRemoteDevice1n1, testNodeB, testUnidentifiedRemoteUUID, 1, 1, "in_sync"),
+		remoteMember(testDevice2n1, testNodeC, testUnidentifiedSpareUUID, 0, 1, "in_sync"),
+	}
+	mdDevice := blkid.DeviceInfo{Name: testMDName, MDAction: "idle", MDState: "active", MDMembers: map[string]string{
+		testPartition0n1: "faulty", testRemoteDevice1n1: "in_sync", testDevice2n1: "in_sync",
+	}}
+	volumeCR := unidentifiedVolume(2,
+		ownerEntry(testUnreadableEntryUUID, k8s.StateWantReplacement, intPtr(0)),
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeB, NVMEoFNamespaceID: 2, PartitionUUID: testUnidentifiedRemoteUUID, State: k8s.StateSynced, Slot: intPtr(1)},
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeC, NVMEoFNamespaceID: 2, PartitionUUID: testUnidentifiedSpareUUID, State: k8s.StateIdleSpare},
+	)
+	transitions := stubReplacementCalls(t, devices)
+
+	recovered, err := recoverMissedCRUpdate(context.Background(), nil, volumeCR, mdDevice, deviceMap(devices...), testNodeA)
+	if err != nil {
+		t.Fatalf("recoverMissedCRUpdate() err = %v", err)
+	}
+	if !recovered || transitions[testUnreadableEntryUUID] != k8s.StateReplacing {
+		t.Fatalf("recovered=%v transitions=%v; want the unpositioned replaced member's entry %s marked Replacing", recovered, transitions, testUnreadableEntryUUID)
+	}
+}
+
+// A local copy is marked WantReplacement while its member still reads, and an
+// unrelated member that failed and lost its identity is unpositioned beside
+// it. The entry's member is found by UUID, so the faulty one is not its: marked
+// Replacing, the healthy entry would wait for a failure that never comes, and
+// the cancel refuses while the faulty member keeps the array in excess.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRecoverMissedCRUpdate_LeavesAnEntryWhoseMemberIsFoundByUUID(t *testing.T) {
+	devices := []blkid.DeviceInfo{
+		unpositionedFaultyLocalMember(),
+		{
+			Name: testPartition1n1, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+			PartitionUUID: testUnidentifiedSiblingUUID, Holders: []string{testMDName}, MDState: "in_sync", Slot: 0, Column: 1,
+		},
+		remoteMember(testRemoteDevice1n1, testNodeB, testUnidentifiedRemoteUUID, 1, 1, "in_sync"),
+	}
+	mdDevice := blkid.DeviceInfo{Name: testMDName, MDAction: "idle", MDState: "active", MDMembers: map[string]string{
+		testPartition0n1: "faulty", testPartition1n1: "in_sync", testRemoteDevice1n1: "in_sync",
+	}}
+	volumeCR := unidentifiedVolume(2,
+		ownerEntry(testUnidentifiedSiblingUUID, k8s.StateWantReplacement, intPtr(0)),
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeB, NVMEoFNamespaceID: 2, PartitionUUID: testUnidentifiedRemoteUUID, State: k8s.StateSynced, Slot: intPtr(1)},
+	)
+	transitions := stubReplacementCalls(t, devices)
+
+	recovered, err := recoverMissedCRUpdate(context.Background(), nil, volumeCR, mdDevice, deviceMap(devices...), testNodeA)
+	if err != nil {
+		t.Fatalf("recoverMissedCRUpdate() err = %v", err)
+	}
+	if recovered || len(transitions) != 0 {
+		t.Fatalf("recovered=%v transitions=%v; want nothing marked: the faulty member is not the found entry's", recovered, transitions)
+	}
+}
+
 // A local --replace leaves two owner entries on one slot: the Replacing
 // source keeps the slot it was last observed at (a replaced entry is never
 // re-observed) and the copy that replaced it is observed at the same slot.
@@ -412,5 +598,38 @@ func TestCancelReplacementIfObsolete_KeepsTheReplacementWhenAnotherOwnerEntryRec
 	}
 	if cancelled || len(transitions) != 0 {
 		t.Fatalf("cancelled=%v transitions=%v; want the replacement kept: the member at slot 0 is claimed by two owner entries", cancelled, transitions)
+	}
+}
+
+// Two replaced entries of the owner find nothing at their recorded slots, and
+// the array holds one faulty unpositioned unidentified member: it may be
+// either entry's retired member. Completion of the Replacing entry must not
+// take it for its own — removing it and retiring the entry as Deleting past
+// the absence branch's redundancy check — but hold until the faulty sweep,
+// which names it through no entry (entryUUIDForMember), removes it.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestCompleteReplaceMember_HoldsWhenTwoReplacedEntriesClaimTheUnpositionedFaultyMember(t *testing.T) {
+	devices := []blkid.DeviceInfo{
+		unpositionedFaultyLocalMember(),
+		remoteMember(testRemoteDevice1n1, testNodeB, testUnidentifiedRemoteUUID, 1, 1, "in_sync"),
+		remoteMember(testDevice2n1, testNodeC, testUnidentifiedSpareUUID, 0, 1, "in_sync"),
+	}
+	mdDevice := blkid.DeviceInfo{Name: testMDName, MDAction: "idle", MDState: "active", MDMembers: map[string]string{
+		testPartition0n1: "faulty", testRemoteDevice1n1: "in_sync", testDevice2n1: "in_sync",
+	}}
+	volumeCR := unidentifiedVolume(2,
+		ownerEntry(testUnreadableEntryUUID, k8s.StateReplacing, intPtr(0)),
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 2, PartitionUUID: testUnidentifiedSiblingUUID, State: k8s.StateWantReplacement, Slot: intPtr(1), Column: intPtr(1)},
+	)
+	transitions := stubReplacementCalls(t, devices)
+	calls := recordRankAndRemove(t)
+
+	err := completeReplaceMember(context.Background(), nil, volumeCR, mdDevice, deviceMap(devices...), testNodeA, &volumeCR.Status.Partitions[0])
+	if err != nil {
+		t.Fatalf("completeReplaceMember() err = %v", err)
+	}
+	if len(*calls) != 0 || len(transitions) != 0 {
+		t.Fatalf("calls=%v transitions=%v; want a hold: the unpositioned faulty member is claimed by two replaced entries", *calls, transitions)
 	}
 }
