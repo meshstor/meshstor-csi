@@ -372,14 +372,22 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, status.Errorf(codes.Unavailable, "Failed to format MD device: %v", err)
 		}
 		csilog.LogInfoS(ctx, "formatted MD device")
+	}
 
-		devicecache.Invalidate(ctx)
-		err = n.k8sClient.BumpObservedGenerations(ctx, req.GetVolumeId(), n.nodeID, mdDeviceName, true)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to rank the new array before arming the freshness gate", "mdDeviceName", mdDeviceName)
-			return nil, status.Errorf(codes.Unavailable, "Failed to rank the new array: %v", err)
-		}
+	// A new array is ranked before formattedAt arms the freshness gate. On a
+	// formatted one, a copy just added has no recorded slot until the next
+	// stats poll; if its identity turns unreadable before that, the expiry
+	// pairs it by slot with the entry of the copy it replaces and marks that
+	// entry WantReplacement for good. Recorded now, the new entry shares the
+	// slot and the pairing stays ambiguous.
+	devicecache.Invalidate(ctx)
+	err = n.k8sClient.BumpObservedGenerations(ctx, req.GetVolumeId(), n.nodeID, mdDeviceName, true)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to rank the array", "mdDeviceName", mdDeviceName)
+		return nil, status.Errorf(codes.Unavailable, "Failed to rank the array: %v", err)
+	}
 
+	if volumeCR.Spec.FormattedAt.IsZero() {
 		err = n.k8sClient.UpdateVolumeFormattedAt(ctx, volumeCR)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to update volume CR formatted at")
