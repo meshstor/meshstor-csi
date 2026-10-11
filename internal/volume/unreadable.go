@@ -44,18 +44,18 @@ func IsUnidentifiedLocalPartition(device blkid.DeviceInfo) bool {
 // cannot name.
 //
 // Unless an unidentifiable local holder is the member after all. Only an
-// owner entry observed positioned can be the member such a holder hides: a
-// remote entry carries its sysfs nguid and never hides behind an unidentified
-// local partition, and an entry never observed positioned (no recorded slot)
-// was in the array for under a tick — the observe loop records a member's slot
-// on its first tick after it is positioned — so it cannot be a column's only
-// full copy. The member is paired by slot (unidentifiedMemberEntries), and the
-// entry it pairs with is marked WantReplacement so the replacement flow copies
-// the data off the unidentifiable partition before the member is retired. When
-// the array holds unidentified local members but none pairs with the entry —
-// none sits at its slot, or the pairing is ambiguous — the entry is held
-// (Missing, unchanged): its member may be any of them, and a Deleting entry is
-// wiped the moment its partition reads back.
+// owner entry can be the member such a holder hides: a remote entry carries
+// its sysfs nguid and never hides behind an unidentified local partition. The
+// member is paired by slot (unidentifiedMemberEntries), and the entry it pairs
+// with is marked WantReplacement so the replacement flow copies the data off
+// the unidentifiable partition before the member is retired. When the array
+// holds unidentified local members but none pairs with the entry — the entry
+// was never observed positioned (an observed snapshot records a slot only when
+// it pairs the member positioned, so a spare observed idle and then positioned
+// by a --replace has none until a snapshot reads it again), none sits at its
+// slot, or the pairing is ambiguous — the entry is held (Missing, unchanged):
+// its member may be any of them, and a Deleting entry is wiped the moment its
+// partition reads back.
 func ExpiredMissingState(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, entry meshstorv1.MeshStorVolumePartition) string {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
@@ -70,7 +70,7 @@ func ExpiredMissingState(ctx context.Context, volumeCR *meshstorv1.MeshStorVolum
 
 		return k8s.StateMissing
 	}
-	attributable := entry.NodeID == volumeCR.Status.NodeName && entry.Slot != nil && *entry.Slot >= 0
+	localEntry := entry.NodeID == volumeCR.Status.NodeName
 	unidentified := 0
 	deviceByName := make(map[string]blkid.DeviceInfo, len(devices))
 	for _, device := range devices {
@@ -83,7 +83,7 @@ func ExpiredMissingState(ctx context.Context, volumeCR *meshstorv1.MeshStorVolum
 
 			return k8s.StateMissing
 		}
-		if attributable && IsUnidentifiedLocalPartition(device) {
+		if localEntry && IsUnidentifiedLocalPartition(device) {
 			unidentified++
 		}
 	}

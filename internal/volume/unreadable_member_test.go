@@ -47,8 +47,9 @@ func intPtr(value int) *int {
 // so the data is copied off the unidentifiable partition before anything is
 // deleted; any unreadable holder of the array that cannot be attributed holds
 // the entry (Missing). An entry never observed positioned has no slot to
-// attribute by and no full copy to protect, so it is Deleting; remote entries
-// carry their sysfs nguid and never hide behind an unreadable local partition.
+// attribute by, so any unreadable holder may be its member and holds it; with
+// every holder identified it is Deleting. Remote entries carry their sysfs
+// nguid and never hide behind an unreadable local partition.
 //
 //nolint:paralleltest,funlen // gomonkey patches global functions
 func TestExpiredMissingState(t *testing.T) {
@@ -104,13 +105,25 @@ func TestExpiredMissingState(t *testing.T) {
 			want:    k8s.StateMissing,
 		},
 		{
-			// A slot is recorded on the first observe tick a member is positioned,
-			// so an entry without one was in the array for under a tick: it cannot
-			// be a column's only full copy, and Deleting never touches a nameless
-			// partition.
-			name: "entry_never_positioned_is_deleting", assembled: true,
+			// A slot is recorded only by an observed snapshot that pairs the member
+			// while it is positioned (NodeGetVolumeStats, or a generation bump at
+			// stage, assemble or completion; the reconciler tick writes none). A
+			// spare observed while idle records no slot; a --replace then
+			// positions it, and if its identity goes unreadable before the next
+			// snapshot, the completion's bump cannot pair it, the old member
+			// leaves, and its entry is Missing with no slot while it is an
+			// in_sync copy of its column. The holder may be this entry's member,
+			// and without a slot nothing can show otherwise: hold.
+			name: "entry_never_positioned_beside_unreadable_holder_holds", assembled: true,
 			entry:   meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: testUnreadableEntryUUID, State: k8s.StateMissing},
 			devices: []blkid.DeviceInfo{unreadableHolder(testPartition0n1, 0, "in_sync")},
+			want:    k8s.StateMissing,
+		},
+		{
+			// With every holder identified, an entry never observed positioned is absent.
+			name: "entry_never_positioned_all_readable_is_deleting", assembled: true,
+			entry:   meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: testUnreadableEntryUUID, State: k8s.StateMissing},
+			devices: []blkid.DeviceInfo{readableSibling},
 			want:    k8s.StateDeleting,
 		},
 		{
