@@ -262,16 +262,17 @@ func TestCompleteFailRemoveIdempotent(t *testing.T) {
 			wantStateUpdate: false,
 		},
 		{
+			// Deleting is recorded before the --remove.
 			name:            "remove_member_error_returns_nil",
 			memberState:     "in_sync",
 			removeMemberErr: errors.New("mdadm remove failed"), //nolint:err113
-			wantStateUpdate: false,
+			wantStateUpdate: true,
 		},
 		{
 			name:            "already_faulty_remove_error_returns_nil",
 			memberState:     "faulty",
 			removeMemberErr: errors.New("mdadm remove failed"), //nolint:err113
-			wantStateUpdate: false,
+			wantStateUpdate: true,
 		},
 	}
 

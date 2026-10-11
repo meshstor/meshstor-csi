@@ -900,9 +900,13 @@ func initiateFailRemove(
 }
 
 // completeFailRemove finishes the fail+remove path by failing the member,
-// ranking the survivors above it, removing it from the array, and
-// transitioning to StateDeleting. It never --fails a member that is the last
-// in_sync copy of its mirror column.
+// ranking the survivors above it, transitioning to StateDeleting, and
+// removing it from the array. It never --fails a member that is the last
+// in_sync copy of its mirror column. Deleting is recorded before the --remove:
+// the --remove clears the excess this path waits for, so a Deleting write lost
+// after it would never be retried.
+//
+//nolint:funlen // a linear sequence of guards, each a hold or one step
 func completeFailRemove(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -967,17 +971,22 @@ func completeFailRemove(
 		return nil // non-fatal: retry on next Probe
 	}
 
-	err := mdraid.RemoveMember(ctx, mdDevice.Name, partition.Name)
+	err := k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
+	if err != nil {
+		return err
+	}
+
+	err = mdraid.RemoveMember(ctx, mdDevice.Name, partition.Name)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to remove failed member",
 			"partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
-		return nil // non-fatal: retry on next Probe
+		return nil // non-fatal: the faulty member is removed on a later Probe
 	}
 	csilog.LogInfoS(ctx, "failed and removed excess member",
 		"partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
-	return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
+	return nil
 }
 
 func isReclaimableOrphan(partition *meshstorv1.MeshStorVolumePartition, memberMissingTimeout time.Duration) bool {

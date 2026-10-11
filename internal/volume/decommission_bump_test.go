@@ -110,8 +110,8 @@ func TestCompleteFailRemoveBumpsBeforeRemoveAndDefersOnRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retry failed: %v", err)
 	}
-	if !slices.Equal(*order, []string{"bump", "remove", "transition"}) {
-		t.Fatalf("order = %v, want [bump remove transition]", *order)
+	if !slices.Equal(*order, []string{"bump", "transition", "remove"}) {
+		t.Fatalf("order = %v, want [bump transition remove]", *order)
 	}
 }
 
