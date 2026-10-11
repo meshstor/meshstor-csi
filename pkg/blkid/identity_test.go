@@ -215,14 +215,11 @@ func TestScanStateProbeIdentity(t *testing.T) { //nolint:paralleltest,tparallel,
 			wantIdentity: tagsFound, wantBlkidPaths: []string{"/dev/nvme9n1p1"}, wantReadPaths: []string{"/dev/nvme9n1"},
 		},
 		{
-			// A blank partition on a readable disk: blkid found nothing AND the
-			// media (parent GPT and partition body) reads fine — genuinely tag-less.
-			name: "local_partition_readable_blank", deviceType: TypePartition, deviceTransport: TransportNVME, blkid: nothingFound,
-			wantIdentity: nothingFound, wantBlkidPaths: []string{"/dev/nvme9n1p1"}, wantReadPaths: []string{"/dev/nvme9n1", "/dev/nvme9n1p1"},
-		},
-		{
-			name: "local_partition_body_unreadable", deviceType: TypePartition, deviceTransport: TransportNVME, blkid: nothingFound, unreadable: []string{"/dev/nvme9n1p1"},
-			wantIdentity: nothingFound, wantUnreadable: true, wantBlkidPaths: []string{"/dev/nvme9n1p1"}, wantReadPaths: []string{"/dev/nvme9n1", "/dev/nvme9n1p1"},
+			// The readable parent GPT lists the partition, so libblkid would have
+			// reported its PART_ENTRY_* tags: nothing found means the probe
+			// aborted on an I/O error somewhere it reads, however the body reads.
+			name: "local_partition_nothing_found", deviceType: TypePartition, deviceTransport: TransportNVME, blkid: nothingFound,
+			wantIdentity: nothingFound, wantUnreadable: true, wantBlkidPaths: []string{"/dev/nvme9n1p1"}, wantReadPaths: []string{"/dev/nvme9n1"},
 		},
 		{
 			// PARTUUID lives in the parent's GPT: with that unreadable the identity
@@ -296,6 +293,24 @@ func TestScanStateProbeIdentity(t *testing.T) { //nolint:paralleltest,tparallel,
 				t.Fatalf("media read %v, want the body probe to cover the MD superblock region %s", probes.readRegions, bodyRegion)
 			}
 		})
+	}
+}
+
+// TestScanStateProbeIdentity_RemoteMDMagicIsUnreadable: blkid reporting
+// nothing for a remote namespace whose 4 KiB region carries MD magic did not
+// probe it to the end — libblkid's v0.90/v1.0 tail probes run first and abort
+// it on an I/O error — so the MDUUID is unknown, not blank.
+func TestScanStateProbeIdentity_RemoteMDMagicIsUnreadable(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyFunc(probeBlockIdentity, func(context.Context, string) blockIdentity {
+		return blockIdentity{verdict: blkidNothingFound}
+	})
+	invoked := patchProbe(patches, mdMagicRegion(), nil)
+
+	_, unreadable := newScanState().probeIdentity(t.Context(), testDevicePath, TypeDisk, TransportNVMEoF, "")
+	if !*invoked || !unreadable {
+		t.Fatalf("probeIdentity(remote, MD magic at 4 KiB) unreadable = %v (superblock region read: %v), want true", unreadable, *invoked)
 	}
 }
 

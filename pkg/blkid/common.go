@@ -189,12 +189,18 @@ func (scan *scanState) parentGPTReadable(ctx context.Context, parentName string)
 //     so the parent's primary GPT is read first: if that fails the identity is
 //     unknown whatever the body says — and libblkid would still exit 0 with
 //     UUID= but no PART_ENTRY_UUID when only the GPT sectors fail — so blkid is
-//     not run at all, sparing the budget on a dead disk. Otherwise a failed
-//     blkid is unknown, and an empty report is trusted as blank only after the
-//     body (the MD superblock region) reads back.
+//     not run at all, sparing the budget on a dead disk. Otherwise anything
+//     short of tags is unknown: the partition is listed in a GPT that read
+//     back, so libblkid always reports its PART_ENTRY_* tags, and an empty
+//     report means the probe aborted on an I/O error at one of the offsets it
+//     reads (out to 4 MiB in and 1 MiB before the end) — libblkid exits 2 for
+//     that exactly as for no signature (lowprobe_device, misc-utils/blkid.c).
 //   - a remote NVMe-oF namespace's MDUUID is blkid's UUID= off the body (its
-//     PartitionUUID is the sysfs nguid, always known), so the same "failed is
-//     unknown, empty needs a body read" rule applies without a parent sentinel.
+//     PartitionUUID is the sysfs nguid, always known) and a blank one reports
+//     nothing, so a failed blkid is unknown and an empty report is trusted as
+//     blank only after the MD superblock region reads back without MD magic:
+//     magic there contradicts blkid, whose v0.90/v1.0 tail probes run first
+//     and abort it on an I/O error.
 //   - everything else (MD arrays: MDUUID from sysfs; whole local disks: GPT read
 //     by goparted; loop, dm, optical, ...) is identified from sysfs, so blkid's
 //     tags are informational and its failures — an inactive array reads EIO, a
@@ -218,10 +224,15 @@ func (scan *scanState) probeIdentity(ctx context.Context, devicePath string, dev
 		return identity, identity.verdict == blkidFailed
 	}
 
-	// if blkidNothingFound than check if we can readMediaRegion
-	_, err := readMediaRegion(ctx, devicePath, mdSuperblockOffset, mdSuperblockProbeSize)
+	// local partition in a readable GPT: nothing found is a probe aborted on an I/O error
+	if !remote {
+		return identity, true
+	}
 
-	return identity, err != nil
+	// remote namespace: blank only if the MD superblock region reads back without MD magic
+	region, err := readMediaRegion(ctx, devicePath, mdSuperblockOffset, mdSuperblockProbeSize)
+
+	return identity, err != nil || hasMDSuperblockMagic(region)
 }
 
 // decodeRAID10 returns the number of data copies (near*far) encoded in an MD
