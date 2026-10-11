@@ -366,12 +366,17 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	if volumeCR.Spec.FormattedAt.IsZero() {
 		fsUUID := volumeid.GetFilesystemUUID(req.GetVolumeId())
-		err = goparted.FormatXFS(ctx, mdDeviceName, fsUUID, stripeWidth)
+		formatted, err := goparted.FormatXFS(ctx, mdDeviceName, fsUUID, stripeWidth)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to format MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to format MD device: %v", err)
 		}
-		csilog.LogInfoS(ctx, "formatted MD device")
+		if formatted {
+			csilog.LogInfoS(ctx, "formatted MD device")
+		} else {
+			csilog.LogWarningS(ctx, "MD device already carries the volume's filesystem but spec.formattedAt is unset; not reformatting it",
+				"mdDeviceName", mdDeviceName, "fsUUID", fsUUID)
+		}
 	}
 
 	// A new array is ranked before formattedAt arms the freshness gate. On a

@@ -37,7 +37,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	err = goparted.FormatXFS(ctx, partition.Name, partitionUUID, 1)
+	_, err = goparted.FormatXFS(ctx, partition.Name, partitionUUID, 1)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Failed to format partition: %s\n", err)
 		os.Exit(1)

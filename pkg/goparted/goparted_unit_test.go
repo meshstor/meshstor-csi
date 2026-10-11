@@ -520,12 +520,12 @@ func TestFormatXFS_KeepsOnlyTheVolumesOwnFilesystem(t *testing.T) {
 		name           string
 		existingFSUUID string
 		interruptMkfs  bool
-		wantLabel      string
+		wantFormatted  bool
 	}{
-		{"own filesystem is kept", fsUUID, false, dataLabel},
-		{"interrupted mkfs is redone", fsUUID, true, ""},
-		{"another filesystem is overwritten", otherFSUUID, false, ""},
-		{"blank device is formatted", "", false, ""},
+		{"own filesystem is kept", fsUUID, false, false},
+		{"interrupted mkfs is redone", fsUUID, true, true},
+		{"another filesystem is overwritten", otherFSUUID, false, true},
+		{"blank device is formatted", "", false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -537,13 +537,20 @@ func TestFormatXFS_KeepsOnlyTheVolumesOwnFilesystem(t *testing.T) {
 				runXFSTool(t, "xfs_db", "-x", "-c", "sb 0", "-c", "write inprogress 1", imagePath)
 			}
 
-			err := FormatXFS(t.Context(), deviceName, fsUUID, 1)
+			formatted, err := FormatXFS(t.Context(), deviceName, fsUUID, 1)
 			if err != nil {
 				t.Fatalf("FormatXFS: %v", err)
 			}
+			if formatted != tt.wantFormatted {
+				t.Fatalf("FormatXFS formatted = %t, want %t", formatted, tt.wantFormatted)
+			}
 
+			wantLabel := dataLabel
+			if tt.wantFormatted {
+				wantLabel = ""
+			}
 			got := runXFSTool(t, "xfs_db", "-r", "-c", "label", "-c", "uuid", "-c", "sb 0", "-c", "print inprogress", imagePath)
-			want := fmt.Sprintf("label = %q\nUUID = %s\ninprogress = 0", tt.wantLabel, fsUUID)
+			want := fmt.Sprintf("label = %q\nUUID = %s\ninprogress = 0", wantLabel, fsUUID)
 			if got != want {
 				t.Fatalf("superblock after FormatXFS:\n%s\nwant:\n%s", got, want)
 			}

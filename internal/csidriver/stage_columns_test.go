@@ -120,10 +120,10 @@ func patchStageCreatePath(t *testing.T, bump func(volumeCR *meshstorv1.MeshStorV
 			return bump(volumeCR)
 		})
 	patches.ApplyFunc(goparted.FormatXFS,
-		func(_ context.Context, _ string, _ string, _ int) error {
+		func(_ context.Context, _ string, _ string, _ int) (bool, error) {
 			*order = append(*order, "format")
 
-			return nil
+			return true, nil
 		})
 	patches.ApplyMethodFunc(&k8s.Client{}, "UpdateVolumeFormattedAt",
 		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error {
@@ -157,6 +157,31 @@ func TestStageRecordsColumnsBeforeArmingTheFreshnessGate(t *testing.T) {
 	}
 	if !slices.Equal(*order, []string{"create", "format", "record", "arm"}) {
 		t.Fatalf("order = %v, want [create format record arm]", *order)
+	}
+}
+
+// An array that already carries the volume's own filesystem (spec.formattedAt
+// lost, e.g. by a restore) is not formatted, and the stage still ranks it and
+// stamps formattedAt again, so the freshness gate is armed once more.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestStageRearmsTheFreshnessGateOverAKeptFilesystem(t *testing.T) {
+	order := patchStageCreatePath(t, func(volumeCR *meshstorv1.MeshStorVolume) error {
+		volumeCR.Status.Partitions[0].Column = stageColumn(1)
+
+		return nil
+	})
+	patches := gomonkey.ApplyFunc(goparted.FormatXFS,
+		func(_ context.Context, _ string, _ string, _ int) (bool, error) { return false, nil })
+	t.Cleanup(patches.Reset)
+
+	server := &nodeServer{k8sClient: &k8s.Client{}, nodeID: stageNodeID}
+	_, err := server.NodeStageVolume(context.Background(), stageRequest(t))
+	if err != nil {
+		t.Fatalf("stage failed: %v", err)
+	}
+	if !slices.Equal(*order, []string{"create", "record", "arm"}) {
+		t.Fatalf("order = %v, want [create record arm]", *order)
 	}
 }
 

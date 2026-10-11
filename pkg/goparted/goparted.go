@@ -539,7 +539,7 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 	return nil
 }
 
-// FormatXFS runs mkfs.xfs. Details https://wiki.archlinux.org/title/XFS
+// FormatXFS runs mkfs.xfs and reports whether it did. Details https://wiki.archlinux.org/title/XFS
 //
 // A device that already carries a completed XFS with fsUUID is left untouched:
 // fsUUID is derived from the volume ID, so that filesystem is the volume's own,
@@ -641,16 +641,16 @@ func zeroPartition(ctx context.Context, partitionName string) error {
 //
 //	-b size=8192/16384             see -b above (LBS not production-ready
 //	                               as of kernel 6.12).
-func FormatXFS(ctx context.Context, deviceName string, fsUUID string, stripeWidth int) error {
+func FormatXFS(ctx context.Context, deviceName string, fsUUID string, stripeWidth int) (bool, error) {
 	deviceSize := blkid.GetDeviceSize(deviceName)
 	devicePath := filepath.Join("/dev", deviceName)
 
 	existingFSUUID, err := blkid.GetXFSUUID(ctx, devicePath)
 	if err != nil {
-		return fmt.Errorf("refusing to format %s, its superblock is unreadable: %w", devicePath, err)
+		return false, fmt.Errorf("refusing to format %s, its superblock is unreadable: %w", devicePath, err)
 	}
 	if existingFSUUID != "" && strings.EqualFold(existingFSUUID, fsUUID) {
-		return nil
+		return false, nil
 	}
 
 	commandArgs := []string{
@@ -674,10 +674,10 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, stripeWidt
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk and freezing risk here
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("xfs format failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+		return false, fmt.Errorf("xfs format failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
-	return nil
+	return true, nil
 }
 
 func buildDynamicOpts(stripeWidth int, deviceSize uint64) ([]string, []string) {
