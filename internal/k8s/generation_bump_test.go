@@ -307,7 +307,7 @@ func TestEnvtest_BumpRefusesToRankUnreadableGeometry(t *testing.T) {
 	}
 }
 
-// resourceVersion conflict, retryOnConflict=false (unstage / decommission
+// resourceVersion conflict, retryOnConflict=false (decommission
 // bumps): the conditioned apply carries a stale resourceVersion, the
 // apiserver returns a genuine 409, and BumpObservedGenerations surfaces it
 // WITHOUT re-reading — the stale apply writes nothing (Generation stays 5).
@@ -363,6 +363,40 @@ func TestEnvtest_BumpRetryReReadsFreshAndLifts(t *testing.T) {
 	}
 	if k8s.GenerationValue(got.Status.Partitions[0]) != 6 {
 		t.Fatalf("fresh-read retry failed to lift: generation = %v, want colMax+1 = 6", got.Status.Partitions[0].Generation)
+	}
+}
+
+// The writer an unstage bump races in practice: the controller's DeleteVolume
+// lands between the bump's read and its conditioned apply, because kubelet
+// releases the PVC after the unpublish, not after the unstage. The retry lifts
+// the live member and leaves the deletion as DeleteVolume wrote it.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process; gomonkey is process-global
+func TestEnvtest_BumpRetryKeepsTheDeleteVolumeCascade(t *testing.T) {
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	ctx, stale := seedLiftConflictScenario(t, cli, meshstor, "pvc-retry-deleting")
+	err := meshstor.RequestVolumeAllPartitionsDeletion(ctx, stale)
+	if err != nil {
+		t.Fatalf("DeleteVolume cascade: %v", err)
+	}
+
+	patchStaleGetVolume(t, cli, stale, 1)
+	err = meshstor.BumpObservedGenerations(ctx, "pvc-retry-deleting", "node-a", "ms0", true)
+	if err != nil {
+		t.Fatalf("retryOnConflict=true must succeed after the fresh re-read: %v", err)
+	}
+
+	var got meshstorv1.MeshStorVolume
+	err = cli.Get(ctx, client.ObjectKey{Name: "pvc-retry-deleting"}, &got)
+	if err != nil {
+		t.Fatalf("get after bump: %v", err)
+	}
+	if got.Status.Phase != k8s.PhaseDeleting || got.Status.Partitions[0].State != k8s.StateDeleting {
+		t.Fatalf("retried bump reverted the deletion: phase %q, state %q", got.Status.Phase, got.Status.Partitions[0].State)
+	}
+	if k8s.GenerationValue(got.Status.Partitions[0]) != 6 {
+		t.Fatalf("retried bump failed to lift: generation = %v, want colMax+1 = 6", got.Status.Partitions[0].Generation)
 	}
 }
 

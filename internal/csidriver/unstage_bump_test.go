@@ -63,14 +63,14 @@ func patchUnstagePath(t *testing.T, bump func(ctx context.Context, retryOnConfli
 	return order
 }
 
-// The bump runs after the unmounts and before mdraid.Stop, never retries a
-// lost race, and a refused bump does not fail the unstage.
+// The bump runs after the unmounts and before mdraid.Stop, retries a lost
+// race, and a refused bump does not fail the unstage.
 //
 //nolint:paralleltest // gomonkey patches process-global state
 func TestUnstageBumpsBeforeStopAndToleratesRefusal(t *testing.T) {
 	order := patchUnstagePath(t, func(_ context.Context, retryOnConflict bool) error {
-		if retryOnConflict {
-			t.Error("the unstage bump must not retry a lost resourceVersion race")
+		if !retryOnConflict {
+			t.Error("the unstage bump must retry a lost resourceVersion race")
 		}
 
 		return k8s.ErrNotVolumeOwner

@@ -50,7 +50,7 @@ func ColMaxByColumn(partitions []meshstorv1.MeshStorVolumePartition) map[int]int
 	return colMax
 }
 
-//nolint:revive // retryOnConflict selects the per-trigger retry policy (assembly retries, unstage/decommission do not), not a mode switch
+//nolint:revive // retryOnConflict selects the per-trigger retry policy (stage, assembly and unstage retry; decommission defers to the next probe), not a mode switch
 func (c *Client) BumpObservedGenerations(ctx context.Context, volumeName string, localNodeID string, mdDeviceName string, retryOnConflict bool) error {
 	var err error
 	for attempt := 1; attempt <= BumpRetry; attempt++ {

@@ -501,7 +501,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 			return nil, status.Errorf(codes.Internal, "Failed to clear residual mounts before stop: %v", unmountErr)
 		}
 		devicecache.Invalidate(ctx)
-		bumpErr := n.k8sClient.BumpObservedGenerations(ctx, req.GetVolumeId(), n.nodeID, mdDevice.Name, false)
+		bumpErr := n.k8sClient.BumpObservedGenerations(ctx, req.GetVolumeId(), n.nodeID, mdDevice.Name, true)
 		if bumpErr != nil {
 			csilog.LogWarningS(ctx, "skipping the unstage generation bump", "mdDeviceName", mdDevice.Name, "error", bumpErr.Error())
 		}
