@@ -464,6 +464,7 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			continue
 		}
 		unidentifiedLocalPartition := hasUnidentifiedLocalPartition(devices)
+		memberMissingTimeout := k8s.GetMemberMissingTimeout(volumeCR)
 
 		removedPartitions := make([]blkid.DeviceInfo, 0, len(deletingUpdatedAt))
 		for uuid, updatedAt := range deletingUpdatedAt {
@@ -471,15 +472,25 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 			if !present && unidentifiedLocalPartition {
 				// The miss proves nothing: a local partition went unidentified
 				// this scan and may be this very one, still on disk. Erasing
-				// the CR entry would leak it for good — nothing automatic
-				// reclaims a partition without a CR entry — so hold the entry
-				// (however old) until a scan reads every local partition.
-				csilog.LogWarningS(volCtx,
-					"skipping CR-only cleanup: a local partition's identity is unreadable this scan and may be this entry's",
-					"partitionUUID", uuid,
-				)
+				// the CR entry would leak it — nothing automatic reclaims a
+				// partition without a CR entry — so hold the entry until a scan
+				// reads every local partition, for as long as a Missing member
+				// is held. Past that, the hold would keep DeleteVolume and the
+				// volume's repair waiting on a drive that may never read again:
+				// the entry is erased, and a partition it leaves behind is
+				// meshstor-cleanup's. An entry with no timestamp has no age.
+				if updatedAt.IsZero() || time.Since(updatedAt) < memberMissingTimeout {
+					csilog.LogWarningS(volCtx,
+						"skipping CR-only cleanup: a local partition's identity is unreadable this scan and may be this entry's",
+						"partitionUUID", uuid,
+					)
 
-				continue
+					continue
+				}
+				csilog.LogWarningS(volCtx,
+					"CR-only cleanup past the member-missing timeout: a local partition's identity is still unreadable and may be this entry's, left on disk for meshstor-cleanup",
+					"partitionUUID", uuid, "deletingSince", updatedAt,
+				)
 			}
 			if !present {
 				// Kernel partition absent. Avoid CR-only cleanup while the

@@ -44,6 +44,9 @@ func TestProcessDeletingPartitions(t *testing.T) {
 	// so cleanup must be deferred to a later tick.
 	staleUpdatedAt := &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
 	freshUpdatedAt := &metav1.Time{Time: time.Now()}
+	// Deleting for longer than a Missing member is held (the default
+	// memberMissingTimeout, 15 minutes).
+	expiredUpdatedAt := &metav1.Time{Time: time.Now().Add(-20 * time.Minute)}
 
 	// The Deleting entry's partition as FindPartitionsByVolumeID returns it
 	// when its identity is readable.
@@ -125,7 +128,8 @@ func TestProcessDeletingPartitions(t *testing.T) {
 			// The entry is absent from the UUID map, but a local partition
 			// went unidentified this scan: it may be that very partition, and
 			// a CR-only cleanup would leak it on disk for good, so cleanup
-			// waits for a readable scan however old the entry is.
+			// waits for a readable scan while the entry is younger than the
+			// member-missing timeout.
 			name:                    "kernel_absent_stale_unreadable_local_partition_skips_cleanup",
 			updatedAt:               staleUpdatedAt,
 			kernelPartitions:        nil,
@@ -133,6 +137,19 @@ func TestProcessDeletingPartitions(t *testing.T) {
 			removeReturns:           nil,
 			wantRemoveCalled:        false,
 			wantCleanupRemovedUUIDs: []string{},
+		},
+		{
+			// Deleting for longer than a Missing member is held, the entry
+			// is erased all the same: a hold with no end keeps DeleteVolume
+			// and the volume's repair waiting for as long as the drive fails
+			// to read, and a partition left behind is meshstor-cleanup's.
+			name:                    "kernel_absent_expired_unreadable_local_partition_cleans_cr",
+			updatedAt:               expiredUpdatedAt,
+			kernelPartitions:        nil,
+			devices:                 []blkid.DeviceInfo{unreadableLocalPartition},
+			removeReturns:           nil,
+			wantRemoveCalled:        false,
+			wantCleanupRemovedUUIDs: []string{"uuid-A"},
 		},
 		{
 			// An entry without a timestamp is treated as stale; the
