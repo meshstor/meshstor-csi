@@ -108,12 +108,17 @@ func main() {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan)
 
-	go handleSignals(sigChan, driver)
+	stopped := make(chan struct{})
+	go handleSignals(sigChan, driver, stopped)
 
 	err := driver.Run()
 	if err != nil {
 		klog.Fatalln(err)
 	}
+	// Only Stop ends Run without an error, and Serve returns as soon as its
+	// GracefulStop does: wait for Stop's remaining drains (the reconciler
+	// tick, the zeroing workers) before the process exits.
+	<-stopped
 }
 
 func isIgnoredSignal(sig os.Signal) bool {
@@ -125,7 +130,9 @@ func isIgnoredSignal(sig os.Signal) bool {
 	}
 }
 
-func handleSignals(sigChan <-chan os.Signal, driver *csidriver.Driver) {
+// handleSignals stops the driver on the first termination signal and then
+// closes stopped, which main waits on before it exits.
+func handleSignals(sigChan <-chan os.Signal, driver *csidriver.Driver, stopped chan<- struct{}) {
 	for sig := range sigChan {
 		if isIgnoredSignal(sig) {
 			continue
@@ -139,6 +146,7 @@ func handleSignals(sigChan <-chan os.Signal, driver *csidriver.Driver) {
 
 		klog.InfoS("Initiating graceful shutdown, waiting for in-flight gRPC calls to complete", "signal", sig)
 		driver.Stop()
+		close(stopped)
 
 		return
 	}
