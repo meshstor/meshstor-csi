@@ -53,6 +53,7 @@ type DeviceInfo struct {
 	MDUUID                 string
 	PartitionUUID          string
 	PartitionLabel         string
+	PartitionType          string // GPT type GUID as blkid prints it (lowercase); empty when unknown
 	ParentName             string
 	Serial                 string
 	Size                   uint64
@@ -79,6 +80,8 @@ const (
 	FSUUID                 = "UUID"
 	PARTUUID               = "PART_ENTRY_UUID"
 	PARTNAME               = "PART_ENTRY_NAME"
+	PARTTYPE               = "PART_ENTRY_TYPE"
+	CreatingPartitionType  = "4be17215-8f54-4485-b42a-e41c394572e4" // GPT type GUID of a partition created but not yet zeroed
 	TypeDisk               = "disk"
 	TypeMD                 = "md"
 	TypeMD0                = "raid0"
@@ -107,6 +110,7 @@ type blockIdentity struct {
 	fsUUID         string
 	partitionUUID  string
 	partitionLabel string
+	partitionType  string
 	verdict        blkidVerdict
 }
 
@@ -139,6 +143,7 @@ func probeBlockIdentity(ctx context.Context, devicePath string) blockIdentity {
 			fsUUID:         findKeyValue(result.output, FSUUID),
 			partitionUUID:  findKeyValue(result.output, PARTUUID),
 			partitionLabel: findKeyValue(result.output, PARTNAME),
+			partitionType:  findKeyValue(result.output, PARTTYPE),
 			verdict:        blkidTagsFound,
 		}
 	}
@@ -322,6 +327,22 @@ func NormalizeMDUUID(mdUUID string) string {
 // IsMDDevice returns true if the device is an MD (software RAID) device of any level.
 func (di *DeviceInfo) IsMDDevice() bool {
 	return di.DeviceType == TypeMD || di.DeviceType == TypeMD0 || di.DeviceType == TypeMD1 || di.DeviceType == TypeMD10
+}
+
+// IsCreating reports whether the media marks the partition as created but not
+// yet zeroed. An unknown type (blkid failed or printed none) is not creating.
+func (di *DeviceInfo) IsCreating() bool {
+	return strings.EqualFold(di.PartitionType, CreatingPartitionType)
+}
+
+// IsZeroed reports whether the media positively marks the partition as
+// zeroed: a known type other than CREATING. It is not the complement of
+// IsCreating: an unknown type is neither, so a decision that makes a
+// partition usable (recorded ready, exported, added) must ask this one, and
+// a read that failed cannot make a partition that may still be half zeroed
+// look ready.
+func (di *DeviceInfo) IsZeroed() bool {
+	return di.PartitionType != "" && !di.IsCreating()
 }
 
 // IsMDArrayName reports whether the device name belongs to an MD or MS

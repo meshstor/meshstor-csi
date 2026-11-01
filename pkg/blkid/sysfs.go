@@ -765,6 +765,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 	fsUUID := identity.fsUUID
 	partitionUUID := identity.partitionUUID
 	partitionLabel := identity.partitionLabel
+	partitionType := identity.partitionType
 
 	mdMembers := make(map[string]string)
 	mdMemberSlots := make(map[string]int)
@@ -776,6 +777,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		// /dev/nvme2n1: UUID="77777801-3f1b-437d-a954-8235423f6c49"
 		// /sys/class/block/nvme2n1/nguid:77777701-f7ff-437d-a954-8235423f6c49
 		partitionUUID = getNVMEoFGlobalID(deviceName)
+		partitionType = ""
 		mdUUID = fsUUID
 		fsUUID = ""
 	} else if deviceType == TypeMD || deviceType == TypeMD0 || deviceType == TypeMD1 || deviceType == TypeMD10 {
@@ -783,6 +785,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		// /dev/md101: UUID="77777901-3f1b-437d-a954-8235423f6c49"
 		// /sys/class/block/md101/md/uuid:77777801-3f1b-437d-a954-8235423f6c49
 		partitionUUID = ""
+		partitionType = ""
 		mdUUID = getMDDeviceUUID(ctx, deviceName)
 		// fsUUID = fsUUID
 		mdDir := filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName))
@@ -806,6 +809,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		MDUUID:                 mdUUID,
 		PartitionUUID:          partitionUUID,
 		PartitionLabel:         partitionLabel,
+		PartitionType:          partitionType,
 		DeviceTransport:        deviceTransport,
 		DeviceType:             deviceType,
 		MDMembers:              mdMembers,

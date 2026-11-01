@@ -162,6 +162,62 @@ func TestIsMDDevice(t *testing.T) {
 	}
 }
 
+func TestDeviceInfo_IsCreating(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name          string
+		partitionType string
+		expected      bool
+	}{
+		{"creating_uppercase", "4BE17215-8F54-4485-B42A-E41C394572E4", true},
+		{"creating_lowercase", CreatingPartitionType, true},
+		{"linux_data", "a19d880f-05fc-4d3b-a006-743f0f84911e", false},
+		{"unknown_type", "", false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			device := &DeviceInfo{PartitionType: testCase.partitionType}
+			result := device.IsCreating()
+			if result != testCase.expected {
+				t.Fatalf("IsCreating() for type %q=%v, want %v", testCase.partitionType, result, testCase.expected)
+			}
+		})
+	}
+}
+
+// An unknown type is neither creating nor zeroed: the two predicates are
+// not complements.
+func TestDeviceInfo_IsZeroed(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name          string
+		partitionType string
+		expected      bool
+	}{
+		{"creating_uppercase", "4BE17215-8F54-4485-B42A-E41C394572E4", false},
+		{"creating_lowercase", CreatingPartitionType, false},
+		{"linux_raid", "a19d880f-05fc-4d3b-a006-743f0f84911e", true},
+		{"unknown_type", "", false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			device := &DeviceInfo{PartitionType: testCase.partitionType}
+			result := device.IsZeroed()
+			if result != testCase.expected {
+				t.Fatalf("IsZeroed() for type %q=%v, want %v", testCase.partitionType, result, testCase.expected)
+			}
+		})
+	}
+}
+
 func TestIsMDArrayName(t *testing.T) {
 	t.Parallel()
 

@@ -58,6 +58,16 @@ func TestProbeBlockIdentity_ParsesTags(t *testing.T) { //nolint:paralleltest // 
 	}
 }
 
+func TestProbeBlockIdentity_ParsesPartitionType(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	patches := gomonkey.ApplyFunc(exec.CommandContext, fakeBlkid(t, testPartitionTags+"PART_ENTRY_TYPE=4be17215-8f54-4485-b42a-e41c394572e4\n", 0))
+	defer patches.Reset()
+
+	identity := probeBlockIdentity(t.Context(), testDevicePath)
+	if identity.partitionType != CreatingPartitionType {
+		t.Fatalf("probeBlockIdentity() partitionType = %q, want %q", identity.partitionType, CreatingPartitionType)
+	}
+}
+
 // TestProbeBlockIdentity_ExitTwoIsNothingFound: blkid exits 2 with no output
 // for a blank device, an EIO on its first read and an unopenable path alike, so
 // exit 2 is "nothing found", never "blank" — only a media read settles that.
@@ -358,7 +368,7 @@ func TestScanStateProbeIdentity_ParentProbedOncePerScan(t *testing.T) { //nolint
 // partition (identity from blkid, parent GPT sentinel), a remote NVMe-oF
 // namespace (MDUUID from blkid, PartitionUUID from sysfs nguid) and an MD array
 // (identity from sysfs, never flagged).
-func TestGetDeviceInfo_MediaUnreadable(t *testing.T) { //nolint:paralleltest,tparallel // gomonkey patches package-level funcs
+func TestGetDeviceInfo_MediaUnreadable(t *testing.T) { //nolint:paralleltest,tparallel,funlen // gomonkey patches package-level funcs; one assertion per identity field
 	testCases := []struct {
 		name                string
 		deviceName          string
@@ -369,11 +379,14 @@ func TestGetDeviceInfo_MediaUnreadable(t *testing.T) { //nolint:paralleltest,tpa
 		wantMediaUnreadable bool
 		wantMDUUID          string
 		wantPartitionUUID   string
+		wantPartitionType   string
 	}{
 		{
 			name: "local_partition_readable", deviceName: "nvme9n1p1", deviceType: TypePartition, deviceTransport: TransportNVME,
-			blkid:      blockIdentity{fsUUID: "77777801-3f1b-437d-a954-8235423f6c49", partitionUUID: "77777701-f9ea-437d-a954-8235423f6c49", verdict: blkidTagsFound},
-			wantMDUUID: "77777801-3f1b-437d-a954-8235423f6c49", wantPartitionUUID: "77777701-f9ea-437d-a954-8235423f6c49",
+			blkid: blockIdentity{
+				fsUUID: "77777801-3f1b-437d-a954-8235423f6c49", partitionUUID: "77777701-f9ea-437d-a954-8235423f6c49", partitionType: CreatingPartitionType, verdict: blkidTagsFound,
+			},
+			wantMDUUID: "77777801-3f1b-437d-a954-8235423f6c49", wantPartitionUUID: "77777701-f9ea-437d-a954-8235423f6c49", wantPartitionType: CreatingPartitionType,
 		},
 		{
 			name: "local_partition_parent_unreadable", deviceName: "nvme9n1p1", deviceType: TypePartition, deviceTransport: TransportNVME,
@@ -416,6 +429,9 @@ func TestGetDeviceInfo_MediaUnreadable(t *testing.T) { //nolint:paralleltest,tpa
 			}
 			if device.PartitionUUID != testCase.wantPartitionUUID {
 				t.Fatalf("getDeviceInfo(%s).PartitionUUID = %q, want %q", testCase.deviceName, device.PartitionUUID, testCase.wantPartitionUUID)
+			}
+			if device.PartitionType != testCase.wantPartitionType {
+				t.Fatalf("getDeviceInfo(%s).PartitionType = %q, want %q", testCase.deviceName, device.PartitionType, testCase.wantPartitionType)
 			}
 		})
 	}
