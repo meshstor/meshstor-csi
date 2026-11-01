@@ -192,15 +192,17 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// Connect remote partitions, polling for slow remote re-exports on the
 	// re-stage path. The wait returns whatever is connected at
-	// partitionConnectionTimeout (30s), so a genuinely stuck remote falls
-	// through to the existing degraded-assemble path rather than failing
-	// NodeStage outright.
+	// partitionConnectionTimeout (60s), so a genuinely stuck remote falls
+	// through to the existing degraded-assemble path. It returns no CR when the
+	// context ends, a connect fails, or the final attempt cannot fetch the CR
+	// or read the authentication keys, and NodeStage then answers Unavailable;
+	// the wait's own warning names the cause.
 	_, remoteCRPartitions := k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, n.nodeID)
 	var emptyPartitions []blkid.DeviceInfo
 	var nonEmptyPartitions []blkid.DeviceInfo
 	//nolint:nestif // sequential happy-path: wait → nil-check → optional wipe
 	if len(remoteCRPartitions) > 0 {
-		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes)
+		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes, n.authenticationSecret)
 		if volumeCR == nil {
 			csilog.LogErrorS(ctx, nil, "failed to get volume CR after waiting for requested partitions")
 			return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR after waiting for requested partitions")
@@ -329,7 +331,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// Wait for newly requested remote partitions to be created and connected
 	if requestedPartitionCount > 0 {
 		//nolint:ineffassign,staticcheck,wastedassign // even though emptyPartitions is not used, we need to assign it to avoid losing nonEmptyPartitions during future refactoring
-		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes)
+		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes, n.authenticationSecret)
 		if volumeCR == nil {
 			csilog.LogErrorS(ctx, nil, "failed to get volume CR after waiting for requested partitions")
 			return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR after waiting for requested partitions")
@@ -650,7 +652,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	mdHealthy := mdDevice != nil && mdraid.HasActiveMembers(*mdDevice)
 	if stagingDevice == "" || !mdHealthy {
 		csilog.LogInfoS(ctx, "self-healing volume staging", "stagingMounted", stagingDevice != "", "mdHealthy", mdHealthy)
-		mdDeviceName, healErr := volume.ReassembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId())
+		mdDeviceName, healErr := volume.ReassembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), n.authenticationSecret)
 		if healErr != nil {
 			csilog.LogErrorS(ctx, healErr, "failed to re-assemble MD device for self-heal")
 			return nil, healErr

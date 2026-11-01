@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -69,7 +70,8 @@ func patchStageRestagePath(t *testing.T, recordErr error) *[]string {
 			return false, nil
 		})
 	patches.ApplyFunc(volume.WaitForPartitionsConnected,
-		func(_ context.Context, _ volume.K8sVolumeGetter, _ string, _ string, _ map[string]nodeinfo.NodeInfo) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
+		func(_ context.Context, _ volume.K8sVolumeGetter, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ types.NamespacedName,
+		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
 			return nil, []blkid.DeviceInfo{remotePartition}, volumeCR
 		})
 	patches.ApplyFunc(volume.AssembleMDDevice,

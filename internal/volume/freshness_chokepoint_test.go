@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/types"
 	mountutils "k8s.io/mount-utils"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -17,11 +20,17 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-var errBumpInjected = errors.New("bump: etcd down")
+var (
+	errBumpInjected = errors.New("bump: etcd down")
+	// errSecretForbidden stands in for an authentication Secret the node
+	// cannot read while the API server is reachable.
+	errSecretForbidden = errors.New(`secrets "meshstor-csi-nvmeof-auth" is forbidden`)
+)
 
 // chokepointRecord records which destructive collaborators the choke point reached.
 type chokepointRecord struct {
@@ -42,6 +51,10 @@ func patchChokepoint(t *testing.T, volumeCR *meshstorv1.MeshStorVolume, liveDevi
 	withFakeMountPoints(t, nil)
 	patches := gomonkey.ApplyMethodFunc(&k8s.Client{}, "GetVolume",
 		func(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) { return volumeCR, nil })
+	patches.ApplyMethodFunc(&k8s.Client{}, "GetNVMeoFAuthenticationKeys",
+		func(_ context.Context, _ types.NamespacedName) (nvmeof.AuthenticationKeys, error) {
+			return tickKeys, nil
+		})
 	patches.ApplyFunc(devicecache.GetDevices,
 		func(_ context.Context) ([]blkid.DeviceInfo, error) { return liveDevices, nil })
 	patches.ApplyFunc(mdraid.Assemble,
@@ -304,7 +317,7 @@ func TestReassembleMDDeviceInheritsFence(t *testing.T) {
 			return map[string]nodeinfo.NodeInfo{}, nil
 		})
 	patches.ApplyFunc(ConnectRemotePartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 			return nil, nil, nil
 		})
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
@@ -313,8 +326,42 @@ func TestReassembleMDDeviceInheritsFence(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name)
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
 	if !errors.Is(err, ErrFreshnessFenced) {
 		t.Fatalf("self-heal must inherit the fence: err = %v", err)
+	}
+}
+
+// Without readable keys the self-heal refuses before it touches the array:
+// stopping first and then failing the reconnect would leave a healthy array
+// down until the keys return.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReassembleMDDeviceFailsClosedWithoutKeys(t *testing.T) {
+	patches := gomonkey.ApplyMethodFunc(&k8s.Client{}, "GetNVMeoFAuthenticationKeys",
+		func(_ context.Context, _ types.NamespacedName) (nvmeof.AuthenticationKeys, error) {
+			return nvmeof.AuthenticationKeys{}, errSecretForbidden
+		})
+	patches.ApplyFunc(StopMDDevicesForVolume, func(_ context.Context, _ string) error {
+		t.Fatal("stopped the array although the keys were unreadable")
+
+		return nil
+	})
+	patches.ApplyFunc(mdraid.Stop, func(_ context.Context, _ string) error {
+		t.Fatal("stopped an MD device although the keys were unreadable")
+
+		return nil
+	})
+	patches.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			t.Fatal("connected remote partitions although the keys were unreadable")
+
+			return nil, nil, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", gateVolumeCR(1, 1).Name, testAuthenticationSecret)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("self-heal without keys: err = %v, want codes.Unavailable", err)
 	}
 }

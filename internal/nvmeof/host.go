@@ -88,6 +88,11 @@ func Disconnect(ctx context.Context, subsystemNQN string) error {
 //
 //	--trsvcid / --traddr / --transport / --nqn / --hostnqn
 //	                         standard target-addressing parameters.
+//	--dhchap-secret / --dhchap-ctrl-secret
+//	                         the cluster keys: the host proves itself to
+//	                         the target, the target to the host. nvme-cli
+//	                         takes them only on argv or in a config file
+//	                         whose connect mode ignores the flags below.
 //	--nr-io-queues=16        multiple NVMe/TCP queues on one 100 GbE link
 //	                         are highly beneficial — each queue is a
 //	                         separate TCP socket + submission context.
@@ -122,7 +127,15 @@ func Disconnect(ctx context.Context, subsystemNQN string) error {
 //	                         100 Gbps is CPU-expensive and is redundant
 //	                         when the upper layer already checksums
 //	                         (e.g. PostgreSQL data_checksums=on).
-func Connect(ctx context.Context, transport, subsystemNQN, hostNQN, remoteAddress, port string) error {
+//	-v                       never: verbose libnvme prints both secrets on
+//	                         every connect. One failure path prints them
+//	                         even without it, so the output is redacted
+//	                         before it reaches the error callers log.
+func Connect(ctx context.Context, transport, subsystemNQN, hostNQN, remoteAddress, port string, keys AuthenticationKeys) error {
+	if keys == (AuthenticationKeys{}) {
+		return ErrAuthenticationKeysRequired
+	}
+
 	commandArgs := []string{
 		"nvme", "connect",
 		"--trsvcid", port,
@@ -130,6 +143,8 @@ func Connect(ctx context.Context, transport, subsystemNQN, hostNQN, remoteAddres
 		"--traddr", remoteAddress,
 		"--transport", transport,
 		"--nqn", subsystemNQN,
+		"--dhchap-secret", keys.HostKey,
+		"--dhchap-ctrl-secret", keys.ControllerKey,
 		"--nr-io-queues=16",
 		// minimal connection timeouts which work for multipath
 		"--keep-alive-tmo=1",
@@ -140,7 +155,7 @@ func Connect(ctx context.Context, transport, subsystemNQN, hostNQN, remoteAddres
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("nvme connect failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+		return fmt.Errorf("nvme connect failed: %s: %w", strings.TrimSuffix(RedactAuthenticationKeys(string(output), keys), "\n"), err)
 	}
 
 	return nil

@@ -69,7 +69,7 @@ func TestConnectRemotePartitionsSplitsByEvents(t *testing.T) {
 			remote := reconnectedRemote()
 			remote.NVMEoFNamespaceID = 2
 			patches := gomonkey.ApplyFunc(ImportPartitions,
-				func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo) error {
+				func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) error {
 					return nil
 				})
 			patches.ApplyFunc(devicecache.GetDevices,
@@ -79,7 +79,7 @@ func TestConnectRemotePartitionsSplitsByEvents(t *testing.T) {
 			t.Cleanup(patches.Reset)
 			patchExamine(t, map[string]blkid.MDSuperblock{uuidB: memberWithEvents(class.events)})
 
-			empty, nonEmpty, err := ConnectRemotePartitions(context.Background(), []meshstorv1.MeshStorVolume{*volumeCR}, "node-this", nil)
+			empty, nonEmpty, err := ConnectRemotePartitions(context.Background(), []meshstorv1.MeshStorVolume{*volumeCR}, "node-this", nil, tickKeys)
 			if err != nil {
 				t.Fatalf("ConnectRemotePartitions() err = %v", err)
 			}
@@ -123,7 +123,7 @@ func TestConnectRemotePartitionsSpareRoleIsEmpty(t *testing.T) {
 	remote := reconnectedRemote()
 	remote.NVMEoFNamespaceID = 2
 	patches := gomonkey.ApplyFunc(ImportPartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo) error {
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) error {
 			return nil
 		})
 	patches.ApplyFunc(devicecache.GetDevices,
@@ -133,7 +133,7 @@ func TestConnectRemotePartitionsSpareRoleIsEmpty(t *testing.T) {
 	t.Cleanup(patches.Reset)
 	patchExamine(t, map[string]blkid.MDSuperblock{uuidB: {Events: 42, Role: "spare", RaidDisks: 2, Copies: 2}})
 
-	empty, nonEmpty, err := ConnectRemotePartitions(context.Background(), []meshstorv1.MeshStorVolume{*volumeCR}, "node-this", nil)
+	empty, nonEmpty, err := ConnectRemotePartitions(context.Background(), []meshstorv1.MeshStorVolume{*volumeCR}, "node-this", nil, tickKeys)
 	if err != nil {
 		t.Fatalf("ConnectRemotePartitions() err = %v", err)
 	}

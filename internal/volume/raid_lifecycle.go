@@ -13,6 +13,7 @@ import (
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/types"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -473,20 +474,31 @@ func StopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, volumeLock *volu
 	return nil
 }
 
-func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeID string) (string, error) {
-	// Step 1: stop existing MD raid
+func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeID string, authenticationSecret types.NamespacedName) (string, error) {
+	// Step 1: read the authentication keys
+	// Fail closed before the stop below: a Secret that is malformed,
+	// denied or mid-rotation fails on its own with the API server
+	// reachable, and stopping the array only to refuse the reconnect
+	// afterwards would leave it down until the keys return.
+	keys, err := k8sClient.GetNVMeoFAuthenticationKeys(ctx, authenticationSecret)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "NVMe-oF authentication keys unavailable")
+		return "", status.Errorf(codes.Unavailable, "NVMe-oF authentication keys unavailable: %v", err)
+	}
+
+	// Step 2: stop existing MD raid
 	// Release any partitions still claimed by an unhealthy MD device with
 	// our MDUUID before ConnectRemotePartitions re-inspects holder state.
 	// Without this, a partition mid-recovery on the old MD would be
 	// silently dropped by the holders filter in ConnectRemotePartitions
 	// and the freshly assembled array would come up one member short.
-	err := StopMDDevicesForVolume(ctx, volumeID)
+	err = StopMDDevicesForVolume(ctx, volumeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to stop existing MD devices")
 		return "", status.Errorf(codes.Unavailable, "Failed to stop existing MD devices: %v", err)
 	}
 
-	// Step 2: connect remote partitions
+	// Step 3: connect remote partitions
 	volumeCR, wrappedErr := k8sClient.GetVolume(ctx, volumeID)
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
@@ -499,13 +511,13 @@ func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID strin
 		return "", status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
 	}
 
-	_, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, nodeID, nodes)
+	_, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, nodeID, nodes, keys)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to connect remote partitions")
 		return "", status.Errorf(codes.Unavailable, "Failed to connect remote partitions: %v", err)
 	}
 
-	// Step 3: assemble MD device
+	// Step 4: assemble MD device
 	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID")

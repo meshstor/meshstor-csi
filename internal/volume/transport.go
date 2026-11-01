@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/samber/lo"
+	"k8s.io/apimachinery/pkg/types"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -29,9 +30,11 @@ var (
 	staleDisconnectSettleTime       = 1 * time.Second
 )
 
-// K8sVolumeGetter is the subset of k8s.Client needed by WaitForPartitionsConnected.
+// K8sVolumeGetter is the subset of k8s.Client needed by WaitForPartitionsConnected:
+// the volume CR it polls and the authentication Secret every connect reads.
 type K8sVolumeGetter interface {
 	GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error)
+	GetNVMeoFAuthenticationKeys(ctx context.Context, secretName types.NamespacedName) (nvmeof.AuthenticationKeys, error)
 }
 
 //nolint:funlen // it is long, but still readable
@@ -40,8 +43,9 @@ func ConnectRemotePartitions(
 	volumeCRs []meshstorv1.MeshStorVolume,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
+	keys nvmeof.AuthenticationKeys,
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
-	err := ImportPartitions(ctx, volumeCRs, localNodeID, nodes)
+	err := ImportPartitions(ctx, volumeCRs, localNodeID, nodes, keys)
 	if err != nil {
 		return []blkid.DeviceInfo{}, []blkid.DeviceInfo{}, err
 	}
@@ -114,10 +118,13 @@ func ConnectRemotePartitions(
 }
 
 // WaitForPartitionsConnected polls until every remote member on a Ready node
-// is connected via NVMe-oF, or partitionConnectionTimeout (default 30s)
+// is connected via NVMe-oF, or partitionConnectionTimeout (60s)
 // elapses. The wait is advisory: AssembleMDDevice's gate judges freshness.
 // Returns whatever was last observed at timeout; only initial CR fetch /
-// Connect errors propagate.
+// Connect errors propagate. Every poll reads the authentication keys afresh,
+// so a Secret rotated mid-wait is never connected with a stale key; a poll
+// without readable keys connects nothing, and so does the final attempt,
+// which then returns no CR.
 //
 //nolint:funlen // it is long, but still readable
 func WaitForPartitionsConnected(
@@ -126,6 +133,7 @@ func WaitForPartitionsConnected(
 	volumeID string,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
+	authenticationSecret types.NamespacedName,
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
 	csilog.LogInfoS(ctx, "waiting for remote partitions to connect")
 	deadline := time.Now().Add(partitionConnectionTimeout)
@@ -144,8 +152,14 @@ func WaitForPartitionsConnected(
 			continue
 		}
 
+		keys, err := k8sClient.GetNVMeoFAuthenticationKeys(ctx, authenticationSecret)
+		if err != nil {
+			csilog.LogWarningS(ctx, "NVMe-oF authentication keys unavailable during partition connection wait", "error", err)
+			continue
+		}
+
 		devicecache.Invalidate(ctx)
-		emptyPartitions, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, localNodeID, nodes)
+		emptyPartitions, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, localNodeID, nodes, keys)
 		if err != nil {
 			csilog.LogWarningS(ctx, "failed to connect remote partitions during wait", "error", err)
 			return nil, nil, nil
@@ -177,8 +191,13 @@ func WaitForPartitionsConnected(
 		csilog.LogWarningS(ctx, "failed to re-fetch volume CR after timeout", "error", err)
 		return nil, nil, nil
 	}
+	keys, err := k8sClient.GetNVMeoFAuthenticationKeys(ctx, authenticationSecret)
+	if err != nil {
+		csilog.LogWarningS(ctx, "NVMe-oF authentication keys unavailable during partition connection wait", "error", err)
+		return nil, nil, nil
+	}
 	devicecache.Invalidate(ctx)
-	emptyPartitions, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, localNodeID, nodes)
+	emptyPartitions, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, localNodeID, nodes, keys)
 	if err != nil {
 		csilog.LogWarningS(ctx, "failed to connect remote partitions after timeout", "error", err)
 		return nil, nil, nil
@@ -208,6 +227,7 @@ func ImportPartitions(
 	volumeCRs []meshstorv1.MeshStorVolume,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
+	keys nvmeof.AuthenticationKeys,
 ) error {
 	// Get partitions for importing
 	partitionsForImporting := make([]nvmeof.Partition, 0)
@@ -299,6 +319,13 @@ func ImportPartitions(
 		if slices.Contains(connectedNodeIDs, partitionForImporting.RemoteNodeID) {
 			continue
 		}
+		// A connect without keys cannot authenticate, so a keyless tick attempts
+		// no connect (remotes already connected were skipped above); the next
+		// tick with keys connects.
+		subsystemQualifiedName := nvmeof.SubsystemQualifiedName(partitionForImporting.NVMEoFTransport, partitionForImporting.RemoteNodeID, localNodeID)
+		if keys == (nvmeof.AuthenticationKeys{}) && !lo.HasKey(connectedSubsystems, subsystemQualifiedName) {
+			continue
+		}
 		partitionsToConnect = append(partitionsToConnect, partitionForImporting)
 		partitionsNamesToConnect = append(partitionsNamesToConnect, nvmeof.NiceNVMEoFPartitionName(partitionForImporting))
 	}
@@ -323,12 +350,12 @@ func ImportPartitions(
 		}
 		nvmePort := nvmeof.PortForTransport(partitionForImporting.NVMEoFTransport)
 		hostNQN := nvmeof.HostQualifiedName(localNodeID)
-		err = nvmeof.Connect(ctx, partitionForImporting.NVMEoFTransport, subsystemQualifiedName, hostNQN, partitionForImporting.RemoteAddress, nvmePort)
+		err = nvmeof.Connect(ctx, partitionForImporting.NVMEoFTransport, subsystemQualifiedName, hostNQN, partitionForImporting.RemoteAddress, nvmePort, keys)
 		if err != nil {
 			if strings.Contains(err.Error(), "already connected") {
 				csilog.LogInfoS(ctx, "node already connected, rescanning subsystems", "nodeID", partitionForImporting.RemoteNodeID)
 				rescanErr := rescanSubsystemForNode(ctx, subsystemQualifiedName,
-					partitionForImporting.NVMEoFTransport, hostNQN, partitionForImporting.RemoteAddress, nvmePort)
+					partitionForImporting.NVMEoFTransport, hostNQN, partitionForImporting.RemoteAddress, nvmePort, keys)
 				if rescanErr != nil {
 					csilog.LogErrorS(ctx, rescanErr, "failed to rescan already-connected subsystem", "nodeID", partitionForImporting.RemoteNodeID)
 				}
@@ -361,6 +388,7 @@ func ImportPartitions(
 func rescanSubsystemForNode(
 	ctx context.Context, subsystemNQN string,
 	transport, hostNQN, remoteAddress, port string,
+	keys nvmeof.AuthenticationKeys,
 ) error {
 	refreshedSubsystems, err := nvmeof.ListConnectedSubsystems()
 	if err != nil {
@@ -387,5 +415,5 @@ func rescanSubsystemForNode(
 	// before attempting to reconnect.
 	time.Sleep(staleDisconnectSettleTime)
 
-	return nvmeof.Connect(ctx, transport, subsystemNQN, hostNQN, remoteAddress, port)
+	return nvmeof.Connect(ctx, transport, subsystemNQN, hostNQN, remoteAddress, port, keys)
 }

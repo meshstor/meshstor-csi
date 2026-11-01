@@ -6,32 +6,62 @@ package volume //nolint:testpackage // tests unexported helpers via public wrapp
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"k8s.io/apimachinery/pkg/types"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-var errAPIUnavailable = errors.New("api unavailable")
+var (
+	errAPIUnavailable = errors.New("api unavailable")
+	// errAlreadyConnected is nvme-cli's answer for a controller the kernel
+	// still holds although sysfs no longer lists its subsystem.
+	errAlreadyConnected = errors.New("nvme connect failed: already connected")
+)
 
 const (
 	tNodeLocal  = "node-local"
 	tNodeRemote = "node-remote"
 )
 
-// fakeVolumeGetter implements K8sVolumeGetter against a single in-memory CR.
+// tickKeys and rotatedKeys stand in for the authentication Secret's key pair
+// before and after a rotation; the stubs never parse them.
+// testAuthenticationSecret names the Secret the fakes answer for.
+//
+//nolint:gochecknoglobals // test fixture
+var (
+	tickKeys                 = nvmeof.AuthenticationKeys{HostKey: "DHHC-1:00:host-key-of-the-tick:", ControllerKey: "DHHC-1:00:controller-key-of-the-tick:"}
+	rotatedKeys              = nvmeof.AuthenticationKeys{HostKey: "DHHC-1:00:host-key-after-rotation:", ControllerKey: "DHHC-1:00:controller-key-after-rotation:"}
+	testAuthenticationSecret = types.NamespacedName{Namespace: "meshstor", Name: "meshstor-csi-nvmeof-auth"}
+)
+
+// fakeVolumeGetter implements K8sVolumeGetter against a single in-memory CR
+// and an authentication Secret answering keys or keysErr; keyReads counts the
+// Secret reads.
 type fakeVolumeGetter struct {
-	volume *meshstorv1.MeshStorVolume
+	volume   *meshstorv1.MeshStorVolume
+	keys     nvmeof.AuthenticationKeys
+	keysErr  error
+	keyReads int
 }
 
 func (f *fakeVolumeGetter) GetVolume(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) {
 	return f.volume, nil
+}
+
+func (f *fakeVolumeGetter) GetNVMeoFAuthenticationKeys(_ context.Context, _ types.NamespacedName) (nvmeof.AuthenticationKeys, error) {
+	f.keyReads++
+
+	return f.keys, f.keysErr
 }
 
 // newRemoteCR builds a never-formatted CR with one local partition (on
@@ -80,14 +110,14 @@ func TestWaitForPartitionsConnected_ReturnsAtTarget(t *testing.T) {
 	patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
 	connectCalls := 0
 	patches.ApplyFunc(ConnectRemotePartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 			connectCalls++
 			return nil, []blkid.DeviceInfo{remoteDevice}, nil
 		})
 	t.Cleanup(patches.Reset)
 
-	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, nil)
+	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, nil, testAuthenticationSecret)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -110,7 +140,7 @@ func TestWaitForPartitionsConnected_PollsUntilTargetReached(t *testing.T) {
 
 	connectCalls := 0
 	patches.ApplyFunc(ConnectRemotePartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 			connectCalls++
 			if connectCalls < 2 {
@@ -121,7 +151,7 @@ func TestWaitForPartitionsConnected_PollsUntilTargetReached(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}})
+	_, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -143,13 +173,13 @@ func TestWaitForPartitionsConnected_TimeoutReturnsDegraded(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	patches.ApplyFunc(ConnectRemotePartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 			return nil, nil, nil
 		})
 	t.Cleanup(patches.Reset)
 
-	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}})
+	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR even on timeout")
 	}
@@ -164,6 +194,10 @@ func (erroringGetter) GetVolume(_ context.Context, _ string) (*meshstorv1.MeshSt
 	return nil, errAPIUnavailable
 }
 
+func (erroringGetter) GetNVMeoFAuthenticationKeys(_ context.Context, _ types.NamespacedName) (nvmeof.AuthenticationKeys, error) {
+	return nvmeof.AuthenticationKeys{}, errAPIUnavailable
+}
+
 //nolint:paralleltest // mutates package-level timeout
 func TestWaitForPartitionsConnected_GetterErrorReturnsNilCR(t *testing.T) {
 	ctx := context.Background()
@@ -173,7 +207,7 @@ func TestWaitForPartitionsConnected_GetterErrorReturnsNilCR(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)
 
-	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, erroringGetter{}, "vol", tNodeLocal, nil)
+	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, erroringGetter{}, "vol", tNodeLocal, nil, testAuthenticationSecret)
 	if gotCR != nil || empty != nil || nonEmpty != nil {
 		t.Fatalf("expected (nil, nil, nil) when GetVolume always errors, got (%v, %v, %v)", empty, nonEmpty, gotCR)
 	}
@@ -192,7 +226,7 @@ func TestWaitForPartitionsConnected_WaitsForEveryCountedRemote(t *testing.T) {
 	patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
 	connectCalls := 0
 	patches.ApplyFunc(ConnectRemotePartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 			connectCalls++
 			if connectCalls < 3 {
@@ -203,7 +237,8 @@ func TestWaitForPartitionsConnected_WaitsForEveryCountedRemote(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, nonEmpty, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, volumeCR.Name, "node-this", map[string]nodeinfo.NodeInfo{"node-other": {Ready: true}})
+	_, nonEmpty, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, volumeCR.Name, "node-this",
+		map[string]nodeinfo.NodeInfo{"node-other": {Ready: true}}, testAuthenticationSecret)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -228,7 +263,7 @@ func TestWaitForPartitionsConnected_DoesNotStallOnReplacingLeftover(t *testing.T
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	connectCalls := 0
 	patches.ApplyFunc(ConnectRemotePartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 			connectCalls++
 
@@ -236,7 +271,8 @@ func TestWaitForPartitionsConnected_DoesNotStallOnReplacingLeftover(t *testing.T
 		})
 	t.Cleanup(patches.Reset)
 
-	_, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, volumeCR.Name, "node-this", map[string]nodeinfo.NodeInfo{"node-other": {Ready: true}})
+	_, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, volumeCR.Name, "node-this",
+		map[string]nodeinfo.NodeInfo{"node-other": {Ready: true}}, testAuthenticationSecret)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -259,7 +295,7 @@ func TestWaitForPartitionsConnected_DoesNotStallOnADeadNode(t *testing.T) {
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	connectCalls := 0
 	patches.ApplyFunc(ConnectRemotePartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 			connectCalls++
 
@@ -267,7 +303,8 @@ func TestWaitForPartitionsConnected_DoesNotStallOnADeadNode(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, volumeCR.Name, "node-this", map[string]nodeinfo.NodeInfo{"node-other": {Ready: false}})
+	_, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, volumeCR.Name, "node-this",
+		map[string]nodeinfo.NodeInfo{"node-other": {Ready: false}}, testAuthenticationSecret)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -290,7 +327,7 @@ func TestWaitForPartitionsConnected_WaitsForRequestedPartitions(t *testing.T) {
 	patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
 	connectCalls := 0
 	patches.ApplyFunc(ConnectRemotePartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 			connectCalls++
 			if connectCalls < 3 {
@@ -302,7 +339,7 @@ func TestWaitForPartitionsConnected_WaitsForRequestedPartitions(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	empty, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, "vol", tNodeLocal,
-		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}})
+		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -311,5 +348,135 @@ func TestWaitForPartitionsConnected_WaitsForRequestedPartitions(t *testing.T) {
 	}
 	if connectCalls != 3 {
 		t.Errorf("ConnectRemotePartitions calls = %d, want 3", connectCalls)
+	}
+}
+
+// A Secret rotated while NodeStage waits must not leave the remaining polls
+// connecting with the old key: every poll reads the keys afresh.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestWaitForPartitionsConnected_ReadsKeysEveryPoll(t *testing.T) {
+	getter := &fakeVolumeGetter{volume: newRemoteCR(), keys: tickKeys}
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
+	var connectedWith []nvmeof.AuthenticationKeys
+	patches.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, keys nvmeof.AuthenticationKeys,
+		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			connectedWith = append(connectedWith, keys)
+			if len(connectedWith) < 2 {
+				getter.keys = rotatedKeys
+
+				return nil, nil, nil
+			}
+
+			return nil, []blkid.DeviceInfo{remoteDevice}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	_, nonEmpty, gotCR := WaitForPartitionsConnected(context.Background(), getter, "vol", tNodeLocal,
+		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret)
+	if gotCR == nil || len(nonEmpty) != 1 {
+		t.Fatalf("got CR %v, nonEmpty=%d; want the CR and the remote copy", gotCR, len(nonEmpty))
+	}
+	if getter.keyReads != 2 {
+		t.Errorf("Secret reads = %d, want one per poll (2)", getter.keyReads)
+	}
+	if !slices.Equal(connectedWith, []nvmeof.AuthenticationKeys{tickKeys, rotatedKeys}) {
+		t.Errorf("polls connected with %v, want the keys current at each poll", connectedWith)
+	}
+}
+
+// Without readable keys no connect is attempted, neither while polling nor
+// after the deadline, and NodeStage gets no CR to assemble from.
+//
+//nolint:paralleltest // mutates package-level timeout
+func TestWaitForPartitionsConnected_NoConnectWithoutKeys(t *testing.T) {
+	getter := &fakeVolumeGetter{volume: newRemoteCR(), keysErr: errAPIUnavailable}
+	shrinkTimeoutForTest(t)
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	patches.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
+		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			t.Fatal("connected remote partitions without readable keys")
+
+			return nil, nil, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	empty, nonEmpty, gotCR := WaitForPartitionsConnected(context.Background(), getter, "vol", tNodeLocal,
+		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret)
+	if gotCR != nil || empty != nil || nonEmpty != nil {
+		t.Fatalf("expected (nil, nil, nil) without keys, got (%v, %v, %v)", empty, nonEmpty, gotCR)
+	}
+	if getter.keyReads < 2 {
+		t.Errorf("Secret reads = %d, want the polls and the deadline attempt to read it", getter.keyReads)
+	}
+}
+
+// importNodes places tNodeLocal and tNodeRemote on one TCP network, so the
+// remote member of newRemoteCR has a path to connect over.
+func importNodes() map[string]nodeinfo.NodeInfo {
+	return map[string]nodeinfo.NodeInfo{
+		tNodeLocal:  {NodeID: tNodeLocal, TCPAddresses: "10.0.0.1", Ready: true},
+		tNodeRemote: {NodeID: tNodeRemote, TCPAddresses: "10.0.0.2", Ready: true},
+	}
+}
+
+// patchImportScan stubs the scans ImportPartitions starts from: nothing is
+// connected yet and no NVMe-oF device is present.
+func patchImportScan(t *testing.T) *gomonkey.Patches {
+	t.Helper()
+	patches := gomonkey.ApplyFunc(nvmeof.ListConnectedSubsystems, func() (map[string]string, error) { return map[string]string{}, nil })
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return nil, nil })
+	t.Cleanup(patches.Reset)
+
+	return patches
+}
+
+// A tick without keys leaves unconnected remotes alone: a connect could not
+// authenticate, and the next tick with keys connects them.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestImportPartitions_SkipsConnectWithoutKeys(t *testing.T) {
+	patches := patchImportScan(t)
+	patches.ApplyFunc(nvmeof.Connect, func(_ context.Context, _, _, _, _, _ string, _ nvmeof.AuthenticationKeys) error {
+		t.Fatal("connected without keys")
+
+		return nil
+	})
+
+	err := ImportPartitions(context.Background(), []meshstorv1.MeshStorVolume{*newRemoteCR()}, tNodeLocal, importNodes(), nvmeof.AuthenticationKeys{})
+	if err != nil {
+		t.Fatalf("ImportPartitions() err = %v", err)
+	}
+}
+
+// The stale-controller path disconnects and connects again; that second
+// connect must authenticate with the tick's keys too.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestImportPartitions_StaleReconnectCarriesKeys(t *testing.T) {
+	patches := patchImportScan(t)
+	var connectedWith []nvmeof.AuthenticationKeys
+	patches.ApplyFunc(nvmeof.Connect, func(_ context.Context, _, _, _, _, _ string, keys nvmeof.AuthenticationKeys) error {
+		connectedWith = append(connectedWith, keys)
+		if len(connectedWith) == 1 {
+			return errAlreadyConnected
+		}
+
+		return nil
+	})
+	patches.ApplyFunc(nvmeof.Disconnect, func(_ context.Context, _ string) error { return nil })
+	patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
+
+	err := ImportPartitions(context.Background(), []meshstorv1.MeshStorVolume{*newRemoteCR()}, tNodeLocal, importNodes(), tickKeys)
+	if err != nil {
+		t.Fatalf("ImportPartitions() err = %v", err)
+	}
+	if !slices.Equal(connectedWith, []nvmeof.AuthenticationKeys{tickKeys, tickKeys}) {
+		t.Fatalf("connects carried %v, want the tick's keys on the first connect and on the reconnect", connectedWith)
 	}
 }

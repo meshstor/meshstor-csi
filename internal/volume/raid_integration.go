@@ -28,8 +28,9 @@ func AddImportedPartitions(
 	volumeCRs []meshstorv1.MeshStorVolume,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
+	keys nvmeof.AuthenticationKeys,
 ) error {
-	emptyPartitions, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, volumeCRs, localNodeID, nodes)
+	emptyPartitions, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, volumeCRs, localNodeID, nodes, keys)
 	if err != nil {
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -34,7 +35,7 @@ func patchImportPath(t *testing.T, assembleErr error) *bool {
 			return "", assembleErr
 		})
 	patches.ApplyFunc(ConnectRemotePartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 			return nil, []blkid.DeviceInfo{reconnectedRemote()}, nil
 		})
 	patches.ApplyFunc(devicecache.GetDevices,
@@ -46,7 +47,7 @@ func patchImportPath(t *testing.T, assembleErr error) *bool {
 
 func addImportedFixture(volumeLock *volumelock.Map) error {
 	return AddImportedPartitions(context.Background(), &k8s.Client{}, volumeLock,
-		[]meshstorv1.MeshStorVolume{*gateVolumeCR(1, 1)}, "node-this", nil)
+		[]meshstorv1.MeshStorVolume{*gateVolumeCR(1, 1)}, "node-this", nil, tickKeys)
 }
 
 // Positive control: with the lock free the reconnected remote reaches the
