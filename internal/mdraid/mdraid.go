@@ -371,15 +371,3 @@ func WaitForMember(ctx context.Context, mdDeviceName string, memberName string) 
 		}
 	}
 }
-
-// AddMembers adds multiple partitions to an MD device, one at a time.
-func AddMembers(ctx context.Context, deviceName string, partitionPaths []string, reAdd bool) error {
-	for _, partitionPath := range partitionPaths {
-		err := AddMember(ctx, deviceName, partitionPath, reAdd, -1)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
-}

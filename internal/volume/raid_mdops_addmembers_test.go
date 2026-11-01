@@ -24,6 +24,8 @@ const (
 	addTestNodeID = "ms-01-02"
 	column1UUID   = "77777701-aaaa-44a4-9b2a-07d927c803a7"
 	column2UUID   = "77777702-aaaa-44a4-9b2a-07d927c803a7"
+	// addTestRemoteNQN names a partition imported from node ms-03-04.
+	addTestRemoteNQN = blkid.NVMEoFSubsystemPrefix + ":tcp:ms-03-04:" + addTestNodeID
 )
 
 // addCall is one mdadm add the seat issued.
@@ -35,9 +37,8 @@ type addCall struct {
 
 // seatFixture records what AddPartitionsToMDDevice handed to mdadm.
 type seatFixture struct {
-	adds        []addCall // single AddMember calls (fresh pinned/idle adds and stale re-adds)
-	batchReAdds []string  // the non-empty path's AddMembers(reAdd=true)
-	addErr      error
+	adds   []addCall // every AddMember call: pinned adds and re-adds
+	addErr error
 }
 
 // stagedArrayView is the fresh scan the seat reads: the replicaCount=1,
@@ -60,7 +61,7 @@ func stagedArrayView(candidates ...blkid.DeviceInfo) []blkid.DeviceInfo {
 
 // patchSeat stubs the seat's collaborators: live holders per device, the media
 // reading per device (absent = a blank superblock, i.e. fresh), the fresh
-// device scan, and the two mdadm entry points.
+// device scan, and the mdadm add.
 func patchSeat(t *testing.T, view []blkid.DeviceInfo, holders map[string][]string, readings map[string]blkid.MDSuperblock) *seatFixture {
 	t.Helper()
 	fixture := &seatFixture{}
@@ -81,14 +82,6 @@ func patchSeat(t *testing.T, view []blkid.DeviceInfo, holders map[string][]strin
 		fixture.adds = append(fixture.adds, addCall{path: partitionPath, reAdd: reAdd, slot: slot})
 
 		return fixture.addErr
-	})
-	patches.ApplyFunc(mdraid.AddMembers, func(_ context.Context, _ string, partitionPaths []string, reAdd bool) error {
-		if !reAdd {
-			t.Fatalf("AddMembers called without --re-add for %v: a fresh add must be pinned through AddMember", partitionPaths)
-		}
-		fixture.batchReAdds = append(fixture.batchReAdds, partitionPaths...)
-
-		return nil
 	})
 
 	return fixture
@@ -338,20 +331,213 @@ func TestAddPartitionsToMDDevice_FailsWhenArrayIsNotInTheFreshView(t *testing.T)
 }
 
 // TestReAddPartitionsToMDDevice_ReAddsReconnectedMembers verifies a reconnected
-// member with data goes through the `mdadm --re-add` batch and never through
-// the pinned seat.
+// member with data whose saved slot is free in its column goes back with
+// `mdadm --re-add` and is never pinned.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
 func TestReAddPartitionsToMDDevice_ReAddsReconnectedMembers(t *testing.T) {
-	member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID}
-	fixture := patchSeat(t, stagedArrayView(member), nil, map[string]blkid.MDSuperblock{"nvme2n1": {Events: 42, Role: "Active device 2"}})
+	member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+	fixture := patchSeat(t, stagedArrayView(member), nil, map[string]blkid.MDSuperblock{"nvme2n1": {Events: 42, Role: "Active device 3", RaidDisks: 4, Copies: 2}})
 
 	err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
 	if err != nil {
-		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+		t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
 	}
-	if !slices.Equal(fixture.batchReAdds, []string{"/dev/nvme2n1"}) || len(fixture.adds) != 0 {
-		t.Fatalf("batch re-adds = %v, single adds = %+v; want one batch re-add only", fixture.batchReAdds, fixture.adds)
+	want := []addCall{{path: "/dev/nvme2n1", reAdd: true, slot: -1}}
+	if !slices.Equal(fixture.adds, want) {
+		t.Fatalf("adds = %+v, want only the re-add %+v", fixture.adds, want)
+	}
+}
+
+// TestReAddPartitionsToMDDevice_PinsMemberIntoItsColumnWhenItsSlotIsUnusable
+// verifies a reconnected member that cannot go back to its own saved slot is
+// pinned with `mdadm --add --slot` into a free slot of its own column. A plain
+// --re-add would let the kernel seat it in the lowest free slot of the whole
+// array, slot 1 in column 1 here; any slot other than its saved one is a full
+// rebuild either way.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_PinsMemberIntoItsColumnWhenItsSlotIsUnusable(t *testing.T) {
+	cases := []struct{ name, role string }{
+		{name: "saved slot taken", role: "Active device 2"},             // slot 2 is held by nvme0n1p2
+		{name: "saved slot in another column", role: "Active device 1"}, // slot 1 is free, but in column 1
+		{name: "no saved slot", role: "spare"},                          // holds no data, so a fresh pinned add
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+			readings := map[string]blkid.MDSuperblock{"nvme2n1": {Events: 42, Role: testCase.role, RaidDisks: 4, Copies: 2}}
+			fixture := patchSeat(t, stagedArrayView(member), nil, readings)
+
+			err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+			if err != nil {
+				t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+			}
+			want := []addCall{{path: "/dev/nvme2n1", reAdd: false, slot: 3}}
+			if !slices.Equal(fixture.adds, want) {
+				t.Fatalf("adds = %+v; want only %+v (pinned into column 2's free slot)", fixture.adds, want)
+			}
+		})
+	}
+}
+
+// TestReAddPartitionsToMDDevice_RefusesSeatBesideItsNodesCopy verifies mirror
+// anti-affinity: a reconnected member is neither re-added nor pinned while its
+// own node already holds a copy of its column (nvme0n1p2, column 2, here on
+// the member's node). Either seat would leave that node holding two copies of
+// one mirror, a single point of failure for the column.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_RefusesSeatBesideItsNodesCopy(t *testing.T) {
+	cases := []struct{ name, role string }{
+		{name: "saved slot free", role: "Active device 3"}, // a --re-add would seat it in slot 3
+		{name: "saved slot taken", role: "Active device 2"},
+		{name: "saved slot in another column", role: "Active device 1"},
+		{name: "no saved slot", role: "spare"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+			readings := map[string]blkid.MDSuperblock{"nvme2n1": {Events: 42, Role: testCase.role, RaidDisks: 4, Copies: 2}}
+			view := stagedArrayView(member)
+			view[2].NVMEoFQualifiedName = addTestRemoteNQN // column 2's member nvme0n1p2 is on the member's node
+			fixture := patchSeat(t, view, nil, readings)
+
+			err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+			if err != nil {
+				t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+			}
+			if len(fixture.adds) != 0 {
+				t.Fatalf("adds = %+v; the member must stay out beside its node's copy", fixture.adds)
+			}
+		})
+	}
+}
+
+// TestReAddPartitionsToMDDevice_RefusesMemberItsColumnCannotTake verifies a
+// member that cannot go back to its saved slot stays out when its own column
+// has no free slot (the kernel would seat it in slot 1, column 1) or no
+// in_sync member to rebuild it from.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_RefusesMemberItsColumnCannotTake(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(array *blkid.DeviceInfo)
+	}{
+		{name: "column full", setup: func(array *blkid.DeviceInfo) {
+			array.MDMembers["nvme0n1p4"] = mdraid.MemberStateInSync
+			array.MDMemberSlots["nvme0n1p4"] = 3
+		}},
+		{name: "no in_sync member in the column", setup: func(array *blkid.DeviceInfo) {
+			array.MDMembers["nvme0n1p2"] = mdraid.MemberStateSpare // column 2's only member is still rebuilding
+		}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+			readings := map[string]blkid.MDSuperblock{"nvme2n1": {Events: 42, Role: "Active device 2", RaidDisks: 4, Copies: 2}}
+			view := stagedArrayView(member)
+			testCase.setup(&view[0])
+			fixture := patchSeat(t, view, nil, readings)
+
+			err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+			if err != nil {
+				t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+			}
+			if len(fixture.adds) != 0 {
+				t.Fatalf("adds = %+v; the member must stay out", fixture.adds)
+			}
+		})
+	}
+}
+
+// TestReAddPartitionsToMDDevice_SkipsBrokenArray verifies nothing is added to
+// a broken array. md keeps the in_sync flag on a column's last member when it
+// fails, so the column still shows a member to rebuild from, but the array
+// serves no I/O: the pin would replace the reconnected member's superblock
+// with a spare's while nothing can rebuild it.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_SkipsBrokenArray(t *testing.T) {
+	member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+	readings := map[string]blkid.MDSuperblock{"nvme2n1": {Events: 42, Role: "Active device 2", RaidDisks: 4, Copies: 2}} // slot 2 taken: a pin
+	view := stagedArrayView(member)
+	view[0].MDState = mdraid.MDArrayStateBroken
+	fixture := patchSeat(t, view, nil, readings)
+
+	err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+	if err != nil {
+		t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+	}
+	if len(fixture.adds) != 0 {
+		t.Fatalf("adds = %+v although the array is broken", fixture.adds)
+	}
+}
+
+// TestReAddPartitionsToMDDevice_RefusedAddLeavesOtherMembersGoing verifies an
+// add that mdadm refuses (a pin into a sync it cannot freeze, say, or a re-add
+// the bitmap cannot complete) is logged and skipped: the next member is still
+// tried and the call does not fail.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_RefusedAddLeavesOtherMembersGoing(t *testing.T) {
+	pinned := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+	reAdded := blkid.DeviceInfo{Name: "nvme3n1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+	readings := map[string]blkid.MDSuperblock{
+		"nvme2n1": {Events: 42, Role: "Active device 2", RaidDisks: 4, Copies: 2}, // slot 2 taken: pinned into slot 3
+		"nvme3n1": {Events: 42, Role: "Active device 1", RaidDisks: 4, Copies: 2}, // slot 1 free in column 1: re-added
+	}
+	fixture := patchSeat(t, stagedArrayView(pinned, reAdded), nil, readings)
+	fixture.addErr = errors.New("mdadm refused the add") //nolint:err113 // test-only sentinel
+
+	err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{pinned, reAdded})
+	if err != nil {
+		t.Fatalf("ReAddPartitionsToMDDevice() returned error %v; a refused add must not fail the call", err)
+	}
+	wantAdds := []addCall{{path: "/dev/nvme2n1", reAdd: false, slot: 3}, {path: "/dev/nvme3n1", reAdd: true, slot: -1}}
+	if !slices.Equal(fixture.adds, wantAdds) {
+		t.Fatalf("adds = %+v; want both tried, each refused: %+v", fixture.adds, wantAdds)
+	}
+}
+
+// TestReAddPartitionsToMDDevice_RefusesReassignedName verifies a member whose
+// kernel name now resolves to a device with another partition UUID stays out:
+// mdadm would write onto the device the name resolves to now.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_RefusesReassignedName(t *testing.T) {
+	member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID}
+	live := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID}
+	readings := map[string]blkid.MDSuperblock{"nvme2n1": {Events: 42, Role: "Active device 3", RaidDisks: 4, Copies: 2}}
+	fixture := patchSeat(t, stagedArrayView(live), nil, readings)
+
+	err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+	if err != nil {
+		t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+	}
+	if len(fixture.adds) != 0 {
+		t.Fatalf("added %+v although the name now resolves to another partition", fixture.adds)
+	}
+}
+
+// TestReAddPartitionsToMDDevice_SkipsWhenGeometryUnreadable verifies an array
+// whose geometry cannot be read never turns into a column-blind re-add.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_SkipsWhenGeometryUnreadable(t *testing.T) {
+	member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID}
+	view := stagedArrayView(member)
+	view[0].MDCopies = 0
+	readings := map[string]blkid.MDSuperblock{"nvme2n1": {Events: 42, Role: "Active device 3", RaidDisks: 4, Copies: 2}}
+	fixture := patchSeat(t, view, nil, readings)
+
+	err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+	if err != nil {
+		t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+	}
+	if len(fixture.adds) != 0 {
+		t.Fatalf("added %+v although the array geometry was unreadable", fixture.adds)
 	}
 }
 
@@ -392,13 +578,16 @@ func TestAddPartitionsToMDDevice_FreshAddsSpareRoleSuperblock(t *testing.T) {
 	}
 }
 
-// TestAddPartitionsToMDDevice_SkipsStalePartitionOutsideItsSavedSlot: the
-// kernel returns a `--re-add` to its saved slot only when that slot is free,
-// and otherwise seats it wherever it finds room. A stale partition whose saved
-// slot is taken, or lies in another column, is left to the revive.
+// TestAddPartitionsToMDDevice_PinsStalePartitionIntoItsColumnWhenItsSlotIsUnusable:
+// the kernel returns a `--re-add` to its saved slot only when that slot is
+// free, and otherwise seats it in the lowest free slot of the array. A stale
+// partition whose saved slot is taken, or lies in another column, is pinned
+// into a free slot of its own column instead (slot 1); any slot other than its
+// saved one is a full rebuild either way. The running array is ahead of it,
+// and column 1's member is on another node.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestAddPartitionsToMDDevice_SkipsStalePartitionOutsideItsSavedSlot(t *testing.T) {
+func TestAddPartitionsToMDDevice_PinsStalePartitionIntoItsColumnWhenItsSlotIsUnusable(t *testing.T) {
 	cases := []struct{ name, role string }{
 		{name: "saved slot taken", role: "Active device 0"},             // slot 0 is held by nvme0n1p1
 		{name: "saved slot in another column", role: "Active device 3"}, // slot 3 is free, but in column 2
@@ -406,7 +595,47 @@ func TestAddPartitionsToMDDevice_SkipsStalePartitionOutsideItsSavedSlot(t *testi
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			stale := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID}
-			readings := map[string]blkid.MDSuperblock{"nvme1n1p1": {Events: 42, Role: testCase.role, RaidDisks: 4, Copies: 2}}
+			readings := map[string]blkid.MDSuperblock{
+				"nvme1n1p1": {Events: 42, Role: testCase.role, RaidDisks: 4, Copies: 2},
+				"nvme0n1p1": {Events: 50, Role: "Active device 0", RaidDisks: 4, Copies: 2},
+				"nvme0n1p2": {Events: 50, Role: "Active device 2", RaidDisks: 4, Copies: 2},
+			}
+			view := stagedArrayView(stale)
+			view[1].NVMEoFQualifiedName = addTestRemoteNQN // column 1's member nvme0n1p1 is on another node
+			fixture := patchSeat(t, view, nil, readings)
+
+			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{stale}, nil)
+			if err != nil {
+				t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+			}
+			want := []addCall{{path: "/dev/nvme1n1p1", reAdd: false, slot: 1}}
+			if !slices.Equal(fixture.adds, want) {
+				t.Fatalf("adds = %+v, want %+v (pinned into column 1's free slot)", fixture.adds, want)
+			}
+		})
+	}
+}
+
+// TestAddPartitionsToMDDevice_RefusesStalePinBesideALocalCopy verifies mirror
+// anti-affinity: a stale local partition that cannot go back to its saved slot
+// is not pinned into a free slot of its column while this node already holds a
+// copy of that column (nvme0n1p1, column 1). The pin would leave the node
+// holding two copies of one mirror, a single point of failure for the column.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_RefusesStalePinBesideALocalCopy(t *testing.T) {
+	cases := []struct{ name, role string }{
+		{name: "saved slot taken", role: "Active device 0"},
+		{name: "saved slot in another column", role: "Active device 3"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			stale := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID}
+			readings := map[string]blkid.MDSuperblock{
+				"nvme1n1p1": {Events: 42, Role: testCase.role, RaidDisks: 4, Copies: 2},
+				"nvme0n1p1": {Events: 50, Role: "Active device 0", RaidDisks: 4, Copies: 2},
+				"nvme0n1p2": {Events: 50, Role: "Active device 2", RaidDisks: 4, Copies: 2},
+			}
 			fixture := patchSeat(t, stagedArrayView(stale), nil, readings)
 
 			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{stale}, nil)
@@ -414,7 +643,70 @@ func TestAddPartitionsToMDDevice_SkipsStalePartitionOutsideItsSavedSlot(t *testi
 				t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 			}
 			if len(fixture.adds) != 0 {
-				t.Fatalf("stale partition was added although its saved slot is not free in its column: adds=%+v", fixture.adds)
+				t.Fatalf("adds = %+v; the stale partition must stay out beside this node's copy", fixture.adds)
+			}
+		})
+	}
+}
+
+// TestAddPartitionsToMDDevice_RefusedStalePinDoesNotFailTheCall: mdadm can refuse
+// to pin a stale partition for good (one left over from before an expansion is
+// too small to join), and NodeStage fails when this call does. The refusal is
+// logged and the partition left to the revive.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_RefusedStalePinDoesNotFailTheCall(t *testing.T) {
+	stale := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID}
+	readings := map[string]blkid.MDSuperblock{
+		"nvme1n1p1": {Events: 42, Role: "Active device 0", RaidDisks: 4, Copies: 2}, // slot 0 is held by nvme0n1p1
+		"nvme0n1p1": {Events: 50, Role: "Active device 0", RaidDisks: 4, Copies: 2},
+		"nvme0n1p2": {Events: 50, Role: "Active device 2", RaidDisks: 4, Copies: 2},
+	}
+	view := stagedArrayView(stale)
+	view[1].NVMEoFQualifiedName = addTestRemoteNQN // column 1's member nvme0n1p1 is on another node
+	fixture := patchSeat(t, view, nil, readings)
+	fixture.addErr = errors.New("not large enough to join array") //nolint:err113 // test-only sentinel
+
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{stale}, nil)
+	if err != nil {
+		t.Fatalf("AddPartitionsToMDDevice() returned error %v; a refused pin of a stale partition must not fail the call", err)
+	}
+	want := []addCall{{path: "/dev/nvme1n1p1", reAdd: false, slot: 1}}
+	if !slices.Equal(fixture.adds, want) {
+		t.Fatalf("adds = %+v, want the one refused pin %+v", fixture.adds, want)
+	}
+}
+
+// TestAddPartitionsToMDDevice_LeavesStalePartitionTheArrayMayBeBehind: the pin
+// rebuilds over the partition, so it is refused when the running array is
+// behind it (a stale start: the partition may hold the newest data) or when
+// the comparison cannot be made. The revive reclaims it later.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_LeavesStalePartitionTheArrayMayBeBehind(t *testing.T) {
+	cases := []struct {
+		name         string
+		memberEvents int
+	}{
+		{name: "array behind the partition", memberEvents: 30},
+		{name: "array events unreadable", memberEvents: 0},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			stale := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID}
+			readings := map[string]blkid.MDSuperblock{
+				"nvme1n1p1": {Events: 42, Role: "Active device 0", RaidDisks: 4, Copies: 2}, // slot 0 is held by nvme0n1p1
+				"nvme0n1p1": {Events: testCase.memberEvents, Role: "Active device 0", RaidDisks: 4, Copies: 2},
+				"nvme0n1p2": {Events: testCase.memberEvents, Role: "Active device 2", RaidDisks: 4, Copies: 2},
+			}
+			fixture := patchSeat(t, stagedArrayView(stale), nil, readings)
+
+			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{stale}, nil)
+			if err != nil {
+				t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+			}
+			if len(fixture.adds) != 0 {
+				t.Fatalf("adds = %+v; a stale partition the array may be behind must stay out", fixture.adds)
 			}
 		})
 	}

@@ -183,10 +183,14 @@ func InterleaveMDPartitions(
 // partition stays a non-member for the join step (initiateReplaceMember),
 // which takes it only through `--replace OLD --with NEW`. A partition that
 // turns out to hold this array's data (a re-stage's stale local) is
-// `--re-add`ed to its saved slot instead, and only when that slot is free and
-// inside its column: `--re-add` fails closed where `--add` falls through to a
-// column-blind fresh add, and the kernel re-seats a taken slot wherever it
-// finds room. Anything refused is left for a later call or the revive.
+// `--re-add`ed to its saved slot when that slot is free and inside its column,
+// so the bitmap completes it; `--re-add` fails closed where `--add` would fall
+// through to a fresh add. Any other slot is a full rebuild, and the kernel
+// would seat a re-add whose slot is taken in the lowest free slot of the
+// whole array, so such a partition is pinned into a free slot of its own
+// column like a fresh one, unless the running array may be behind it or its
+// node already holds a copy of that column (two copies of one mirror on one
+// node). Anything refused is left for a later call or the revive.
 //
 //nolint:gocognit,gocyclo,funlen // one refusal per branch
 func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUUID string, mdDeviceName string, localPartitions []blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
@@ -254,12 +258,8 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 		}
 		// A spare- or faulty-role superblock holds no data and is added fresh.
 		savedSlot := superblock.GetSuperblockSlot()
-		if !superblock.IsEmpty() && savedSlot >= 0 {
-			if busy[savedSlot] || superblock.GetSuperblockColumn(mdDevice.MDRaidDisks, mdDevice.MDCopies) != yy {
-				csilog.LogWarningS(ctx, "stale partition's saved slot is taken or outside its column; the revive reclaims it", "partition", niceName, "savedSlot", savedSlot, "column", yy)
-
-				continue
-			}
+		stale := !superblock.IsEmpty() && savedSlot >= 0
+		if stale && isSavedSlotFreeInColumn(superblock, mdDevice, yy, busy) {
 			err = mdraid.AddMember(ctx, mdDeviceName, partitionPath, true, -1)
 			if err != nil {
 				csilog.LogWarningS(ctx, "re-add of stale partition refused; the revive reclaims it", "partition", niceName, "err", err.Error())
@@ -270,6 +270,25 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 			csilog.LogInfoS(ctx, "re-added stale partition to MD device", "partition", niceName, "mdDevice", mdDeviceName, "slot", savedSlot)
 
 			continue
+		}
+		// Any other slot rebuilds over the stale copy in full, so it is pinned
+		// below like a fresh partition, unless the running array may be behind
+		// it: after a stale start it may hold the newest data.
+		if stale {
+			behind, behindErr := runningArrayIsBehind(ctx, partition, mdDevice)
+			if behindErr != nil || behind {
+				csilog.LogWarningS(ctx, "stale partition's saved slot is taken or outside its column, and the running array may be behind it; the revive reclaims it",
+					"partition", niceName, "savedSlot", savedSlot, "column", yy)
+
+				continue
+			}
+			// Pinned beside a copy on its own node, that node would hold two copies of one mirror.
+			if nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, memberOwnerNode(live, localNodeID), yy, "", "") {
+				csilog.LogWarningS(ctx, "stale partition's saved slot is taken or outside its column, and its node already holds a copy of that column; not adding",
+					"partition", niceName, "savedSlot", savedSlot, "column", yy)
+
+				continue
+			}
 		}
 		if survivors[yy] == 0 {
 			csilog.LogWarningS(ctx, "no in_sync member in the partition's mirror column to rebuild from; not adding", "partition", niceName, "column", yy)
@@ -284,6 +303,11 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 		}
 		busy[slot] = true
 		err = mdraid.AddMember(ctx, mdDeviceName, partitionPath, false, slot)
+		if err != nil && stale {
+			csilog.LogWarningS(ctx, "pin of stale partition into its column refused; the revive reclaims it", "partition", niceName, "slot", slot, "err", err.Error())
+
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -294,24 +318,116 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 }
 
 // ReAddPartitionsToMDDevice returns reconnected remote members that carry the
-// array's data to the running array with `mdadm --re-add`, which the kernel
-// completes from the write-intent bitmap or refuses.
+// array's data to the running array. A member is never seated while its own
+// node already holds a copy of the column its partition UUID names (two copies
+// of one mirror on one node). A member whose saved slot is free and inside
+// that column goes back there with `mdadm --re-add`, which the kernel
+// completes from the write-intent bitmap or refuses. Any other slot is a full
+// rebuild (raid10_add_disk sets fullsync), and --re-add cannot choose it:
+// mdadm checks only that the member's descriptor number is free, and the
+// kernel seats the member in the lowest free slot of the whole array, which
+// may lie in another mirror column. Such a member is therefore pinned with
+// `mdadm --add --slot` into a free slot of its own column while that column
+// keeps an in_sync member to rebuild from; the caller has already queued a
+// member the running array is behind for reassembly, so the rebuild discards
+// only a stale copy. A member mdadm refuses, or whose column has no free slot
+// or no in_sync member, stays out: it is tried again on later calls and
+// retired once the array is fully synced.
+//
+//nolint:gocognit,gocyclo,funlen // one refusal per branch
 func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUUID string, mdDeviceName string, partitions []blkid.DeviceInfo) error {
 	members := addablePartitions(ctx, localNodeID, mdDeviceUUID, nil, partitions)
 	if len(members) == 0 {
 		return nil
 	}
-	partitionPaths := make([]string, 0, len(members))
-	partitionNames := make([]string, 0, len(members))
-	for _, member := range members {
-		partitionPaths = append(partitionPaths, filepath.Join("/dev", member.Name))
-		partitionNames = append(partitionNames, nvmeof.NicePartitionName(member, localNodeID))
-	}
-	err := mdraid.AddMembers(ctx, mdDeviceName, partitionPaths, true)
+	devicecache.Invalidate(ctx)
+	deviceByName, err := deviceInfoByName(ctx)
 	if err != nil {
 		return err
 	}
-	csilog.LogInfoS(ctx, "re-added partitions to MD device", "partitions", partitionNames)
+	mdDevice, found := deviceByName[mdDeviceName]
+	if !found || !volumeid.IsMDUUIDMatch(mdDevice.MDUUID, mdDeviceUUID) {
+		return fmt.Errorf("%w: %s is not the running array of MD UUID %s", ErrMDDeviceNotFound, mdDeviceName, mdDeviceUUID)
+	}
+	// An unreadable geometry must never read as "no column" and turn into a column-blind re-add.
+	if mdDevice.MDCopies == 0 || mdDevice.MDRaidDisks == 0 {
+		csilog.LogWarningS(ctx, "array geometry unreadable; not re-adding partitions this call", "mdDevice", mdDeviceName)
+
+		return nil
+	}
+	// A broken array keeps its in_sync flags while serving no writes: a pin
+	// would replace the member's superblock with a spare's for a rebuild that
+	// copies nothing.
+	if !mdraid.HasActiveMembers(mdDevice) {
+		csilog.LogErrorS(ctx, nil, "array has no active member or is broken; not re-adding partitions", "mdDevice", mdDeviceName)
+
+		return nil
+	}
+	stripeWidth := mdDevice.MDRaidDisks / mdDevice.MDCopies
+	survivors := presentColumnsCount(mdDevice, deviceByName, stripeWidth)
+	busy := make(map[int]bool, mdDevice.MDRaidDisks)
+	for _, slot := range mdDevice.MDMemberSlots {
+		busy[slot] = true
+	}
+	for idx := range members {
+		member := &members[idx]
+		niceName := nvmeof.NicePartitionName(*member, localNodeID)
+		partitionPath := filepath.Join("/dev", member.Name)
+		// mdadm's re-add writes onto whatever the name resolves to now.
+		live, seen := deviceByName[member.Name]
+		if !seen || live.PartitionUUID == "" || live.PartitionUUID != member.PartitionUUID {
+			csilog.LogWarningS(ctx, "partition identity is unreadable or changed since it was selected; not re-adding", "partition", niceName)
+
+			continue
+		}
+		yy, decoded := volumeid.PartitionUUIDSeq(live.PartitionUUID)
+		if !decoded || yy > stripeWidth {
+			csilog.LogErrorS(ctx, nil, "partition UUID names no mirror column of this array; not re-adding", "partition", niceName, "stripeWidth", stripeWidth)
+
+			continue
+		}
+		superblock, _ := member.ExamineMDSuperblock(ctx) // an error reads as EventsUnknown
+		if superblock.Events == blkid.EventsUnknown {
+			csilog.LogWarningS(ctx, "MD superblock unreadable; not re-adding", "partition", niceName)
+
+			continue
+		}
+		// Seated beside a copy on its own node, that node would hold two copies of one mirror.
+		if nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, memberOwnerNode(live, localNodeID), yy, "", "") {
+			csilog.LogWarningS(ctx, "reconnected member's node already holds a copy of its column; not re-adding", "partition", niceName, "column", yy)
+
+			continue
+		}
+		savedSlot := superblock.GetSuperblockSlot()
+		if isSavedSlotFreeInColumn(superblock, mdDevice, yy, busy) {
+			err = mdraid.AddMember(ctx, mdDeviceName, partitionPath, true, -1)
+			if err != nil {
+				csilog.LogWarningS(ctx, "re-add of reconnected member refused; retrying on a later call", "partition", niceName, "slot", savedSlot, "err", err.Error())
+
+				continue
+			}
+			busy[savedSlot] = true
+			csilog.LogInfoS(ctx, "re-added reconnected member to MD device", "partition", niceName, "mdDevice", mdDeviceName, "slot", savedSlot)
+
+			continue
+		}
+		slot := columnFreeSlot(mdDevice, yy, busy)
+		if slot < 0 || survivors[yy] == 0 {
+			csilog.LogWarningS(ctx, "reconnected member's saved slot is taken or outside its column, and its column has no free slot or no in_sync member; not re-adding",
+				"partition", niceName, "savedSlot", savedSlot, "column", yy)
+
+			continue
+		}
+		err = mdraid.AddMember(ctx, mdDeviceName, partitionPath, false, slot)
+		if err != nil {
+			csilog.LogWarningS(ctx, "pin of reconnected member into its column refused; retrying on a later call", "partition", niceName, "slot", slot, "err", err.Error())
+
+			continue
+		}
+		busy[slot] = true
+		csilog.LogInfoS(ctx, "pinned reconnected member into a free slot of its column for a full rebuild",
+			"partition", niceName, "mdDevice", mdDeviceName, "slot", slot, "savedSlot", savedSlot)
+	}
 
 	return nil
 }
@@ -374,6 +490,16 @@ func columnFreeSlot(mdDevice blkid.DeviceInfo, yy int, busy map[int]bool) int {
 	}
 
 	return -1
+}
+
+// isSavedSlotFreeInColumn reports whether superblock's saved slot is not busy
+// and lies inside the 1-based mirror column yy: the only slot a --re-add may
+// take, since the kernel seats a member whose saved slot is taken wherever it
+// finds room.
+func isSavedSlotFreeInColumn(superblock blkid.MDSuperblock, mdDevice blkid.DeviceInfo, yy int, busy map[int]bool) bool {
+	savedSlot := superblock.GetSuperblockSlot()
+
+	return savedSlot >= 0 && !busy[savedSlot] && superblock.GetSuperblockColumn(mdDevice.MDRaidDisks, mdDevice.MDCopies) == yy
 }
 
 // addFreshSpareSerialized adds at most ONE fresh (empty-superblock) spare to an

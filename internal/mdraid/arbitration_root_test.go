@@ -169,7 +169,7 @@ func TestRootArbitration_InterruptedRecoveryCarriesRecoveryOffset(t *testing.T) 
 	}
 	_, _ = fA.WriteString(strings.Repeat("dirty\n", 4096))
 	_ = fA.Close()
-	err = mdraid.AddMembers(ctx, "md211", []string{loopB}, false)
+	err = mdraid.AddMember(ctx, "md211", loopB, false, -1)
 	if err != nil {
 		t.Fatalf("add B: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestRootArbitration_InterruptedRecoveryCarriesRecoveryOffset(t *testing.T) 
 	// running when the 1s observation window closes (a dirty 128 MiB bitmap
 	// chunk at 500 KB/s needs minutes).
 	setSyncSpeedMax("md211", "500")
-	err = mdraid.AddMembers(ctx, "md211", []string{loopB}, true) // --re-add
+	err = mdraid.AddMember(ctx, "md211", loopB, true, -1) // --re-add
 	if err != nil {
 		t.Fatalf("re-add B: %v", err)
 	}
