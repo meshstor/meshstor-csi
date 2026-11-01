@@ -567,6 +567,10 @@ func ZeroSuperblock(ctx context.Context, partitionName string, parentName string
 // Flag rationale:
 //
 //	-f                             force overwrite of any existing signature.
+//	-K                             no discard: members are zeroed; on
+//	                               drives whose deallocated blocks need
+//	                               not read zero a discard could make
+//	                               mirror copies differ again.
 //	-s size=4096                   match NVMe 4 KiB LBA. XFS sector size is
 //	                               the atomic unit for metadata and log
 //	                               writes; aligning to device LBA
@@ -670,7 +674,7 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, stripeWidt
 	}
 
 	commandArgs := []string{
-		"mkfs.xfs", "-f",
+		"mkfs.xfs", "-f", "-K",
 		"-s", "size=4096",
 		"-b", "size=4096",
 		"-i", "size=512",

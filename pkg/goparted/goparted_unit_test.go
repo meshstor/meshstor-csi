@@ -563,6 +563,32 @@ func TestFormatXFS_KeepsOnlyTheVolumesOwnFilesystem(t *testing.T) {
 	}
 }
 
+// TestFormatXFS_PassesNoDiscard pins -K: the array is built from zeroed
+// members, and on drives whose deallocated blocks need not read zero a
+// whole-device discard could make mirror copies differ again.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestFormatXFS_PassesNoDiscard(t *testing.T) {
+	var gotArgv []string
+	patches := gomonkey.ApplyFunc(exec.CommandContext, func(_ context.Context, name string, args ...string) *exec.Cmd {
+		gotArgv = append([]string{name}, args...)
+
+		return exec.Command("true") //nolint:noctx // test double; exec.CommandContext is the patched target
+	})
+	defer patches.Reset()
+	patches.ApplyFunc(blkid.GetXFSUUID, func(context.Context, string) (string, error) { return "", nil })
+
+	_, err := FormatXFS(context.Background(), "ms-test-nonexistent", "77777770-f4bc-4070-98ec-64eef6e9f4ad", 1)
+	if err != nil {
+		t.Fatalf("FormatXFS: %v", err)
+	}
+
+	want := []string{"mkfs.xfs", "-f", "-K"}
+	if len(gotArgv) < len(want) || !reflect.DeepEqual(gotArgv[:len(want)], want) {
+		t.Fatalf("argv = %v; want it to start with %v", gotArgv, want)
+	}
+}
+
 //nolint:paralleltest // gomonkey patches process-global symbols
 func TestWaitForMDDevice_TimesOutByWallClock(t *testing.T) {
 	patches := gomonkey.NewPatches()
