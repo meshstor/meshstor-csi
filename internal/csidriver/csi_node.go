@@ -15,6 +15,7 @@ import (
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/types"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -37,6 +38,9 @@ type nodeServer struct {
 	k8sClient  *k8s.Client
 	nodeID     string
 	volumeLock volumelock.Map
+
+	// authenticationSecret names the Secret holding the NVMe-oF DH-HMAC-CHAP keys.
+	authenticationSecret types.NamespacedName
 }
 
 var _ csi.NodeServer = &nodeServer{}

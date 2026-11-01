@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -57,10 +58,14 @@ type Driver struct {
 	taskQueue  chan func()
 	stopCh     chan struct{}
 	workerDone chan struct{}
+
+	// authenticationSecret names the Secret holding the NVMe-oF DH-HMAC-CHAP
+	// keys: the controller creates it when absent, nodes read it.
+	authenticationSecret types.NamespacedName
 }
 
 // NewDriver creates a new driver.
-func NewDriver(endpoint string, nodeID string, role string) *Driver {
+func NewDriver(endpoint string, nodeID string, role string, authenticationSecret types.NamespacedName) *Driver {
 	klog.InfoS(
 		"Driver version info",
 		"driverName", DriverName,
@@ -70,12 +75,13 @@ func NewDriver(endpoint string, nodeID string, role string) *Driver {
 	)
 
 	driver := &Driver{
-		endpoint:   endpoint,
-		nodeID:     nodeID,
-		role:       role,
-		taskQueue:  make(chan func(), probeQueueSize),
-		stopCh:     make(chan struct{}),
-		workerDone: make(chan struct{}),
+		endpoint:             endpoint,
+		nodeID:               nodeID,
+		role:                 role,
+		taskQueue:            make(chan func(), probeQueueSize),
+		stopCh:               make(chan struct{}),
+		workerDone:           make(chan struct{}),
+		authenticationSecret: authenticationSecret,
 	}
 
 	go driver.runWorker()
@@ -86,10 +92,12 @@ func NewDriver(endpoint string, nodeID string, role string) *Driver {
 // NewDriverForTest constructs a Driver with a pre-built k8s client and no
 // gRPC listener — exclusively for unit tests of controller/node servers.
 func NewDriverForTest(k8sClient *k8s.Client) *Driver {
+	authenticationSecret := types.NamespacedName{Namespace: "test-namespace", Name: "test-nvmeof-auth"}
 	driver := &Driver{
-		k8sClient: k8sClient,
+		k8sClient:            k8sClient,
+		authenticationSecret: authenticationSecret,
 	}
-	driver.node = nodeServer{k8sClient: k8sClient, nodeID: "test-node"}
+	driver.node = nodeServer{k8sClient: k8sClient, nodeID: "test-node", authenticationSecret: authenticationSecret}
 	driver.controller = controllerServer{
 		k8sClient: k8sClient,
 	}
@@ -123,8 +131,9 @@ func (d *Driver) Run() error {
 	}
 
 	d.node = nodeServer{
-		k8sClient: d.k8sClient,
-		nodeID:    d.nodeID,
+		k8sClient:            d.k8sClient,
+		nodeID:               d.nodeID,
+		authenticationSecret: d.authenticationSecret,
 	}
 	d.controller = controllerServer{
 		k8sClient: d.k8sClient,
@@ -260,7 +269,8 @@ func addCacheAndLogging(ctx context.Context, request any, info *grpc.UnaryServer
 	ctx = csilog.ContextWithVolumeID(ctx, methodName, volumeID)
 	ctx = devicecache.NewContext(ctx)
 
-	// Probe is silenced here: it only enqueues ReconcileNode, whose own start/finish logs carry the meaningful duration.
+	// Probe is silenced here: it only enqueues ReconcileNode, whose own start/finish logs carry the meaningful duration,
+	// or the controller's Secret ensure, which logs a creation or a failure itself.
 	if methodName == "Probe" {
 		return handler(ctx, request)
 	}

@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -183,7 +184,8 @@ func TestSanity(t *testing.T) {
 	}
 
 	// Start the driver
-	driver := NewDriver(endpoint, testNodeID, "controller")
+	// The envtest apiserver has only its system namespaces, so the Probe's Secret ensure targets "default".
+	driver := NewDriver(endpoint, testNodeID, "controller", types.NamespacedName{Namespace: metav1.NamespaceDefault, Name: "test-nvmeof-auth"})
 	driver.k8sClient = k8s.NewClient(cli)
 	go func() {
 		err := driver.Run()

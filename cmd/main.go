@@ -9,14 +9,20 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	crlog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/meshstor/meshstor-csi/internal/csidriver"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 )
+
+// serviceAccountNamespaceFile holds the pod's own namespace; kubelet mounts it
+// next to the token the in-cluster API client needs anyway.
+const serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
 //nolint:funlen // it is just long, not complex
 func main() {
@@ -29,6 +35,8 @@ func main() {
 	version := flag.Bool("version", false, "Print the version and exit.")
 	nodeID := flag.String("nodeid", "", "Node ID")
 	role := flag.String("role", "", "Role: controller or node")
+	namespace := flag.String("namespace", "", "Namespace of the NVMe-oF authentication Secret; defaults to the pod's own namespace from the service account mount")
+	authenticationSecretName := flag.String("nvmeof-auth-secret", "", "Name of the Secret holding the NVMe-oF DH-HMAC-CHAP keys (created by the controller when absent)")
 	const defaultRelocationReserve uint = 10
 	defaultRelocationReservePercent := flag.Uint(
 		"default-relocation-reserve-percent",
@@ -75,7 +83,27 @@ func main() {
 		os.Exit(0)
 	}
 
-	driver := csidriver.NewDriver(*endpoint, *nodeID, *role)
+	// Both roles need the Secret: the controller creates it, nodes read its keys.
+	// Its namespace is the pod's own, read from the service account mount the
+	// in-cluster API client depends on anyway; --namespace overrides it for a
+	// run outside a cluster. Its name belongs to the release
+	// (<fullname>-nvmeof-auth), so no compiled-in default can be right; failing
+	// here beats nodes that refuse every export and connect for a missing Secret.
+	if *namespace == "" {
+		podNamespace, err := os.ReadFile(serviceAccountNamespaceFile)
+		if err != nil {
+			klog.Fatalf("--namespace not given and %s is unreadable: %v", serviceAccountNamespaceFile, err)
+		}
+		*namespace = strings.TrimSpace(string(podNamespace))
+		if *namespace == "" {
+			klog.Fatalf("--namespace not given and %s is empty", serviceAccountNamespaceFile)
+		}
+	}
+	if *authenticationSecretName == "" {
+		klog.Fatalln("--nvmeof-auth-secret must be provided")
+	}
+
+	driver := csidriver.NewDriver(*endpoint, *nodeID, *role, types.NamespacedName{Namespace: *namespace, Name: *authenticationSecretName})
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan)

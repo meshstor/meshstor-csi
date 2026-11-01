@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/meshstor/meshstor-csi/internal/reconciler"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 const (
@@ -54,6 +55,24 @@ func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeRe
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
 			defer cancel()
 			reconciler.ReconcileNode(ctx, d.k8sClient, d.nodeID, &d.node.volumeLock)
+		}:
+		default:
+			return nil, status.Error(codes.ResourceExhausted, "task queue is full")
+		}
+	}
+
+	// The ensure runs on the worker, not inline: the livenessprobe sidecar
+	// gives Probe one second, and API latency must not restart the controller.
+	// Repeating it every probe recreates a deleted Secret, which is how keys rotate.
+	if d.role == "controller" {
+		select {
+		case d.taskQueue <- func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
+			defer cancel()
+			_, err := d.k8sClient.EnsureNVMeoFAuthenticationSecret(ctx, d.authenticationSecret)
+			if err != nil {
+				csilog.LogErrorS(ctx, err, "failed to ensure NVMe-oF authentication Secret")
+			}
 		}:
 		default:
 			return nil, status.Error(codes.ResourceExhausted, "task queue is full")
