@@ -23,8 +23,12 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-// errRemoveNamespace stands in for a failed nvmet namespace removal.
-var errRemoveNamespace = errors.New("configfs: permission denied")
+var (
+	// errRemoveNamespace stands in for a failed nvmet namespace removal.
+	errRemoveNamespace = errors.New("configfs: permission denied")
+	// errRekey stands in for a host entry the re-key pass could not write.
+	errRekey = errors.New("configfs: host entry is not writable")
+)
 
 const (
 	exportNodeID       = "node-this"
@@ -41,12 +45,20 @@ const (
 // stale namespace must always be pruned; what happens to the locked volume's
 // namespace and export is what the tests assert. Port configuration and the
 // namespace create are stubbed, so only the glob and the removal touch disk.
+// The host entry re-key is stubbed too; calls records the order of the
+// re-key and the namespace creates.
 type exportFixture struct {
 	lockedNamespace string
 	staleNamespace  string
 	exported        []string
 	volumeCRs       []meshstorv1.MeshStorVolume
 	desired         []nvmeof.Partition
+	// keys is a valid key pair for the tick; the stubs never parse it.
+	keys         nvmeof.AuthenticationKeys
+	exportedWith []nvmeof.AuthenticationKeys
+	rekeyedWith  []nvmeof.AuthenticationKeys
+	rekeyError   error
+	calls        []string
 	// onExport runs inside the stubbed namespace create, i.e. while the pass
 	// is between its configure and prune loops for everything not yet seen.
 	onExport func()
@@ -88,12 +100,22 @@ func newExportFixture(t *testing.T) *exportFixture {
 	staleCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{{NodeID: exportNodeID, PartitionUUID: exportStaleUUID, NVMEoFNamespaceID: 2}}
 	fixture.volumeCRs = []meshstorv1.MeshStorVolume{lockedCR, staleCR}
 	fixture.desired = []nvmeof.Partition{{RemoteNodeID: exportOwnerID, PartitionUUID: exportLockedUUID, NVMEoFNamespaceID: 1, NVMEoFTransport: network.TransportTCP}}
+	fixture.keys = nvmeof.AuthenticationKeys{HostKey: "DHHC-1:00:host-key-of-the-tick:", ControllerKey: "DHHC-1:00:controller-key-of-the-tick:"}
 
 	patches := gomonkey.ApplyFunc(volume.ConfigureExportPorts,
 		func(_ context.Context, _ nodeinfo.NodeInfo) ([]string, []string, error) { return nil, nil, nil })
+	patches.ApplyFunc(nvmeof.RekeyHostEntries,
+		func(keys nvmeof.AuthenticationKeys) (int, error) {
+			fixture.calls = append(fixture.calls, "RekeyHostEntries")
+			fixture.rekeyedWith = append(fixture.rekeyedWith, keys)
+
+			return 0, fixture.rekeyError
+		})
 	patches.ApplyFunc(nvmeof.ConfigurePartitionExport,
-		func(partition nvmeof.Partition, _ []string, _ string) (string, bool, error) {
+		func(partition nvmeof.Partition, _ []string, _ string, keys nvmeof.AuthenticationKeys) (string, bool, error) {
+			fixture.calls = append(fixture.calls, "ConfigurePartitionExport")
 			fixture.exported = append(fixture.exported, partition.PartitionUUID)
+			fixture.exportedWith = append(fixture.exportedWith, keys)
 			if fixture.onExport != nil {
 				fixture.onExport()
 			}
@@ -135,7 +157,7 @@ func TestExportPartitions_FreezesALockedVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, locks)
+	err = volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, locks, fixture.keys)
 	if err != nil {
 		t.Fatalf("export failed: %v", err)
 	}
@@ -166,7 +188,7 @@ func TestExportPartitions_FreezesAVolumeLockedDuringThePass(t *testing.T) {
 		}
 	}
 
-	err := volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, locks)
+	err := volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, locks, fixture.keys)
 	if err != nil {
 		t.Fatalf("export failed: %v", err)
 	}
@@ -185,7 +207,7 @@ func TestExportPartitions_FreezesAVolumeLockedDuringThePass(t *testing.T) {
 func TestExportPartitions_ExportsAndPrunesUnlockedVolumes(t *testing.T) {
 	fixture := newExportFixture(t)
 
-	err := volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, &volumelock.Map{})
+	err := volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, &volumelock.Map{}, fixture.keys)
 	if err != nil {
 		t.Fatalf("export failed: %v", err)
 	}
@@ -194,6 +216,85 @@ func TestExportPartitions_ExportsAndPrunesUnlockedVolumes(t *testing.T) {
 	}
 	if !pathExists(t, fixture.lockedNamespace) {
 		t.Fatal("the desired namespace was removed")
+	}
+	if pathExists(t, fixture.staleNamespace) {
+		t.Fatal("the stale namespace was not pruned")
+	}
+}
+
+// Without keys no host entry can be keyed, so nothing new is exported; an
+// export that already serves its importer stays in place, and everything
+// outside the desired set is still pruned.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_KeepsExportsWhenKeysUnavailable(t *testing.T) {
+	fixture := newExportFixture(t)
+	// The namespace the desired export really owns, where a previous tick created it.
+	desiredNamespace := nvmeof.PartitionNamespacePath(fixture.desired[0], exportNodeID)
+	err := os.MkdirAll(desiredNamespace, 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = os.WriteFile(filepath.Join(desiredNamespace, "device_path"), []byte("/dev/disk/by-partuuid/"+exportLockedUUID+"\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, &volumelock.Map{}, nvmeof.AuthenticationKeys{})
+	if err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+	if len(fixture.exported) != 0 {
+		t.Fatalf("exported %v without keys, want nothing configured", fixture.exported)
+	}
+	if len(fixture.rekeyedWith) != 0 {
+		t.Fatalf("re-keyed host entries %d times without keys, want never", len(fixture.rekeyedWith))
+	}
+	if !pathExists(t, desiredNamespace) {
+		t.Fatal("the desired partition's existing export was removed")
+	}
+	if pathExists(t, fixture.staleNamespace) {
+		t.Fatal("the stale namespace was not pruned")
+	}
+}
+
+// Every host entry on the node gets the tick's keys before any export is
+// configured, and each export is configured with those same keys.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_RekeysEveryHostEntryWithTheTickKeys(t *testing.T) {
+	fixture := newExportFixture(t)
+
+	err := volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, &volumelock.Map{}, fixture.keys)
+	if err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+	wantCalls := []string{"RekeyHostEntries", "ConfigurePartitionExport"}
+	if !slices.Equal(fixture.calls, wantCalls) {
+		t.Fatalf("calls = %v, want %v", fixture.calls, wantCalls)
+	}
+	if !slices.Equal(fixture.rekeyedWith, []nvmeof.AuthenticationKeys{fixture.keys}) {
+		t.Fatal("the re-key pass did not receive the tick's keys")
+	}
+	if !slices.Equal(fixture.exportedWith, []nvmeof.AuthenticationKeys{fixture.keys}) {
+		t.Fatal("the export was not configured with the tick's keys")
+	}
+}
+
+// One unwritable host entry must not stop every export and unexport on the
+// node: the pass logs the re-key failure and goes on.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_ContinuesWhenRekeyFails(t *testing.T) {
+	fixture := newExportFixture(t)
+	fixture.rekeyError = errors.Join(errRekey)
+
+	err := volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, &volumelock.Map{}, fixture.keys)
+	if err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+	if !slices.Equal(fixture.exported, []string{exportLockedUUID}) {
+		t.Fatalf("exported = %v, want %v", fixture.exported, []string{exportLockedUUID})
 	}
 	if pathExists(t, fixture.staleNamespace) {
 		t.Fatal("the stale namespace was not pruned")

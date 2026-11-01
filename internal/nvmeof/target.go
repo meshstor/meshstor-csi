@@ -35,6 +35,21 @@ var (
 	ErrGetCurrentWorkingDir     = errors.New("get current working directory")
 	ErrChangeWorkingDir         = errors.New("change working directory")
 	ErrNetworkAddressesNotFound = errors.New("network addresses not found")
+
+	ErrTargetAuthenticationUnsupported = errors.New("kernel lacks NVMe-oF target authentication (CONFIG_NVME_TARGET_AUTH): host entry has no dhchap_key attribute")
+	ErrHostEntryKeyless                = errors.New("host entry dhchap_key is empty")
+)
+
+const (
+	// AuthenticationKeyAttributePermission keeps the key attributes of a host
+	// entry readable by root only: configfs creates them 0644 and reading one
+	// prints the secret.
+	AuthenticationKeyAttributePermission = 0o600
+
+	hostKeyAttribute            = "dhchap_key"
+	controllerKeyAttribute      = "dhchap_ctrl_key"
+	hashAttribute               = "dhchap_hash"
+	diffieHellmanGroupAttribute = "dhchap_dhgroup"
 )
 
 // ReadConfigValue reads and trims a sysfs config file value.
@@ -141,14 +156,31 @@ func ConfigureNamespace(subsystemPath string, partitionUUID string, nvmeofNamesp
 	return namespacePath, changedDevicePath || changedDeviceNGUID || changedEnable, nil
 }
 
-// ConfigureHostAccess configures NVMe target host access for a subsystem,
-// creating the host directory and symlink. Returns true if any config changed.
-func ConfigureHostAccess(subsystemPath string, hostIdentifier string) (bool, error) {
+// ConfigureHostAccess admits one host to a subsystem. The host entry is keyed
+// before it is linked into allowed_hosts, so the host is never admitted
+// without authentication: the target authenticates only a host whose entry
+// holds a key. Returns true if any config changed.
+func ConfigureHostAccess(subsystemPath string, hostIdentifier string, keys AuthenticationKeys) (bool, error) {
+	if keys == (AuthenticationKeys{}) {
+		return false, ErrAuthenticationKeysRequired
+	}
+
+	// The kernel refuses an allowed_hosts link while any host is allowed.
+	changedAllowAnyHost, err := WriteConfigValue(filepath.Join(subsystemPath, "attr_allow_any_host"), "0")
+	if err != nil {
+		return false, err
+	}
+
 	hostQualifiedName := HostQualifiedName(hostIdentifier)
 	rootHostsPath := filepath.Join(TargetRootPath, "hosts", hostQualifiedName)
-	err := os.MkdirAll(rootHostsPath, ConfigDirectoryPermission)
+	err = os.MkdirAll(rootHostsPath, ConfigDirectoryPermission)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrCreateHostPath, err)
+	}
+
+	changedHostEntry, err := configureHostEntry(rootHostsPath, keys)
+	if err != nil {
+		return false, err
 	}
 
 	hostLinkPath := filepath.Join(subsystemPath, "allowed_hosts", hostQualifiedName)
@@ -157,12 +189,96 @@ func ConfigureHostAccess(subsystemPath string, hostIdentifier string) (bool, err
 		return false, err
 	}
 
-	changedAllowAnyHost, err := WriteConfigValue(filepath.Join(subsystemPath, "attr_allow_any_host"), "0")
+	return changedAllowAnyHost || changedHostEntry || changedSymlink, nil
+}
+
+// RekeyHostEntries applies the keys, hash and DH group to every nvmet host
+// entry on the node, not only those of the current export set: the subsystem
+// of an unexported partition keeps its allowed_hosts link and may stay linked
+// to a port, so an idle entry with a stale key would stay connectable. The
+// driver already owns nvmet on its nodes (it prunes every namespace and port
+// it did not configure), so forcing the hash and DH group on every entry is
+// consistent, not a takeover. Every entry is attempted; the per-entry errors
+// come back joined. Returns how many entries changed.
+func RekeyHostEntries(keys AuthenticationKeys) (int, error) {
+	// An empty key write clears the entry's key, which opens it to any host.
+	if keys == (AuthenticationKeys{}) {
+		return 0, ErrAuthenticationKeysRequired
+	}
+
+	hostPaths, err := filepath.Glob(filepath.Join(TargetRootPath, "hosts", "*"))
+	if err != nil {
+		return 0, err
+	}
+
+	changedCount := 0
+	entryErrors := make([]error, 0)
+	for _, hostPath := range hostPaths {
+		changed, err := configureHostEntry(hostPath, keys)
+		if err != nil {
+			entryErrors = append(entryErrors, err)
+
+			continue
+		}
+		if changed {
+			changedCount++
+		}
+	}
+
+	return changedCount, errors.Join(entryErrors...)
+}
+
+// configureHostEntry gives one nvmet host entry the keys, hash and DH group,
+// with key attributes readable by root only. A missing dhchap_key attribute
+// means the kernel cannot authenticate at all, so it fails instead of leaving
+// the entry open. Returns true if anything changed.
+func configureHostEntry(hostPath string, keys AuthenticationKeys) (bool, error) {
+	hostKeyPath := filepath.Join(hostPath, hostKeyAttribute)
+	_, err := os.Stat(hostKeyPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("%w: %s", ErrTargetAuthenticationUnsupported, hostKeyPath)
+	}
 	if err != nil {
 		return false, err
 	}
 
-	return changedSymlink || changedAllowAnyHost, nil
+	changedPermission := false
+	for _, attributePath := range []string{hostKeyPath, filepath.Join(hostPath, controllerKeyAttribute)} {
+		attributeInfo, err := os.Stat(attributePath)
+		if err != nil {
+			return false, err
+		}
+		if attributeInfo.Mode().Perm() == AuthenticationKeyAttributePermission {
+			continue
+		}
+		err = os.Chmod(attributePath, AuthenticationKeyAttributePermission)
+		if err != nil {
+			return false, err
+		}
+		changedPermission = true
+	}
+
+	changedHash, err := WriteConfigValue(filepath.Join(hostPath, hashAttribute), AuthenticationHash)
+	if err != nil {
+		return false, err
+	}
+
+	changedDiffieHellmanGroup, err := WriteConfigValue(filepath.Join(hostPath, diffieHellmanGroupAttribute), AuthenticationDiffieHellmanGroup)
+	if err != nil {
+		return false, err
+	}
+
+	changedHostKey, err := WriteConfigValue(hostKeyPath, keys.HostKey)
+	if err != nil {
+		return false, err
+	}
+
+	changedControllerKey, err := WriteConfigValue(filepath.Join(hostPath, controllerKeyAttribute), keys.ControllerKey)
+	if err != nil {
+		return false, err
+	}
+
+	return changedPermission || changedHash || changedDiffieHellmanGroup || changedHostKey || changedControllerKey, nil
 }
 
 // EnsurePortConfigured creates and configures an NVMe target port with the
@@ -238,9 +354,12 @@ func GetConfiguredPortsMap() (map[string]string, int, error) {
 }
 
 // ConfigurePartitionExport configures a single partition for NVMe-oF export:
-// creates subsystem, namespace, host access, and port symlinks.
+// creates subsystem, host access, namespace, and port symlinks. The namespace
+// is enabled and the subsystem linked to a port only once the importer's host
+// entry reads back a key: a controller created against a keyless entry stays
+// unauthenticated for its lifetime.
 // Returns the namespace path and whether any config changed.
-func ConfigurePartitionExport(partition Partition, portIDs []string, localNodeID string) (string, bool, error) {
+func ConfigurePartitionExport(partition Partition, portIDs []string, localNodeID string, keys AuthenticationKeys) (string, bool, error) {
 	partitionUUID := partition.PartitionUUID
 	if partitionUUID == "" {
 		return "", false, ErrPartitionUUIDEmpty
@@ -251,6 +370,10 @@ func ConfigurePartitionExport(partition Partition, portIDs []string, localNodeID
 		return "", false, ErrRemoteNodeIDEmpty
 	}
 
+	if keys == (AuthenticationKeys{}) {
+		return "", false, ErrAuthenticationKeysRequired
+	}
+
 	subsystemQualifiedName := fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, partition.NVMEoFTransport, localNodeID, remoteNodeID)
 	subsystemPath := filepath.Join(TargetRootPath, "subsystems", subsystemQualifiedName)
 	err := os.MkdirAll(subsystemPath, ConfigDirectoryPermission)
@@ -258,12 +381,21 @@ func ConfigurePartitionExport(partition Partition, portIDs []string, localNodeID
 		return "", false, fmt.Errorf("%w: %w", ErrCreateSubsystemPath, err)
 	}
 
-	namespacePath, changedNamespace, err := ConfigureNamespace(subsystemPath, partitionUUID, partition.NVMEoFNamespaceID)
+	changedHostAccess, err := ConfigureHostAccess(subsystemPath, remoteNodeID, keys)
 	if err != nil {
 		return "", false, err
 	}
 
-	changedHostAccess, err := ConfigureHostAccess(subsystemPath, remoteNodeID)
+	hostKeyPath := filepath.Join(TargetRootPath, "hosts", HostQualifiedName(remoteNodeID), hostKeyAttribute)
+	hostKey, err := ReadConfigValue(hostKeyPath)
+	if err != nil {
+		return "", false, err
+	}
+	if hostKey == "" {
+		return "", false, fmt.Errorf("%w: %s", ErrHostEntryKeyless, hostKeyPath)
+	}
+
+	namespacePath, changedNamespace, err := ConfigureNamespace(subsystemPath, partitionUUID, partition.NVMEoFNamespaceID)
 	if err != nil {
 		return "", false, err
 	}
@@ -281,6 +413,15 @@ func ConfigurePartitionExport(partition Partition, portIDs []string, localNodeID
 	changed := changedNamespace || changedHostAccess || changedPorts
 
 	return namespacePath, changed, nil
+}
+
+// PartitionNamespacePath returns the nvmet namespace directory that exports
+// the partition from the local node to its importer.
+func PartitionNamespacePath(partition Partition, localNodeID string) string {
+	subsystemQualifiedName := SubsystemQualifiedName(partition.NVMEoFTransport, localNodeID, partition.RemoteNodeID)
+	namespaceID := strconv.FormatUint(uint64(partition.NVMEoFNamespaceID), 10)
+
+	return filepath.Join(TargetRootPath, "subsystems", subsystemQualifiedName, "namespaces", namespaceID)
 }
 
 // RemoveNamespaceByPartitionUUID removes the nvmet namespace whose

@@ -42,13 +42,14 @@ func UnexportLocalPartitions(ctx context.Context, localPartitions []blkid.Device
 	return nil
 }
 
-//nolint:funlen // one linear pass: configure the desired exports, then prune, each gated by the frozen set
+//nolint:funlen,gocognit // one linear pass: re-key, configure the desired exports, then prune, each gated by the frozen set
 func ExportPartitions(
 	ctx context.Context,
 	partitionsForExporting []nvmeof.Partition,
 	localNode nodeinfo.NodeInfo,
 	volumeCRs []meshstorv1.MeshStorVolume,
 	volumeLock *volumelock.Map,
+	keys nvmeof.AuthenticationKeys,
 ) error {
 	partitionToVolume := make(map[string]string)
 	for _, cr := range volumeCRs {
@@ -59,6 +60,21 @@ func ExportPartitions(
 		}
 	}
 	frozen := make(map[string]bool)
+
+	// A re-key failure is logged, not returned, so a failing idle entry does
+	// not stop the exports to other importers. An entry of a partition being
+	// exported fails again inside ConfigurePartitionExport, and the
+	// pre-existing return on the first error there still ends the pass before
+	// the unexport prune below.
+	if keys != (nvmeof.AuthenticationKeys{}) {
+		rekeyedCount, err := nvmeof.RekeyHostEntries(keys)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to re-key some NVMe-oF host entries")
+		}
+		if rekeyedCount > 0 {
+			csilog.LogInfoS(ctx, "re-keyed NVMe-oF host entries", "count", rekeyedCount)
+		}
+	}
 
 	portTCPIDs, portRDMAIDs, err := ConfigureExportPorts(ctx, localNode)
 	if err != nil {
@@ -75,11 +91,19 @@ func ExportPartitions(
 
 			continue
 		}
+		// Without keys no host entry can be keyed, so nothing new is exported;
+		// keeping the namespace in the desired set stops the prune below from
+		// removing an export that already serves its importer.
+		if keys == (nvmeof.AuthenticationKeys{}) {
+			namespacePaths = append(namespacePaths, nvmeof.PartitionNamespacePath(partition, localNode.NodeID))
+
+			continue
+		}
 		portIDs := portTCPIDs
 		if partition.NVMEoFTransport == network.TransportRDMA {
 			portIDs = portRDMAIDs
 		}
-		namespacePath, changed, err := nvmeof.ConfigurePartitionExport(partition, portIDs, localNode.NodeID)
+		namespacePath, changed, err := nvmeof.ConfigurePartitionExport(partition, portIDs, localNode.NodeID, keys)
 		if err != nil {
 			return err
 		}

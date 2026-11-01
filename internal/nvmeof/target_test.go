@@ -6,8 +6,10 @@ package nvmeof_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -20,6 +22,72 @@ func setTargetRootPath(t *testing.T, path string) {
 	original := nvmeof.TargetRootPath
 	nvmeof.TargetRootPath = path
 	t.Cleanup(func() { nvmeof.TargetRootPath = original })
+}
+
+// validKeys returns a fresh key pair, as the authentication Secret holds it.
+func validKeys(t *testing.T) nvmeof.AuthenticationKeys {
+	t.Helper()
+
+	return nvmeof.AuthenticationKeys{HostKey: generateAuthenticationKey(t), ControllerKey: generateAuthenticationKey(t)}
+}
+
+// fakeHostEntry creates hosts/<hostNQN> with its four DH-HMAC-CHAP attributes
+// as configfs creates them, empty and mode 0644: configfs grows them on mkdir
+// when the kernel has CONFIG_NVME_TARGET_AUTH, a temp dir does not.
+func fakeHostEntry(t *testing.T, root string, hostNQN string) string {
+	t.Helper()
+	hostPath := filepath.Join(root, "hosts", hostNQN)
+	require.NoError(t, os.MkdirAll(hostPath, 0o750))
+	for _, attribute := range []string{"dhchap_key", "dhchap_ctrl_key", "dhchap_hash", "dhchap_dhgroup"} {
+		attributePath := filepath.Join(hostPath, attribute)
+		require.NoError(t, os.WriteFile(attributePath, nil, 0o600))
+		// Set the mode explicitly: the umask may have narrowed the create mode.
+		require.NoError(t, os.Chmod(attributePath, 0o644)) //nolint:gosec // the configfs default the driver must narrow
+	}
+
+	return hostPath
+}
+
+// makeHostEntryStale gives a host entry what a previous rotation or a manual
+// edit leaves behind: other keys, another hash and DH group, and key
+// attributes readable by every user.
+func makeHostEntryStale(t *testing.T, hostPath string) {
+	t.Helper()
+	staleKeys := validKeys(t)
+	staleValues := map[string]string{
+		"dhchap_key":      staleKeys.HostKey,
+		"dhchap_ctrl_key": staleKeys.ControllerKey,
+		"dhchap_hash":     "hmac(sha512)",
+		"dhchap_dhgroup":  "null",
+	}
+	for attribute, value := range staleValues {
+		attributePath := filepath.Join(hostPath, attribute)
+		require.NoError(t, os.WriteFile(attributePath, []byte(value+"\n"), 0o600))
+		require.NoError(t, os.Chmod(attributePath, 0o644)) //nolint:gosec // the configfs default the driver must narrow
+	}
+}
+
+// assertConfigValue fails the test unless the config file at path reads back want.
+func assertConfigValue(t *testing.T, path string, want string) {
+	t.Helper()
+	value, err := nvmeof.ReadConfigValue(path)
+	require.NoError(t, err)
+	assert.Equal(t, want, value, path)
+}
+
+// assertKeyedHostEntry fails the test unless the host entry holds the keys,
+// the required hash and DH group, and key attributes readable by root only.
+func assertKeyedHostEntry(t *testing.T, hostPath string, keys nvmeof.AuthenticationKeys) {
+	t.Helper()
+	assertConfigValue(t, filepath.Join(hostPath, "dhchap_hash"), "hmac(sha256)")
+	assertConfigValue(t, filepath.Join(hostPath, "dhchap_dhgroup"), "ffdhe3072")
+	assertConfigValue(t, filepath.Join(hostPath, "dhchap_key"), keys.HostKey)
+	assertConfigValue(t, filepath.Join(hostPath, "dhchap_ctrl_key"), keys.ControllerKey)
+	for _, attribute := range []string{"dhchap_key", "dhchap_ctrl_key"} {
+		info, err := os.Stat(filepath.Join(hostPath, attribute))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), attribute)
+	}
 }
 
 func TestReadConfigValue(t *testing.T) {
@@ -222,33 +290,130 @@ func TestConfigureNamespace(t *testing.T) {
 	assert.False(t, changed)
 }
 
-//nolint:paralleltest // tests modify TargetRootPath global
+//nolint:paralleltest,funlen // tests modify TargetRootPath global; one scenario per subtest
 func TestConfigureHostAccess(t *testing.T) {
 	dir := t.TempDir()
 	setTargetRootPath(t, dir)
+	keys := validKeys(t)
+	hostNQN := nvmeof.HostQualifiedName("remote-node")
 
 	subsystemPath := filepath.Join(dir, "subsystems", "test-subsystem")
 	err := os.MkdirAll(filepath.Join(subsystemPath, "allowed_hosts"), 0o750)
 	require.NoError(t, err)
+	hostPath := fakeHostEntry(t, dir, hostNQN)
 
-	changed, err := nvmeof.ConfigureHostAccess(subsystemPath, "remote-node")
+	changed, err := nvmeof.ConfigureHostAccess(subsystemPath, "remote-node", keys)
 	require.NoError(t, err)
 	assert.True(t, changed)
 
-	// Verify host directory was created
-	hostDir := filepath.Join(dir, "hosts", nvmeof.HostQualifiedName("remote-node"))
-	_, err = os.Stat(hostDir)
+	assertConfigValue(t, filepath.Join(subsystemPath, "attr_allow_any_host"), "0")
+	assertKeyedHostEntry(t, hostPath, keys)
+	linkTarget, err := os.Readlink(filepath.Join(subsystemPath, "allowed_hosts", hostNQN))
 	require.NoError(t, err)
-
-	// Verify attr_allow_any_host
-	val, err := nvmeof.ReadConfigValue(filepath.Join(subsystemPath, "attr_allow_any_host"))
-	require.NoError(t, err)
-	assert.Equal(t, "0", val)
+	assert.Equal(t, hostPath, linkTarget)
 
 	// Second call should be idempotent
-	changed, err = nvmeof.ConfigureHostAccess(subsystemPath, "remote-node")
+	changed, err = nvmeof.ConfigureHostAccess(subsystemPath, "remote-node", keys)
 	require.NoError(t, err)
 	assert.False(t, changed)
+
+	t.Run("zero keys", func(t *testing.T) {
+		dir := t.TempDir()
+		setTargetRootPath(t, dir)
+		subsystemPath := filepath.Join(dir, "subsystems", "test-subsystem")
+		require.NoError(t, os.MkdirAll(filepath.Join(subsystemPath, "allowed_hosts"), 0o750))
+		fakeHostEntry(t, dir, hostNQN)
+
+		_, err := nvmeof.ConfigureHostAccess(subsystemPath, "remote-node", nvmeof.AuthenticationKeys{})
+		require.ErrorIs(t, err, nvmeof.ErrAuthenticationKeysRequired)
+		assert.NoFileExists(t, filepath.Join(subsystemPath, "allowed_hosts", hostNQN))
+		assert.NoFileExists(t, filepath.Join(subsystemPath, "attr_allow_any_host"))
+	})
+
+	t.Run("kernel without target auth", func(t *testing.T) {
+		dir := t.TempDir()
+		setTargetRootPath(t, dir)
+		subsystemPath := filepath.Join(dir, "subsystems", "test-subsystem")
+		require.NoError(t, os.MkdirAll(filepath.Join(subsystemPath, "allowed_hosts"), 0o750))
+
+		_, err := nvmeof.ConfigureHostAccess(subsystemPath, "remote-node", keys)
+		require.ErrorIs(t, err, nvmeof.ErrTargetAuthenticationUnsupported)
+		assert.NoFileExists(t, filepath.Join(subsystemPath, "allowed_hosts", hostNQN))
+	})
+
+	t.Run("keys land before the link", func(t *testing.T) {
+		dir := t.TempDir()
+		setTargetRootPath(t, dir)
+		// No allowed_hosts directory, so linking the host entry fails.
+		subsystemPath := filepath.Join(dir, "subsystems", "test-subsystem")
+		require.NoError(t, os.MkdirAll(subsystemPath, 0o750))
+		hostPath := fakeHostEntry(t, dir, hostNQN)
+
+		_, err := nvmeof.ConfigureHostAccess(subsystemPath, "remote-node", keys)
+		require.ErrorIs(t, err, nvmeof.ErrCreateSymlink)
+		assertKeyedHostEntry(t, hostPath, keys)
+	})
+}
+
+// Every host entry gets the tick's keys, not only those of the current export
+// set: an idle entry with a stale key would stay connectable through a
+// subsystem that is still linked to a port.
+//
+//nolint:paralleltest // tests modify TargetRootPath global
+func TestRekeyHostEntries(t *testing.T) {
+	dir := t.TempDir()
+	setTargetRootPath(t, dir)
+	keys := validKeys(t)
+	firstHostPath := fakeHostEntry(t, dir, nvmeof.HostQualifiedName("node-a"))
+	makeHostEntryStale(t, firstHostPath)
+	secondHostPath := fakeHostEntry(t, dir, nvmeof.HostQualifiedName("node-b"))
+	makeHostEntryStale(t, secondHostPath)
+
+	count, err := nvmeof.RekeyHostEntries(keys)
+	require.NoError(t, err)
+	assert.Equal(t, 2, count)
+	assertKeyedHostEntry(t, firstHostPath, keys)
+	assertKeyedHostEntry(t, secondHostPath, keys)
+
+	count, err = nvmeof.RekeyHostEntries(keys)
+	require.NoError(t, err)
+	assert.Equal(t, 0, count)
+
+	t.Run("zero keys leave every entry keyed", func(t *testing.T) {
+		count, err := nvmeof.RekeyHostEntries(nvmeof.AuthenticationKeys{})
+		require.ErrorIs(t, err, nvmeof.ErrAuthenticationKeysRequired)
+		assert.Equal(t, 0, count)
+		assertKeyedHostEntry(t, firstHostPath, keys)
+		assertKeyedHostEntry(t, secondHostPath, keys)
+	})
+
+	t.Run("no hosts directory", func(t *testing.T) {
+		setTargetRootPath(t, t.TempDir())
+
+		count, err := nvmeof.RekeyHostEntries(keys)
+		require.NoError(t, err)
+		assert.Equal(t, 0, count)
+	})
+
+	t.Run("a failing entry does not stop the others", func(t *testing.T) {
+		// Sorts before node-a, so the pass meets the failure first.
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "hosts", nvmeof.HostQualifiedName("node-0-without-auth")), 0o750))
+		makeHostEntryStale(t, firstHostPath)
+
+		count, err := nvmeof.RekeyHostEntries(keys)
+		require.ErrorIs(t, err, nvmeof.ErrTargetAuthenticationUnsupported)
+		assert.Equal(t, 1, count)
+		assertKeyedHostEntry(t, firstHostPath, keys)
+		assertKeyedHostEntry(t, secondHostPath, keys)
+	})
+}
+
+//nolint:paralleltest // reads the TargetRootPath global other tests modify
+func TestPartitionNamespacePath(t *testing.T) {
+	partition := nvmeof.Partition{NVMEoFTransport: "tcp", RemoteNodeID: "r", NVMEoFNamespaceID: 7}
+
+	got := nvmeof.PartitionNamespacePath(partition, "l")
+	assert.Equal(t, nvmeof.TargetRootPath+"/subsystems/nqn.2025-12.io.meshstor:tcp:l:r/namespaces/7", got)
 }
 
 //nolint:paralleltest,funlen // tests modify TargetRootPath global; table-driven test
@@ -367,53 +532,89 @@ func TestGetConfiguredPortsMap(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // tests modify TargetRootPath global
+//nolint:paralleltest,funlen // tests modify TargetRootPath global; one scenario per subtest
 func TestConfigurePartitionExport(t *testing.T) {
+	keys := validKeys(t)
+	partition := nvmeof.Partition{
+		PartitionUUID:     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		RemoteNodeID:      "remote-node",
+		NVMEoFNamespaceID: 1,
+		NVMEoFTransport:   "tcp",
+	}
+	subsystemNQN := blkid.NVMEoFSubsystemPrefix + ":tcp:local-node:remote-node"
+
+	// fakeExportTree pre-creates what the kernel provides in real configfs:
+	// the port's subsystems directory, the subsystem's allowed_hosts
+	// directory and the importer's host entry attributes.
+	fakeExportTree := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		setTargetRootPath(t, dir)
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "ports", "7001", "subsystems"), 0o750))
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "subsystems", subsystemNQN, "allowed_hosts"), 0o750))
+		fakeHostEntry(t, dir, nvmeof.HostQualifiedName("remote-node"))
+
+		return dir
+	}
+
 	t.Run("empty_partition_uuid", func(t *testing.T) {
 		partition := nvmeof.Partition{PartitionUUID: "", RemoteNodeID: "node"}
-		_, _, err := nvmeof.ConfigurePartitionExport(partition, nil, "local")
+		_, _, err := nvmeof.ConfigurePartitionExport(partition, nil, "local", keys)
 		assert.ErrorIs(t, err, nvmeof.ErrPartitionUUIDEmpty)
 	})
 
 	t.Run("empty_remote_node_id", func(t *testing.T) {
 		partition := nvmeof.Partition{PartitionUUID: "uuid", RemoteNodeID: ""}
-		_, _, err := nvmeof.ConfigurePartitionExport(partition, nil, "local")
+		_, _, err := nvmeof.ConfigurePartitionExport(partition, nil, "local", keys)
 		assert.ErrorIs(t, err, nvmeof.ErrRemoteNodeIDEmpty)
 	})
 
-	t.Run("full_export_configuration", func(t *testing.T) {
+	t.Run("zero_keys", func(t *testing.T) {
 		dir := t.TempDir()
 		setTargetRootPath(t, dir)
 
-		// Pre-create port directories with subsystems subdirs
-		port1Path := filepath.Join(dir, "ports", "7001", "subsystems")
-		err := os.MkdirAll(port1Path, 0o750)
-		require.NoError(t, err)
+		_, _, err := nvmeof.ConfigurePartitionExport(partition, []string{"7001"}, "local-node", nvmeof.AuthenticationKeys{})
+		require.ErrorIs(t, err, nvmeof.ErrAuthenticationKeysRequired)
+		assert.NoDirExists(t, filepath.Join(dir, "subsystems"))
+	})
 
-		// Pre-create allowed_hosts directory in the subsystem path.
-		// In real configfs, the kernel creates this automatically when
-		// the subsystem directory is created.
-		subsystemNQN := blkid.NVMEoFSubsystemPrefix + ":tcp:local-node:remote-node"
-		subsystemPath := filepath.Join(dir, "subsystems", subsystemNQN)
-		err = os.MkdirAll(filepath.Join(subsystemPath, "allowed_hosts"), 0o750)
-		require.NoError(t, err)
+	t.Run("full_export_configuration", func(t *testing.T) {
+		dir := fakeExportTree(t)
 
-		partition := nvmeof.Partition{
-			PartitionUUID:     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-			RemoteNodeID:      "remote-node",
-			NVMEoFNamespaceID: 1,
-			NVMEoFTransport:   "tcp",
-		}
-
-		namespacePath, changed, err := nvmeof.ConfigurePartitionExport(partition, []string{"7001"}, "local-node")
+		namespacePath, changed, err := nvmeof.ConfigurePartitionExport(partition, []string{"7001"}, "local-node", keys)
 		require.NoError(t, err)
 		assert.True(t, changed)
-		assert.NotEmpty(t, namespacePath)
+		assert.Equal(t, nvmeof.PartitionNamespacePath(partition, "local-node"), namespacePath)
+		assertKeyedHostEntry(t, filepath.Join(dir, "hosts", nvmeof.HostQualifiedName("remote-node")), keys)
+		assertConfigValue(t, filepath.Join(namespacePath, "enable"), "1")
+		portLinkTarget, err := os.Readlink(filepath.Join(dir, "ports", "7001", "subsystems", subsystemNQN))
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dir, "subsystems", subsystemNQN), portLinkTarget)
 
 		// Second call should be idempotent
-		_, changed, err = nvmeof.ConfigurePartitionExport(partition, []string{"7001"}, "local-node")
+		_, changed, err = nvmeof.ConfigurePartitionExport(partition, []string{"7001"}, "local-node", keys)
 		require.NoError(t, err)
 		assert.False(t, changed)
+	})
+
+	t.Run("keyless_entry_gate", func(t *testing.T) {
+		dir := fakeExportTree(t)
+		// The importer's entry reads back without a key, whatever left it so.
+		patches := gomonkey.ApplyFunc(nvmeof.ReadConfigValue, func(path string) (string, error) {
+			if strings.HasSuffix(path, "/dhchap_key") {
+				return "", nil
+			}
+			data, err := os.ReadFile(path) //nolint:gosec // test file
+
+			return strings.TrimSpace(string(data)), err
+		})
+		t.Cleanup(patches.Reset)
+
+		_, _, err := nvmeof.ConfigurePartitionExport(partition, []string{"7001"}, "local-node", keys)
+		require.ErrorIs(t, err, nvmeof.ErrHostEntryKeyless)
+		assert.NoFileExists(t, filepath.Join(nvmeof.PartitionNamespacePath(partition, "local-node"), "enable"))
+		_, err = os.Lstat(filepath.Join(dir, "ports", "7001", "subsystems", subsystemNQN))
+		assert.ErrorIs(t, err, os.ErrNotExist, "the subsystem was linked to a port")
 	})
 }
 

@@ -95,7 +95,7 @@ func TestProbe_NodeDoesNotEnsureSecret(t *testing.T) {
 
 			return false, nil
 		})
-	patches.ApplyFunc(reconciler.ReconcileNode, func(_ context.Context, _ *k8s.Client, _ string, _ *volumelock.Map) {
+	patches.ApplyFunc(reconciler.ReconcileNode, func(_ context.Context, _ *k8s.Client, _ string, _ *volumelock.Map, _ types.NamespacedName) {
 		reconciled <- struct{}{}
 	})
 	t.Cleanup(patches.Reset)
