@@ -85,11 +85,9 @@ import (
 //	                                NVMe. For fsync-heavy OLTP n2 is
 //	                                unambiguously optimal.
 //	--assume-clean                  skip the initial resync at creation
-//	                                time. Safe here because partitions
-//	                                are either freshly carved by
-//	                                CreatePartition (zeroed before use)
-//	                                or previously wiped via
-//	                                ZeroSuperblock.
+//	                                time. Safe here because every member
+//	                                of a new array is a partition that
+//	                                was zeroed in full before use.
 //	--homehost=any                  allow assembly on any host; avoids
 //	                                foreign-array warnings when a volume
 //	                                relocates between nodes.
@@ -106,10 +104,13 @@ import (
 //	                                but before the behind-leg completes
 //	                                can lose committed data.
 //	--write-zeroes                  mdadm 4.3+ alternative to
-//	                                --assume-clean for targets that
-//	                                support NVMe WRITE ZEROES. Not used
-//	                                because not all supported targets
-//	                                implement it.
+//	                                --assume-clean: zeroes each member
+//	                                at --create. Not used: it falls back
+//	                                to writes on targets without NVMe
+//	                                WRITE ZEROES, it would run inside
+//	                                NodeStage's deadline, and it only
+//	                                covers --create. The driver zeroes
+//	                                each member before creation instead.
 //	--consistency-policy=journal    RAID5/6 only.
 //	--consistency-policy=ppl        RAID5/6 only.
 //	stripe_cache_size (sysfs)       does NOT exist for RAID1 or RAID10 —

@@ -176,9 +176,13 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 	return bestStart, bestEnd, nil
 }
 
-// createPartitionEntry adds a new GPT entry and waits for the kernel to
-// materialize its device node, holding the device write lock for the whole
+// createPartitionEntry adds a new CREATING GPT entry and waits for the kernel
+// to materialize its device node, holding the device write lock for the whole
 // span (GPT read-modify-write + partprobe/settle reprobe + superblock wipe).
+// The CREATING type is written by the same table write that creates the
+// entry, so no crash can leave an unzeroed partition that reads ready. The
+// zeroing worker zeroes the body later, outside the device lock, and flips
+// the entry to Linux RAID.
 //
 // Before it writes the entry it checks the free range against the partitions
 // the kernel serves, under the same lock, so the entry never names sectors of
@@ -250,7 +254,7 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 	gptTable.Partitions = append(gptTable.Partitions, &gpt.Partition{
 		Start: start,
 		End:   end,
-		Type:  gpt.LinuxRAID,
+		Type:  CreatingType,
 		Name:  partitionName,
 		GUID:  partitionUUID,
 		Index: nextIndex,
@@ -269,6 +273,11 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 	return ensurePartitionVisible(ctx, deviceName, partitionUUID)
 }
 
+// CreatePartition carves a new partition and returns it CREATING: its body
+// still holds whatever the reused sectors held until the zeroing worker zeroes
+// it and flips it to Linux RAID. A partition still to be zeroed is a success,
+// not an error, so a caller that tries the next drive on error never carves a
+// duplicate.
 func CreatePartition(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {
 	_, err := createPartitionEntry(ctx, deviceName, partitionUUID, partitionName, partitionSizeBytes)
 	if err != nil {
@@ -333,7 +342,9 @@ func UdevSettle(ctx context.Context) error {
 // freshly created partition, then clears any stale MD/filesystem superblock
 // left on the reused sectors. It runs UNDER the device write lock: its
 // partprobe/udev settle reprobe the parent GPT, and ZeroSuperblock flushes the
-// parent's buffers.
+// parent's buffers. It deliberately does NOT zero the partition body: the
+// zeroing worker does that later, outside the device lock, so the long zeroing
+// never serializes other GPT work on the same disk.
 //
 // The returned DeviceInfo is read BEFORE the wipe, so its MDUUID may be stale;
 // CreatePartition re-reads after the wipe to return a clean struct.

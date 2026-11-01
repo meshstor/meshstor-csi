@@ -285,7 +285,8 @@ func TestIsPartitionTableRereadError(t *testing.T) {
 // superblock left on reused sectors. A non-empty MDUUID here would get the
 // fresh partition skipped by InterleaveMDPartitions / AddPartitionsToMDDevice
 // via the IsMeshstorMDUUID + !IsMDUUIDMatch guard, leaving the MD array
-// permanently degraded.
+// permanently degraded. The re-read runs under the device read lock, so no
+// other create's table reread drops the partition node mid-read.
 //
 //nolint:paralleltest // gomonkey patches are process-global
 func TestCreatePartition_ReturnsPostWipeDeviceInfo(t *testing.T) {
@@ -312,9 +313,14 @@ func TestCreatePartition_ReturnsPostWipeDeviceInfo(t *testing.T) {
 		})
 
 	reReadCount := 0
+	reReadWithoutLock := false
 	patches.ApplyFunc(findPartitionByPartitionUUID,
 		func(_ context.Context, _ string, _ string) (*blkid.DeviceInfo, error) {
 			reReadCount++
+			if deviceMutex(parentName).TryLock() {
+				reReadWithoutLock = true
+				deviceMutex(parentName).Unlock()
+			}
 
 			return &blkid.DeviceInfo{
 				Name:          partitionName,
@@ -337,10 +343,15 @@ func TestCreatePartition_ReturnsPostWipeDeviceInfo(t *testing.T) {
 	if reReadCount != 1 {
 		t.Errorf("post-wipe re-read count = %d; want 1", reReadCount)
 	}
+	if reReadWithoutLock {
+		t.Error("the post-wipe re-read ran without the device read lock; a concurrent create's table reread can drop the new partition's node mid-read")
+	}
 }
 
 // TestEnsurePartitionVisible_WipesAndReturnsLocated pins that the under-lock
-// phase locates the new partition and wipes its superblock.
+// phase only locates the new partition and wipes its superblock: zeroing the
+// body is the zeroing worker's job, outside the device lock, so nothing long
+// runs under the write lock.
 //
 //nolint:paralleltest // gomonkey patches are process-global
 func TestEnsurePartitionVisible_WipesAndReturnsLocated(t *testing.T) {
@@ -363,8 +374,11 @@ func TestEnsurePartitionVisible_WipesAndReturnsLocated(t *testing.T) {
 
 		return nil
 	})
+	locateCount := 0
 	patches.ApplyFunc(findPartitionByPartitionUUID,
 		func(_ context.Context, _ string, _ string) (*blkid.DeviceInfo, error) {
+			locateCount++
+
 			return &blkid.DeviceInfo{Name: partitionName, ParentName: parentName, PartitionUUID: partitionUUID}, nil
 		})
 
@@ -377,6 +391,9 @@ func TestEnsurePartitionVisible_WipesAndReturnsLocated(t *testing.T) {
 	}
 	if !zeroSuperblockCalled {
 		t.Error("ensurePartitionVisible did not call ZeroSuperblock")
+	}
+	if locateCount != 1 {
+		t.Errorf("ensurePartitionVisible located the partition %d times; want 1", locateCount)
 	}
 }
 
