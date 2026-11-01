@@ -480,3 +480,36 @@ func TestImportPartitions_StaleReconnectCarriesKeys(t *testing.T) {
 		t.Fatalf("connects carried %v, want the tick's keys on the first connect and on the reconnect", connectedWith)
 	}
 }
+
+func TestIsAwaitedRemotePartition(t *testing.T) {
+	t.Parallel()
+
+	nodes := map[string]nodeinfo.NodeInfo{
+		tNodeLocal:      {NodeID: tNodeLocal, Ready: true},
+		tNodeRemote:     {NodeID: tNodeRemote, Ready: true},
+		"node-notready": {NodeID: "node-notready"},
+	}
+	tests := []struct {
+		name      string
+		partition meshstorv1.MeshStorVolumePartition
+		want      bool
+	}{
+		{name: "this node's own partition", partition: meshstorv1.MeshStorVolumePartition{NodeID: tNodeLocal, State: k8s.StateCreated}},
+		{name: "Replacing partition on a Ready node", partition: meshstorv1.MeshStorVolumePartition{NodeID: tNodeRemote, State: k8s.StateReplacing}},
+		{name: "Deleting partition on a Ready node", partition: meshstorv1.MeshStorVolumePartition{NodeID: tNodeRemote, State: k8s.StateDeleting}},
+		{name: "Unknown partition on a Ready node", partition: meshstorv1.MeshStorVolumePartition{NodeID: tNodeRemote, State: k8s.StateUnknown}},
+		{name: "partition on a NotReady node", partition: meshstorv1.MeshStorVolumePartition{NodeID: "node-notready", State: k8s.StateCreated}},
+		{name: "partition on an unknown node", partition: meshstorv1.MeshStorVolumePartition{NodeID: "node-gone", State: k8s.StateCreated}},
+		{name: "partition on a Ready remote node", partition: meshstorv1.MeshStorVolumePartition{NodeID: tNodeRemote, State: k8s.StateCreated}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := isAwaitedRemotePartition(tt.partition, tNodeLocal, nodes)
+			if got != tt.want {
+				t.Fatalf("isAwaitedRemotePartition() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

@@ -170,7 +170,7 @@ func WaitForPartitionsConnected(
 		// every stage; a copy either of them holds alone is the gate's business.
 		waitedRemoteCount := 0
 		for _, partition := range volumeCR.Status.Partitions {
-			if partition.NodeID == localNodeID || partition.State == k8s.StateReplacing || !nodes[partition.NodeID].Ready {
+			if !isAwaitedRemotePartition(partition, localNodeID, nodes) {
 				continue
 			}
 			if partition.State == k8s.StateRequested || slices.Contains(k8s.MountablePartitionStates, partition.State) {
@@ -204,6 +204,18 @@ func WaitForPartitionsConnected(
 	}
 
 	return emptyPartitions, nonEmptyPartitions, volumeCR
+}
+
+// isAwaitedRemotePartition reports whether NodeStage waits on partition
+// before it builds the array: a partition of another node that is Ready,
+// unless it is a Replacing leftover, which must not stall every stage, or a
+// Deleting or Unknown partition, which is not a member to come. The
+// connection wait and the zeroing gate share it, so the gate never refuses
+// for a member the wait passes over.
+func isAwaitedRemotePartition(partition meshstorv1.MeshStorVolumePartition, localNodeID string, nodes map[string]nodeinfo.NodeInfo) bool {
+	skippedStates := []string{k8s.StateReplacing, k8s.StateDeleting, k8s.StateUnknown}
+
+	return partition.NodeID != localNodeID && nodes[partition.NodeID].Ready && !slices.Contains(skippedStates, partition.State)
 }
 
 // LogConnectedPartitions emits the empty/non-empty partition log lines for
