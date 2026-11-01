@@ -723,3 +723,114 @@ func TestRemoveNamespaceByPartitionUUID(t *testing.T) {
 		assert.ErrorIs(t, err, nvmeof.ErrPartitionUUIDEmpty)
 	})
 }
+
+//nolint:paralleltest,funlen // tests modify TargetRootPath global; table-driven test
+func TestIsPartitionExported(t *testing.T) {
+	const exportedUUID = "77777770-aaaa-bbbb-cccc-deadbeef0000"
+
+	namespacePath := func(root string) string {
+		return filepath.Join(root, "subsystems", "test-subsys", "namespaces", "1")
+	}
+	writeExportedNamespace := func(t *testing.T, root string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(namespacePath(root), 0o750))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(namespacePath(root), "device_path"),
+			[]byte("/dev/disk/by-partuuid/"+exportedUUID+"\n"),
+			0o600,
+		))
+	}
+
+	cases := []struct {
+		name          string
+		partitionUUID string
+		setup         func(t *testing.T, root string)
+		wantExported  bool
+		wantErr       bool
+		wantErrIs     error
+	}{
+		{
+			name:          "namespace_serves_partition",
+			partitionUUID: exportedUUID,
+			setup:         writeExportedNamespace,
+			wantExported:  true,
+		},
+		{
+			// a UUID is case-insensitive: a case mismatch must not open this destructive gate
+			name:          "namespace_serves_partition_in_other_case",
+			partitionUUID: "77777770-AAAA-BBBB-CCCC-DEADBEEF0000",
+			setup:         writeExportedNamespace,
+			wantExported:  true,
+		},
+		{
+			name:          "namespace_serves_other_partition",
+			partitionUUID: "00000000-0000-0000-0000-000000000000",
+			setup:         writeExportedNamespace,
+			wantExported:  false,
+		},
+		{
+			name:          "no_subsystems_dir",
+			partitionUUID: exportedUUID,
+			setup:         func(*testing.T, string) {},
+			wantExported:  false,
+		},
+		{
+			// unknown counts as exported: an unreadable namespace may serve the partition
+			name:          "unreadable_device_path_counts_as_exported",
+			partitionUUID: exportedUUID,
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(filepath.Join(namespacePath(root), "device_path"), 0o750))
+			},
+			wantExported: true,
+			wantErr:      true,
+		},
+		{
+			// a regular file makes ReadDir fail with ENOTDIR, even as root
+			name:          "unreadable_subsystems_dir_counts_as_exported",
+			partitionUUID: exportedUUID,
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				require.NoError(t, os.WriteFile(filepath.Join(root, "subsystems"), nil, 0o600))
+			},
+			wantExported: true,
+			wantErr:      true,
+		},
+		{
+			// a regular file makes ReadDir fail with ENOTDIR, even as root
+			name:          "unreadable_namespaces_dir_counts_as_exported",
+			partitionUUID: exportedUUID,
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				subsystemPath := filepath.Join(root, "subsystems", "test-subsys")
+				require.NoError(t, os.MkdirAll(subsystemPath, 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(subsystemPath, "namespaces"), nil, 0o600))
+			},
+			wantExported: true,
+			wantErr:      true,
+		},
+		{
+			name:          "empty_uuid",
+			partitionUUID: "",
+			setup:         writeExportedNamespace,
+			wantExported:  true,
+			wantErr:       true,
+			wantErrIs:     nvmeof.ErrPartitionUUIDEmpty,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			root := t.TempDir()
+			setTargetRootPath(t, root)
+			testCase.setup(t, root)
+
+			exported, err := nvmeof.IsPartitionExported(testCase.partitionUUID)
+			assert.Equal(t, testCase.wantErr, err != nil, "err=%v", err)
+			if testCase.wantErrIs != nil {
+				require.ErrorIs(t, err, testCase.wantErrIs)
+			}
+			assert.Equal(t, testCase.wantExported, exported)
+		})
+	}
+}

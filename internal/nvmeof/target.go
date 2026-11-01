@@ -467,6 +467,56 @@ func RemoveNamespaceByPartitionUUID(partitionUUID string) (bool, error) {
 	return removed, nil
 }
 
+// IsPartitionExported reports whether an nvmet namespace has a device_path
+// that references the given partition UUID, so a caller can refuse to
+// destroy a partition a remote node may still be reading. Unknown counts as
+// exported: every error, including an unreadable subsystems or namespaces
+// directory, is returned with true, so a caller that checks only the bool
+// still fails closed. The tree is walked with os.ReadDir because
+// filepath.Glob silently skips directories it cannot read.
+//
+// A missing subsystems directory (no nvmet kernel module loaded, e.g.
+// during unit tests) means nothing is exported and returns (false, nil).
+func IsPartitionExported(partitionUUID string) (bool, error) {
+	if partitionUUID == "" {
+		return true, ErrPartitionUUIDEmpty
+	}
+
+	subsystemsPath := filepath.Join(TargetRootPath, "subsystems")
+	subsystems, err := os.ReadDir(subsystemsPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+
+	for _, subsystem := range subsystems {
+		namespacesPath := filepath.Join(subsystemsPath, subsystem.Name(), "namespaces")
+		namespaces, err := os.ReadDir(namespacesPath)
+		if err != nil {
+			return true, err
+		}
+
+		for _, namespace := range namespaces {
+			devicePath, err := ReadConfigValue(filepath.Join(namespacesPath, namespace.Name(), "device_path"))
+			// a namespace removed after the ReadDir no longer serves anything
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return true, err
+			}
+			// A UUID is case-insensitive; an exact match would fail open on a case mismatch.
+			if strings.EqualFold(filepath.Base(devicePath), partitionUUID) {
+				return true, nil
+			}
+		}
+	}
+
+	return false, nil
+}
+
 // ReenablePartitionExport disables and re-enables an NVMe-oF namespace to
 // force the target to re-read the backing device size. This is needed after
 // growing a partition — nvmet caches device geometry at enable time.
