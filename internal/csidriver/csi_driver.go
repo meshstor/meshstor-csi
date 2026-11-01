@@ -171,6 +171,10 @@ func (d *Driver) Run() error {
 	return d.grpcServer.Serve(listener)
 }
 
+// zeroingStopTimeout bounds how long Stop waits for zeroing workers to stop:
+// enough for a flip in progress to finish its GPT write.
+const zeroingStopTimeout = 10 * time.Second
+
 func (d *Driver) Stop() {
 	if d.grpcServer != nil {
 		d.grpcServer.GracefulStop()
@@ -180,6 +184,8 @@ func (d *Driver) Stop() {
 	}
 	close(d.stopCh)
 	<-d.workerDone
+	// gRPC and the reconciler are drained, so no new zeroing worker can start.
+	volume.StopZeroing(zeroingStopTimeout)
 }
 
 func ValidateVolumeCapability(volumeCapability *csi.VolumeCapability) error {

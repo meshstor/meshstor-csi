@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -355,6 +356,43 @@ func runZeroingJob(ctx context.Context, k8sClient ZeroingClient, volumeID string
 	err = PromoteZeroedPartition(ctx, k8sClient, volumeID, nodeID, partition)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to promote zeroed partition; the reconcile tick promotes it", logFields...)
+	}
+}
+
+// StopZeroing cancels every registered zeroing worker and waits for them
+// until one shared timeout, so the process exit cannot cut a worker's GPT
+// flip in half. A cancelled worker stops while queued for its drive, before
+// its next chunk, or at the flip, which re-checks the context under the
+// device lock, and leaves the partition CREATING; a flip already past that
+// check completes inside the wait. Workers still running at the deadline are
+// logged and abandoned. Call it only once nothing can start a new worker.
+func StopZeroing(timeout time.Duration) {
+	zeroingJobsMutex.Lock()
+	jobs := maps.Clone(zeroingJobs)
+	zeroingJobsMutex.Unlock()
+
+	for _, job := range jobs {
+		job.cancel()
+	}
+	waitCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	for _, job := range jobs {
+		select {
+		case <-job.done:
+		case <-waitCtx.Done():
+		}
+	}
+
+	stillRunning := make([]string, 0)
+	for partitionUUID, job := range jobs {
+		select {
+		case <-job.done:
+		default:
+			stillRunning = append(stillRunning, partitionUUID)
+		}
+	}
+	if len(stillRunning) > 0 {
+		csilog.LogWarningS(waitCtx, "zeroing workers still running at driver stop", "partitionUUIDs", stillRunning, "timeout", timeout)
 	}
 }
 

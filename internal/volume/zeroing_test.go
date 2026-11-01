@@ -1412,3 +1412,98 @@ func TestRefreshLocalPartitions(t *testing.T) {
 		}
 	})
 }
+
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestStopZeroing_CancelsRunningJobAndSkipsFlip(t *testing.T) {
+	partition := newZeroingPartition()
+	harness := newZeroingHarness(t, partition)
+	// Like the real ZeroPartitionBody between chunks: return ctx.Err() on cancel.
+	harness.set(func(h *zeroingHarness) {
+		h.zeroAwaitsCancel = true
+		h.zeroErr = context.Canceled
+	})
+	client := &fakeZeroingClient{volumeCR: newZeroingCR(zeroingSlot(partition, k8s.StateCreating))}
+
+	err := EnsureZeroing(t.Context(), client, zeroingVolumeID, zeroingNodeID, partition)
+	if err != nil {
+		t.Fatalf("EnsureZeroing() error = %v", err)
+	}
+	harness.waitForCall("zero:" + partition.Name)
+
+	StopZeroing(zeroingCallTimeout)
+
+	_, _, running := ZeroingProgress(partition.PartitionUUID)
+	if running {
+		t.Fatal("StopZeroing returned while the job was still registered")
+	}
+	if countCalls(harness.callLog(), "flip") != 0 || len(client.slotUpdates()) != 0 {
+		t.Fatalf("a cancelled job reached the flip: calls = %v, updates = %v", harness.callLog(), client.slotUpdates())
+	}
+	harness.assertClosed(partition)
+}
+
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestStopZeroing_FlipGetsTheCancelledContext(t *testing.T) {
+	// The last chunk returns just as the driver stops: the flip must get the
+	// worker's cancelled context, which the real flip checks under the device
+	// lock before any write.
+	partition := newZeroingPartition()
+	harness := newZeroingHarness(t, partition)
+	harness.set(func(h *zeroingHarness) { h.zeroAwaitsCancel = true })
+	client := &fakeZeroingClient{volumeCR: newZeroingCR(zeroingSlot(partition, k8s.StateCreating))}
+
+	err := EnsureZeroing(t.Context(), client, zeroingVolumeID, zeroingNodeID, partition)
+	if err != nil {
+		t.Fatalf("EnsureZeroing() error = %v", err)
+	}
+	harness.waitForCall("zero:" + partition.Name)
+
+	StopZeroing(zeroingCallTimeout)
+
+	want := []string{
+		"wipe:" + partition.Name,
+		"open:/dev/" + partition.Name,
+		"zero:" + partition.Name,
+		"zero-done:" + partition.Name,
+		"flip-cancelled:" + partition.PartitionUUID,
+	}
+	if !slices.Equal(harness.callLog(), want) {
+		t.Fatalf("calls = %v, want %v", harness.callLog(), want)
+	}
+	if len(client.slotUpdates()) != 0 {
+		t.Fatalf("a cancelled job promoted its slot: updates = %v", client.slotUpdates())
+	}
+	harness.assertClosed(partition)
+}
+
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestStopZeroing_ReturnsAtDeadline(t *testing.T) {
+	partition := newZeroingPartition()
+	harness := newZeroingHarness(t, partition)
+	// A chunk stuck in the kernel does not see the cancel.
+	harness.blockZero(partition)
+	client := &fakeZeroingClient{volumeCR: newZeroingCR(zeroingSlot(partition, k8s.StateCreating))}
+
+	err := EnsureZeroing(t.Context(), client, zeroingVolumeID, zeroingNodeID, partition)
+	if err != nil {
+		t.Fatalf("EnsureZeroing() error = %v", err)
+	}
+	harness.waitForCall("zero:" + partition.Name)
+
+	startTime := time.Now()
+	StopZeroing(50 * time.Millisecond)
+	elapsed := time.Since(startTime)
+	if elapsed < 50*time.Millisecond || elapsed > 500*time.Millisecond {
+		t.Fatalf("StopZeroing(50ms) returned after %s", elapsed)
+	}
+	_, _, running := ZeroingProgress(partition.PartitionUUID)
+	if !running {
+		t.Fatal("the stuck job must still be registered at the deadline")
+	}
+
+	harness.releaseZero(partition)
+	waitZeroingIdle(t, partition.PartitionUUID)
+	if countCalls(harness.callLog(), "flip:") != 0 || len(client.slotUpdates()) != 0 {
+		t.Fatalf("a job cancelled at stop flipped later: calls = %v, updates = %v", harness.callLog(), client.slotUpdates())
+	}
+}
