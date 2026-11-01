@@ -78,7 +78,7 @@ func AddImportedPartitions(
 			volumeID,
 			k8s.EffectiveSubsystem(volumeCR),
 			k8s.EffectiveBitmap(volumeCR),
-			localPartitions,
+			WithoutCreating(localPartitions),
 			partitions,
 		)
 		volumeLock.Unlock(volumeID)

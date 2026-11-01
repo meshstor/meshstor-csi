@@ -932,10 +932,13 @@ func initiateReplaceMember(
 // UUID, no live holder, not an interrupted replacement), and its superblock
 // reads as blank or as a spare or faulty role, which holds no data. This is
 // the freshness rule of AddPartitionsToMDDevice. An unreadable superblock
-// never qualifies: the partition may hold this array's data.
+// never qualifies: the partition may hold this array's data. Nor does a
+// partition whose media reads CREATING, whatever its entry says: it is not
+// zeroed yet, and a type read that failed when the entry was recorded can
+// leave it with a Created one.
 func isJoinableFreshPartition(ctx context.Context, localNodeID string, mdDeviceUUID string, mdDevice blkid.DeviceInfo, device blkid.DeviceInfo) bool {
 	_, member := mdDevice.MDMembers[device.Name]
-	if member {
+	if member || device.IsCreating() {
 		return false
 	}
 	addable := addablePartitions(ctx, localNodeID, mdDeviceUUID, nil, []blkid.DeviceInfo{device})
@@ -1294,6 +1297,7 @@ func reviveHostLocalOrphan(
 		csilog.LogErrorS(ctx, err, "failed to find local partitions for orphan revival")
 		return false, nil // non-fatal: retry next Probe
 	}
+	localPartitions = WithoutCreating(localPartitions) // a partition still zeroing is no orphan to revive
 	var device *blkid.DeviceInfo
 	for i := range localPartitions {
 		if localPartitions[i].PartitionUUID == orphan.PartitionUUID {

@@ -620,6 +620,16 @@ func RefreshLocalPartitions(ctx context.Context, partitions []blkid.DeviceInfo) 
 	return refreshed
 }
 
+// WithoutCreating returns, in order and as a new slice, the partitions whose
+// media does not read CREATING: a partition not zeroed yet must never reach
+// an MD assemble, add or revive. An unknown type is kept: leaving out a
+// member whose type read failed could assemble the array from staler copies.
+func WithoutCreating(partitions []blkid.DeviceInfo) []blkid.DeviceInfo {
+	return lo.Reject(partitions, func(partition blkid.DeviceInfo, _ int) bool {
+		return partition.IsCreating()
+	})
+}
+
 // ZeroingProgress reports how far the registered worker of partitionUUID has
 // zeroed, in percent, whether it is still queued behind another partition's
 // zero on its drive, and whether one is registered.

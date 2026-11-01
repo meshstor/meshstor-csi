@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"github.com/samber/lo"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -1505,5 +1506,35 @@ func TestStopZeroing_ReturnsAtDeadline(t *testing.T) {
 	waitZeroingIdle(t, partition.PartitionUUID)
 	if countCalls(harness.callLog(), "flip:") != 0 || len(client.slotUpdates()) != 0 {
 		t.Fatalf("a job cancelled at stop flipped later: calls = %v, updates = %v", harness.callLog(), client.slotUpdates())
+	}
+}
+
+func TestWithoutCreating(t *testing.T) {
+	t.Parallel()
+
+	ready := newZeroingPartition()
+	ready.PartitionType = zeroingLinuxRAIDType
+	creating := newZeroingPartition()
+	unknown := newZeroingPartition()
+	unknown.PartitionType = ""
+	upperCaseCreating := newZeroingPartition()
+	upperCaseCreating.PartitionType = strings.ToUpper(blkid.CreatingPartitionType)
+	secondReady := newZeroingPartition()
+	secondReady.PartitionType = zeroingLinuxRAIDType
+	partitions := []blkid.DeviceInfo{ready, creating, unknown, upperCaseCreating, secondReady}
+	original := slices.Clone(partitions)
+
+	got := WithoutCreating(partitions)
+
+	// An unknown type is not CREATING: only a positive read keeps a partition out.
+	names := func(devices []blkid.DeviceInfo) []string {
+		return lo.Map(devices, func(device blkid.DeviceInfo, _ int) string { return device.Name })
+	}
+	want := []blkid.DeviceInfo{ready, unknown, secondReady}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("WithoutCreating() = %v, want %v", names(got), names(want))
+	}
+	if !reflect.DeepEqual(partitions, original) {
+		t.Fatalf("WithoutCreating() changed its input: %v, want %v", names(partitions), names(original))
 	}
 }

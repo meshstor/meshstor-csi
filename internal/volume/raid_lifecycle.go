@@ -632,7 +632,7 @@ func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID strin
 		volumeID,
 		k8s.EffectiveSubsystem(volumeCR),
 		k8s.EffectiveBitmap(volumeCR),
-		localPartitions,
+		WithoutCreating(localPartitions),
 		nonEmptyPartitions,
 	)
 	if err != nil {

@@ -162,6 +162,54 @@ func TestInitiateReplaceMember_NeverJoinsADataBearingOrUnreadablePartition(t *te
 	}
 }
 
+// A local copy whose media reads CREATING is not zeroed yet and never a NEW,
+// whatever its entry says: a type read that failed when the entry was
+// recorded can leave such a partition with a Created entry. Only a positive
+// CREATING reading holds it; an unknown type is not CREATING, as a remote
+// copy's never reads.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_NeverJoinsAPartitionStillBeingZeroed(t *testing.T) {
+	testCases := []struct {
+		name          string
+		partitionType string
+		wantJoin      bool
+	}{
+		{name: "media reads CREATING", partitionType: blkid.CreatingPartitionType},
+		{name: "media reads ready", partitionType: zeroingLinuxRAIDType, wantJoin: true},
+		{name: "type unknown", partitionType: "", wantJoin: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR, mdDevice, deviceByName := joinArray()
+			// The local node's own fresh column-1 copy, with a Created entry, in place of node-d's.
+			delete(deviceByName, "d1")
+			deviceByName[testLocalFresh] = blkid.DeviceInfo{
+				Name: testLocalFresh, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+				PartitionUUID: testColumn1AUUID, PartitionType: testCase.partitionType, Slot: -1, Column: blkid.ColumnNone,
+			}
+			volumeCR.Status.Partitions[2] = meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, PartitionUUID: testColumn1AUUID, State: k8s.StateCreated}
+			recorder := recordReplaceMember(t, deviceByName)
+			patchJoinMedia(t, nil)
+
+			acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+			if err != nil {
+				t.Fatalf("initiateReplaceMember() err = %v", err)
+			}
+			if testCase.wantJoin {
+				if !acted || recorder.oldMember != "b1" || recorder.newMember != testLocalFresh {
+					t.Fatalf("acted=%v, --replace %q --with %q; want --replace b1 --with %s when the %s", acted, recorder.oldMember, recorder.newMember, testLocalFresh, testCase.name)
+				}
+
+				return
+			}
+			if acted || recorder.oldMember != "" || len(recorder.states) != 0 {
+				t.Fatalf("acted=%v, --replace %q --with %q, states %v; a partition whose %s must never join", acted, recorder.oldMember, recorder.newMember, recorder.states, testCase.name)
+			}
+		})
+	}
+}
+
 // A faulty candidate is never the OLD of a --replace: its slot frees soon,
 // and the pinned path fills it.
 //
