@@ -71,6 +71,7 @@ spec:
             - --endpoint=$(CSI_ENDPOINT)
             - --nodeid=$(NODE_NAME)
             - --role=controller
+            - --nvmeof-auth-secret={{ include "meshstor.nvmeofAuthSecretName" . }}
             - --default-relocation-reserve-percent={{ .Values.defaultRelocationReservePercent }}
           env:
             - name: CSI_ENDPOINT

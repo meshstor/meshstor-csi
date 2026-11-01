@@ -56,3 +56,64 @@ tests:
       - equal:
           path: spec.template.spec.serviceAccountName
           value: custom-controller-sa
+
+  - it: controller Role may create secrets and get the auth Secret
+    template: role.yaml
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content: { apiGroups: [""], resources: [secrets], verbs: [create] }
+      - documentIndex: 0
+        contains:
+          path: rules
+          content: { apiGroups: [""], resources: [secrets], resourceNames: [meshstor-csi-nvmeof-auth], verbs: [get] }
+
+  - it: node Role is restricted to the auth Secret
+    template: role.yaml
+    asserts:
+      - documentIndex: 1
+        equal: { path: kind, value: Role }
+      - documentIndex: 1
+        equal: { path: metadata.name, value: meshstor-csi-node }
+      - documentIndex: 1
+        equal:
+          path: rules[0].resourceNames[0]
+          value: meshstor-csi-nvmeof-auth
+      - documentIndex: 1
+        equal:
+          path: rules[0].verbs
+          value: [get]
+      - documentIndex: 1
+        equal:
+          path: rules
+          value:
+            - { apiGroups: [""], resources: [secrets], resourceNames: [meshstor-csi-nvmeof-auth], verbs: [get] }
+
+  - it: node RoleBinding binds the node ServiceAccount
+    template: rolebinding.yaml
+    asserts:
+      - documentIndex: 1
+        equal: { path: kind, value: RoleBinding }
+      - documentIndex: 1
+        equal: { path: roleRef.kind, value: Role }
+      - documentIndex: 1
+        equal: { path: roleRef.name, value: meshstor-csi-node }
+      - documentIndex: 1
+        equal:
+          path: subjects[0].name
+          value: meshstor-csi-node
+
+  - it: auth Secret name in the Roles follows fullnameOverride
+    set:
+      fullnameOverride: custom
+    template: role.yaml
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content: { apiGroups: [""], resources: [secrets], resourceNames: [custom-nvmeof-auth], verbs: [get] }
+      - documentIndex: 1
+        equal:
+          path: rules[0].resourceNames[0]
+          value: custom-nvmeof-auth

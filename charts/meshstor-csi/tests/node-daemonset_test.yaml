@@ -35,6 +35,12 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --role=node
 
+  - it: csi-plugin receives the auth Secret name
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --nvmeof-auth-secret=meshstor-csi-nvmeof-auth
+
   - it: host /dev volume is mounted
     asserts:
       - contains:

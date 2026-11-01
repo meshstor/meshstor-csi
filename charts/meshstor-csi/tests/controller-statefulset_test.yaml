@@ -146,6 +146,12 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --role=controller
 
+  - it: csi-plugin receives the auth Secret name
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --nvmeof-auth-secret=meshstor-csi-nvmeof-auth
+
   - it: main container does NOT run privileged by default
     asserts:
       - equal:

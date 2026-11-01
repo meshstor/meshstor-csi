@@ -113,6 +113,16 @@ node fullname.
 {{- end }}
 
 {{/*
+NVMe-oF authentication Secret name — `<fullname>-nvmeof-auth`. Passed to both
+csi-plugin containers as --nvmeof-auth-secret and named in the Roles that
+grant access to it, so the three stay in lockstep. The controller creates the
+Secret at runtime; the chart never renders it.
+*/}}
+{{- define "meshstor.nvmeofAuthSecretName" -}}
+{{- printf "%s-nvmeof-auth" (include "meshstor.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end }}
+
+{{/*
 imagePullSecrets — polymorphic helper accepting any of:
 
   imagePullSecrets: my-secret

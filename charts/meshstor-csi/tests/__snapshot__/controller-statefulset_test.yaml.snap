@@ -35,6 +35,7 @@ snapshot matches:
                 - --endpoint=$(CSI_ENDPOINT)
                 - --nodeid=$(NODE_NAME)
                 - --role=controller
+                - --nvmeof-auth-secret=meshstor-csi-nvmeof-auth
                 - --default-relocation-reserve-percent=10
               env:
                 - name: CSI_ENDPOINT
