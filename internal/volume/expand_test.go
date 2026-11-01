@@ -478,6 +478,68 @@ func TestExpandRemotePartitions_RegistersUnregisteredAtTarget(t *testing.T) { //
 	}
 }
 
+// TestExpandRemotePartitions_RegistersCreatingSpare proves the register sweep
+// records an at-target spare whose media still reads CREATING as Creating,
+// not Created: the slot says the spare is not zeroed until its worker promotes it.
+func TestExpandRemotePartitions_RegistersCreatingSpare(t *testing.T) { //nolint:paralleltest // gomonkey
+	ctx := context.Background()
+	k8sClient := &k8s.Client{}
+
+	const spareUUID = "77777701-bbbb-44a4-9b2a-07d927c803a7"
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-test-register-creating"
+	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI)
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	volumeCR.Status.Phase = k8s.PhaseExpanding
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI), NVMEoFNamespaceID: 1},
+	}
+
+	patches := gomonkey.NewPatches()
+	// Disk shows the old undersized member and an at-target spare not zeroed yet.
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p3", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, ParentName: "nvme0n1"},
+				{Name: "nvme0n1p5", PartitionUUID: spareUUID, Size: 2 << 30, ParentName: "nvme0n1", PartitionType: blkid.CreatingPartitionType},
+			}, nil
+		})
+	createCalled := false
+	patches.ApplyFunc(createExpansionPartition,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ []blkid.DeviceInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			createCalled = true
+			return nil, nil //nolint:nilnil // test stub
+		})
+	var capturedUUID string
+	var capturedState string
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeLocalPartition",
+		func(_ context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error) {
+			capturedUUID = partitionUUID
+			capturedState = state
+			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+				NodeID: nodeID, PartitionUUID: partitionUUID, State: state, Size: *resource.NewQuantity(sizeBytes, resource.BinarySI),
+			})
+
+			return volumeCR, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandRemotePartitions(ctx, k8sClient, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, nodeinfo.NodeInfo{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if createCalled {
+		t.Fatal("no create expected: an at-target partition for the slot already exists on disk")
+	}
+	if capturedUUID != spareUUID {
+		t.Fatalf("expected the CREATING spare %s to be registered, got %q", spareUUID, capturedUUID)
+	}
+	if capturedState != k8s.StateCreating {
+		t.Fatalf("expected a CREATING spare to register as %s, got %q", k8s.StateCreating, capturedState)
+	}
+}
+
 // TestExpandRemotePartitions_DoesNotReviveDeletingPartition proves the
 // register sweep never flips a StateDeleting partition back to StateCreated:
 // an at-target on-disk partition whose only CR entry is StateDeleting must be

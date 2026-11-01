@@ -109,7 +109,7 @@ func ExpandRemotePartitions(
 		updatedCR, updateErr := k8sClient.UpdateVolumeLocalPartition(
 			ctx, volumeCR, localNode.NodeID,
 			partition.PartitionUUID,
-			k8s.StateCreated,
+			k8s.LocalPartitionState(*partition),
 			int64(partition.Size), //nolint:gosec // size is always positive
 		)
 		if updateErr != nil {

@@ -5,6 +5,7 @@ package csidriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -857,9 +858,10 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 // through a check-and-progress pipeline: expand local partitions, check if
 // all partitions (local and remote) are at target size, then grow the MD
 // array and XFS filesystem. If not all partitions are ready, returns an
-// Internal error so the CO retries with exponential backoff.
+// Internal error so the CO retries with exponential backoff. An expansion
+// spare still being zeroed is a normal wait and returns Unavailable.
 //
-//nolint:funlen,cyclop,nestif // orchestration function with clear sequential steps; step 1 is one guarded block
+//nolint:funlen,cyclop,nestif,gocognit // orchestration function with clear sequential steps; step 1 is one guarded block, the zeroing wait one more branch
 func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
 		csilog.LogErrorS(ctx, nil, "Volume id not provided")
@@ -946,6 +948,10 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	}
 
 	expandErr := volume.ExpandLocalPartitions(ctx, n.k8sClient, volumeCR, localNode, targetSize)
+	if errors.Is(expandErr, volume.ErrExpansionSpareCreating) {
+		csilog.LogInfoS(ctx, "waiting for the expansion spare to finish zeroing; the CO retries the expand", "reason", expandErr.Error())
+		return nil, status.Errorf(codes.Unavailable, "Waiting for the expansion spare to finish zeroing: %v", expandErr)
+	}
 	if expandErr != nil {
 		csilog.LogErrorS(ctx, expandErr, "failed to expand local partitions")
 		return nil, status.Errorf(codes.Internal, "Failed to expand local partitions: %v", expandErr)

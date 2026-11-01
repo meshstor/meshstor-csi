@@ -262,13 +262,24 @@ func ExpandLocalPartitions(
 		updatedCR, updateErr := k8sClient.UpdateVolumeLocalPartition(
 			ctx, volumeCR, localNode.NodeID,
 			spare.PartitionUUID,
-			k8s.StateCreated,
+			k8s.LocalPartitionState(*spare),
 			int64(spare.Size), //nolint:gosec // size is always positive
 		)
 		if updateErr != nil {
 			return fmt.Errorf("failed to register expansion partition in CR: %w", updateErr)
 		}
 		volumeCR = updatedCR
+
+		// A spare not zeroed yet never joins the array: start or resume its
+		// zeroing and let the CO retry the expand once it reads ready.
+		if spare.IsCreating() {
+			err = EnsureZeroing(ctx, k8sClient, volumeCR.Name, localNode.NodeID, *spare)
+			if err != nil {
+				csilog.LogWarningS(ctx, "expansion spare not zeroed this call", "partition", nvmeof.NicePartitionName(*spare, localNode.NodeID), "error", err)
+			}
+
+			return fmt.Errorf("%w: %s", ErrExpansionSpareCreating, spare.Name)
+		}
 
 		// Only a single-copy array adds the spare first: its column keeps no
 		// other copy, so --replace has nothing to read from and the fail+remove

@@ -5,6 +5,8 @@ package volume //nolint:testpackage // tests unexported functions
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -976,6 +978,112 @@ func TestExpandLocalPartitions_RefusesAddOnDegradedArray(t *testing.T) { //nolin
 	}
 	if replaceCalled {
 		t.Fatal("ReplaceMember must NOT be called on a degraded array")
+	}
+}
+
+// TestExpandLocal_DoesNotAddCreatingSpare verifies that an expansion spare whose
+// media still reads CREATING is registered as Creating and never added to the
+// array: the call starts or resumes its zeroing and returns the retryable
+// ErrExpansionSpareCreating, even when the zeroing gate refuses it this call.
+func TestExpandLocal_DoesNotAddCreatingSpare(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-creating-spare"
+	volumeCR.Spec.ReplicaCount = 1
+	volumeCR.Spec.StripeWidth = 1
+
+	creatingSpare := blkid.DeviceInfo{
+		Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30,
+		PartitionType: blkid.CreatingPartitionType,
+	}
+	addMemberCalled := false
+	replaceCalled := false
+	ensureZeroingCount := 0
+	var registeredState string
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30, MDState: "in_sync"},
+				creatingSpare,
+			}, nil
+		})
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name:      "md0",
+				MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+			}, nil
+		})
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p1": {Name: "nvme0n1p1", MDState: "in_sync", Slot: 0, Column: 1},
+			}, nil
+		})
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			return errNoFreeSpaceForExpansion // in-place grow fails, fall through to stage-and-replace
+		})
+	patches.ApplyFunc(findOrStageExpansionSpare,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			spare := creatingSpare
+
+			return &spare, nil
+		})
+	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
+		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, state string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+			registeredState = state
+
+			return volumeCR, nil
+		})
+	patches.ApplyFunc(EnsureZeroing,
+		func(_ context.Context, _ ZeroingClient, volumeID string, nodeID string, partition blkid.DeviceInfo) error {
+			ensureZeroingCount++
+			if volumeID != volumeCR.Name || nodeID != "local" || partition.PartitionUUID != creatingSpare.PartitionUUID {
+				t.Fatalf("EnsureZeroing(%q, %q, %q), want the spare of %q on local", volumeID, nodeID, partition.PartitionUUID, volumeCR.Name)
+			}
+
+			return fmt.Errorf("%w: test refusal", ErrZeroingRefused)
+		})
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, _ int) error {
+		addMemberCalled = true
+
+		return nil
+	})
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, _ string, _ string) error {
+			replaceCalled = true
+
+			return nil
+		})
+	patches.ApplyFunc((*k8s.Client).RequestVolumePartitionStateUpdate,
+		func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
+			return nil
+		})
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+	if !errors.Is(err, ErrExpansionSpareCreating) {
+		t.Fatalf("expected ErrExpansionSpareCreating, got %v", err)
+	}
+	if errors.Is(err, ErrZeroingRefused) {
+		t.Fatalf("a zeroing refusal must be logged, not returned: %v", err)
+	}
+	if ensureZeroingCount != 1 {
+		t.Fatalf("expected EnsureZeroing to be called once, got %d", ensureZeroingCount)
+	}
+	if registeredState != k8s.StateCreating {
+		t.Fatalf("expected the CREATING spare to register as %s, got %q", k8s.StateCreating, registeredState)
+	}
+	if addMemberCalled {
+		t.Fatal("AddMember must NOT be called while the expansion spare is CREATING")
+	}
+	if replaceCalled {
+		t.Fatal("ReplaceMember must NOT be called while the expansion spare is CREATING")
 	}
 }
 
