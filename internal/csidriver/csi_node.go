@@ -176,6 +176,9 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		csilog.LogWarningS(ctx, "deferring NodeStage until reconciler removes stale local partition(s)")
 		return nil, status.Errorf(codes.Unavailable, "Stale local partition(s) pending reconciler removal; retry")
 	}
+	// Start or resume the zeroing of any CREATING local partition; the
+	// connection wait below waits for it.
+	localPartitions = volume.ZeroLocalPartitions(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, localPartitions)
 	// This node's own partitions leave the export set only on its next Probe
 	// tick, unordered against the assemble below; a previous owner that still
 	// has one open over NVMe-oF would write into a member of this node's array.
@@ -202,7 +205,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	var nonEmptyPartitions []blkid.DeviceInfo
 	//nolint:nestif // sequential happy-path: wait → nil-check → optional wipe
 	if len(remoteCRPartitions) > 0 {
-		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes, n.authenticationSecret)
+		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes, n.authenticationSecret, localPartitions)
 		if volumeCR == nil {
 			csilog.LogErrorS(ctx, nil, "failed to get volume CR after waiting for requested partitions")
 			return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR after waiting for requested partitions")
@@ -237,7 +240,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			req.GetVolumeId(),
 			k8s.EffectiveSubsystem(volumeCR),
 			k8s.EffectiveBitmap(volumeCR),
-			localPartitions,
+			volume.WithoutCreating(localPartitions),
 			nonEmptyPartitions,
 		)
 		if err != nil {
@@ -263,6 +266,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			csilog.LogErrorS(ctx, err, "failed to create local partitions")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create local partitions: %v", err)
 		}
+		localPartitions = volume.ZeroLocalPartitions(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, localPartitions)
 	}
 
 	// Without a local partition, the driver cannot evict an unmanaged pod after a network connection loss.
@@ -328,10 +332,15 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		return nil, status.Errorf(codes.Unavailable, "Failed to request volume CR partitions: %v", err)
 	}
 
-	// Wait for newly requested remote partitions to be created and connected
-	if requestedPartitionCount > 0 {
+	// Wait for newly requested remote partitions to be created and connected,
+	// and, when the wait above did not run, for what the create waits for: a
+	// local partition still zeroing or a remote slot Requested less than the
+	// wait's timeout ago. Neither is mountable, so a retry would otherwise skip
+	// both waits and refuse at once instead of waiting. When the wait above
+	// ran, it waited for them too.
+	if requestedPartitionCount > 0 || (len(remoteCRPartitions) == 0 && volume.PendingZeroingMembers(volumeCR, localPartitions, n.nodeID, nodes, time.Now()) > 0) {
 		//nolint:ineffassign,staticcheck,wastedassign // even though emptyPartitions is not used, we need to assign it to avoid losing nonEmptyPartitions during future refactoring
-		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes, n.authenticationSecret)
+		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes, n.authenticationSecret, localPartitions)
 		if volumeCR == nil {
 			csilog.LogErrorS(ctx, nil, "failed to get volume CR after waiting for requested partitions")
 			return nil, status.Errorf(codes.Unavailable, "Failed to get volume CR after waiting for requested partitions")
@@ -340,11 +349,26 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		volume.LogConnectedPartitions(ctx, emptyPartitions, nonEmptyPartitions, n.nodeID)
 	}
 
+	// A local zero that ended during a connection wait is ready now, and its
+	// entry was read before the wait.
+	localPartitions = volume.RefreshLocalPartitions(ctx, localPartitions)
+
 	// add empty partitions to MD device
+	//nolint:nestif // sequential gates before the create: nothing ready, then a member still zeroing
 	if mdDeviceName == "" {
 		if len(emptyPartitions) == 0 && !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 			csilog.LogWarningS(ctx, "no partitions ready, skipping MD device creation")
 			return nil, status.Errorf(codes.Unavailable, "No partitions ready, skipping MD device creation")
+		}
+
+		// A new array starts on this node's copy, so a local partition still
+		// zeroing holds the create, as does a remote slot Requested less than
+		// the wait's timeout ago. A remote copy still zeroing after the wait is
+		// left out: the array starts degraded, and the copy joins it once it is
+		// zeroed and exported.
+		pendingCount := volume.PendingZeroingMembers(volumeCR, localPartitions, n.nodeID, nodes, time.Now())
+		if pendingCount > 0 {
+			return nil, status.Errorf(codes.Unavailable, "waiting for %d partitions to finish zeroing", pendingCount)
 		}
 
 		mdDeviceName, err = volume.CreateMDDevice(
@@ -354,7 +378,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			stripeWidth,
 			k8s.EffectiveSubsystem(volumeCR),
 			k8s.EffectiveBitmap(volumeCR),
-			localPartitions,
+			volume.WithoutCreating(localPartitions),
 			emptyPartitions,
 		)
 		if err != nil {
@@ -363,7 +387,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 	} else {
 		mdDeviceUUID := volumeid.GetMDDeviceUUID(req.GetVolumeId())
-		err = volume.AddPartitionsToMDDevice(ctx, n.nodeID, mdDeviceUUID, mdDeviceName, replicaCount, localPartitions, emptyPartitions)
+		err = volume.AddPartitionsToMDDevice(ctx, n.nodeID, mdDeviceUUID, mdDeviceName, replicaCount, volume.WithoutCreating(localPartitions), emptyPartitions)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to add partitions to MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to add partitions to MD device: %v", err)

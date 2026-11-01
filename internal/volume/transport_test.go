@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -117,7 +118,7 @@ func TestWaitForPartitionsConnected_ReturnsAtTarget(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, nil, testAuthenticationSecret)
+	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, nil, testAuthenticationSecret, nil)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -151,7 +152,7 @@ func TestWaitForPartitionsConnected_PollsUntilTargetReached(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret)
+	_, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret, nil)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -179,7 +180,7 @@ func TestWaitForPartitionsConnected_TimeoutReturnsDegraded(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret)
+	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, getter, "vol", tNodeLocal, map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret, nil)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR even on timeout")
 	}
@@ -207,7 +208,7 @@ func TestWaitForPartitionsConnected_GetterErrorReturnsNilCR(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)
 
-	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, erroringGetter{}, "vol", tNodeLocal, nil, testAuthenticationSecret)
+	empty, nonEmpty, gotCR := WaitForPartitionsConnected(ctx, erroringGetter{}, "vol", tNodeLocal, nil, testAuthenticationSecret, nil)
 	if gotCR != nil || empty != nil || nonEmpty != nil {
 		t.Fatalf("expected (nil, nil, nil) when GetVolume always errors, got (%v, %v, %v)", empty, nonEmpty, gotCR)
 	}
@@ -238,7 +239,7 @@ func TestWaitForPartitionsConnected_WaitsForEveryCountedRemote(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	_, nonEmpty, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, volumeCR.Name, "node-this",
-		map[string]nodeinfo.NodeInfo{"node-other": {Ready: true}}, testAuthenticationSecret)
+		map[string]nodeinfo.NodeInfo{"node-other": {Ready: true}}, testAuthenticationSecret, nil)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -272,7 +273,7 @@ func TestWaitForPartitionsConnected_DoesNotStallOnReplacingLeftover(t *testing.T
 	t.Cleanup(patches.Reset)
 
 	_, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, volumeCR.Name, "node-this",
-		map[string]nodeinfo.NodeInfo{"node-other": {Ready: true}}, testAuthenticationSecret)
+		map[string]nodeinfo.NodeInfo{"node-other": {Ready: true}}, testAuthenticationSecret, nil)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -304,7 +305,7 @@ func TestWaitForPartitionsConnected_DoesNotStallOnADeadNode(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	_, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, volumeCR.Name, "node-this",
-		map[string]nodeinfo.NodeInfo{"node-other": {Ready: false}}, testAuthenticationSecret)
+		map[string]nodeinfo.NodeInfo{"node-other": {Ready: false}}, testAuthenticationSecret, nil)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -339,7 +340,7 @@ func TestWaitForPartitionsConnected_WaitsForRequestedPartitions(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	empty, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, "vol", tNodeLocal,
-		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret)
+		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret, nil)
 	if gotCR == nil {
 		t.Fatal("expected non-nil CR")
 	}
@@ -348,6 +349,119 @@ func TestWaitForPartitionsConnected_WaitsForRequestedPartitions(t *testing.T) {
 	}
 	if connectCalls != 3 {
 		t.Errorf("ConnectRemotePartitions calls = %d, want 3", connectCalls)
+	}
+}
+
+// A remote member still zeroing connects once its node has zeroed and
+// exported it: the wait holds for it while its node keeps stamping it, so a
+// zero that ends within the wait joins this Stage. One the node stopped
+// stamping is not coming, and the wait does not stall on it.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestWaitForPartitionsConnected_WaitsForACreatingMemberItsNodeStamps(t *testing.T) {
+	cases := []struct {
+		name             string
+		stampedAgo       time.Duration
+		formatted        bool
+		wantConnectCalls int
+	}{
+		{name: "stamped a minute ago", stampedAgo: time.Minute, wantConnectCalls: 3},
+		{name: "not stamped for the member timeout", stampedAgo: k8s.MemberRequestedTimeoutDefaultValue*time.Second + time.Minute, wantConnectCalls: 1},
+		{name: "stamped a minute ago, formatted volume", stampedAgo: time.Minute, formatted: true, wantConnectCalls: 1},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR := newRemoteCR()
+			volumeCR.Status.Partitions[1].State = k8s.StateCreating
+			volumeCR.Status.Partitions[1].UpdatedAt = &metav1.Time{Time: time.Now().Add(-testCase.stampedAgo)}
+			if testCase.formatted {
+				volumeCR.Spec.FormattedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			}
+			patches := gomonkey.NewPatches()
+			patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+			patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
+			connectCalls := 0
+			patches.ApplyFunc(ConnectRemotePartitions,
+				func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
+				) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+					connectCalls++
+					if connectCalls < 3 {
+						return nil, nil, nil
+					}
+
+					return []blkid.DeviceInfo{remoteDevice}, nil, nil
+				})
+			t.Cleanup(patches.Reset)
+
+			_, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, "vol", tNodeLocal,
+				map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret, nil)
+			if gotCR == nil {
+				t.Fatal("expected non-nil CR")
+			}
+			if connectCalls != testCase.wantConnectCalls {
+				t.Errorf("ConnectRemotePartitions calls = %d, want %d", connectCalls, testCase.wantConnectCalls)
+			}
+		})
+	}
+}
+
+// A local partition of a new array whose zeroing worker is still registered
+// is a member to come: the wait polls until the worker is gone, as it does
+// for a remote member still zeroing. A formatted volume starts without it.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestWaitForPartitionsConnected_WaitsForALocalZeroingWorker(t *testing.T) {
+	cases := []struct {
+		name             string
+		formatted        bool
+		wantConnectCalls int
+	}{
+		{name: "new array", wantConnectCalls: 3},
+		{name: "formatted volume", formatted: true, wantConnectCalls: 1},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR := newRemoteCR()
+			if testCase.formatted {
+				volumeCR.Spec.FormattedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			}
+			local := blkid.DeviceInfo{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "uuid-local", PartitionType: blkid.CreatingPartitionType}
+			zeroingJobsMutex.Lock()
+			zeroingJobs[local.PartitionUUID] = &zeroingJob{done: make(chan struct{})}
+			zeroingJobsMutex.Unlock()
+			t.Cleanup(func() {
+				zeroingJobsMutex.Lock()
+				delete(zeroingJobs, local.PartitionUUID)
+				zeroingJobsMutex.Unlock()
+			})
+			patches := gomonkey.NewPatches()
+			patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+			patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
+			connectCalls := 0
+			patches.ApplyFunc(ConnectRemotePartitions,
+				func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
+				) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+					connectCalls++
+					if connectCalls == 3 {
+						// The worker finished: it unregistered itself.
+						zeroingJobsMutex.Lock()
+						delete(zeroingJobs, local.PartitionUUID)
+						zeroingJobsMutex.Unlock()
+					}
+
+					return nil, []blkid.DeviceInfo{remoteDevice}, nil
+				})
+			t.Cleanup(patches.Reset)
+
+			_, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, "vol", tNodeLocal,
+				map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret, []blkid.DeviceInfo{local})
+			if gotCR == nil {
+				t.Fatal("expected non-nil CR")
+			}
+			if connectCalls != testCase.wantConnectCalls {
+				t.Errorf("ConnectRemotePartitions calls = %d, want %d", connectCalls, testCase.wantConnectCalls)
+			}
+		})
 	}
 }
 
@@ -376,7 +490,7 @@ func TestWaitForPartitionsConnected_ReadsKeysEveryPoll(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	_, nonEmpty, gotCR := WaitForPartitionsConnected(context.Background(), getter, "vol", tNodeLocal,
-		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret)
+		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret, nil)
 	if gotCR == nil || len(nonEmpty) != 1 {
 		t.Fatalf("got CR %v, nonEmpty=%d; want the CR and the remote copy", gotCR, len(nonEmpty))
 	}
@@ -407,7 +521,7 @@ func TestWaitForPartitionsConnected_NoConnectWithoutKeys(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	empty, nonEmpty, gotCR := WaitForPartitionsConnected(context.Background(), getter, "vol", tNodeLocal,
-		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret)
+		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret, nil)
 	if gotCR != nil || empty != nil || nonEmpty != nil {
 		t.Fatalf("expected (nil, nil, nil) without keys, got (%v, %v, %v)", empty, nonEmpty, gotCR)
 	}

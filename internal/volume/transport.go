@@ -119,7 +119,15 @@ func ConnectRemotePartitions(
 
 // WaitForPartitionsConnected polls until every remote member on a Ready node
 // is connected via NVMe-oF, or partitionConnectionTimeout (60s)
-// elapses. The wait is advisory: AssembleMDDevice's gate judges freshness.
+// elapses. On a new array (no Spec.FormattedAt) it also waits for a member
+// that is still zeroing: a remote Creating slot its node still stamps, like
+// a Requested one, and a local partition of localPartitions whose zeroing
+// worker is still registered; a slot the node stopped stamping
+// (k8s.IsStaleCreating) is not coming and is left out. The wait is advisory:
+// AssembleMDDevice's gate judges freshness, and the create gate refuses on a
+// local partition still CREATING when read again after the wait, not on a
+// remote member still zeroing at the timeout: a new array is built without
+// that one, as without one still Requested.
 // Returns whatever was last observed at timeout; only initial CR fetch /
 // Connect errors propagate. Every poll reads the authentication keys afresh,
 // so a Secret rotated mid-wait is never connected with a stale key; a poll
@@ -134,6 +142,7 @@ func WaitForPartitionsConnected(
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 	authenticationSecret types.NamespacedName,
+	localPartitions []blkid.DeviceInfo,
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
 	csilog.LogInfoS(ctx, "waiting for remote partitions to connect")
 	deadline := time.Now().Add(partitionConnectionTimeout)
@@ -168,16 +177,34 @@ func WaitForPartitionsConnected(
 		// Every remote member that can connect must be connected: one on a node
 		// that is not Ready cannot, and a Replacing leftover must not stall
 		// every stage; a copy either of them holds alone is the gate's business.
+		// A member of a new array still zeroing connects once its node has
+		// zeroed and exported it, so a zero that ends within the wait joins
+		// this Stage; one its node stopped stamping is not arriving.
+		awaitsZeroing := volumeCR.Spec.FormattedAt.IsZero()
+		staleBefore := time.Now().Add(-k8s.GetMemberRequestedTimeout(volumeCR))
 		waitedRemoteCount := 0
 		for _, partition := range volumeCR.Status.Partitions {
 			if !isAwaitedRemotePartition(partition, localNodeID, nodes) {
 				continue
 			}
-			if partition.State == k8s.StateRequested || slices.Contains(k8s.MountablePartitionStates, partition.State) {
+			stillZeroing := awaitsZeroing && partition.State == k8s.StateCreating && !k8s.IsStaleCreating(partition, staleBefore)
+			if partition.State == k8s.StateRequested || stillZeroing || slices.Contains(k8s.MountablePartitionStates, partition.State) {
 				waitedRemoteCount++
 			}
 		}
 		if len(emptyPartitions)+len(nonEmptyPartitions) < waitedRemoteCount {
+			continue
+		}
+		// A local partition of a new array is a member to come while its
+		// worker is registered, zeroing or queued for its drive; it reads
+		// ready once the worker is done, so the caller reads it again after
+		// the wait.
+		zeroingLocally := slices.ContainsFunc(localPartitions, func(partition blkid.DeviceInfo) bool {
+			_, _, running := ZeroingProgress(partition.PartitionUUID)
+
+			return running
+		})
+		if awaitsZeroing && zeroingLocally {
 			continue
 		}
 

@@ -22,11 +22,13 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -1536,6 +1538,134 @@ func TestStopZeroing_ReturnsAtDeadline(t *testing.T) {
 	waitZeroingIdle(t, partition.PartitionUUID)
 	if countCalls(harness.callLog(), "flip:") != 0 || len(client.slotUpdates()) != 0 {
 		t.Fatalf("a job cancelled at stop flipped later: calls = %v, updates = %v", harness.callLog(), client.slotUpdates())
+	}
+}
+
+//nolint:funlen // table-driven test
+func TestPendingZeroingMembers(t *testing.T) {
+	t.Parallel()
+
+	const remoteNodeID = "node-remote"
+	now := time.Now()
+	ready := newZeroingPartition()
+	ready.PartitionType = zeroingLinuxRAIDType
+	creating := newZeroingPartition()
+	remoteSlot := func(state string, age time.Duration) meshstorv1.MeshStorVolumePartition {
+		slot := meshstorv1.MeshStorVolumePartition{NodeID: remoteNodeID, NVMEoFNamespaceID: 2, State: state}
+		if age > 0 {
+			slot.UpdatedAt = &metav1.Time{Time: now.Add(-age)}
+		}
+
+		return slot
+	}
+	readyNodes := map[string]nodeinfo.NodeInfo{
+		zeroingNodeID: {NodeID: zeroingNodeID, Ready: true},
+		remoteNodeID:  {NodeID: remoteNodeID, Ready: true},
+	}
+	notReadyNodes := map[string]nodeinfo.NodeInfo{
+		zeroingNodeID: {NodeID: zeroingNodeID, Ready: true},
+		remoteNodeID:  {NodeID: remoteNodeID},
+	}
+	tests := []struct {
+		name            string
+		localPartitions []blkid.DeviceInfo
+		slots           []meshstorv1.MeshStorVolumePartition
+		nodes           map[string]nodeinfo.NodeInfo
+		formatted       bool
+		want            int
+	}{
+		{
+			name:            "local partition CREATING",
+			localPartitions: []blkid.DeviceInfo{creating},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(creating, k8s.StateCreating), remoteSlot(k8s.StateCreated, time.Minute)},
+			nodes:           readyNodes,
+			want:            1,
+		},
+		{
+			name:            "remote slot Creating gets only the connection wait's time",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateCreating, time.Minute)},
+			nodes:           readyNodes,
+			want:            0,
+		},
+		{
+			name:            "remote slot Requested 10 s ago on a NotReady node",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateRequested, 10*time.Second)},
+			nodes:           notReadyNodes,
+			want:            0,
+		},
+		{
+			name:            "remote slot Requested 10 s ago",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateRequested, 10*time.Second)},
+			nodes:           readyNodes,
+			want:            1,
+		},
+		{
+			name:            "remote slot Requested 61 s ago keeps today's fallback",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateRequested, 61*time.Second)},
+			nodes:           readyNodes,
+			want:            0,
+		},
+		{
+			name:            "remote slot Requested with no UpdatedAt",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateRequested, 0)},
+			nodes:           readyNodes,
+			want:            0,
+		},
+		{
+			name:            "remote slot Replacing",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateReplacing, time.Minute)},
+			nodes:           readyNodes,
+			want:            0,
+		},
+		{
+			name:            "this node's Creating slot is judged by its media",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreating), remoteSlot(k8s.StateCreated, time.Minute)},
+			nodes:           readyNodes,
+			want:            0,
+		},
+		{
+			name:            "every pending member counts",
+			localPartitions: []blkid.DeviceInfo{creating, ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(creating, k8s.StateCreating), zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateRequested, 10*time.Second)},
+			nodes:           readyNodes,
+			want:            2,
+		},
+		{
+			name:            "everything ready",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateCreated, time.Minute)},
+			nodes:           readyNodes,
+			want:            0,
+		},
+		{
+			name:            "nothing is pending on a formatted volume",
+			localPartitions: []blkid.DeviceInfo{creating},
+			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(creating, k8s.StateCreating), remoteSlot(k8s.StateCreating, time.Minute), remoteSlot(k8s.StateRequested, 10*time.Second)},
+			nodes:           readyNodes,
+			formatted:       true,
+			want:            0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			volumeCR := newZeroingCR(tt.slots...)
+			if tt.formatted {
+				volumeCR.Spec.FormattedAt = &metav1.Time{Time: now.Add(-time.Hour)}
+			}
+			got := PendingZeroingMembers(volumeCR, tt.localPartitions, zeroingNodeID, tt.nodes, now)
+			if got != tt.want {
+				t.Fatalf("PendingZeroingMembers() = %d, want %d", got, tt.want)
+			}
+		})
 	}
 }
 

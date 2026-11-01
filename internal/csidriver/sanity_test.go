@@ -184,8 +184,13 @@ func TestSanity(t *testing.T) {
 
 	// Start the driver
 	// The envtest apiserver has only its system namespaces, so the Probe's Secret ensure targets "default".
-	driver := NewDriver(endpoint, testNodeID, "controller", types.NamespacedName{Namespace: metav1.NamespaceDefault, Name: "test-nvmeof-auth"})
+	authenticationSecret := types.NamespacedName{Namespace: metav1.NamespaceDefault, Name: "test-nvmeof-auth"}
+	driver := NewDriver(endpoint, testNodeID, "controller", authenticationSecret)
 	driver.k8sClient = k8s.NewClient(cli)
+	_, err = driver.k8sClient.EnsureNVMeoFAuthenticationSecret(context.Background(), authenticationSecret)
+	if err != nil {
+		t.Fatalf("ensure the NVMe-oF authentication Secret: %v", err)
+	}
 	go func() {
 		err := driver.Run()
 		if err != nil {

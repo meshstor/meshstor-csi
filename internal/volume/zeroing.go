@@ -23,6 +23,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -628,6 +629,35 @@ func WithoutCreating(partitions []blkid.DeviceInfo) []blkid.DeviceInfo {
 	return lo.Reject(partitions, func(partition blkid.DeviceInfo, _ int) bool {
 		return partition.IsCreating()
 	})
+}
+
+// PendingZeroingMembers counts the members a new array waits for before it
+// is created: local partitions whose media reads CREATING, as the array
+// starts on this node's copy, and remote slots on Ready nodes Requested less
+// than partitionConnectionTimeout ago. A remote copy gets the connection
+// wait's time and no more, as before zeroing existed: one still Requested
+// after that, or still Creating when the wait returns, is left out, and it
+// joins the running array once it is zeroed and exported. Like that wait, it
+// skips Replacing slots and nodes that are not Ready. On a formatted volume
+// nothing is pending: it starts on the copies it has, and a member still
+// zeroing joins its running array once it is zeroed.
+func PendingZeroingMembers(volumeCR *meshstorv1.MeshStorVolume, localPartitions []blkid.DeviceInfo, localNodeID string, nodes map[string]nodeinfo.NodeInfo, now time.Time) int {
+	if !volumeCR.Spec.FormattedAt.IsZero() {
+		return 0
+	}
+	pendingCount := lo.CountBy(localPartitions, func(partition blkid.DeviceInfo) bool {
+		return partition.IsCreating()
+	})
+	for _, slot := range volumeCR.Status.Partitions {
+		if !isAwaitedRemotePartition(slot, localNodeID, nodes) {
+			continue
+		}
+		if slot.State == k8s.StateRequested && slot.UpdatedAt != nil && now.Sub(slot.UpdatedAt.Time) < partitionConnectionTimeout {
+			pendingCount++
+		}
+	}
+
+	return pendingCount
 }
 
 // ZeroingProgress reports how far the registered worker of partitionUUID has
