@@ -66,16 +66,36 @@ func IsMemberFaulty(memberState string) bool {
 	return HasMemberStateFlag(memberState, MemberStateFaulty) || memberState == MemberStateMissing
 }
 
-// IsMemberBeingReplaced checks if an MD RAID member is marked for decommission
-// during a replacement operation (mdadm --manage --replace).
+// IsMemberBeingReplaced reports whether an MD RAID member is being replaced by
+// a live replacement (mdadm --manage --replace).
 //
-// The kernel sets the WantReplacement flag on the original device that is being
-// replaced. The flag persists in the sysfs state as "want_replacement" until
-// the replacement sync completes and the old device is removed from the array.
-//
-// Typical state during replacement: "in_sync,want_replacement".
-func IsMemberBeingReplaced(memberState string) bool {
-	return HasMemberStateFlag(memberState, MemberStateWantReplacement)
+// The kernel sets want_replacement on the original device and keeps it until
+// the replacement sync completes. After the replacement member drops, the flag
+// stays set forever with nothing left to finish the operation, so the flag
+// alone does not mean in progress. The operation is in progress only while the
+// member is positioned (it has a slot) and another, non-faulty member carries
+// the replacement flag at the same slot. Reads only the array's own sysfs view.
+func IsMemberBeingReplaced(mdDevice blkid.DeviceInfo, memberName string) bool {
+	if !HasMemberStateFlag(mdDevice.MDMembers[memberName], MemberStateWantReplacement) {
+		return false
+	}
+
+	slot, positioned := mdDevice.MDMemberSlots[memberName]
+	if !positioned {
+		return false
+	}
+
+	for otherName, otherState := range mdDevice.MDMembers {
+		if otherName == memberName || IsMemberFaulty(otherState) || !HasMemberStateFlag(otherState, MemberStateReplacement) {
+			continue
+		}
+		otherSlot, otherPositioned := mdDevice.MDMemberSlots[otherName]
+		if otherPositioned && otherSlot == slot {
+			return true
+		}
+	}
+
+	return false
 }
 
 // IsUnsyncedReplacementMember checks if an MD RAID member is a new replacement

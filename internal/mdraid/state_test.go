@@ -45,34 +45,54 @@ func TestIsMemberFaulty(t *testing.T) {
 	}
 }
 
-//nolint:dupl // table-driven tests for different functions look similar by design
 func TestIsMemberBeingReplaced(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name  string
-		state string
-		want  bool
+		name    string
+		members map[string]string
+		slots   map[string]int
+		want    bool
 	}{
-		{name: "want_replacement_only", state: "want_replacement", want: true},
-		{name: "in_sync_want_replacement", state: "in_sync,want_replacement", want: true},
-		{name: "in_sync_want_replacement_failfast", state: "in_sync,want_replacement,failfast", want: true},
-		{name: "faulty_want_replacement", state: "faulty,want_replacement", want: true},
-		{name: "replacement_not_want", state: "replacement", want: false},
-		{name: "spare_replacement", state: "spare,replacement", want: false},
-		{name: "in_sync", state: "in_sync", want: false},
-		{name: "faulty", state: "faulty", want: false},
-		{name: "spare", state: "spare", want: false},
-		{name: "missing", state: "missing", want: false},
-		{name: "empty_string", state: "", want: false},
+		{
+			name:    "live_replacement_at_the_same_slot",
+			members: map[string]string{"old": "in_sync,want_replacement", "new": "spare,replacement"},
+			slots:   map[string]int{"old": 0, "new": 0}, want: true,
+		},
+		{
+			name:    "replacement_died",
+			members: map[string]string{"old": "in_sync,want_replacement", "new": "faulty,replacement"},
+			slots:   map[string]int{"old": 0}, want: false,
+		},
+		{
+			name:    "no_replacement_member",
+			members: map[string]string{"old": "in_sync,want_replacement"},
+			slots:   map[string]int{"old": 0}, want: false,
+		},
+		{
+			name:    "replacement_at_another_slot",
+			members: map[string]string{"old": "in_sync,want_replacement", "new": "spare,replacement"},
+			slots:   map[string]int{"old": 0, "new": 2}, want: false,
+		},
+		{
+			name:    "no_want_replacement",
+			members: map[string]string{"old": "in_sync", "new": "spare,replacement"},
+			slots:   map[string]int{"old": 0, "new": 0}, want: false,
+		},
+		{
+			name:    "old_unpositioned",
+			members: map[string]string{"old": "faulty,want_replacement", "new": "spare,replacement"},
+			slots:   map[string]int{"new": 0}, want: false,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := mdraid.IsMemberBeingReplaced(tt.state)
+			mdDevice := blkid.DeviceInfo{MDMembers: tt.members, MDMemberSlots: tt.slots}
+			got := mdraid.IsMemberBeingReplaced(mdDevice, "old")
 			if got != tt.want {
-				t.Fatalf("IsMemberBeingReplaced(%q)=%v, want %v", tt.state, got, tt.want)
+				t.Fatalf("IsMemberBeingReplaced(%v, slots %v)=%v, want %v", tt.members, tt.slots, got, tt.want)
 			}
 		})
 	}

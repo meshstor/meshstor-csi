@@ -54,7 +54,7 @@ func AllMDMembersExpanded(ctx context.Context, volumeCR *meshstorv1.MeshStorVolu
 		if mdraid.IsMemberFaulty(member.MDState) {
 			return false, nil
 		}
-		if mdraid.IsMemberBeingReplaced(member.MDState) {
+		if mdraid.IsMemberBeingReplaced(*mdDevice, member.Name) {
 			return false, nil
 		}
 	}
@@ -79,17 +79,17 @@ func filterMDMembers(partitions []blkid.DeviceInfo, mdDevice *blkid.DeviceInfo) 
 // that a replacement operation is in progress — either the member is being
 // replaced (want_replacement) or it is a new replacement member syncing in
 // (spare,replacement).
-func isMemberInReplacementOperation(mdState string) bool {
-	return mdraid.IsMemberBeingReplaced(mdState) || mdraid.IsUnsyncedReplacementMember(mdState)
+func isMemberInReplacementOperation(mdDevice blkid.DeviceInfo, member blkid.DeviceInfo) bool {
+	return mdraid.IsMemberBeingReplaced(mdDevice, member.Name) || mdraid.IsUnsyncedReplacementMember(member.MDState)
 }
 
 // filterUndersizedNotReplacing returns members whose Size < targetSize and
 // that are not currently involved in a replacement operation. These are the
 // members that need to be replaced with larger partitions.
-func filterUndersizedNotReplacing(members []blkid.DeviceInfo, targetSize uint64) []blkid.DeviceInfo {
+func filterUndersizedNotReplacing(mdDevice blkid.DeviceInfo, members []blkid.DeviceInfo, targetSize uint64) []blkid.DeviceInfo {
 	var result []blkid.DeviceInfo
 	for _, m := range members {
-		if m.Size < targetSize && !isMemberInReplacementOperation(m.MDState) {
+		if m.Size < targetSize && !isMemberInReplacementOperation(mdDevice, m) {
 			result = append(result, m)
 		}
 	}
@@ -207,7 +207,7 @@ func ExpandLocalPartitions(
 	}
 
 	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
-	for _, member := range filterUndersizedNotReplacing(mdMembers, targetSize) {
+	for _, member := range filterUndersizedNotReplacing(*mdDevice, mdMembers, targetSize) {
 		// Grow-in-place first: it resizes by the member's on-disk ParentName/
 		// PartitionUUID, needs no column at all and touches no MD membership, so
 		// a degraded array still takes it.

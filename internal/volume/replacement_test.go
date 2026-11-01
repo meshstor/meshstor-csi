@@ -843,6 +843,7 @@ func TestRecoverMissedCRUpdateDuringSync(t *testing.T) {
 			"nvme0n1p1": "in_sync,want_replacement",
 			"nvme1n1p1": "spare,replacement",
 		},
+		MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 0},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-old"},
@@ -956,6 +957,7 @@ func TestRecoverMissedCRUpdateDuringSync_PreservesExpanding(t *testing.T) {
 			"nvme0n1p1": "in_sync,want_replacement",
 			"nvme1n1p1": "spare,replacement",
 		},
+		MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 0},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-old"},
@@ -1094,6 +1096,7 @@ func TestCancelReplacementIfObsoleteSkipsActiveReplace(t *testing.T) {
 			"nvme0n1p1": "in_sync,want_replacement",
 			"nvme1n1p1": "spare,replacement",
 		},
+		MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 0},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		"nvme0n1p1": {Name: "nvme0n1p1", PartitionUUID: "uuid-old"},

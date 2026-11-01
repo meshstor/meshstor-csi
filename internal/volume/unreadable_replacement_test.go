@@ -393,7 +393,10 @@ func TestRecoverMissedCRUpdate_MarksTheUnidentifiedMembersEntryBySlot(t *testing
 		unidentifiedLocalMember(0, "in_sync,want_replacement"),
 		remoteMember(testDevice2n1, testNodeC, testUnidentifiedSpareUUID, 0, 1, "spare,replacement"),
 	}
-	mdDevice := blkid.DeviceInfo{Name: testMDName, MDMembers: map[string]string{testPartition0n1: "in_sync,want_replacement", testDevice2n1: "spare,replacement"}}
+	mdDevice := blkid.DeviceInfo{
+		Name: testMDName, MDMembers: map[string]string{testPartition0n1: "in_sync,want_replacement", testDevice2n1: "spare,replacement"},
+		MDMemberSlots: map[string]int{testPartition0n1: 0, testDevice2n1: 0},
+	}
 	volumeCR := unidentifiedVolume(2,
 		ownerEntry(testUnreadableEntryUUID, k8s.StateWantReplacement, intPtr(0)),
 		meshstorv1.MeshStorVolumePartition{NodeID: testNodeC, NVMEoFNamespaceID: 2, PartitionUUID: testUnidentifiedSpareUUID, State: k8s.StateIdleSpare},

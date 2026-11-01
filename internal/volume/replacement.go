@@ -121,7 +121,7 @@ func cancelReplacementIfObsolete(
 		return false, nil // member already removed, let completion handle it
 	}
 
-	if mdraid.IsMemberFaulty(memberState) || mdraid.IsMemberBeingReplaced(memberState) {
+	if mdraid.IsMemberFaulty(memberState) || mdraid.IsMemberBeingReplaced(mdDevice, partition.Name) {
 		return false, nil // kernel-side operation in progress, don't cancel
 	}
 
@@ -184,7 +184,7 @@ func recoverMissedCRUpdate(
 		}
 
 		// Phase 1: replacement still syncing — old member has want_replacement flag
-		if mdraid.IsMemberBeingReplaced(memberState) {
+		if mdraid.IsMemberBeingReplaced(mdDevice, memberName) {
 			csilog.LogInfoS(ctx, "recovering missed replacement CR update",
 				"partition", nvmeof.NicePartitionName(partition, localNodeID))
 			if volumeCR.Status.Phase != k8s.PhaseExpanding {

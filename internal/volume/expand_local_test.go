@@ -130,14 +130,16 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 		},
 		{
 			name:         "want_replacement_in_array",
-			replicaCount: 2, drivesPer: 1,
+			replicaCount: 3, drivesPer: 1,
 			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
 				"nvme0n1p5": "in_sync,want_replacement",
 				"nvme1n1":   mdraid.MemberStateInSync,
-			}},
+				"nvme2n1":   "in_sync,replacement",
+			}, MDMemberSlots: map[string]int{"nvme0n1p5": 0, "nvme1n1": 1, "nvme2n1": 0}},
 			devices: []blkid.DeviceInfo{
 				{Name: "nvme0n1p5", Size: 2 << 30, MDState: "in_sync,want_replacement"},
 				{Name: "nvme1n1", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme2n1", Size: 2 << 30, MDState: "in_sync,replacement"},
 			},
 			targetSize: 2 << 30,
 			wantReady:  false,
@@ -243,22 +245,41 @@ func TestIsMemberInReplacementOperation(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		state string
-		want  bool
+		name     string
+		mdDevice blkid.DeviceInfo
+		member   blkid.DeviceInfo
+		want     bool
 	}{
-		{"in_sync", false},
-		{"in_sync,want_replacement", true},
-		{"spare,replacement", true},
-		{"idle-spare", false},
-		{"faulty", false},
+		{name: "in_sync", member: blkid.DeviceInfo{Name: "old", MDState: "in_sync"}, want: false},
+		{
+			name: "want_replacement_without_replacement_at_slot",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers:     map[string]string{"old": "in_sync,want_replacement"},
+				MDMemberSlots: map[string]int{"old": 0},
+			},
+			member: blkid.DeviceInfo{Name: "old", MDState: "in_sync,want_replacement"},
+			want:   false,
+		},
+		{
+			name: "want_replacement_with_live_replacement_at_slot",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers:     map[string]string{"old": "in_sync,want_replacement", "new": "spare,replacement"},
+				MDMemberSlots: map[string]int{"old": 0, "new": 0},
+			},
+			member: blkid.DeviceInfo{Name: "old", MDState: "in_sync,want_replacement"},
+			want:   true,
+		},
+		{name: "spare_replacement", member: blkid.DeviceInfo{Name: "new", MDState: "spare,replacement"}, want: true},
+		{name: "idle-spare", member: blkid.DeviceInfo{Name: "x", MDState: "idle-spare"}, want: false},
+		{name: "faulty", member: blkid.DeviceInfo{Name: "x", MDState: "faulty"}, want: false},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.state, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := isMemberInReplacementOperation(tt.state)
+			got := isMemberInReplacementOperation(tt.mdDevice, tt.member)
 			if got != tt.want {
-				t.Fatalf("isMemberInReplacementOperation(%q) = %v, want %v", tt.state, got, tt.want)
+				t.Fatalf("isMemberInReplacementOperation(%q) = %v, want %v", tt.member.MDState, got, tt.want)
 			}
 		})
 	}
@@ -271,9 +292,17 @@ func TestFilterUndersizedNotReplacing(t *testing.T) {
 		{Name: "nvme0n1p1", Size: 1 << 30, MDState: "in_sync"},
 		{Name: "nvme1n1p1", Size: 2 << 30, MDState: "in_sync"},
 		{Name: "nvme2n1p1", Size: 1 << 30, MDState: "in_sync,want_replacement"},
+		{Name: "nvme3n1p1", Size: 2 << 30, MDState: "spare,replacement"},
+	}
+	mdDevice := blkid.DeviceInfo{
+		MDMembers: map[string]string{
+			"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync",
+			"nvme2n1p1": "in_sync,want_replacement", "nvme3n1p1": "spare,replacement",
+		},
+		MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1, "nvme2n1p1": 2, "nvme3n1p1": 2},
 	}
 
-	undersized := filterUndersizedNotReplacing(members, 2<<30)
+	undersized := filterUndersizedNotReplacing(mdDevice, members, 2<<30)
 	if len(undersized) != 1 {
 		t.Fatalf("filterUndersizedNotReplacing() returned %d, want 1", len(undersized))
 	}
@@ -486,6 +515,7 @@ func TestExpandLocalPartitions_MidReplaceIsNoOp(t *testing.T) { //nolint:paralle
 					"nvme0n1p1": "in_sync,want_replacement",
 					"nvme1n1p1": "spare,replacement",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 0},
 			}, nil
 		})
 	patches.ApplyFunc(deviceInfoByName,
