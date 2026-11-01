@@ -756,7 +756,12 @@ func initiateReplaceMember(
 
 // completeReplaceMember finishes a --replace operation once the kernel marks
 // the old member faulty (replacement sync completed): ranks the survivors
-// above it, then removes it.
+// above it, then removes it. The member's column comes from the entry, not
+// the device: the replace unpositions OLD, so a member with a blank UUID has
+// no column. Removal waits unless the column keeps at least one other in_sync
+// copy (>= 1, not replicaCount: holding for a whole column would wedge a
+// column that is merely degraded), so OLD never goes while it is the
+// column's last remnant.
 func completeReplaceMember(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -767,13 +772,13 @@ func completeReplaceMember(
 	replacing *meshstorv1.MeshStorVolumePartition,
 ) error {
 	partition, memberState := findMDMemberForEntry(volumeCR, mdDevice, deviceByName, *replacing)
+	candidate := blkid.DeviceInfo{PartitionUUID: replacing.PartitionUUID, Column: blkid.ColumnNone}
+	if replacing.Column != nil {
+		candidate.Column = *replacing.Column
+	}
 	if partition == nil {
 		if holdCompletionForUnidentifiedHostMember(ctx, mdDevice, deviceByName, localNodeID, replacing) {
 			return nil // a local member's identity is unknown this tick — it may be ours; wait
-		}
-		candidate := blkid.DeviceInfo{PartitionUUID: replacing.PartitionUUID, Column: blkid.ColumnNone}
-		if replacing.Column != nil {
-			candidate.Column = *replacing.Column
 		}
 		siblings, known := inSyncSiblingsInColumn(mdDevice, deviceByName, candidate)
 		if !known || siblings < volumeCR.Spec.ReplicaCount {
@@ -792,6 +797,15 @@ func completeReplaceMember(
 
 	if !mdraid.IsMemberFaulty(memberState) {
 		return nil // replacement sync still in progress, wait
+	}
+
+	candidate.Name = partition.Name // a faulty OLD may still read in_sync; it is never its own sibling
+	siblings, known := inSyncSiblingsInColumn(mdDevice, deviceByName, candidate)
+	if !known || siblings < 1 {
+		csilog.LogWarningS(ctx, "holding the replaced member: its mirror column has no other in_sync copy",
+			"partition", nvmeof.NiceMeshstorPartitionName(*replacing))
+
+		return nil
 	}
 
 	bumpErr := k8sClient.BumpObservedGenerations(ctx, volumeCR.Name, localNodeID, mdDevice.Name, false)

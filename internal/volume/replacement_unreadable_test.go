@@ -156,6 +156,10 @@ func TestCompleteReplaceMember_FoundMemberCompletesDespiteUnidentifiedSibling(t 
 	volumeCR, mdDevice, deviceByName := unidentifiedMemberScenario(testNodeA)
 	mdDevice.MDMembers[testPartition1n1] = "faulty"
 	deviceByName[testPartition1n1] = blkid.DeviceInfo{Name: testPartition1n1, DeviceTransport: blkid.TransportNVME, PartitionUUID: testUnidentifiedReplacingUUID}
+	volumeCR.Status.Partitions[0].Column = intPtr(1) // column 1 keeps the unidentified sibling's in_sync copy
+	unidentifiedSibling := deviceByName[testPartition0n1]
+	unidentifiedSibling.Column = 1
+	deviceByName[testPartition0n1] = unidentifiedSibling
 	replacing := &volumeCR.Status.Partitions[0]
 	transitions := recordStateTransitions(t)
 
