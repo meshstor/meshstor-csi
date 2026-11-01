@@ -412,15 +412,28 @@ func ProcessMDDevice(
 	hasActiveMembers := mdraid.HasActiveMembers(device)
 	//nolint:nestif // it is readable code
 	if hasActiveMembers {
-		faultyMembersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
-			return mdraid.IsMemberFaulty(memberState)
+		// Faulty members are removed. An idle hot spare is removed too, but
+		// only while no sync is in progress: every fresh add is pinned (a full
+		// column is joined only by --replace --with) except a single-copy
+		// expansion's, whose --replace follows in the same NodeExpandVolume
+		// call under the volume lock this pass also takes. An idle spare
+		// outside a sync is therefore a crash leftover, a stale assembly or
+		// an expansion spare whose call failed before its --replace (the
+		// retry adds it again), and holds no data a column needs. During a recovery or resync it
+		// may be the queued re-add about to be slotted, and while the array is
+		// frozen (IsDeviceSyncInProgress is true for it) it may sit inside a
+		// concurrent pin's window, so it is left alone. A live replacement
+		// carries the replacement flag and is never collapsed to idle-spare.
+		membersToRemove := lo.PickBy(device.MDMembers, func(_ string, memberState string) bool {
+			return mdraid.IsMemberFaulty(memberState) ||
+				(memberState == mdraid.MemberStateIdleSpare && !mdraid.IsDeviceSyncInProgress(device))
 		})
 		// Build a set of partition UUIDs in ReplacedPartitionStates so we can
 		// skip members that the reconciler's RemoveFaultyMembers should handle
 		// (it also transitions the CR state to StateDeleting). A member whose
 		// identity is unreadable is named through its entry (entryUUIDForMember).
 		replacedPartitionUUIDs := getReplacedPartitionUUIDs(volumeCR, crAssociated)
-		for memberName := range faultyMembersToRemove {
+		for memberName := range membersToRemove {
 			partition, _ := volumeid.FindPartitionByDeviceName(ctx, memberName)
 			if partition != nil && replacedPartitionUUIDs[entryUUIDForMember(&volumeCR, device, deviceByName, *partition)] {
 				continue
