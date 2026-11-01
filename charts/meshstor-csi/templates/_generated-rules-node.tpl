@@ -8,6 +8,13 @@ Edit the +kubebuilder:rbac markers in Go code, then run
 - apiGroups:
     - ""
   resources:
+    - events
+    - pods/eviction
+  verbs:
+    - create
+- apiGroups:
+    - ""
+  resources:
     - nodes
   verbs:
     - get
@@ -16,6 +23,7 @@ Edit the +kubebuilder:rbac markers in Go code, then run
     - ""
   resources:
     - persistentvolumeclaims
+    - persistentvolumes
   verbs:
     - get
 - apiGroups:
@@ -24,12 +32,6 @@ Edit the +kubebuilder:rbac markers in Go code, then run
     - pods
   verbs:
     - list
-- apiGroups:
-    - ""
-  resources:
-    - pods/eviction
-  verbs:
-    - create
 - apiGroups:
     - csi.meshstor.io
   resources:

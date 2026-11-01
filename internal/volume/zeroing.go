@@ -18,6 +18,7 @@ import (
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -47,11 +48,24 @@ var ErrZeroingRefused = errors.New("partition refused for zeroing")
 // ZeroingClient is the part of k8s.Client the zeroing worker uses: the direct
 // volume CR read behind its gates and stop check, and the slot write that
 // promotes a zeroed partition.
+// The worker also posts the events that show the zeroing on the volume's PVC.
 type ZeroingClient interface {
 	GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error)
 	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error)
 	StampVolumeCreatingPartition(ctx context.Context, name string, nodeID string, partitionUUID string) (bool, error)
+	RecordVolumeClaimEvent(ctx context.Context, volumeID string, nodeID string, reason string, message string)
 }
+
+// The reasons of the events a zeroing worker posts on the volume's PVC: one
+// when it starts zeroing a partition and one when the partition is zeroed.
+const (
+	zeroingEventReason = "Zeroing"
+	zeroedEventReason  = "Zeroed"
+)
+
+// zeroedEventElapsedRounding is how finely the Zeroed event reports how long
+// the zeroing took.
+const zeroedEventElapsedRounding = 10 * time.Millisecond
 
 // zeroingJob is one registered zeroing worker. It is a type rather than plain
 // functions because three parties share it for the worker's whole life: the
@@ -291,6 +305,13 @@ func runZeroingJob(ctx context.Context, k8sClient ZeroingClient, volumeID string
 	defer func() { <-driveSlot }()
 
 	csilog.LogInfoS(ctx, "zeroing partition", append(logFields, "sizeBytes", job.sizeBytes)...)
+	sizeText := resource.NewQuantity(int64(job.sizeBytes), resource.BinarySI).String() //nolint:gosec // a partition size fits int64
+	message := fmt.Sprintf("Zeroing %s on %s %s", sizeText, nodeID, partition.ParentName)
+	zeroingMethod := blkid.GetDeviceZeroingMethod(ctx, partition.ParentName)
+	if zeroingMethod != "" {
+		message += " (" + zeroingMethod + ")"
+	}
+	k8sClient.RecordVolumeClaimEvent(ctx, volumeID, nodeID, zeroingEventReason, message)
 	startTime := time.Now()
 	lastStopCheck := time.Time{}
 	lastStamp := startTime
@@ -358,6 +379,12 @@ func runZeroingJob(ctx context.Context, k8sClient ZeroingClient, volumeID string
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to promote zeroed partition; the reconcile tick promotes it", logFields...)
 	}
+	// Posted last, after the flip and the promotion: a slow API server can
+	// hold a caller waiting for this worker to its wait budget and the
+	// drive's next zero for as long as one event may take, but the
+	// partition is ready.
+	k8sClient.RecordVolumeClaimEvent(ctx, volumeID, nodeID, zeroedEventReason,
+		fmt.Sprintf("Zeroed %s on %s %s in %s (%.1f MiB/s)", sizeText, nodeID, partition.ParentName, elapsed.Round(zeroedEventElapsedRounding), throughput))
 }
 
 // StopZeroing cancels every registered zeroing worker and waits for them

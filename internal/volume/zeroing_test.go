@@ -90,6 +90,7 @@ func zeroingUpdate(partition blkid.DeviceInfo, state string) string {
 
 // fakeZeroingClient serves one in-memory CR to the caller and the worker
 // goroutine and records every slot write.
+// It also records every event the worker posts on the volume's PVC.
 type fakeZeroingClient struct {
 	mutex    sync.Mutex
 	volumeCR *meshstorv1.MeshStorVolume
@@ -97,6 +98,13 @@ type fakeZeroingClient struct {
 	stampErr error
 	stamps   []string
 	updates  []string
+	events   []string
+}
+
+func (f *fakeZeroingClient) RecordVolumeClaimEvent(_ context.Context, volumeID string, nodeID string, reason string, message string) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	f.events = append(f.events, fmt.Sprintf("%s %s %s: %s", volumeID, nodeID, reason, message))
 }
 
 func (f *fakeZeroingClient) StampVolumeCreatingPartition(_ context.Context, _ string, nodeID string, partitionUUID string) (bool, error) {
@@ -162,6 +170,13 @@ func (f *fakeZeroingClient) slotStamps() []string {
 	defer f.mutex.Unlock()
 
 	return slices.Clone(f.stamps)
+}
+
+func (f *fakeZeroingClient) postedEvents() []string {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+
+	return slices.Clone(f.events)
 }
 
 // zeroingHarness patches every device, export and MD call the zeroing worker
@@ -251,6 +266,15 @@ func (h *zeroingHarness) applyPatches(patches *gomonkey.Patches) {
 		defer h.mutex.Unlock()
 
 		return h.driveSectorSize
+	})
+	patches.ApplyFunc(blkid.GetDeviceZeroingMethod, func(_ context.Context, deviceName string) string {
+		if deviceName != zeroingParentName {
+			h.t.Errorf("zeroing method read from %s, want the drive %s: a partition has no sysfs queue/", deviceName, zeroingParentName)
+
+			return ""
+		}
+
+		return blkid.ZeroingMethodOverwrite
 	})
 	patches.ApplyFunc(nvmeof.IsPartitionExported, func(_ string) (bool, error) {
 		h.mutex.Lock()
@@ -500,6 +524,47 @@ func TestEnsureZeroing_ZeroesFlipsAndPromotes(t *testing.T) {
 		t.Fatalf("slot updates = %v, want %v", client.slotUpdates(), wantUpdates)
 	}
 	harness.assertClosed(partition)
+}
+
+// TestEnsureZeroing_PostsZeroingEvents: the worker tells the volume's PVC
+// when it starts zeroing a partition, with the drive's zeroing method, and
+// when the partition is zeroed, with how long it took. A failed zero posts
+// no Zeroed event.
+//
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestEnsureZeroing_PostsZeroingEvents(t *testing.T) {
+	started := fmt.Sprintf("%s %s Zeroing: Zeroing 1Gi on %s %s (Overwrite)", zeroingVolumeID, zeroingNodeID, zeroingNodeID, zeroingParentName)
+	zeroedPrefix := fmt.Sprintf("%s %s Zeroed: Zeroed 1Gi on %s %s in ", zeroingVolumeID, zeroingNodeID, zeroingNodeID, zeroingParentName)
+	run := func(t *testing.T, zeroErr error) *fakeZeroingClient {
+		t.Helper()
+		partition := newZeroingPartition()
+		harness := newZeroingHarness(t, partition)
+		harness.set(func(h *zeroingHarness) { h.zeroErr = zeroErr })
+		client := &fakeZeroingClient{volumeCR: newZeroingCR(zeroingSlot(partition, k8s.StateCreating))}
+
+		err := EnsureZeroing(t.Context(), client, zeroingVolumeID, zeroingNodeID, partition)
+		if err != nil {
+			t.Fatalf("EnsureZeroing() error = %v", err)
+		}
+		waitZeroingIdle(t, partition.PartitionUUID)
+
+		return client
+	}
+
+	t.Run("zeroed", func(t *testing.T) {
+		client := run(t, nil)
+		events := client.postedEvents()
+		if len(events) != 2 || events[0] != started || !strings.HasPrefix(events[1], zeroedPrefix) || !strings.HasSuffix(events[1], " MiB/s)") {
+			t.Fatalf("events = %q, want %q then %q…MiB/s)", events, started, zeroedPrefix)
+		}
+	})
+	t.Run("zero fails", func(t *testing.T) {
+		client := run(t, unix.EIO)
+		events := client.postedEvents()
+		if !slices.Equal(events, []string{started}) {
+			t.Fatalf("events = %q, want only %q", events, started)
+		}
+	})
 }
 
 // TestEnsureZeroing_UsesTheDrivesLogicalBlockSize: a scanned partition reads
