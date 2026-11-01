@@ -91,6 +91,60 @@ func TestAddFreshSpareSerialized_HappyPath(t *testing.T) { //nolint:paralleltest
 	}
 }
 
+// TestAddFreshSpareSerialized_FillsALaterColumnWhenTheLowestHasNoSpare: with
+// two copies away at once (replicaCount 3, stripeWidth 2), the one replacement
+// copy holds a single spare per column. Its column-1 spare already took slot 1;
+// slot 2 is still missing in column 1 and only the column-2 spare is ready. The
+// add must not wait on slot 2: column 2 would stay at one copy while its spare
+// sits ready. It is pinned into column 2's lowest missing slot, 4.
+func TestAddFreshSpareSerialized_FillsALaterColumnWhenTheLowestHasNoSpare(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	ctx := context.Background()
+
+	const column1Member, column1Replacement, column2Member = "nvme0n1p1", "nvme5n1", "nvme0n1p2"
+	mdDevice := blkid.DeviceInfo{
+		Name:        "md0",
+		MDAction:    "idle",
+		MDRaidDisks: 6,
+		MDCopies:    3,
+		MDMembers: map[string]string{
+			column1Member:      "in_sync",
+			column1Replacement: "in_sync",
+			column2Member:      "in_sync",
+		},
+		MDMemberSlots: map[string]int{column1Member: 0, column1Replacement: 1, column2Member: 3},
+	}
+	freshSpares := []blkid.DeviceInfo{{Name: "nvme6n1", PartitionUUID: yyUUID(2)}}
+
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return []blkid.DeviceInfo{
+			{Name: column1Member, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)},
+			{Name: column1Replacement, Slot: 1, Column: 1, PartitionUUID: yyUUID(1)},
+			{Name: column2Member, Slot: 3, Column: 2, PartitionUUID: yyUUID(2)},
+		}, nil
+	})
+	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
+		return false
+	})
+	var addedPaths []string
+	var addedSlots []int
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, _ bool, slot int) error {
+		addedPaths = append(addedPaths, partitionPath)
+		addedSlots = append(addedSlots, slot)
+
+		return nil
+	})
+
+	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 2)
+	if err != nil {
+		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+	}
+	if len(addedPaths) != 1 || addedPaths[0] != "/dev/nvme6n1" || addedSlots[0] != 4 {
+		t.Fatalf("added %v at slots %v, want /dev/nvme6n1 pinned to slot 4 (column 2's lowest missing slot)", addedPaths, addedSlots)
+	}
+}
+
 // TestAddFreshSpareSerialized_SkipsColumnWithoutSurvivor verifies the load-bearing
 // gate: when the target column has NO surviving member, there is no rebuild
 // source, so the helper must add NOTHING and leave the column for a later Probe.
@@ -150,9 +204,9 @@ func TestAddFreshSpareSerialized_SkipsColumnWithoutSurvivor(t *testing.T) { //no
 // unreadable/reshaping/legacy at scan time), the helper adds NOTHING and skips the
 // tick rather than seating a spare on a guessed geometry. The fixture uses
 // MDRaidDisks=2 with MDCopies=0 to isolate the copies==0 guard specifically: in
-// production both are 0 together, but a nonzero raidDisks here forces the code past
-// LowestMissingSlot so the test fails (panics on freeSlot/copies) if the guard is
-// removed, not via the freeSlot==-1 short-circuit.
+// production both are 0 together, but a nonzero raidDisks here leaves a free slot
+// for the slot search, so the test fails (panics on freeSlot/copies) if the guard
+// is removed, not via an array with no free slot.
 func TestAddFreshSpareSerialized_SkipsWhenGeometryUnreadable(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	ctx := context.Background()
 

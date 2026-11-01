@@ -503,8 +503,8 @@ func isSavedSlotFreeInColumn(superblock blkid.MDSuperblock, mdDevice blkid.Devic
 }
 
 // addFreshSpareSerialized adds at most ONE fresh (empty-superblock) spare to an
-// MD device per call, targeting the lowest missing raid slot and choosing the
-// spare whose YY matches that slot's column. It is Probe-iterative: the
+// MD device per call, targeting the lowest missing raid slot whose column has
+// a spare (its YY) and a survivor. It is Probe-iterative: the
 // reconciler calls it once per tick, so the array heals one slot at a time.
 //
 // Data-safety (MD data path): the add is gated on the target column still
@@ -515,8 +515,8 @@ func isSavedSlotFreeInColumn(superblock blkid.MDSuperblock, mdDevice blkid.Devic
 // chosen spare's own on-disk YY must match the target column, so `--add` can
 // never seat a spare into the wrong column.
 //
-// Slot occupancy comes from the array's own sysfs (LowestMissingSlot over
-// DeviceInfo.MDMemberSlots) while survivor counting comes from the device scan
+// Slot occupancy comes from the array's own sysfs (DeviceInfo.MDMemberSlots)
+// while survivor counting comes from the device scan
 // (presentColumnsCount): a member whose block device is not enumerable this scan
 // must still keep its kernel slot busy, but must never count as a rebuild source.
 //
@@ -551,36 +551,42 @@ func addFreshSpareSerialized(
 		return nil
 	}
 
-	freeSlot := LowestMissingSlot(mdDevice, mdDevice.MDRaidDisks)
-	if freeSlot == -1 {
-		// All slots occupied — nothing to add.
-		return nil
+	busy := make(map[int]bool, len(mdDevice.MDMemberSlots))
+	for _, slot := range mdDevice.MDMemberSlots {
+		busy[slot] = true
 	}
-	wantYY := freeSlot/mdDevice.MDCopies + 1
-	// No surviving member in the target column means no rebuild source: a fresh
-	// `--add` would seat zeroed data with nothing to mirror from. Skip and let a
-	// later Probe retry once the column has a survivor.
-	if presentColumns[wantYY] == 0 {
-		return nil
-	}
-
-	for _, spare := range freshSpares {
-		yy, decoded := volumeid.PartitionUUIDSeq(spare.PartitionUUID)
-		if !decoded || yy != wantYY {
+	// A missing slot is skipped, not waited on, when its column has no fresh
+	// spare or no survivor: with two copies away at once the one replacement
+	// copy holds a single spare per column, and stopping at such a slot would
+	// leave every later column without its copy.
+	for freeSlot := range mdDevice.MDRaidDisks {
+		if busy[freeSlot] {
 			continue
 		}
-		err = mdraid.AddMember(ctx, mdDevice.Name, filepath.Join("/dev", spare.Name), false, freeSlot)
-		if err != nil {
-			return err
+		wantYY := freeSlot/mdDevice.MDCopies + 1
+		// No surviving member in the target column means no rebuild source: a
+		// fresh `--add` would seat zeroed data with nothing to mirror from.
+		if presentColumns[wantYY] == 0 {
+			continue
 		}
-		csilog.LogInfoS(ctx, "added fresh spare to MD device for missing role",
-			"partition", nvmeof.NicePartitionName(spare, localNodeID), "slot", freeSlot, "yy", wantYY, "mdDevice", mdDevice.Name)
+		for _, spare := range freshSpares {
+			yy, decoded := volumeid.PartitionUUIDSeq(spare.PartitionUUID)
+			if !decoded || yy != wantYY {
+				continue
+			}
+			err = mdraid.AddMember(ctx, mdDevice.Name, filepath.Join("/dev", spare.Name), false, freeSlot)
+			if err != nil {
+				return err
+			}
+			csilog.LogInfoS(ctx, "added fresh spare to MD device for missing role",
+				"partition", nvmeof.NicePartitionName(spare, localNodeID), "slot", freeSlot, "yy", wantYY, "mdDevice", mdDevice.Name)
 
-		return nil
+			return nil
+		}
 	}
 
-	// No fresh spare for the wanted YY yet — its column is not provisioned this
-	// tick. Leave it for a later Probe.
+	// No missing slot has a fresh spare of its column and a survivor yet.
+	// Leave it for a later Probe.
 	return nil
 }
 
