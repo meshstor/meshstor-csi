@@ -180,12 +180,14 @@ func TestAddPartitionsToMDDevice_SkipsIncompleteReplacementLocalPartition(t *tes
 	})
 }
 
-// TestAddPartitionsToMDDevice_FullArrayAddsIdleSpares verifies a full array
-// (no free slot anywhere: every rc>=2 relocation stages onto one) still takes
-// fresh partitions unpinned, as idle spares for the follow-on `--replace`.
+// TestAddPartitionsToMDDevice_LeavesAFullColumnToTheJoin verifies a full array
+// (no free slot anywhere: every rc>=2 relocation stages onto one) adds nothing:
+// an unpinned add would leave an idle spare that md seats column-blind on the
+// next hole. The partitions stay non-members for the join step's
+// `--replace OLD --with NEW`.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestAddPartitionsToMDDevice_FullArrayAddsIdleSpares(t *testing.T) {
+func TestAddPartitionsToMDDevice_LeavesAFullColumnToTheJoin(t *testing.T) {
 	local := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID}
 	remote := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID}
 	view := stagedArrayView(local, remote)
@@ -200,9 +202,8 @@ func TestAddPartitionsToMDDevice_FullArrayAddsIdleSpares(t *testing.T) {
 		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 	}
 
-	want := []addCall{{path: "/dev/nvme1n1p1", reAdd: false, slot: -1}, {path: "/dev/nvme2n1", reAdd: false, slot: -1}}
-	if !slices.Equal(fixture.adds, want) {
-		t.Fatalf("adds = %+v, want %+v (unpinned idle spares on a full array)", fixture.adds, want)
+	if len(fixture.adds) != 0 {
+		t.Fatalf("adds = %+v; a full column is never added unpinned; the join step takes it", fixture.adds)
 	}
 }
 

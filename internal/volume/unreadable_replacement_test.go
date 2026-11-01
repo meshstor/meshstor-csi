@@ -247,20 +247,24 @@ func TestEntryForMember(t *testing.T) {
 }
 
 // The owner's WantReplacement member cannot be matched by UUID this tick; the
-// fresh same-column spare must still be paired with IT, not with the healthy
+// fresh same-column copy must still be paired with IT, not with the healthy
 // remote copy the latency fallback would pick, and the Replacing mark must
 // land on its entry.
 //
 //nolint:paralleltest // gomonkey patches global functions
 func TestInitiateReplaceMember_ReplacesTheUnidentifiedWantReplacementMember(t *testing.T) {
+	freshCopy := remoteMember(testDevice2n1, testNodeC, testUnidentifiedSpareUUID, -1, blkid.ColumnNone, "")
+	freshCopy.Holders = nil // not a member yet
 	devices := []blkid.DeviceInfo{
 		unidentifiedLocalMember(0, "in_sync"),
 		remoteMember(testRemoteDevice1n1, testNodeB, testUnidentifiedRemoteUUID, 1, 1, "in_sync"),
-		remoteMember(testDevice2n1, testNodeC, testUnidentifiedSpareUUID, -1, 0, blkid.MDMemberStateIdleSpare),
+		freshCopy,
 	}
-	mdDevice := blkid.DeviceInfo{Name: testMDName, MDAction: "idle", MDState: "active", MDMembers: map[string]string{
-		testPartition0n1: "in_sync", testRemoteDevice1n1: "in_sync", testDevice2n1: blkid.MDMemberStateIdleSpare,
-	}}
+	mdDevice := blkid.DeviceInfo{
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2,
+		MDMembers:     map[string]string{testPartition0n1: "in_sync", testRemoteDevice1n1: "in_sync"},
+		MDMemberSlots: map[string]int{testPartition0n1: 0, testRemoteDevice1n1: 1},
+	}
 	volumeCR := unidentifiedVolume(2,
 		ownerEntry(testUnreadableEntryUUID, k8s.StateWantReplacement, intPtr(0)),
 		meshstorv1.MeshStorVolumePartition{NodeID: testNodeB, NVMEoFNamespaceID: 2, PartitionUUID: testUnidentifiedRemoteUUID, State: k8s.StateSynced, Slot: intPtr(1)},
@@ -274,14 +278,15 @@ func TestInitiateReplaceMember_ReplacesTheUnidentifiedWantReplacementMember(t *t
 		return nil
 	})
 	t.Cleanup(patches.Reset)
+	patchJoinMedia(t, nil)
 	nodes := map[string]nodeinfo.NodeInfo{testNodeA: {Ready: true}, testNodeB: {Ready: true}, testNodeC: {Ready: true}}
 
-	err := initiateReplaceMember(context.Background(), nil, volumeCR, mdDevice, deviceMap(devices...), testNodeA, nodes)
+	acted, err := initiateReplaceMember(context.Background(), nil, volumeCR, mdDevice, deviceMap(devices...), testNodeA, nodes)
 	if err != nil {
 		t.Fatalf("initiateReplaceMember() err = %v", err)
 	}
-	if replacedOld != testPartition0n1 || replacedWith != testDevice2n1 {
-		t.Fatalf("--replace %q --with %q; want the unidentified WantReplacement member %s replaced with the spare %s", replacedOld, replacedWith, testPartition0n1, testDevice2n1)
+	if !acted || replacedOld != testPartition0n1 || replacedWith != testDevice2n1 {
+		t.Fatalf("acted=%v, --replace %q --with %q; want the unidentified WantReplacement member %s replaced with the fresh copy %s", acted, replacedOld, replacedWith, testPartition0n1, testDevice2n1)
 	}
 	if transitions[testUnreadableEntryUUID] != k8s.StateReplacing {
 		t.Fatalf("transitions = %v; want the member's own entry %s marked Replacing", transitions, testUnreadableEntryUUID)

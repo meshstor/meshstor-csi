@@ -15,8 +15,8 @@ import (
 // pkg/blkid.TestReadMemberStatePreservesReplacement).
 //
 // Once a re-added abandoned replacement ("spare,replacement", slot=none) has
-// been collapsed to the synthetic idle-spare state, member selection picks it as
-// a `--replace --with` target while the in-progress-replacement guard cannot see
+// been collapsed to the synthetic idle-spare state, every idle-spare reader
+// takes it for a plain spare while the in-progress-replacement guard cannot see
 // it. The un-masked kernel state behaves correctly on both. Preserving the
 // replacement flag in readMemberState flips both checks to the correct branch.
 func TestLeftoverReplacementSelectionConsequence(t *testing.T) {
@@ -25,17 +25,17 @@ func TestLeftoverReplacementSelectionConsequence(t *testing.T) {
 	masked := blkid.MDMemberStateIdleSpare // what idle-spare masking would return
 	kernel := "spare,replacement"          // what the kernel actually reports
 
-	// Masked: wrongly selected as an idle spare, invisible to the guard.
-	if got := mdraid.FindIdleSpareMembers(map[string]string{"leftover": masked}); len(got) != 1 || got[0] != "leftover" {
-		t.Fatalf("masked leftover not selected as idle spare: FindIdleSpareMembers = %v, want [leftover]", got)
+	// Masked: wrongly read as an idle spare, invisible to the guard.
+	if !mdraid.HasMemberStateFlag(masked, mdraid.MemberStateIdleSpare) {
+		t.Fatalf("masked leftover %q not read as an idle spare", masked)
 	}
 	if mdraid.IsUnsyncedReplacementMember(masked) {
 		t.Fatalf("masked leftover unexpectedly visible to IsUnsyncedReplacementMember(%q)", masked)
 	}
 
 	// Un-masked kernel state: correctly NOT an idle spare, and visible to the guard.
-	if got := mdraid.FindIdleSpareMembers(map[string]string{"leftover": kernel}); len(got) != 0 {
-		t.Fatalf("kernel replacement state wrongly selected as idle spare: FindIdleSpareMembers = %v, want []", got)
+	if mdraid.HasMemberStateFlag(kernel, mdraid.MemberStateIdleSpare) {
+		t.Fatalf("kernel replacement state %q wrongly read as an idle spare", kernel)
 	}
 	if !mdraid.IsUnsyncedReplacementMember(kernel) {
 		t.Fatalf("IsUnsyncedReplacementMember(%q) = false, want true", kernel)

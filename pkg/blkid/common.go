@@ -556,7 +556,7 @@ func GetXFSUUID(ctx context.Context, devicePath string) (string, error) {
 // dropped).
 //
 // It always re-reads the media: the caller is about to `mdadm --add` the
-// member, and zeroAndAddSpare wipes the superblock before re-adding the same
+// member, and zeroAndPinPartition wipes the superblock before re-adding the same
 // DeviceInfo value, so a memoized reading may predate the wipe.
 func (di *DeviceInfo) IsIncompleteReplacement(ctx context.Context) bool {
 	di.mdSuperblock = nil

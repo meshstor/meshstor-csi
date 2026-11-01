@@ -163,7 +163,9 @@ func tryGrowInPlace(
 // partitions to the new capacity. It loops once over the actionable set
 // (filterUndersizedNotReplacing) — members that are undersized and not already
 // in a replacement operation — and per member either grows it in place or stages
-// an at-target same-YY spare and initiates mdadm --replace. Done = the actionable
+// an at-target same-YY spare and initiates mdadm --replace. A single-copy array
+// adds the spare first; a replicated one never does, since its whole columns
+// have no free slot and the spare joins through --replace --with. Done = the actionable
 // set is empty (no slot needs work); confirming every member is in_sync at target
 // is WaitForReplacements / AllMDMembersExpanded's job, not this function's.
 //
@@ -268,10 +270,15 @@ func ExpandLocalPartitions(
 		}
 		volumeCR = updatedCR
 
+		// Only a single-copy array adds the spare first: its column keeps no
+		// other copy, so --replace has nothing to read from and the fail+remove
+		// path needs the spare synced in. The wholeness guard above makes every
+		// column at replicaCount >= 2 full, so there is no free slot to add into:
+		// the spare joins through --replace --with only, never as an idle spare.
 		// Skip AddMember if already a member (e.g. added on a prior call that
 		// failed before ReplaceMember).
 		_, alreadyMember := mdDevice.MDMembers[spare.Name]
-		if !alreadyMember {
+		if volumeCR.Spec.ReplicaCount == 1 && !alreadyMember { //nolint:mnd // replicaCount 1 keeps a single copy of each column
 			sparePath := filepath.Join("/dev", spare.Name)
 			err = mdraid.AddMember(ctx, mdDevice.Name, sparePath, false, -1)
 			if err != nil {

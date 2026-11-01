@@ -15,4 +15,6 @@ var (
 	ErrMDDeviceMounted           = errors.New("broken MD device is still mounted")
 	ErrForceUnmountNotSupported  = errors.New("force unmount is not supported")
 	ErrUnmountMDDeviceFailed     = errors.New("failed to unmount MD device")
+	ErrGeometryUnreadable        = errors.New("array geometry unreadable: no slot maps to a column")
+	ErrMemberUnplaceable         = errors.New("array member cannot be placed on a node")
 )

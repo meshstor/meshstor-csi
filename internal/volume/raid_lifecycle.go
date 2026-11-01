@@ -5,6 +5,8 @@ package volume
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,20 +31,30 @@ import (
 
 const keepAliveTimeout = 1 * time.Second
 
-// FindFaultyOrSlowestPartition measures NVMe controller latency for all remote
-// partitions in the MD device and returns the one with the highest latency.
-// Priority order:
+// FindFaultyOrSlowestPartition picks the member of the allowed mirror columns
+// to replace or remove. spareName names the fresh copy a `--replace` seats in
+// the member's slot; the fail+remove path names none. Priority order:
 //  1. Faulty kernel member (any node).
-//  2. Remote member whose CR partition is in StateWantReplacement (operator
+//  2. With a spare named: the member of a node holding a partial copy
+//     (partialNodeMember), so a move ends with a whole copy on every node.
+//  3. Remote member whose CR partition is in StateWantReplacement (operator
 //     intent). Deterministic tiebreak: NodeID asc, PartitionUUID asc.
-//  3. Partition on a preferred-drain-source node (cordoned or unhealthy).
-//  4. Highest measured controller latency.
+//  4. Partition on a preferred-drain-source node (cordoned or unhealthy).
+//  5. Highest measured controller latency.
 //
-//nolint:funlen,gocognit // four-tier candidate selection; each tier adds a per-column YY guard
+// With a spare named, only a member holding a slot in an allowed column is
+// ranked, since the spare takes that slot: an idle spare, a member md has
+// unseated and one whose scan row names another column are never picked, and
+// mdadm refuses a member without a slot as "not active". A spare or member
+// that cannot be placed on a node is an error, so the caller tries again
+// later. Without a spare a member is placed by MirrorColumn, so fail+remove
+// still removes an unseated faulty member.
+//
+//nolint:funlen,gocognit,gocyclo // five-tier candidate selection; each tier adds a per-column guard
 func FindFaultyOrSlowestPartition(
 	ctx context.Context,
 	localNodeID string,
-	mdDeviceName string,
+	mdDevice blkid.DeviceInfo,
 	nodes map[string]nodeinfo.NodeInfo,
 	volumeCR *meshstorv1.MeshStorVolume,
 	spareName string,
@@ -53,12 +65,39 @@ func FindFaultyOrSlowestPartition(
 		return nil, err
 	}
 
+	var partialNode *blkid.DeviceInfo
+	if spareName != "" {
+		if mdDevice.MDCopies == 0 {
+			return nil, ErrGeometryUnreadable
+		}
+		deviceByName := make(map[string]blkid.DeviceInfo, len(devices))
+		for _, device := range devices {
+			deviceByName[device.Name] = device
+		}
+		spare, found := deviceByName[spareName]
+		if !found {
+			return nil, fmt.Errorf("%w: spare %s is missing from the device scan", ErrMemberUnplaceable, spareName)
+		}
+		partialNode, err = partialNodeMember(mdDevice, deviceByName, localNodeID, memberOwnerNode(spare, localNodeID), allowedYY)
+		if err != nil {
+			return nil, err
+		}
+		positioned := make([]blkid.DeviceInfo, 0, len(devices))
+		for _, device := range devices {
+			slot, held := mdDevice.MDMemberSlots[device.Name]
+			if held && allowedYY[slot/mdDevice.MDCopies+1] {
+				positioned = append(positioned, device)
+			}
+		}
+		devices = positioned
+	}
+
 	// Priority 1: faulty kernel member wins outright.
 	for _, device := range devices {
 		if spareName != "" && spareName == device.Name {
 			continue
 		}
-		if !slices.Contains(device.Holders, mdDeviceName) {
+		if !slices.Contains(device.Holders, mdDevice.Name) {
 			continue
 		}
 		yy, _, yyOK := volumeid.MirrorColumn(device)
@@ -72,20 +111,25 @@ func FindFaultyOrSlowestPartition(
 		}
 	}
 
-	// Priority 2: WantReplacement pre-pass — match by partition UUID against
+	// Priority 2: the member of a node that holds a partial copy.
+	if partialNode != nil {
+		return partialNode, nil
+	}
+
+	// Priority 3: WantReplacement pre-pass — match by partition UUID against
 	// MD members. Skip local partitions (move target is always remote).
-	wantCandidate := findWantReplacementCandidate(devices, mdDeviceName, volumeCR, allowedYY)
+	wantCandidate := findWantReplacementCandidate(devices, mdDevice, volumeCR, allowedYY)
 	if wantCandidate != nil {
 		return wantCandidate, nil
 	}
 
-	// Priority 3: drain-source partitions
+	// Priority 4: drain-source partitions
 	for _, device := range devices {
 		if spareName != "" && spareName == device.Name {
 			continue
 		}
 
-		if !slices.Contains(device.Holders, mdDeviceName) {
+		if !slices.Contains(device.Holders, mdDevice.Name) {
 			continue
 		}
 
@@ -106,7 +150,7 @@ func FindFaultyOrSlowestPartition(
 		}
 	}
 
-	// Priority 4: highest latency
+	// Priority 5: highest latency
 	var slowestPartition *blkid.DeviceInfo
 	var maxLatency time.Duration
 	for _, device := range devices {
@@ -114,7 +158,7 @@ func FindFaultyOrSlowestPartition(
 			continue
 		}
 
-		if !slices.Contains(device.Holders, mdDeviceName) {
+		if !slices.Contains(device.Holders, mdDevice.Name) {
 			continue
 		}
 
@@ -145,6 +189,50 @@ func FindFaultyOrSlowestPartition(
 	return slowestPartition, nil
 }
 
+// partialNodeMember returns the member of an allowed mirror column whose node
+// holds fewer than stripeWidth positioned members, spareNode aside: lowest
+// node, then lowest name; nil when every such node holds a whole copy or the
+// array has a single column. Full copy per node: evicting it first means a
+// move ends with a whole copy on every node instead of half a copy on two. A
+// member's column is its slot's. Every live positioned member must be placed
+// on a node, so one missing from deviceByName or without a node is an error.
+func partialNodeMember(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, localNodeID string, spareNode string, allowedYY map[int]bool) (*blkid.DeviceInfo, error) {
+	stripeWidth := mdDevice.MDRaidDisks / mdDevice.MDCopies
+	if stripeWidth < 2 { //nolint:mnd // a single column has no partial copy
+		return nil, nil //nolint:nilnil // no partial copy to evict
+	}
+	membersPerNode := make(map[string]int)
+	memberNode := make(map[string]string)
+	for memberName := range mdDevice.MDMemberSlots {
+		if mdraid.IsMemberFaulty(mdDevice.MDMembers[memberName]) {
+			continue
+		}
+		member, found := deviceByName[memberName]
+		if !found {
+			return nil, fmt.Errorf("%w: %s is missing from the device scan", ErrMemberUnplaceable, memberName)
+		}
+		node := memberOwnerNode(member, localNodeID)
+		if node == "" {
+			return nil, fmt.Errorf("%w: %s has no node", ErrMemberUnplaceable, nvmeof.NicePartitionName(member, localNodeID))
+		}
+		membersPerNode[node]++
+		memberNode[memberName] = node
+	}
+	var best *blkid.DeviceInfo
+	for _, memberName := range slices.Sorted(maps.Keys(memberNode)) {
+		node := memberNode[memberName]
+		if !allowedYY[mdDevice.MDMemberSlots[memberName]/mdDevice.MDCopies+1] || node == spareNode || membersPerNode[node] >= stripeWidth {
+			continue
+		}
+		if best == nil || node < memberNode[best.Name] {
+			member := deviceByName[memberName]
+			best = &member
+		}
+	}
+
+	return best, nil
+}
+
 // findWantReplacementCandidate returns the kernel member whose CR entry is in
 // StateWantReplacement, or nil if none. Both local and remote members are
 // eligible: a doomed-local copy is relocated onto a fresh remote copy by
@@ -156,7 +244,7 @@ func FindFaultyOrSlowestPartition(
 // NodeID asc, then PartitionUUID asc.
 func findWantReplacementCandidate(
 	devices []blkid.DeviceInfo,
-	mdDeviceName string,
+	mdDevice blkid.DeviceInfo,
 	volumeCR *meshstorv1.MeshStorVolume,
 	allowedYY map[int]bool,
 ) *blkid.DeviceInfo {
@@ -171,10 +259,10 @@ func findWantReplacementCandidate(
 	var best *blkid.DeviceInfo
 	var bestPartition meshstorv1.MeshStorVolumePartition
 	for _, device := range devices {
-		if !slices.Contains(device.Holders, mdDeviceName) {
+		if !slices.Contains(device.Holders, mdDevice.Name) {
 			continue
 		}
-		want, ok := entryForMember(volumeCR, deviceByName[mdDeviceName], deviceByName, device)
+		want, ok := entryForMember(volumeCR, mdDevice, deviceByName, device)
 		if !ok || want.State != k8s.StateWantReplacement {
 			continue
 		}

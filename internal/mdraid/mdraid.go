@@ -216,8 +216,9 @@ func Stop(ctx context.Context, deviceName string) error {
 }
 
 // ReplaceMember runs `mdadm --replace` to replace a member in an MD device.
-// The new member must already be part of the array (e.g. added as a spare via
-// AddMember) before calling this function.
+// The new member may be a non-member: the fork mdadm adds it, marks the old
+// member want_replacement and pins the new one into the old member's slot
+// inside one freeze, so it never sits in the array as an idle spare.
 func ReplaceMember(ctx context.Context, deviceName string, oldMemberName string, newMemberName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
 	oldMemberPath := filepath.Join("/dev", oldMemberName)

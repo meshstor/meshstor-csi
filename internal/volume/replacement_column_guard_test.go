@@ -346,7 +346,7 @@ func TestInitiateFailRemove_RefusesCandidateWithoutInSyncSibling(t *testing.T) {
 	recorder := recordMDOps(t)
 	candidate := deviceByName["a1"]
 	patches := gomonkey.ApplyFunc(FindFaultyOrSlowestPartition,
-		func(_ context.Context, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ *meshstorv1.MeshStorVolume, _ string, _ map[int]bool) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ string, _ blkid.DeviceInfo, _ map[string]nodeinfo.NodeInfo, _ *meshstorv1.MeshStorVolume, _ string, _ map[int]bool) (*blkid.DeviceInfo, error) {
 			return &candidate, nil
 		})
 	t.Cleanup(patches.Reset)
@@ -383,7 +383,7 @@ func TestInitiateFailRemove_MarksFaultyCandidateWithoutInSyncSibling(t *testing.
 	recorder := recordMDOps(t)
 	candidate := deviceByName["a1"]
 	patches := gomonkey.ApplyFunc(FindFaultyOrSlowestPartition,
-		func(_ context.Context, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ *meshstorv1.MeshStorVolume, _ string, _ map[int]bool) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ string, _ blkid.DeviceInfo, _ map[string]nodeinfo.NodeInfo, _ *meshstorv1.MeshStorVolume, _ string, _ map[int]bool) (*blkid.DeviceInfo, error) {
 			return &candidate, nil
 		})
 	t.Cleanup(patches.Reset)

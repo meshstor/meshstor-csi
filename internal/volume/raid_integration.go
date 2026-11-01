@@ -237,13 +237,14 @@ func runningArrayIsBehind(ctx context.Context, candidate *blkid.DeviceInfo, mdDe
 // IntegrateEmptyPartitions adds empty (fresh) remote partitions to existing
 // healthy MD devices. Routing splits by array fullness:
 //
-//   - Array full (HasAllMembers) with at least one undersized member — the
-//     expansion-staging case. Each fresh partition is added directly via the
-//     AddPartitionsToMDDevice so it becomes an idle
-//     spare for a later expansion `--replace`. This path is intentionally NOT
-//     serialized: the follow-on `--replace` inherits the replaced member's
-//     superblock role, so the column key is preserved without per-tick
-//     role verification.
+//   - Array full (HasAllMembers) — the relocation and expansion-staging case.
+//     The fresh partitions go to AddPartitionsToMDDevice, which pins each into
+//     a free slot of its own column and leaves a full column alone: there the
+//     partition stays a non-member until a `--replace OLD --with NEW` (the
+//     join step or the expansion pairing) takes it into OLD's slot. This path
+//     is intentionally NOT serialized: every add is pinned to its column, and
+//     the `--replace` inherits the replaced member's slot, so the column key
+//     is preserved without per-tick role verification.
 //   - Array NOT full (a genuine raid role is missing) — the HEAL case. Eligible
 //     fresh spares are accumulated per MD device and added one slot at a time
 //     via addFreshSpareSerialized, which gates each add on the target column
@@ -298,7 +299,7 @@ func IntegrateEmptyPartitions(
 		mdDevice := group.mdDevice
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.GetName())
 		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
-			// Direct batch add: the follow-on `--replace` is column-key-preserving via superblock roles.
+			// Pinned adds only: a full column leaves the partition to a `--replace OLD --with NEW`.
 			err := AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, nil, group.spares)
 			if err != nil {
 				csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "mdDevice", mdDevice.Name)

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/prometheus/procfs"
@@ -174,22 +173,6 @@ func HasAllMembers(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth int)
 func HasExcessMembers(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth int) bool {
 	expectedMembers := replicaCount * stripeWidth
 	return len(mdDevice.MDMembers) > expectedMembers
-}
-
-// FindIdleSpareMembers returns the device names of all idle spare members
-// (synthetic "idle-spare" state: spare flag + slot=none in sysfs), sorted for
-// deterministic selection. An idle spare is not rebuilding and is available for
-// a --replace. Returns nil when there are none.
-func FindIdleSpareMembers(mdMembers map[string]string) []string {
-	var spares []string
-	for memberName, memberState := range mdMembers {
-		if HasMemberStateFlag(memberState, MemberStateIdleSpare) {
-			spares = append(spares, memberName)
-		}
-	}
-	slices.Sort(spares)
-
-	return spares
 }
 
 // MDStatPath is the path to the kernel's /proc/mdstat file. Exported so

@@ -486,6 +486,97 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 	}
 }
 
+// TestExpandLocalPartitions_FullColumnReplacesWithoutAdd pins that at
+// replicaCount >= 2 a whole column has no free slot: the staged spare is never
+// added (no AddMember, no WaitForMember), the member is replaced by --replace
+// --with, and Replacing is written.
+func TestExpandLocalPartitions_FullColumnReplacesWithoutAdd(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	ctx := context.Background()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-full-column"
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = 1
+
+	var addCalls, waitCalls int
+	var replaceOld, replaceWith, replacingUUID, replacingState string
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: testPartition0n1, ParentName: "nvme0n1", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", Size: 1 << 30},
+			}, nil
+		})
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name:          "md0",
+				MDRaidDisks:   2,
+				MDCopies:      2,
+				MDMembers:     map[string]string{testPartition0n1: "in_sync", "nvme5n1": "in_sync"},
+				MDMemberSlots: map[string]int{testPartition0n1: 0, "nvme5n1": 1},
+			}, nil
+		})
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				testPartition0n1: {Name: testPartition0n1, MDState: "in_sync", Slot: 0, Column: 1},
+				"nvme5n1":        {Name: "nvme5n1", MDState: "in_sync", Slot: 1, Column: 1},
+			}, nil
+		})
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, _ string, _ uint64) error {
+			return errNoFreeSpaceForExpansion
+		})
+	patches.ApplyFunc(findOrStageExpansionSpare,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: testPartition1n1, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
+		})
+	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
+		func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+			return volumeCR, nil
+		})
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, _ int) error {
+		addCalls++
+
+		return nil
+	})
+	patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error {
+		waitCalls++
+
+		return nil
+	})
+	patches.ApplyFunc(mdraid.ReplaceMember,
+		func(_ context.Context, _ string, old string, with string) error {
+			replaceOld, replaceWith = old, with
+
+			return nil
+		})
+	patches.ApplyFunc((*k8s.Client).RequestVolumePartitionStateUpdate,
+		func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+			replacingUUID, replacingState = partitionUUID, state
+
+			return nil
+		})
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(ctx, &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if addCalls != 0 || waitCalls != 0 {
+		t.Fatalf("a full column has no free slot: AddMember calls=%d, WaitForMember calls=%d, want 0 and 0", addCalls, waitCalls)
+	}
+	if replaceOld != testPartition0n1 || replaceWith != testPartition1n1 {
+		t.Fatalf("ReplaceMember(%q, %q), want (nvme0n1p1, nvme1n1p1)", replaceOld, replaceWith)
+	}
+	oldUUID := "77777701-aaaa-44a4-9b2a-07d927c803a7" //nolint:goconst // test fixture UUID
+	if replacingUUID != oldUUID || replacingState != k8s.StateReplacing {
+		t.Fatalf("Replacing write = (%q, %q), want the old member's entry marked %s", replacingUUID, replacingState, k8s.StateReplacing)
+	}
+}
+
 // TestExpandLocalPartitions_MidReplaceIsNoOp verifies that when a slot is
 // already mid-replace (old member want_replacement, new spare spare,replacement),
 // the actionable set is empty: no spare is created, no ReplaceMember(nil,…).

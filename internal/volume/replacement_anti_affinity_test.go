@@ -235,98 +235,123 @@ func replaceVolumeCR() *meshstorv1.MeshStorVolume {
 	return volumeCR
 }
 
-// TestInitiateReplaceMember_RefusesSameNodeCoLocation: the local idle spare's
-// node already holds a positioned copy of the spare's column (not the
-// candidate); pairing the spare against a faulty REMOTE candidate would leave
+// TestInitiateReplaceMember_RefusesSameNodeCoLocation: the local fresh copy's
+// node already holds a positioned copy of the copy's column (not the
+// candidate); pairing the copy against a doomed REMOTE candidate would leave
 // both copies of that column on the local node. The pairing must be refused.
 func TestInitiateReplaceMember_RefusesSameNodeCoLocation(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	mdDevice := blkid.DeviceInfo{
-		Name: testMDName, MDAction: "idle", MDState: "active",
-		MDMembers: map[string]string{"a1": mdraid.MemberStateInSync, "b1": mdraid.MemberStateFaulty, "a1s": blkid.MDMemberStateIdleSpare},
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2,
+		MDMembers:     map[string]string{"a1": mdraid.MemberStateInSync, "b1": mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{"a1": 0, "b1": 1},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
-		"b1":  {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
-		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1, Holders: []string{testMDName}},
+		"b1":  {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1},
+	}
+	volumeCR := replaceVolumeCR()
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, PartitionUUID: testColumn1AUUID, State: k8s.StateSynced},
+		{NodeID: testNodeB, PartitionUUID: testColumn1BUUID, State: k8s.StateWantReplacement},
+		{NodeID: testNodeA, PartitionUUID: testColumn1SpareAUUID, State: k8s.StateCreated},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
 
-	err := initiateReplaceMember(context.Background(), &k8s.Client{}, replaceVolumeCR(), mdDevice, deviceByName, testNodeA, nil)
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
 	if err != nil {
 		t.Fatalf("initiateReplaceMember() err = %v", err)
 	}
-	if recorder.oldMember != "" || len(recorder.states) != 0 {
-		t.Fatalf("initiateReplaceMember() issued --replace %s --with %s (states %v); a local spare must not take a column the local node already holds",
-			recorder.oldMember, recorder.newMember, recorder.states)
+	if acted || recorder.oldMember != "" || len(recorder.states) != 0 {
+		t.Fatalf("initiateReplaceMember() acted=%v, issued --replace %s --with %s (states %v); a local fresh copy must not take a column the local node already holds",
+			acted, recorder.oldMember, recorder.newMember, recorder.states)
 	}
 }
 
-// TestInitiateReplaceMember_RefusesRemoteSpareOwnerCoLocation: the idle spare
-// is node-b's import and node-b already holds a positioned copy of the spare's
-// column; the faulty candidate is elsewhere (node-c). After the --replace node-b
+// TestInitiateReplaceMember_RefusesRemoteSpareOwnerCoLocation: the fresh copy
+// is node-b's import and node-b already holds a positioned copy of the copy's
+// column; the doomed candidate is elsewhere (node-c). After the --replace node-b
 // would hold both copies of the column, so the pairing must be refused — the
-// guard is about the SPARE's node, not the local node.
+// guard is about the fresh copy's node, not the local node.
 func TestInitiateReplaceMember_RefusesRemoteSpareOwnerCoLocation(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	mdDevice := blkid.DeviceInfo{
-		Name: testMDName, MDAction: "idle", MDState: "active",
-		MDMembers: map[string]string{"b1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateFaulty, "b1s": blkid.MDMemberStateIdleSpare},
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2,
+		MDMembers:     map[string]string{"b1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{"b1": 0, "c1": 1},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		"b1":  {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
-		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"b1s": {Name: "b1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Column: -1, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"b1s": {Name: "b1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Column: -1, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+	}
+	volumeCR := replaceVolumeCR()
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeB, PartitionUUID: testColumn1BUUID, State: k8s.StateSynced},
+		{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateWantReplacement},
+		{NodeID: testNodeB, PartitionUUID: testColumn1SpareBUUID, State: k8s.StateCreated},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
 
-	err := initiateReplaceMember(context.Background(), &k8s.Client{}, replaceVolumeCR(), mdDevice, deviceByName, testNodeA, nil)
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
 	if err != nil {
 		t.Fatalf("initiateReplaceMember() err = %v", err)
 	}
-	if recorder.oldMember != "" || len(recorder.states) != 0 {
-		t.Fatalf("initiateReplaceMember() issued --replace %s --with %s (states %v); node-b's spare must not take a column node-b already holds",
-			recorder.oldMember, recorder.newMember, recorder.states)
+	if acted || recorder.oldMember != "" || len(recorder.states) != 0 {
+		t.Fatalf("initiateReplaceMember() acted=%v, issued --replace %s --with %s (states %v); node-b's fresh copy must not take a column node-b already holds",
+			acted, recorder.oldMember, recorder.newMember, recorder.states)
 	}
 }
 
 // TestInitiateReplaceMember_SameNodeCandidateIsNotACoLocation: the local node's
-// own column copy went faulty and its local spare heals it. The candidate is
-// the copy the spare replaces, so it never counts as "another" copy on the
-// spare's node: the pairing proceeds.
+// own column copy is doomed and its local fresh copy replaces it. The
+// candidate is the copy the fresh copy replaces, so it never counts as
+// "another" copy on the fresh copy's node: the pairing proceeds.
 func TestInitiateReplaceMember_SameNodeCandidateIsNotACoLocation(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	mdDevice := blkid.DeviceInfo{
-		Name: testMDName, MDAction: "idle", MDState: "active",
-		MDMembers: map[string]string{"a1": mdraid.MemberStateFaulty, "c1": mdraid.MemberStateInSync, "a1s": blkid.MDMemberStateIdleSpare},
-	}
-	deviceByName := map[string]blkid.DeviceInfo{
-		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}},
-		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1, Holders: []string{testMDName}},
-	}
-	recorder := recordReplaceMember(t, deviceByName)
-
-	err := initiateReplaceMember(context.Background(), &k8s.Client{}, replaceVolumeCR(), mdDevice, deviceByName, testNodeA, nil)
-	if err != nil {
-		t.Fatalf("initiateReplaceMember() err = %v", err)
-	}
-	if recorder.oldMember != "a1" || recorder.newMember != "a1s" || recorder.states[testColumn1AUUID] != k8s.StateReplacing {
-		t.Fatalf("initiateReplaceMember() = --replace %q --with %q, states %v; want --replace a1 --with a1s and a1 Replacing: the faulty local copy is the one being replaced",
-			recorder.oldMember, recorder.newMember, recorder.states)
-	}
-}
-
-// TestInitiateReplaceMember_DoomedLocalRelocatesOntoRemoteSpare: a doomed local
-// copy (StateWantReplacement) is relocated onto node-b's fresh spare while the
-// column's other copy lives on node-c. The candidate is exempt from the guard
-// and node-b holds nothing else in the column, so the relocation proceeds.
-func TestInitiateReplaceMember_DoomedLocalRelocatesOntoRemoteSpare(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
-	mdDevice := blkid.DeviceInfo{
-		Name: testMDName, MDAction: "idle", MDState: "active",
-		MDMembers: map[string]string{"a1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync, "b1s": blkid.MDMemberStateIdleSpare},
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2,
+		MDMembers:     map[string]string{"a1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{"a1": 0, "c1": 1},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
 		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"b1s": {Name: "b1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Column: -1, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
+		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1},
+	}
+	volumeCR := replaceVolumeCR()
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, PartitionUUID: testColumn1AUUID, State: k8s.StateWantReplacement},
+		{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateSynced},
+		{NodeID: testNodeA, PartitionUUID: testColumn1SpareAUUID, State: k8s.StateCreated},
+	}
+	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
+
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+	if err != nil {
+		t.Fatalf("initiateReplaceMember() err = %v", err)
+	}
+	if !acted || recorder.oldMember != "a1" || recorder.newMember != "a1s" || recorder.states[testColumn1AUUID] != k8s.StateReplacing {
+		t.Fatalf("initiateReplaceMember() acted=%v, --replace %q --with %q, states %v; want --replace a1 --with a1s and a1 Replacing: the doomed local copy is the one being replaced",
+			acted, recorder.oldMember, recorder.newMember, recorder.states)
+	}
+}
+
+// TestInitiateReplaceMember_DoomedLocalRelocatesOntoRemoteSpare: a doomed local
+// copy (StateWantReplacement) is relocated onto node-b's fresh copy while the
+// column's other copy lives on node-c. The candidate is exempt from the guard
+// and node-b holds nothing else in the column, so the relocation proceeds.
+func TestInitiateReplaceMember_DoomedLocalRelocatesOntoRemoteSpare(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	mdDevice := blkid.DeviceInfo{
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2,
+		MDMembers:     map[string]string{"a1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{"a1": 0, "c1": 1},
+	}
+	deviceByName := map[string]blkid.DeviceInfo{
+		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
+		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"b1s": {Name: "b1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Column: -1, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
 	}
 	volumeCR := replaceVolumeCR()
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
@@ -335,70 +360,88 @@ func TestInitiateReplaceMember_DoomedLocalRelocatesOntoRemoteSpare(t *testing.T)
 		{NodeID: testNodeB, PartitionUUID: testColumn1SpareBUUID, State: k8s.StateIdleSpare},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
 
-	err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
 	if err != nil {
 		t.Fatalf("initiateReplaceMember() err = %v", err)
 	}
-	if recorder.oldMember != "a1" || recorder.newMember != "b1s" || recorder.states[testColumn1AUUID] != k8s.StateReplacing {
-		t.Fatalf("initiateReplaceMember() = --replace %q --with %q, states %v; want --replace a1 --with b1s and a1 Replacing: the doomed local copy relocates onto node-b",
-			recorder.oldMember, recorder.newMember, recorder.states)
+	if !acted || recorder.oldMember != "a1" || recorder.newMember != "b1s" || recorder.states[testColumn1AUUID] != k8s.StateReplacing {
+		t.Fatalf("initiateReplaceMember() acted=%v, --replace %q --with %q, states %v; want --replace a1 --with b1s and a1 Replacing: the doomed local copy relocates onto node-b",
+			acted, recorder.oldMember, recorder.newMember, recorder.states)
 	}
 }
 
 // TestInitiateReplaceMember_UnknownColumnOnSpareNodeDefers: the local node
 // holds a kernel member whose column cannot be determined this tick (an idle
-// spare on unreadable media). It may be a copy of the local spare's column, so
-// the pairing is deferred rather than risking two copies of one column here.
+// spare on unreadable media). It may be a copy of the local fresh copy's
+// column, so the pairing is deferred rather than risking two copies of one
+// column here.
 func TestInitiateReplaceMember_UnknownColumnOnSpareNodeDefers(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	mdDevice := blkid.DeviceInfo{
-		Name: testMDName, MDAction: "idle", MDState: "active",
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2,
 		MDMembers: map[string]string{
-			"b1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateFaulty,
-			"a1s": blkid.MDMemberStateIdleSpare, "nvme0n1p9": blkid.MDMemberStateIdleSpare,
+			"b1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync, "nvme0n1p9": blkid.MDMemberStateIdleSpare,
 		},
+		MDMemberSlots: map[string]int{"b1": 0, "c1": 1},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		"b1":        {Name: "b1", PartitionUUID: testColumn1BUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeB)},
-		"c1":        {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"a1s":       {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1, Holders: []string{testMDName}},
+		"c1":        {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"a1s":       {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1},
 		"nvme0n1p9": {Name: "nvme0n1p9", PartitionUUID: "", Slot: -1, Column: -1, Holders: []string{testMDName}, MediaUnreadable: true},
 	}
+	volumeCR := replaceVolumeCR()
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeB, PartitionUUID: testColumn1BUUID, State: k8s.StateSynced},
+		{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateWantReplacement},
+		{NodeID: testNodeA, PartitionUUID: testColumn1SpareAUUID, State: k8s.StateCreated},
+		{NodeID: testNodeA, PartitionUUID: testColumn1AUUID, State: k8s.StateIdleSpare}, // nvme0n1p9's, unreadable this tick
+	}
 	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
 
-	err := initiateReplaceMember(context.Background(), &k8s.Client{}, replaceVolumeCR(), mdDevice, deviceByName, testNodeA, nil)
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
 	if err != nil {
 		t.Fatalf("initiateReplaceMember() err = %v", err)
 	}
-	if recorder.oldMember != "" || len(recorder.states) != 0 {
-		t.Fatalf("initiateReplaceMember() issued --replace %s --with %s (states %v); must defer while a local member's column is unknown",
-			recorder.oldMember, recorder.newMember, recorder.states)
+	if acted || recorder.oldMember != "" || len(recorder.states) != 0 {
+		t.Fatalf("initiateReplaceMember() acted=%v, issued --replace %s --with %s (states %v); must defer while a local member's column is unknown",
+			acted, recorder.oldMember, recorder.newMember, recorder.states)
 	}
 }
 
-// TestInitiateReplaceMember_UnknownSpareOwnerDefers: an idle spare whose
+// TestInitiateReplaceMember_UnknownSpareOwnerDefers: a fresh copy whose
 // meshstor qualified name does not name its source node has no known owner, so
-// it cannot be proven to live on a different node than the column's remaining
-// copy (a1); the spare is not paired.
+// it cannot be proven to be the copy its entry names on node-b, nor to live on
+// a different node than the column's remaining copy (a1); it is not paired.
 func TestInitiateReplaceMember_UnknownSpareOwnerDefers(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	mdDevice := blkid.DeviceInfo{
-		Name: testMDName, MDAction: "idle", MDState: "active",
-		MDMembers: map[string]string{"a1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateFaulty, "x1s": blkid.MDMemberStateIdleSpare},
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2,
+		MDMembers:     map[string]string{"a1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{"a1": 0, "c1": 1},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
-		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateFaulty, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"x1s": {Name: "x1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Column: -1, Holders: []string{testMDName}, NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:" + testNodeB},
+		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
+		"x1s": {Name: "x1s", PartitionUUID: testColumn1SpareBUUID, Slot: -1, Column: -1, NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:" + testNodeB},
+	}
+	volumeCR := replaceVolumeCR()
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, PartitionUUID: testColumn1AUUID, State: k8s.StateSynced},
+		{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateWantReplacement},
+		{NodeID: testNodeB, PartitionUUID: testColumn1SpareBUUID, State: k8s.StateCreated},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
 
-	err := initiateReplaceMember(context.Background(), &k8s.Client{}, replaceVolumeCR(), mdDevice, deviceByName, testNodeA, nil)
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
 	if err != nil {
 		t.Fatalf("initiateReplaceMember() err = %v", err)
 	}
-	if recorder.oldMember != "" || len(recorder.states) != 0 {
-		t.Fatalf("initiateReplaceMember() issued --replace %s --with %s (states %v); a spare of unknown owner must never be paired",
-			recorder.oldMember, recorder.newMember, recorder.states)
+	if acted || recorder.oldMember != "" || len(recorder.states) != 0 {
+		t.Fatalf("initiateReplaceMember() acted=%v, issued --replace %s --with %s (states %v); a fresh copy of unknown owner must never be paired",
+			acted, recorder.oldMember, recorder.newMember, recorder.states)
 	}
 }
 
@@ -430,10 +473,10 @@ func TestProcessPartitionReplacement_ExpandingDispatchesToExpansionOnly(t *testi
 		})
 	t.Cleanup(patches.Reset)
 	patches.ApplyFunc(initiateReplaceMember,
-		func(context.Context, *k8s.Client, *meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.DeviceInfo, string, map[string]nodeinfo.NodeInfo) error {
+		func(context.Context, *k8s.Client, *meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.DeviceInfo, string, map[string]nodeinfo.NodeInfo) (bool, error) {
 			replaceCalls++
 
-			return nil
+			return false, nil
 		})
 
 	err := ProcessPartitionReplacement(context.Background(), &k8s.Client{}, volumeCR, mdDevice, testNodeA, nil)

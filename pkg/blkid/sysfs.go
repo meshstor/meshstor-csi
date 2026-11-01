@@ -542,8 +542,8 @@ func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 // genuine idle hot-spare, even at slot=none: `mdadm --add` re-adds an
 // interrupted relocation's abandoned replacement as "spare,replacement" with
 // slot=none; collapsing it to idle-spare would hide the replacement flag, so
-// FindIdleSpareMember would pick it as a `--replace --with` target (mdadm EEXIST
-// spin) and IsUnsyncedReplacementMember would miss it.
+// every idle-spare reader would take it for a plain spare and
+// IsUnsyncedReplacementMember would miss it.
 func readMemberStateAndSlot(memberDir string) (string, int) {
 	state := readSysfsFile(filepath.Join(memberDir, "state"))
 	if state == "" {

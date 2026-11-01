@@ -447,7 +447,7 @@ func TestIsIncompleteReplacement_ExamineFailureFailsOpen(t *testing.T) { //nolin
 	}
 }
 
-// TestIsIncompleteReplacement_ReadsTheMediaNotTheMemo: zeroAndAddSpare wipes
+// TestIsIncompleteReplacement_ReadsTheMediaNotTheMemo: zeroAndPinPartition wipes
 // the superblock and then re-adds the same DeviceInfo value, so a reading
 // taken before the wipe must not veto the re-add.
 func TestIsIncompleteReplacement_ReadsTheMediaNotTheMemo(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs

@@ -5,6 +5,7 @@ package volume
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -72,22 +73,32 @@ func ProcessPartitionReplacement(
 		return initiateExpansionReplacement(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID)
 	}
 
-	// Try retiring CR-only orphans before kernel-mutating paths. This step is
-	// safe to run first because it only fires when AreDeviceMembersSynced is
-	// true and the candidate has no kernel representation, so it cannot race
-	// with the mdadm-driven flows below. When it acts, return immediately so
-	// the Probe advances only one step.
+	// No replacement in progress — at replicaCount >= 2, join a fresh copy
+	// first, so one that waited out another rebuild is used, not retired.
+	if volumeCR.Spec.ReplicaCount >= 2 { //nolint:mnd // from replicaCount 2 each column has a second copy
+		joined, err := initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, nodes)
+		if joined || err != nil {
+			return err
+		}
+	}
+
+	// Retire CR-only orphans after the join, so that retire never sees a
+	// snapshot the join just changed: it would still read a just-joined copy
+	// as a stale non-member. It only fires when AreDeviceMembersSynced is true
+	// and the candidate has no kernel representation, and it collects the
+	// copies the join refuses. When it acts, return immediately so the Probe
+	// advances only one step.
 	acted, err := initiateRetireOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID)
 	if err != nil || acted {
 		return err
 	}
 
-	// No replacement in progress — check if we should start one
+	// No replacement in progress — at replicaCount=1, check if we should start one
 	if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
 		return initiateFailRemove(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, nodes)
 	}
 
-	return initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, nodes)
+	return nil
 }
 
 // findReplacingPartition returns the first partition in StateReplacing, or nil.
@@ -469,7 +480,7 @@ func initiateExpansionReplacement(
 	deviceByName map[string]blkid.DeviceInfo,
 	localNodeID string,
 ) error {
-	old, spare := findExpansionReplacementPair(volumeCR, mdDevice, deviceByName)
+	old, spare := findExpansionReplacementPair(ctx, volumeCR, mdDevice, deviceByName, localNodeID)
 	if old == nil {
 		return nil // no expansion pair ready, fall through
 	}
@@ -502,8 +513,22 @@ func initiateExpansionReplacement(
 		return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, old.PartitionUUID, k8s.StateReplacing)
 	}
 
-	// mdadm --replace old --with spare
-	err := mdraid.ReplaceMember(ctx, mdDevice.Name, oldDevice.Name, spare)
+	// mdadm --replace old --with spare writes onto whatever the names resolve to now.
+	spareDevice := deviceByName[spare]
+	devicecache.Invalidate(ctx)
+	liveByName, err := deviceInfoByName(ctx)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "expansion: failed to re-read the devices before --replace")
+
+		return nil // non-fatal: retry on next Probe
+	}
+	if liveByName[spare].PartitionUUID != spareDevice.PartitionUUID || liveByName[oldDevice.Name].PartitionUUID != oldDevice.PartitionUUID {
+		csilog.LogWarningS(ctx, "expansion: partition identity is unreadable or changed since it was selected; not replacing",
+			"oldMember", oldDevice.Name, "newMember", spare)
+
+		return nil
+	}
+	err = mdraid.ReplaceMember(ctx, mdDevice.Name, oldDevice.Name, spare)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "expansion: failed to initiate member replacement",
 			"oldMember", oldDevice.Name, "newMember", spare)
@@ -511,7 +536,6 @@ func initiateExpansionReplacement(
 		return nil // non-fatal: retry on next Probe
 	}
 
-	spareDevice := deviceByName[spare]
 	csilog.LogInfoS(ctx, "initiated expansion partition replacement",
 		"oldPartition", nvmeof.NiceMeshstorPartitionName(*old),
 		"newPartition", nvmeof.NicePartitionName(spareDevice, localNodeID),
@@ -521,19 +545,23 @@ func initiateExpansionReplacement(
 }
 
 // findExpansionReplacementPair finds an undersized MD member and a matching
-// expansion spare from the SAME node. Node-pairing is critical: without it,
+// fresh expansion partition from the SAME node. Node-pairing is critical: without it,
 // mdadm --replace could pair node-a's old member with node-b's spare,
 // breaking fault isolation by placing both replicas on the same node.
 // Returns (oldPartition, spareMemberName) or (nil, "") if no pair is ready.
 func findExpansionReplacementPair(
+	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
+	localNodeID string,
 ) (*meshstorv1.MeshStorVolumePartition, string) {
 	targetSize, err := k8s.GetPartitionCapacityBytes(volumeCR)
 	if err != nil {
 		return nil, ""
 	}
+
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.Name)
 
 	// Build partition lookup by UUID
 	partitionByUUID := make(map[string]*meshstorv1.MeshStorVolumePartition, len(volumeCR.Status.Partitions))
@@ -563,13 +591,13 @@ func findExpansionReplacementPair(
 		}
 
 		// Find expansion partition from the SAME node with the SAME per-node
-		// slot index YY — either idle spare (replicaCount >= 2) or in_sync member
-		// that meets target size (replicaCount == 1, after rebuild).
+		// slot index YY — either a joinable fresh non-member (replicaCount >= 2) or
+		// an in_sync member that meets target size (replicaCount == 1, after rebuild).
 		wantYY, ok := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
 		if !ok {
 			continue
 		}
-		spare := findExpansionMemberFromNode(mdDevice, deviceByName, partitionByUUID, partition.NodeID, targetSize, volumeCR.Spec.ReplicaCount, wantYY)
+		spare := findExpansionMemberFromNode(ctx, mdDevice, deviceByName, partitionByUUID, localNodeID, mdDeviceUUID, partition.NodeID, targetSize, volumeCR.Spec.ReplicaCount, wantYY)
 		if spare == "" {
 			continue // matching-YY expansion partition not in MD yet for this node
 		}
@@ -581,26 +609,39 @@ func findExpansionReplacementPair(
 }
 
 // findExpansionMemberFromNode returns the device name of an expansion member
-// in the MD device that belongs to the given node and meets the target size.
-// Searches idle spares first (pre-rebuild), then in_sync members (post-rebuild
-// for replicaCount=1 where the spare promotes to in_sync after rebuild).
+// that belongs to the given node and meets the target size. At replicaCount >= 2
+// it takes a fresh non-member (isJoinableFreshPartition: no holder, a blank or
+// spare-role superblock), which --replace --with joins to the full column; a
+// member or a data-bearing partition is never returned. At replicaCount = 1 it
+// takes an in_sync member (post-rebuild, where the spare promotes to in_sync).
+//
+//nolint:revive // argument-limit: the join check needs the array, the node pairing and the geometry
 func findExpansionMemberFromNode(
+	ctx context.Context,
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
 	partitionByUUID map[string]*meshstorv1.MeshStorVolumePartition,
+	localNodeID string,
+	mdDeviceUUID string,
 	nodeID string,
 	targetSize uint64,
 	replicaCount int,
 	wantYY int,
 ) string {
-	// First pass: look for idle spare (pre-rebuild, replicaCount >= 2)
-	for memberName, memberState := range mdDevice.MDMembers {
-		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateIdleSpare) {
-			continue
-		}
-
-		if name := matchExpansionMember(memberName, deviceByName, partitionByUUID, nodeID, targetSize, wantYY); name != "" {
-			return name
+	// First pass (replicaCount >= 2): a joinable fresh non-member. Sorted names
+	// make the pick the same on every Probe.
+	if replicaCount >= 2 { //nolint:mnd // from replicaCount 2 each column has a second copy
+		for _, name := range slices.Sorted(maps.Keys(deviceByName)) {
+			_, member := mdDevice.MDMembers[name]
+			if member {
+				continue
+			}
+			if matchExpansionMember(name, deviceByName, partitionByUUID, nodeID, targetSize, wantYY) == "" {
+				continue
+			}
+			if isJoinableFreshPartition(ctx, localNodeID, mdDeviceUUID, mdDevice, deviceByName[name]) {
+				return name
+			}
 		}
 	}
 
@@ -612,7 +653,7 @@ func findExpansionMemberFromNode(
 				continue
 			}
 			if mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateIdleSpare) {
-				continue // already checked above
+				continue // an idle spare holds no copy of the column
 			}
 
 			if name := matchExpansionMember(memberName, deviceByName, partitionByUUID, nodeID, targetSize, wantYY); name != "" {
@@ -656,16 +697,26 @@ func matchExpansionMember(
 	return ""
 }
 
-// initiateReplaceMember starts a --replace operation for replicaCount >= 2.
-// Iterates idle spares and, for each, finds a replacement candidate in the
-// SAME mirror column — both sides placed by volumeid.MirrorColumn: the idle
-// spare is unpositioned, so its intended UUID-YY; the candidate by its physical
-// column — and acts on the first matching (spare, candidate) pair via mdadm
-// --replace, unless the spare's node already holds another copy of that column.
-// A spare for column YY can only evict a member of column YY — never a member of
-// another column.
+// initiateReplaceMember is the join step for replicaCount >= 2: it takes at
+// most one fresh non-member copy into the array per Probe. A full mirror
+// column takes it only through `mdadm --replace OLD --with NEW`, which the fork
+// mdadm runs inside one freeze (mark OLD, add NEW, pin NEW into OLD's slot), so
+// the column keeps its redundancy during the copy and no idle spare is left for
+// md to seat column-blind. A local copy whose column has a free slot is pinned
+// there instead, unless the local node already holds that column; a remote one
+// is left to IntegrateEmptyPartitions.
 //
-//nolint:funlen // one refusal per guard, each logged in place
+// NEW is the device its CR entry (Created, Missing or Spare) names on the
+// entry's node, judged by isJoinableFreshPartition. OLD is the member of
+// NEW's own column that FindFaultyOrSlowestPartition picks for NEW. A column
+// that still positions a faulty member, a NEW whose node already holds the
+// column and an OLD with no entry to mark are skipped.
+//
+// It reports true only when the array changed: a --replace started, or a pin
+// left the partition held by the array. A failed mdadm call is logged and
+// retried on the next Probe.
+//
+//nolint:funlen,gocognit,gocyclo,maintidx // one refusal per join rule, each logged in place
 func initiateReplaceMember(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -674,7 +725,7 @@ func initiateReplaceMember(
 	deviceByName map[string]blkid.DeviceInfo,
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
-) error {
+) (bool, error) {
 	// Never start a member replacement while a sync/recovery is running.
 	// A --replace evicts the candidate once the spare finishes; initiating it
 	// mid-sync stacks operations on a transient/degraded array (the wedge's
@@ -682,46 +733,108 @@ func initiateReplaceMember(
 	// AreDeviceMembersSynced; this is the weaker, healing-safe gate for the
 	// replicaCount>=2 path so a degraded-but-idle array can still heal.
 	if mdraid.IsDeviceSyncInProgress(mdDevice) {
-		return nil
+		return false, nil
 	}
+	// An unreadable geometry maps no column to its slots: never pick a slot or an OLD from it.
+	if mdDevice.MDCopies == 0 || mdDevice.MDRaidDisks == 0 {
+		csilog.LogWarningS(ctx, "array geometry unreadable; not joining fresh copies this Probe", "mdDevice", mdDevice.Name)
 
-	// Iterate idle spares: for each, find a candidate in the SAME column (YY).
-	// Iterating (not first-only) avoids a livelock when the first spare's column
-	// has no replaceable member — service another column's spare instead. Still
-	// one --replace per Probe; just the right one.
-	for _, spare := range mdraid.FindIdleSpareMembers(mdDevice.MDMembers) {
-		sparePartition, found := deviceByName[spare]
-		if !found {
-			csilog.LogErrorS(ctx, nil, "spare member not found in device cache", "memberName", spare)
+		return false, nil
+	}
+	stripeWidth := mdDevice.MDRaidDisks / mdDevice.MDCopies
+	busy := make(map[int]bool, mdDevice.MDRaidDisks)
+	for _, slot := range mdDevice.MDMemberSlots {
+		busy[slot] = true
+	}
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.Name)
+
+	deviceNames := slices.Sorted(maps.Keys(deviceByName))
+	for _, entry := range volumeCR.Status.Partitions {
+		// A copy that never joined, or whose membership was removed; every other
+		// state is not usable (Deleting, Requested) or names a member.
+		if entry.State != k8s.StateCreated && entry.State != k8s.StateMissing && entry.State != k8s.StateIdleSpare {
+			continue
+		}
+		if entry.PartitionUUID == "" {
+			continue
+		}
+		var device blkid.DeviceInfo
+		for _, deviceName := range deviceNames {
+			candidate := deviceByName[deviceName]
+			if candidate.PartitionUUID == entry.PartitionUUID && memberOwnerNode(candidate, localNodeID) == entry.NodeID {
+				device = candidate
+
+				break
+			}
+		}
+		if device.Name == "" || !isJoinableFreshPartition(ctx, localNodeID, mdDeviceUUID, mdDevice, device) {
+			continue
+		}
+		niceName := nvmeof.NicePartitionName(device, localNodeID)
+		yy, decoded := volumeid.PartitionUUIDSeq(entry.PartitionUUID)
+		if !decoded || yy > stripeWidth {
+			csilog.LogErrorS(ctx, nil, "fresh copy's UUID names no mirror column of this array; not joining it", "partition", niceName, "stripeWidth", stripeWidth)
 
 			continue
 		}
-		spareYY, _, ok := volumeid.MirrorColumn(sparePartition)
-		if !ok {
-			continue // spare's column is unknown (unpositioned, UUID does not decode) — never act on it
+		owner := entry.NodeID
+
+		// A column with room belongs to the pinned path. IntegrateEmptyPartitions
+		// pins a remote copy; nothing else pins a local one after NodeStage.
+		if columnFreeSlot(mdDevice, yy, busy) >= 0 {
+			if owner != localNodeID {
+				continue
+			}
+			if nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, localNodeID, yy, device.Name, "") {
+				csilog.LogInfoS(ctx, "not pinning: the local node already holds a copy of this column", "partition", niceName, "column", yy)
+
+				continue
+			}
+			err := AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, []blkid.DeviceInfo{device}, nil)
+			if err != nil {
+				csilog.LogErrorS(ctx, err, "failed to pin a local fresh copy into its mirror column", "partition", niceName, "column", yy)
+
+				return false, nil // non-fatal: retry on next Probe
+			}
+			// AddPartitionsToMDDevice also returns nil when it skips the partition.
+			if slices.Contains(blkid.GetDeviceHolders(device.Name, false), mdDevice.Name) {
+				return true, nil
+			}
+			csilog.LogInfoS(ctx, "local fresh copy was not pinned this Probe", "partition", niceName, "column", yy)
+
+			continue
 		}
 
-		candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR, spare, map[int]bool{spareYY: true})
+		// A faulty member still positioned in the column frees its slot soon,
+		// and the pinned path then takes NEW. The partial-node pick below never
+		// sees faulty members, so this must come first.
+		faultyInColumn := false
+		for memberName, slot := range mdDevice.MDMemberSlots {
+			if slot >= (yy-1)*mdDevice.MDCopies && slot < yy*mdDevice.MDCopies && mdraid.IsMemberFaulty(mdDevice.MDMembers[memberName]) {
+				faultyInColumn = true
+
+				break
+			}
+		}
+		if faultyInColumn {
+			csilog.LogInfoS(ctx, "not joining: the mirror column still holds a faulty member, whose slot the pinned path takes", "partition", niceName, "column", yy)
+
+			continue
+		}
+
+		candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice, nodes, volumeCR, device.Name, map[int]bool{yy: true})
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to find replacement candidate")
 
-			return nil // non-fatal: retry on next Probe
+			return false, nil // non-fatal: retry on next Probe
 		}
 		if candidate == nil {
-			// This spare's column has nothing to replace, or the only candidate is
-			// the spare itself (the disappeared-block-device fallback, where
-			// FindFaultyOrSlowestPartition cannot see an MD slot whose underlying
-			// device vanished and falls back to the slowest remote — possibly the
-			// spare). Try the next spare's column; ProcessMDDevice handles a truly
-			// stuck array via evict + stop + reassemble.
-			continue
+			continue // this column has nothing to replace; try the next fresh copy
 		}
-
-		spareOwner := memberOwnerNode(sparePartition, localNodeID)
-		if nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, spareOwner, spareYY, spare, candidate.Name) {
-			csilog.LogInfoS(ctx, "skipping --replace: the spare's node already holds a copy of this column",
-				"spare", nvmeof.NicePartitionName(sparePartition, localNodeID), "spareNode", spareOwner,
-				"candidate", nvmeof.NicePartitionName(*candidate, localNodeID), "yy", spareYY)
+		if nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, owner, yy, device.Name, candidate.Name) {
+			csilog.LogInfoS(ctx, "skipping --replace: the fresh copy's node already holds a copy of this column",
+				"partition", niceName, "partitionNode", owner,
+				"candidate", nvmeof.NicePartitionName(*candidate, localNodeID), "yy", yy)
 
 			continue
 		}
@@ -733,25 +846,65 @@ func initiateReplaceMember(
 
 			continue
 		}
+		// --replace --with writes a superblock onto whatever NEW's name resolves
+		// to now and marks whatever OLD's name resolves to. An unidentified OLD
+		// is matched by its entry's slot, not by name.
+		devicecache.Invalidate(ctx)
+		liveByName, err := deviceInfoByName(ctx)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to re-read the devices before --replace")
 
-		err = mdraid.ReplaceMember(ctx, mdDevice.Name, candidate.Name, spare)
+			return false, nil // non-fatal: retry on next Probe
+		}
+		if liveByName[device.Name].PartitionUUID != entry.PartitionUUID ||
+			(candidate.PartitionUUID != "" && liveByName[candidate.Name].PartitionUUID != candidate.PartitionUUID) {
+			csilog.LogWarningS(ctx, "partition identity is unreadable or changed since it was selected; not replacing",
+				"partition", niceName, "candidate", nvmeof.NicePartitionName(*candidate, localNodeID))
+
+			continue
+		}
+
+		err = mdraid.ReplaceMember(ctx, mdDevice.Name, candidate.Name, device.Name)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to initiate member replacement",
-				"oldMember", candidate.Name, "newMember", spare)
+				"oldMember", candidate.Name, "newMember", device.Name)
 
-			return nil // non-fatal: retry on next Probe
+			return false, nil // non-fatal: retry on next Probe
 		}
 		csilog.LogInfoS(ctx, "partition replacement initiated",
 			"oldPartition", nvmeof.NicePartitionName(*candidate, localNodeID),
-			"newPartition", nvmeof.NicePartitionName(sparePartition, localNodeID),
+			"newPartition", niceName,
 		)
 
 		volumeCR.Status.Phase = k8s.PhaseReplacing
 
-		return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, candidateUUID, k8s.StateReplacing)
+		return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, candidateUUID, k8s.StateReplacing)
 	}
 
-	return nil
+	return false, nil
+}
+
+// isJoinableFreshPartition reports whether device may enter mdDevice as a
+// fresh copy: it is not a member, addablePartitions accepts it (no foreign MD
+// UUID, no live holder, not an interrupted replacement), and its superblock
+// reads as blank or as a spare or faulty role, which holds no data. This is
+// the freshness rule of AddPartitionsToMDDevice. An unreadable superblock
+// never qualifies: the partition may hold this array's data.
+func isJoinableFreshPartition(ctx context.Context, localNodeID string, mdDeviceUUID string, mdDevice blkid.DeviceInfo, device blkid.DeviceInfo) bool {
+	_, member := mdDevice.MDMembers[device.Name]
+	if member {
+		return false
+	}
+	addable := addablePartitions(ctx, localNodeID, mdDeviceUUID, nil, []blkid.DeviceInfo{device})
+	if len(addable) == 0 {
+		return false
+	}
+	superblock, _ := addable[0].ExamineMDSuperblock(ctx) // an error reads as EventsUnknown
+	if superblock.Events == blkid.EventsUnknown {
+		return false
+	}
+
+	return superblock.IsEmpty() || superblock.GetSuperblockSlot() < 0
 }
 
 // completeReplaceMember finishes a --replace operation once the kernel marks
@@ -863,7 +1016,7 @@ func initiateFailRemove(
 		return nil // excess total count, but no single column is over-provisioned
 	}
 
-	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice.Name, nodes, volumeCR, "", overProvisioned)
+	candidate, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDevice, nodes, volumeCR, "", overProvisioned)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to find excess member to remove")
 		return nil // non-fatal: retry on next Probe
@@ -1058,22 +1211,26 @@ func findRevivableHostOrphan(
 // It finds a CR-only orphan on the host (reclaimable per isReclaimableOrphan,
 // not a kernel member) whose physical partition still exists on disk and whose column
 // (YY, decoded from the PartitionUUID) has no in-array local member, zeroes the
-// partition's stale superblock, and adds it back as an idle spare. The existing
-// initiateReplaceMember then relocates a remote member onto it (mdadm --replace
-// keeps the remote until the spare is in_sync), and completeReplaceMember retires
-// the evicted remote.
+// partition's stale superblock, offers it to AddPartitionsToMDDevice and records
+// the entry Created. There is no idle spare: the add pins only into a column with
+// room (replicaCount 1); on a full column it adds nothing, and the join step
+// (initiateReplaceMember) consumes the now-blank partition on the next Probe with
+// a slot-targeted --replace --with, which keeps the old member until the new
+// copy is in_sync. On rc>=2 an orphan that is already fresh belongs to the join,
+// so it is neither zeroed nor written here.
 //
 // Data safety: the array holds its full in-sync complement (caller's gate), so the
 // orphan is surplus and zeroing it cannot lose data; redundancy never drops below
-// replicaCount during the subsequent --replace. Safe at any StripeWidth: the
-// follow-on relocation (initiateReplaceMember) is strictly same-YY, so a revived
-// column-YY spare can only drive a --replace against a column-YY member. A
-// partition that still has a holder is never wiped.
+// replicaCount during the subsequent --replace. A partition that still has a
+// holder is never wiped.
 //
-// Returns (true, err) when it acted (one Probe step), (false, nil) otherwise. A
-// missed CR state update self-heals: once the partition is a kernel idle spare,
-// NodeGetVolumeStats reconciles its observed state, and initiateReplaceMember
-// consumes it regardless of the CR state value.
+// Returns (true, err) when the array or the CR changed (one Probe step): the
+// partition now holds the array, or the entry moved to Created from another state.
+// A write that leaves the state unchanged does not refresh UpdatedAt, so an
+// already-Created orphan stays reclaimable; reporting it as acted would repeat the
+// zeroing every Probe and block orphan retirement and fail-remove. In that case
+// (false, nil) lets the dispatcher go on, and a refused rc=1 pin is retried on
+// later Probes without blocking fail-remove.
 func reviveHostLocalOrphan(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -1114,23 +1271,38 @@ func reviveHostLocalOrphan(
 		return false, nil
 	}
 
-	if !zeroAndAddSpare(ctx, localNodeID, mdDevice.Name, volumeid.GetMDDeviceUUID(volumeCR.Name), *device) {
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.Name)
+	if volumeCR.Spec.ReplicaCount >= 2 && isJoinableFreshPartition(ctx, localNodeID, mdDeviceUUID, mdDevice, *device) {
+		csilog.LogInfoS(ctx, "leaving the orphan to the join step: it is already a fresh partition",
+			"partition", nvmeof.NicePartitionName(*device, localNodeID))
+
 		return false, nil
 	}
 
-	csilog.LogInfoS(ctx, "revived host-local orphan as idle spare for relocation",
+	if !zeroAndPinPartition(ctx, localNodeID, mdDevice.Name, mdDeviceUUID, *device) {
+		return false, nil
+	}
+
+	pinned := slices.Contains(blkid.GetDeviceHolders(device.Name, false), mdDevice.Name)
+	if !pinned && orphan.State == k8s.StateCreated {
+		csilog.LogInfoS(ctx, "orphan already Created and not pinned; nothing changed, the join step takes it",
+			"partition", nvmeof.NicePartitionName(*device, localNodeID))
+
+		return false, nil
+	}
+
+	csilog.LogInfoS(ctx, "revived host-local orphan; the join step relocates onto it",
 		"partition", nvmeof.NicePartitionName(*device, localNodeID))
 
-	return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, orphan.PartitionUUID, k8s.StateIdleSpare)
+	return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, orphan.PartitionUUID, k8s.StateCreated)
 }
 
-// zeroAndAddSpare wipes a partition's stale superblock and adds it to the MD array
-// as a fresh spare, returning true only once the partition is confirmed to be a
-// live kernel member. AddPartitionsToMDDevice skips a partition with holders or a
-// mismatched MD superblock and still returns nil, so the post-add membership check
-// prevents the caller from recording (and logging) a spare that never joined —
-// which would otherwise stall the volume and emit a misleading audit log.
-func zeroAndAddSpare(ctx context.Context, localNodeID, mdDeviceName, mdDeviceUUID string, device blkid.DeviceInfo) bool {
+// zeroAndPinPartition wipes a partition's stale superblock and offers it to the MD
+// array, returning true once both steps have returned nil. The add pins only into
+// a column with room (replicaCount 1); on a full rc>=2 column it adds nothing and
+// returns nil, and the join step takes the blank partition on the next Probe. The
+// caller decides from the live holders whether the partition actually joined.
+func zeroAndPinPartition(ctx context.Context, localNodeID, mdDeviceName, mdDeviceUUID string, device blkid.DeviceInfo) bool {
 	err := goparted.ZeroSuperblock(ctx, device.Name, device.ParentName)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to zero superblock for orphan revival",
@@ -1142,21 +1314,8 @@ func zeroAndAddSpare(ctx context.Context, localNodeID, mdDeviceName, mdDeviceUUI
 
 	err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDeviceName, []blkid.DeviceInfo{device}, nil)
 	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to add revived orphan as spare",
+		csilog.LogErrorS(ctx, err, "failed to add revived orphan",
 			"partition", nvmeof.NicePartitionName(device, localNodeID))
-
-		return false // non-fatal: retry next Probe
-	}
-
-	// Wait for the kernel to surface the new member before recording the spare.
-	// AddPartitionsToMDDevice skips a partition with holders or a mismatched MD
-	// superblock and still returns nil; a skipped partition never appears, so
-	// WaitForMember times out and we retry on the next Probe rather than record
-	// (and log) a spare that never joined.
-	err = mdraid.WaitForMember(ctx, mdDeviceName, device.Name)
-	if err != nil {
-		csilog.LogWarningS(ctx, "revived orphan was not added to the array (skipped); will retry",
-			"partition", nvmeof.NicePartitionName(device, localNodeID), "err", err)
 
 		return false // non-fatal: retry next Probe
 	}

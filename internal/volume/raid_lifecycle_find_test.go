@@ -14,6 +14,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
@@ -288,7 +289,7 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 					Partitions: tt.volumePartitions,
 				},
 			}
-			got, err := FindFaultyOrSlowestPartition(ctx, localNodeID, mdDeviceName, tt.nodes, volumeCR, "", map[int]bool{1: true, 2: true})
+			got, err := FindFaultyOrSlowestPartition(ctx, localNodeID, blkid.DeviceInfo{Name: mdDeviceName}, tt.nodes, volumeCR, "", map[int]bool{1: true, 2: true})
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -341,7 +342,7 @@ func TestFindFaultyOrSlowestPartition_AllowedYYFilter(t *testing.T) {
 			patches.ApplyFunc(devicecache.GetDevices,
 				func(_ context.Context) ([]blkid.DeviceInfo, error) { return devices, nil })
 
-			got, err := FindFaultyOrSlowestPartition(ctx, "local-node", "md0", nil, &meshstorv1.MeshStorVolume{}, "", tt.allowedYY)
+			got, err := FindFaultyOrSlowestPartition(ctx, "local-node", blkid.DeviceInfo{Name: "md0"}, nil, &meshstorv1.MeshStorVolume{}, "", tt.allowedYY)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -378,12 +379,104 @@ func TestFindFaultyOrSlowestPartition_PhysicalColumnWins(t *testing.T) {
 	patches.ApplyFunc(devicecache.GetDevices,
 		func(_ context.Context) ([]blkid.DeviceInfo, error) { return devices, nil })
 
-	got, err := FindFaultyOrSlowestPartition(ctx, "local-node", "md0", nil,
+	got, err := FindFaultyOrSlowestPartition(ctx, "local-node", blkid.DeviceInfo{Name: "md0"}, nil,
 		&meshstorv1.MeshStorVolume{}, "", map[int]bool{1: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got == nil || got.Name != "m1" {
 		t.Fatalf("expected m1 selected by physical column 1, got %v", got)
+	}
+}
+
+// A --replace pins the spare into OLD's slot, so with a spare named only a
+// member holding a slot in the column is OLD, and a member on a node that
+// holds fewer than stripeWidth members goes before the WantReplacement one, so
+// a move ends with a whole copy on every node. Without a spare (fail+remove)
+// an unpositioned faulty member is still returned, and the slot map is not
+// consulted.
+//
+//nolint:funlen,paralleltest // table-driven test; gomonkey patches global functions
+func TestFindFaultyOrSlowestPartition_ReplaceRules(t *testing.T) {
+	spare := remoteMember("s1", "node-z", testJoinColumn1DUUID, -1, blkid.ColumnNone, "")
+	spare.Holders = nil // a non-member
+	unseatedFaulty := remoteMember("f1", "node-f", testColumn1SpareBUUID, -1, blkid.ColumnNone, mdraid.MemberStateFaulty)
+	oneColumn := blkid.DeviceInfo{
+		Name: testMDName, MDRaidDisks: 2, MDCopies: 2,
+		MDMembers:     map[string]string{"f1": mdraid.MemberStateFaulty, "x1": mdraid.MemberStateInSync, "y1": mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{"x1": 0, "y1": 1},
+	}
+	twoColumns := blkid.DeviceInfo{
+		Name: testMDName, MDRaidDisks: 4, MDCopies: 2,
+		MDMembers: map[string]string{
+			"x1": mdraid.MemberStateInSync, "y1": mdraid.MemberStateInSync, "x2": mdraid.MemberStateInSync, "w2": mdraid.MemberStateInSync,
+		},
+		MDMemberSlots: map[string]int{"x1": 0, "y1": 1, "x2": 2, "w2": 3},
+	}
+	memberX1 := remoteMember("x1", "node-x", testColumn1BUUID, 0, 1, mdraid.MemberStateInSync)
+	memberY1 := remoteMember("y1", "node-y", testColumn1CUUID, 1, 1, mdraid.MemberStateInSync)
+	memberX2 := remoteMember("x2", "node-x", testColumn2BUUID, 2, 2, mdraid.MemberStateInSync)
+	memberW2 := remoteMember("w2", "node-w", testJoinColumn2CUUID, 3, 2, mdraid.MemberStateInSync)
+	wantX1 := []meshstorv1.MeshStorVolumePartition{{NodeID: "node-x", PartitionUUID: testColumn1BUUID, State: k8s.StateWantReplacement}}
+
+	tests := []struct {
+		name      string
+		mdDevice  blkid.DeviceInfo
+		devices   []blkid.DeviceInfo
+		entries   []meshstorv1.MeshStorVolumePartition
+		spareName string
+		wantName  string
+		wantErr   bool
+	}{
+		{
+			name:     "spare named: an unpositioned faulty member is never OLD, the slowest positioned one is",
+			mdDevice: oneColumn, devices: []blkid.DeviceInfo{spare, unseatedFaulty, memberX1, memberY1}, spareName: "s1", wantName: "x1",
+		},
+		{
+			name:     "no spare: the unpositioned faulty member is the fail+remove candidate",
+			mdDevice: oneColumn, devices: []blkid.DeviceInfo{unseatedFaulty, memberX1, memberY1}, wantName: "f1",
+		},
+		{
+			name:     "spare named: a member on a partial node goes before the WantReplacement one",
+			mdDevice: twoColumns, devices: []blkid.DeviceInfo{spare, memberX1, memberY1, memberX2, memberW2}, entries: wantX1, spareName: "s1", wantName: "y1",
+		},
+		{
+			name:     "no spare: the WantReplacement member wins, the slot map is not consulted",
+			mdDevice: twoColumns, devices: []blkid.DeviceInfo{memberX1, memberY1, memberX2, memberW2}, entries: wantX1, wantName: "x1",
+		},
+		{
+			name:     "spare named: a positioned member missing from the scan defers the choice",
+			mdDevice: twoColumns, devices: []blkid.DeviceInfo{spare, memberX1, memberY1, memberX2}, entries: wantX1, spareName: "s1", wantErr: true,
+		},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) { //nolint:paralleltest // shares gomonkey patches
+			patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return testCase.devices, nil })
+			t.Cleanup(patches.Reset)
+			patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, deviceName string) (time.Duration, error) {
+				if deviceName == "x1" {
+					return 50 * time.Millisecond, nil
+				}
+
+				return 10 * time.Millisecond, nil
+			})
+			volumeCR := &meshstorv1.MeshStorVolume{}
+			volumeCR.Status.Partitions = testCase.entries
+
+			got, err := FindFaultyOrSlowestPartition(context.Background(), testNodeA, testCase.mdDevice, nil, volumeCR, testCase.spareName, map[int]bool{1: true})
+			if testCase.wantErr {
+				if err == nil {
+					t.Fatalf("FindFaultyOrSlowestPartition() = %v, want an error", got)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("FindFaultyOrSlowestPartition() err = %v", err)
+			}
+			if got == nil || got.Name != testCase.wantName {
+				t.Fatalf("FindFaultyOrSlowestPartition() = %v, want %s", got, testCase.wantName)
+			}
+		})
 	}
 }
