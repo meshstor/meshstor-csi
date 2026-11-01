@@ -1339,6 +1339,36 @@ func TestIsPartitionStillNew(t *testing.T) {
 	}
 }
 
+func TestHasCreatingPartition(t *testing.T) {
+	t.Parallel()
+
+	partition := newZeroingPartition()
+	otherNodeSlot := zeroingSlot(partition, k8s.StateCreating)
+	otherNodeSlot.NodeID = "node-other"
+	tests := []struct {
+		name     string
+		volumeCR *meshstorv1.MeshStorVolume
+		want     bool
+	}{
+		{name: "creating", volumeCR: newZeroingCR(zeroingSlot(partition, k8s.StateCreating)), want: true},
+		{name: "created", volumeCR: newZeroingCR(zeroingSlot(partition, k8s.StateCreated))},
+		{name: "deleting", volumeCR: newZeroingCR(zeroingSlot(partition, k8s.StateDeleting))},
+		{name: "another node's slot", volumeCR: newZeroingCR(otherNodeSlot)},
+		{name: "another partition's slot", volumeCR: newZeroingCR(zeroingSlot(newZeroingPartition(), k8s.StateCreating))},
+		{name: "no slots", volumeCR: newZeroingCR()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := HasCreatingPartition(tt.volumeCR, zeroingNodeID, partition.PartitionUUID)
+			if got != tt.want {
+				t.Fatalf("HasCreatingPartition() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // gomonkey patches package-level functions
 func TestZeroLocalPartitions_StartsTheWorkerAndReadsAgain(t *testing.T) {
 	t.Run("returns while the worker zeroes", func(t *testing.T) {

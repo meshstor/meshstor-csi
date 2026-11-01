@@ -65,6 +65,9 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 		csilog.LogErrorS(ctx, err, "failed to export partitions")
 	}
 
+	// After the exporter pass, so the partitions it just created get their workers this tick.
+	syncLocalZeroing(ctx, k8sClient, nodeID, volumeLock, volumeCRs)
+
 	ExpandRemotePartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
 
 	ProcessDeletingPartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs)
@@ -172,6 +175,12 @@ func CollectPartitionsForExporting(
 			if !exportableUUIDs[localPartition.PartitionUUID] {
 				continue
 			}
+			if isUnexportableCreating(localPartition, volumeCR.Status.Partitions) {
+				csilog.LogInfoS(volCtx, "not exporting partition: its media is zeroing",
+					"partition", nvmeof.NicePartitionName(localPartition, nodeID))
+
+				continue
+			}
 			nsid := nsidMap[localPartition.PartitionUUID]
 			if nsid == 0 {
 				csilog.LogErrorS(volCtx, nil, "no NSID found for partition, skipping export", "partition", nvmeof.NicePartitionName(localPartition, nodeID))
@@ -216,6 +225,21 @@ func collectExportableUUIDs(partitions []meshstorv1.MeshStorVolumePartition, nod
 	}
 
 	return result // we report empty map when there are exportable partitions which don't have UUIDs assigned yet
+}
+
+// isUnexportableCreating reports whether partition must stay unexported
+// because its media reads CREATING (not zeroed yet) while its CR slot is
+// still new: absent, Requested, Creating, or Created (a Created slot can be
+// recorded before the media read CREATING). The kernel NVMe-oF target
+// (nvmet) does not open the partition exclusively, so the zeroing worker's
+// claim does not keep a remote reader off it; this check does. Any later slot
+// state may be a live member (one an older driver took while CREATING) and
+// keeps its export: unexporting it would cut redundancy, and a Replacing
+// source unexported mid-sync can fail its column. The zeroing worker zeroes
+// only a partition whose slot is still new (volume.IsPartitionStillNew, the
+// same rule), so a partition being zeroed is never exported.
+func isUnexportableCreating(partition blkid.DeviceInfo, crPartitions []meshstorv1.MeshStorVolumePartition) bool {
+	return partition.IsCreating() && volume.IsPartitionStillNew(crPartitions, partition.PartitionUUID)
 }
 
 // ensureLocalPartitions finds existing local partitions for a volume, creating
@@ -267,7 +291,11 @@ func ensureLocalPartitions(
 	return updated
 }
 
-// transitionRequestedToCreated updates partition states from Requested to Created.
+// transitionRequestedToCreated updates partition states from Requested to
+// Creating or Created, by the partition's media type (k8s.LocalPartitionState):
+// a partition still being zeroed is recorded with its UUID, so the delete path
+// finds it, but in a state nothing exports or mounts. The zeroing worker and
+// syncLocalZeroing promote it to Created once it reads ready.
 // Provider host performs this transition; consumer hosts handle all other state transitions.
 // Requested partitions always have an empty PartitionUUID. UpdateVolumeLocalPartition
 // matches each local partition to an empty-UUID Requested slot and fills in the real UUID.
@@ -298,19 +326,20 @@ func transitionRequestedToCreated(
 		if nonRequestedUUIDs[localPartition.PartitionUUID] {
 			continue
 		}
+		state := k8s.LocalPartitionState(localPartition)
 		updatedVolumeCR, err := k8sClient.UpdateVolumeLocalPartition(
 			volCtx,
 			volumeCR,
 			nodeID,
 			localPartition.PartitionUUID,
-			k8s.StateCreated,
+			state,
 			int64(localPartition.Size), //nolint:gosec // size is always positive
 		)
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to update local partition status", "partition", nvmeof.NicePartitionName(localPartition, nodeID))
 			continue
 		}
-		csilog.LogInfoS(volCtx, "updated local partition status", "status", k8s.StateCreated)
+		csilog.LogInfoS(volCtx, "updated local partition status", "status", state)
 		*volumeCR = *updatedVolumeCR
 	}
 }
@@ -349,6 +378,69 @@ func matchPartitionNSIDs(crPartitions []meshstorv1.MeshStorVolumePartition, node
 	}
 
 	return result
+}
+
+// syncLocalZeroing drives zeroing of this node's local partitions of every
+// volume not being deleted, whether this node owns the volume or exports to
+// its owner. A partition that reads CREATING gets a worker through
+// EnsureZeroing, which resumes zeroing after a container restart too: the
+// worker registry is empty then, and the media marker is the truth. A
+// partition that positively reads ready while this node's slot of it is
+// still Creating is promoted to Created: a crash between a flip and its
+// promote leaves exactly that, and only a Created slot is taken into the
+// owner's running array by the join step. Only such a slot is promoted,
+// since each promote reads the volume CR from the API server. The volume
+// lock is held across each EnsureZeroing call and nowhere else: every caller
+// of EnsureZeroing holds it, which makes the worker registry check and
+// registration one step. A partition of a volume locked elsewhere is skipped
+// this tick and retried on the next. The scan and the promote run without
+// the lock, because a CSI call on a volume the tick holds fails on the
+// try-lock: EnsureZeroing reads the drive again, and the promote only writes
+// the CR slot, as the worker's own promote does. So a volume with nothing to
+// zero is never locked by this pass.
+func syncLocalZeroing(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) {
+	for index := range volumeCRs {
+		volumeCR := &volumeCRs[index]
+		if volumeCR.Status.Phase == k8s.PhaseDeleting {
+			continue
+		}
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
+		localPartitions, err := volumeid.FindPartitionsByVolumeID(volCtx, volumeCR.Name)
+		if err != nil {
+			csilog.LogErrorS(volCtx, err, "failed to find partitions by volume ID; not zeroing or promoting this tick")
+
+			continue
+		}
+		for _, partition := range localPartitions {
+			logFields := []any{"partition", nvmeof.NicePartitionName(partition, nodeID), "device", partition.Name}
+			if partition.IsCreating() {
+				err = volumeLock.Lock(volumeCR.Name)
+				if err != nil {
+					continue
+				}
+				err = volume.EnsureZeroing(volCtx, k8sClient, volumeCR.Name, nodeID, partition)
+				volumeLock.Unlock(volumeCR.Name)
+				if errors.Is(err, volume.ErrZeroingRefused) {
+					// Retried next tick; a refusal on a view the worker's flip just made stale is harmless.
+					csilog.LogWarningS(volCtx, "partition not zeroed this tick", append(logFields, "error", err)...)
+
+					continue
+				}
+				if err != nil {
+					csilog.LogErrorS(volCtx, err, "failed to zero partition", logFields...)
+				}
+
+				continue
+			}
+			if !partition.IsZeroed() || !volume.HasCreatingPartition(volumeCR, nodeID, partition.PartitionUUID) {
+				continue
+			}
+			err = volume.PromoteZeroedPartition(volCtx, k8sClient, volumeCR.Name, nodeID, partition)
+			if err != nil {
+				csilog.LogErrorS(volCtx, err, "failed to promote zeroed partition", logFields...)
+			}
+		}
+	}
 }
 
 // ExpandRemotePartitions iterates over remote volumes in PhaseExpanding and
