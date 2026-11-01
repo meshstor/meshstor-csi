@@ -16,6 +16,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 func TestAlignToMiB(t *testing.T) {
@@ -582,5 +583,33 @@ func TestParseVolumeContextValue_StripeWidthMax(t *testing.T) {
 	got, err := k8s.ParseVolumeContextValue(map[string]string{"stripeWidth": "99"}, k8s.StripeWidthContextKey)
 	if err != nil || got != 99 {
 		t.Fatalf("stripeWidth=99 got (%d,%v), want (99,nil)", got, err)
+	}
+}
+
+// A partition still being zeroed is recorded as Creating so the delete path
+// can find it by UUID while nothing exports or mounts it. Any other media type,
+// including an unreadable one, keeps today's Created.
+func TestLocalPartitionState(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name          string
+		partitionType string
+		expected      string
+	}{
+		{name: "creating", partitionType: blkid.CreatingPartitionType, expected: k8s.StateCreating},
+		{name: "linux_raid", partitionType: linuxRAIDPartitionType, expected: k8s.StateCreated},
+		{name: "unknown_type", partitionType: "", expected: k8s.StateCreated},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			actual := k8s.LocalPartitionState(blkid.DeviceInfo{PartitionUUID: "u-local", PartitionType: testCase.partitionType})
+			if actual != testCase.expected {
+				t.Fatalf("LocalPartitionState(type %q)=%q, want %q", testCase.partitionType, actual, testCase.expected)
+			}
+		})
 	}
 }

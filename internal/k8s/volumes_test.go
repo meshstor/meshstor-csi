@@ -29,8 +29,9 @@ import (
 )
 
 const (
-	testVolumeName = "pvc-1"
-	testNodeA      = "node-a"
+	testVolumeName         = "pvc-1"
+	testNodeA              = "node-a"
+	linuxRAIDPartitionType = "a19d880f-05fc-4d3b-a006-743f0f84911e" // GPT type GUID of a zeroed, ready partition, as blkid prints it
 )
 
 func newTestScheme(t *testing.T) *runtime.Scheme {
@@ -642,6 +643,117 @@ func TestRequestVolumePartitions_NewLocalPartitionIsCreated(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, k8s.StateCreated, appliedState["u-fresh"])
+}
+
+// requestLocalPartitionState runs RequestVolumePartitions for testNodeA with one
+// local partition and returns the state it applied to that partition's entry.
+func requestLocalPartitionState(t *testing.T, vol *meshstorv1.MeshStorVolume, localPartition blkid.DeviceInfo) string {
+	t.Helper()
+	cli := newFakeClientWithVolume(t, vol)
+
+	appliedState := make(map[string]string)
+	patches := gomonkey.ApplyMethodFunc(cli, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			appliedState[partition.PartitionUUID] = partition.State
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	_, err := cli.RequestVolumePartitions(
+		context.Background(),
+		vol,
+		testNodeA,
+		[]string{testNodeA, "node-b"},
+		[]blkid.DeviceInfo{localPartition},
+		2, 1,
+	)
+	require.NoError(t, err)
+
+	return appliedState[localPartition.PartitionUUID]
+}
+
+// TestRequestVolumePartitions_RecordsCreatingLocalPartition pins the delete
+// leak the Creating state closes: the owner must record a partition that is
+// still being zeroed WITH its UUID before NodeStage can return, or a PVC deleted
+// meanwhile finds no slot to mark Deleting and the partition is orphaned.
+//
+//nolint:paralleltest // gomonkey is process-global
+func TestRequestVolumePartitions_RecordsCreatingLocalPartition(t *testing.T) {
+	vol := makeVolume(meshstorv1.MeshStorVolumePartition{
+		NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-remote", State: k8s.StateSynced,
+	})
+
+	state := requestLocalPartitionState(t, vol, blkid.DeviceInfo{PartitionUUID: "u-local", Size: 4096, PartitionType: blkid.CreatingPartitionType})
+
+	assert.Equal(t, k8s.StateCreating, state, "a partition the media marks CREATING must be recorded as Creating, not Created")
+}
+
+// TestRequestVolumePartitions_PromotesPriorCreatingWhenReady: Creating is the
+// one prior state a re-stage does not carry forward, because the media is the
+// truth for "zeroed"; once it reads Linux RAID the slot becomes Created.
+//
+//nolint:paralleltest // gomonkey is process-global
+func TestRequestVolumePartitions_PromotesPriorCreatingWhenReady(t *testing.T) {
+	vol := makeVolume(
+		meshstorv1.MeshStorVolumePartition{
+			NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-remote", State: k8s.StateSynced,
+		},
+		meshstorv1.MeshStorVolumePartition{
+			NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-local", State: k8s.StateCreating,
+		},
+	)
+
+	state := requestLocalPartitionState(t, vol, blkid.DeviceInfo{PartitionUUID: "u-local", Size: 4096, PartitionType: linuxRAIDPartitionType})
+
+	assert.Equal(t, k8s.StateCreated, state, "a zeroed partition must leave Creating")
+}
+
+// TestRequestVolumePartitions_KeepsPriorCreatingUntilMediaReadsReady: a
+// Creating slot leaves Creating only on a positive ready read. An unknown
+// type (blkid failed) must not promote it, because Created is exportable and
+// the partition may still be half zeroed.
+//
+//nolint:paralleltest // gomonkey is process-global
+func TestRequestVolumePartitions_KeepsPriorCreatingUntilMediaReadsReady(t *testing.T) {
+	//nolint:paralleltest // gomonkey is process-global
+	for name, partitionType := range map[string]string{"unknown_type": "", "creating": blkid.CreatingPartitionType} {
+		t.Run(name, func(t *testing.T) {
+			vol := makeVolume(
+				meshstorv1.MeshStorVolumePartition{
+					NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-remote", State: k8s.StateSynced,
+				},
+				meshstorv1.MeshStorVolumePartition{
+					NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-local", State: k8s.StateCreating,
+				},
+			)
+
+			state := requestLocalPartitionState(t, vol, blkid.DeviceInfo{PartitionUUID: "u-local", Size: 4096, PartitionType: partitionType})
+
+			assert.Equal(t, k8s.StateCreating, state, "a Creating slot must stay Creating until the media positively reads ready")
+		})
+	}
+}
+
+// TestRequestVolumePartitions_KeepsPriorMountedStateOverCreatingMedia: a slot
+// already in a mounted state may hold live data (a partition an older driver
+// adopted), so its media type never demotes it to Creating; that would drop it
+// out of the exportable states and cut redundancy.
+//
+//nolint:paralleltest // gomonkey is process-global
+func TestRequestVolumePartitions_KeepsPriorMountedStateOverCreatingMedia(t *testing.T) {
+	vol := makeVolume(
+		meshstorv1.MeshStorVolumePartition{
+			NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: "u-remote", State: k8s.StateSynced,
+		},
+		meshstorv1.MeshStorVolumePartition{
+			NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-local", State: k8s.StateSynced,
+		},
+	)
+
+	state := requestLocalPartitionState(t, vol, blkid.DeviceInfo{PartitionUUID: "u-local", Size: 4096, PartitionType: blkid.CreatingPartitionType})
+
+	assert.Equal(t, k8s.StateSynced, state, "a mounted slot must keep its state whatever the media type reads")
 }
 
 func TestRequestVolumePartitions_NotEnoughNodesReturnsError(t *testing.T) {

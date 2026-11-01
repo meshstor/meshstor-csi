@@ -33,6 +33,7 @@ const (
 	PhaseDeleting  = "Deleting"
 
 	StateRequested       = "Requested"       // partition doesn't exist yet, but is requested to be created
+	StateCreating        = "Creating"        // partition exists and is being zeroed; not exportable, not mountable
 	StateCreated         = "Created"         // partition exists and not mounted yet
 	StateSyncing         = "Syncing"         // partition is mounted and syncing
 	StateSynced          = "Synced"          // partition is mounted and synced

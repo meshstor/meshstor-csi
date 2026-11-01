@@ -18,6 +18,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 // IsNodeReady checks if a node has a Ready condition with a status of True.
@@ -187,6 +188,16 @@ func IsPendingRequest(partition meshstorv1.MeshStorVolumePartition, nodeID strin
 // while it is younger than the timeout. A nil UpdatedAt has no age, so such an entry never expires.
 func IsExpiredRequest(partition meshstorv1.MeshStorVolumePartition, nodeID string, cutoff time.Time) bool {
 	return IsPendingRequest(partition, nodeID) && partition.UpdatedAt != nil && !partition.UpdatedAt.After(cutoff)
+}
+
+// IsStaleCreating reports whether the entry is a copy still being zeroed (Creating) whose node has not
+// stamped it since cutoff (now minus memberRequestedTimeout). The zeroing worker stamps UpdatedAt while
+// it waits for its drive or zeroes further than it ever got, so a stale entry is a copy that is not
+// arriving: its node is gone, its worker cannot start, or its drive keeps failing. The volume owner
+// stops counting it, as it stops crediting an expired request. A nil UpdatedAt has no age, so such
+// an entry is never stale.
+func IsStaleCreating(partition meshstorv1.MeshStorVolumePartition, cutoff time.Time) bool {
+	return partition.State == StateCreating && partition.UpdatedAt != nil && !partition.UpdatedAt.After(cutoff)
 }
 
 // IsAnotherNodesLiveVolume reports whether the volume has an owner other than nodeID and is not being
@@ -455,6 +466,19 @@ func GetPartitionsFromVolumeCR(partitions []meshstorv1.MeshStorVolumePartition, 
 	}
 
 	return localPartitionUUIDs, remotePartitions
+}
+
+// LocalPartitionState returns the state a newly recorded local partition enters
+// the volume CR with. The media marker is the truth for "zeroed": a partition
+// still marked CREATING is recorded as StateCreating, with its UUID, so the
+// delete path can find it while nothing exports or mounts it. Any other type,
+// including an unreadable one, is ready and enters as StateCreated.
+func LocalPartitionState(partition blkid.DeviceInfo) string {
+	if partition.IsCreating() {
+		return StateCreating
+	}
+
+	return StateCreated
 }
 
 // GetMemberMissingTimeout returns the duration after which a Missing

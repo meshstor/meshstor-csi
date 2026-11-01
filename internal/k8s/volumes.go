@@ -353,6 +353,59 @@ func (c *Client) RemoveVolumeExpiredRequests(ctx context.Context, name string, n
 	return removed, nil
 }
 
+// StampVolumeCreatingPartition moves the UpdatedAt of nodeID's Creating entry
+// of partitionUUID to now and reports whether it did. The stamp is the
+// zeroing worker's sign of life: it keeps the volume owner counting the copy
+// (IsStaleCreating). It is written only over what a fresh read shows as
+// Creating on a volume that is not being deleted, and the apply carries that
+// read's resourceVersion, so a delete or a promotion that lands in between
+// turns it into a conflict, which is dropped, instead of an entry written
+// back to Creating. The body is the entry's intent body, as
+// ApplyVolumeIntentPartition builds it.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
+func (c *Client) StampVolumeCreatingPartition(ctx context.Context, name string, nodeID string, partitionUUID string) (bool, error) {
+	latest, err := c.GetVolume(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	if latest.Status.Phase == PhaseDeleting {
+		return false, nil
+	}
+	index := slices.IndexFunc(latest.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
+		return partition.NodeID == nodeID && partition.PartitionUUID == partitionUUID && partition.State == StateCreating
+	})
+	if index < 0 {
+		return false, nil
+	}
+
+	entry := latest.Status.Partitions[index]
+	entry.Generation = nil
+	if needsGenerationZero(latest.Status.Partitions, entry) {
+		zero := int64(0)
+		entry.Generation = &zero
+	}
+	entry.Slot = nil
+	entry.Column = nil
+	entry.UpdatedAt = &metav1.Time{Time: time.Now()}
+
+	applyObj := NewVolumeStatusApplyObj(name, []meshstorv1.MeshStorVolumePartition{entry})
+	applyObj.SetResourceVersion(latest.ResourceVersion)
+	err = c.inner.Status().Apply(
+		ctx,
+		client.ApplyConfigurationFromUnstructured(applyObj),
+		client.FieldOwner(intentManagerForPartition(entry)),
+		client.ForceOwnership,
+	)
+	if apierrors.IsConflict(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
 // FilterObservedPartitions drops entries whose current state is in
 // ReplacedPartitionStates. Exported so the observed Apply body never
 // claims ownership of intent-owned state transitions. Filtered entries are
@@ -871,9 +924,13 @@ func (c *Client) RequestVolumePartitions(
 				PartitionUUID:     localPartition.PartitionUUID,
 				NVMEoFNamespaceID: nsids[driveIndex],
 				Size:              *resource.NewQuantity(int64(localPartition.Size), resource.BinarySI), //nolint:gosec // size is always positive
-				State:             StateCreated,
+				State:             LocalPartitionState(localPartition),
 			}
-			if prior, found := priorByUUID[localPartition.PartitionUUID]; found {
+			// A prior state is carried forward. Creating ends only on a positive ready read of the media:
+			// an unknown type must not make a partition that may still be half zeroed exportable.
+			prior, found := priorByUUID[localPartition.PartitionUUID]
+			zeroingFinished := prior.State == StateCreating && localPartition.IsZeroed()
+			if found && !zeroingFinished {
 				entry.State, entry.UpdatedAt = prior.State, prior.UpdatedAt
 			}
 			planned = append(planned, entry)
