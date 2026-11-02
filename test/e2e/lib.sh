@@ -30,6 +30,7 @@ DRIVER_DEFAULT_SECTOR_SIZE=4096
 PROVISIONER="io.meshstor.csi.mesh"
 DS_NAME="meshstor-csi-node"
 STS_NAME="meshstor-csi-controller"
+AUTH_SECRET_NAME="${AUTH_SECRET_NAME:-meshstor-csi-nvmeof-auth}"
 # Pod label selectors emitted by the Helm chart (recommended Kubernetes
 # labels). The DS_NAME / STS_NAME constants above are still used to query
 # the DaemonSet / StatefulSet objects by name.
