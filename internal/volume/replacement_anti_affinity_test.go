@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -447,9 +448,10 @@ func TestInitiateReplaceMember_UnknownSpareOwnerDefers(t *testing.T) { //nolint:
 
 // TestProcessPartitionReplacement_ExpandingDispatchesToExpansionOnly pins the
 // dispatch that keeps the co-location guard out of expansion's reach: while the
-// volume is PhaseExpanding and no replacement is in flight, the Probe goes to
-// initiateExpansionReplacement (node-paired by design, unguarded) and never to
-// initiateReplaceMember — even with an idle spare the latter would act on.
+// volume is PhaseExpanding, no replacement is in flight and an expansion pair
+// exists, the Probe goes to initiateExpansionReplacement (node-paired by
+// design, unguarded) and never to initiateReplaceMember — even with an idle
+// spare the latter would act on.
 func TestProcessPartitionReplacement_ExpandingDispatchesToExpansionOnly(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	mdDevice := blkid.DeviceInfo{
 		Name: testMDName, MDAction: "idle", MDState: "active",
@@ -462,6 +464,13 @@ func TestProcessPartitionReplacement_ExpandingDispatchesToExpansionOnly(t *testi
 	}
 	volumeCR := replaceVolumeCR()
 	volumeCR.Status.Phase = k8s.PhaseExpanding
+	// The expansion pair: a1 undersized, a1s an at-target spare on a1's node.
+	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI)
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, PartitionUUID: testColumn1AUUID, State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+		{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
+		{NodeID: testNodeA, PartitionUUID: testColumn1SpareAUUID, State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
+	}
 	recorder := recordReplaceMember(t, deviceByName)
 
 	expansionCalls, replaceCalls := 0, 0

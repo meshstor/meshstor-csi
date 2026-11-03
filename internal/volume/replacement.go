@@ -68,9 +68,18 @@ func ProcessPartitionReplacement(
 		return completeReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, replacing)
 	}
 
-	// No replacement in progress — during expansion, use node-paired selection
+	// No replacement in progress — during expansion, an expansion pair takes
+	// priority (node-paired selection). Only while none exists do the heal
+	// starters below run: expansion finishes only once the array holds
+	// exactly its members at target, so a heal held back until then would
+	// never start. The test is the pair itself, not "expansion did nothing":
+	// a pair that waits (rc=1, its new member not yet seen in the column)
+	// must hold the heals, or fail+remove could pick the new member.
 	if volumeCR.Status.Phase == k8s.PhaseExpanding {
-		return initiateExpansionReplacement(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID)
+		old, _ := findExpansionReplacementPair(volumeCR, mdDevice, deviceByName)
+		if old != nil {
+			return initiateExpansionReplacement(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID)
+		}
 	}
 
 	// No replacement in progress — at replicaCount >= 2, join a fresh copy
@@ -876,7 +885,9 @@ func initiateReplaceMember(
 			"newPartition", niceName,
 		)
 
-		volumeCR.Status.Phase = k8s.PhaseReplacing
+		if volumeCR.Status.Phase != k8s.PhaseExpanding {
+			volumeCR.Status.Phase = k8s.PhaseReplacing
+		}
 
 		return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, candidateUUID, k8s.StateReplacing)
 	}
