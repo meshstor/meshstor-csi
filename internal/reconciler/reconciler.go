@@ -69,13 +69,17 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 
 	ProcessDeletingPartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs)
 
+	// Must follow the carve in CollectPartitionsForExporting, so a request this node can fill this tick is filled, not removed.
+	RemoveExpiredRequestedPartitions(ctx, k8sClient, nodeID, volumeCRs)
+
 	ProcessPartitionReplacements(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
 
 	RequestMissingPartitions(ctx, k8sClient, nodeID, volumeLock, volumeCRs, nodes)
 
 	// Re-read volumeCRs to reflect state transitions applied during this tick
 	// (StateReplacing→StateDeleting in ProcessPartitionReplacements, StateMissing→StateDeleting
-	// and new StateRequested entries in RequestMissingPartitions, CR creations in
+	// and new StateRequested entries in RequestMissingPartitions, expired StateRequested
+	// entries removed in RemoveExpiredRequestedPartitions, CR creations in
 	// CollectPartitionsForExporting). Without this, ConnectRemotePartitions filters against
 	// a stale snapshot and classifies a just-removed member as "non-empty remote partition".
 	volumeCRs, err = k8sClient.ListVolumesByNodeID(ctx, nodeID)
@@ -550,6 +554,54 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to cleanup local volume")
 			continue
+		}
+	}
+}
+
+// RemoveExpiredRequestedPartitions removes this node's requests on volumes
+// another node owns once that owner no longer counts them (k8s.IsExpiredRequest:
+// still Requested, no PartitionUUID, stamped at least memberRequestedTimeout ago).
+// Left in the CR, such an entry keeps this node out of the owner's selection
+// for good, and every NodeStage of the volume waits out its full connection
+// timeout for it.
+//
+// The node that holds the entries removes them, right after its own carve
+// attempt, so a request it can fill this tick is filled, not removed. The
+// removal never touches the disk. If this node carved a partition for one of
+// these requests but did not record it, that partition is left with no CR
+// entry: it was never exported or an array member and holds no data, so the
+// cost is capacity, until meshstor-cleanup reclaims it or a later request to
+// this node adopts it. A NodeStage on this node claims the volume before it
+// carves, and RemoveVolumeExpiredRequests refuses a volume this node owns on
+// a fresh read, so the step needs no volume lock.
+//
+// Even a clock running ahead of the owner's can remove only a request this
+// node did not carve this tick. With clocks in step the owner asks again at
+// most once per timeout. A holder clock ahead of the owner's shortens that
+// cycle by its lead, down to once per tick when the lead reaches the timeout;
+// that costs API writes and log lines, not data.
+func RemoveExpiredRequestedPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) {
+	for index := range volumeCRs {
+		volumeCR := &volumeCRs[index]
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
+		if !k8s.IsAnotherNodesLiveVolume(volumeCR, nodeID) {
+			continue
+		}
+		cutoff := time.Now().Add(-k8s.GetMemberRequestedTimeout(volumeCR))
+		if !slices.ContainsFunc(volumeCR.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
+			return k8s.IsExpiredRequest(partition, nodeID, cutoff)
+		}) {
+			continue
+		}
+
+		removed, err := k8sClient.RemoveVolumeExpiredRequests(volCtx, volumeCR.Name, nodeID, cutoff)
+		if err != nil {
+			csilog.LogErrorS(volCtx, err, "failed to remove expired partition requests")
+
+			continue
+		}
+		if removed > 0 {
+			csilog.LogInfoS(volCtx, "removed expired partition requests", "count", removed, "requestedBefore", cutoff)
 		}
 	}
 }
