@@ -6,6 +6,7 @@ package reconciler //nolint:testpackage // tests unexported functions
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -1170,5 +1171,123 @@ func TestRequestMissingPartitions_FutureStampedRequestIsCredited(t *testing.T) {
 	}
 	if len(rec.applied) != 0 {
 		t.Fatalf("expected no request while node-c's request is stamped in the future, got %+v", rec.applied)
+	}
+}
+
+// Once a replacement copy is counted the tick reaches deficit <= 0 before the
+// request step, so the doomed copy's marking must be retried there: the tick
+// that requested may have failed to mark, or the member was not data-bearing
+// yet. Only the doomed node's member is marked; the whole copy is untouched.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_MarkingRetriedWhileReplacementIsCounted(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	survivorOnB := memberEntry("node-b", "bbbb", 1, k8s.StateSynced)
+	volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), survivorOnB, requestedEntry(testNodeC, 1, &fresh), requestedEntry(testNodeC, 2, &fresh))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeD)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		"node-b":  {NodeID: "node-b", Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 {
+		t.Fatalf("expected no new request while node-c's copy is counted, got %+v", rec.applied)
+	}
+	if rec.marked[survivorOnB.PartitionUUID] != k8s.StateWantReplacement {
+		t.Errorf("expected node-b's survivor marked %s, got %v", k8s.StateWantReplacement, rec.marked)
+	}
+	for _, member := range fullCopy(testNodeA, "aaaa", 2) {
+		_, found := rec.marked[member.PartitionUUID]
+		if found {
+			t.Errorf("node-a's whole copy must not be marked, got %v", rec.marked)
+		}
+	}
+}
+
+// While node-b's owner still has a Deleting entry to drain, Step 4b waits and
+// nothing is requested or marked.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_NoMarkingWhileWaitingForDrain(t *testing.T) {
+	volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), memberEntry("node-b", "bbbb", 1, k8s.StateSynced), memberEntry("node-b", "bbbb", 2, k8s.StateDeleting))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeD)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		"node-b":  {NodeID: "node-b", Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 || len(rec.marked) != 0 {
+		t.Fatalf("expected no request and no mark while node-b drains, got applied %+v, marked %v", rec.applied, rec.marked)
+	}
+}
+
+// A late-carved member that is still mid-write (Created) is not data-bearing,
+// so the retry at deficit <= 0 leaves it alone.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_LateCarveMidWriteIsNotMarked(t *testing.T) {
+	expired := metav1.Time{Time: time.Now().Add(-10 * time.Minute)}
+	entries := append(fullCopy(testNodeA, "aaaa", 2), fullCopy(testNodeD, "dddd", 2)...)
+	volumeCR := pendingVolume(2, append(entries, memberEntry(testNodeC, "cccc", 1, k8s.StateCreated), requestedEntry(testNodeC, 2, &expired))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeE)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+		testNodeE: {NodeID: testNodeE, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 || len(rec.marked) != 0 {
+		t.Fatalf("expected no request and no mark for a mid-write carve, got applied %+v, marked %v", rec.applied, rec.marked)
+	}
+}
+
+// During a replace (a Replacing member on node-d) the retry marks only node-d's
+// data-bearing member; two whole copies elsewhere stay whole and the Replacing
+// one is not re-marked.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_MarkingRetryDuringReplaceKeepsCopiesWhole(t *testing.T) {
+	entries := append(fullCopy(testNodeA, "aaaa", 2), fullCopy(testNodeC, "cccc", 2)...)
+	replacingOnD := memberEntry(testNodeD, "dddd", 1, k8s.StateReplacing)
+	syncedOnD := memberEntry(testNodeD, "dddd", 2, k8s.StateSynced)
+	volumeCR := pendingVolume(2, append(entries, replacingOnD, syncedOnD)...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeE)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+		testNodeE: {NodeID: testNodeE, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 {
+		t.Fatalf("expected no request during a replace, got %+v", rec.applied)
+	}
+	want := map[string]string{syncedOnD.PartitionUUID: k8s.StateWantReplacement}
+	if !reflect.DeepEqual(rec.marked, want) {
+		t.Errorf("expected only node-d's data-bearing member marked, got %v", rec.marked)
 	}
 }

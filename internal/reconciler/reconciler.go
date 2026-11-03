@@ -765,7 +765,7 @@ func requestMissingPartitionsForVolume(
 	}
 	deficit := volumeCR.Spec.ReplicaCount - nodesWithFullCopy
 	if deficit <= 0 {
-		return nil
+		return markDoomedCopySurvivors(volCtx, k8sClient, volumeCR, deficitNode)
 	}
 
 	// Step 4: Skip if replacement in progress
@@ -867,8 +867,14 @@ func selectAndRequestPartitions(
 	csilog.LogInfoS(volCtx, "requested missing partition copies",
 		"deficit", deficit, "copies", requestedNodes, "expiredRequests", expiredRequestNodes)
 
+	return markDoomedCopySurvivors(volCtx, k8sClient, volumeCR, deficitNode)
+}
+
+// markDoomedCopySurvivors marks the data-bearing members of every deficit node
+// WantReplacement. It is called after a request is written and at deficit <= 0.
+func markDoomedCopySurvivors(volCtx context.Context, k8sClient *k8s.Client, volumeCR *meshstorv1.MeshStorVolume, deficitNode map[string]bool) error {
 	// Mark the surviving members of doomed copies for eviction, after the fresh
-	// replacement copies are provisioned above. Only data-bearing members
+	// replacement copies are provisioned or counted. Only data-bearing members
 	// ({Syncing, Synced, Faulty}) of a deficit node are markable: a pre-mount or
 	// empty-UUID entry has no kernel member to evict, and a Spare must not be
 	// steered (it is not a real copy). Both remote and local survivors are
@@ -877,6 +883,8 @@ func selectAndRequestPartitions(
 	// the pod, see the deficit log above), and the WantReplacement pre-pass now
 	// matches local members too. Marking is intent only; the kernel keeps the
 	// old member until its replacement is in-sync, so redundancy never drops.
+	// It also runs once a replacement copy is counted, because the tick that
+	// requested the copy may not have been able to mark.
 	markable := []string{k8s.StateSyncing, k8s.StateSynced, k8s.StateFaulty}
 	for _, partition := range volumeCR.Status.Partitions {
 		if !deficitNode[partition.NodeID] {
