@@ -5,6 +5,7 @@ package reconciler //nolint:testpackage // tests unexported functions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -178,6 +179,8 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 			applied = append(applied, partition)
 			return nil
 		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error { return nil })
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
@@ -241,6 +244,8 @@ func TestRequestMissingPartitions_ReplicaCountIncreased(t *testing.T) {
 			applied = append(applied, partition)
 			return nil
 		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error { return nil })
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
@@ -343,6 +348,8 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 			applied = append(applied, partition)
 			return nil
 		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error { return nil })
 	// ScoreNodes returns node-b (the missing one) and node-c
 	// Only node-c should be selected because node-b has an existing partition
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
@@ -465,6 +472,8 @@ func TestRequestMissingPartitions_DeletingOnStaleNode_Appends(t *testing.T) {
 			applied = append(applied, partition)
 			return nil
 		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error { return nil })
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
@@ -513,6 +522,8 @@ func TestRequestMissingPartitions_DeletingOnAbsentNode_Appends(t *testing.T) {
 			applied = append(applied, partition)
 			return nil
 		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error { return nil })
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
@@ -560,6 +571,8 @@ func TestSelectAndRequestPartitions_RequestsWholeColumn(t *testing.T) {
 			applied = append(applied, partition)
 			return nil
 		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error { return nil })
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			return []nodeinfo.NodeScore{{NodeID: testNodeC, HasEnoughSpace: true}}
@@ -632,6 +645,8 @@ func TestRequestMissingPartitions_TwoDoomedRemotePartials(t *testing.T) {
 			applied = append(applied, partition)
 			return nil
 		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error { return nil })
 	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
 		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
 			marked[partitionUUID] = state
@@ -718,6 +733,8 @@ func TestRequestMissingPartitions_DoomedLocalCopyRelocated(t *testing.T) {
 			applied = append(applied, partition)
 			return nil
 		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error { return nil })
 	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
 		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
 			marked[partitionUUID] = state
@@ -959,6 +976,69 @@ func TestRequestMissingPartitions_PartlyCarvedExpiredIsRelocated(t *testing.T) {
 				t.Errorf("a %s member must not be marked, got %q", testCase.state, markedState)
 			}
 		})
+	}
+}
+
+// The owner relabels the CR right after writing a request, so the fresh node
+// sees it without waiting for the next stats poll; a tick that writes no
+// request (the credit holds) does not relabel again.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestSelectAndRequestPartitions_RelabelsAfterRequest(t *testing.T) {
+	volumeCR := pendingVolume(1, append(fullCopy(testNodeA, "aaaa", 1), memberEntry("node-b", "bbbb", 1, k8s.StateDeleting))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeC, testNodeD)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("tick 1: unexpected error: %v", err)
+	}
+	if rec.relabels != 1 || len(rec.applied) != 1 {
+		t.Fatalf("tick 1: expected one request and one relabel, got %d relabels, applied %+v", rec.relabels, rec.applied)
+	}
+
+	err = requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("tick 2: unexpected error: %v", err)
+	}
+	if rec.relabels != 1 || len(rec.applied) != 1 {
+		t.Fatalf("tick 2: expected no new request and no new relabel, got %d relabels, applied %+v", rec.relabels, rec.applied)
+	}
+}
+
+var errRelabelConflict = errors.New("conflict")
+
+// A failed relabel only warns: the request stands (the stats poll relabels
+// later) and the doomed copy is still marked.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestSelectAndRequestPartitions_RelabelErrorStillMarks(t *testing.T) {
+	expired := metav1.Time{Time: time.Now().Add(-10 * time.Minute)}
+	carvedOnC := memberEntry(testNodeC, "cccc", 1, k8s.StateSynced)
+	volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), carvedOnC, requestedEntry(testNodeC, 2, &expired))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeD)
+	rec.relabelErr = errRelabelConflict
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if countRequestsOn(rec.applied, testNodeD) != 2 {
+		t.Errorf("expected a whole copy of 2 requests on node-d, got %+v", rec.applied)
+	}
+	if rec.marked[carvedOnC.PartitionUUID] != k8s.StateWantReplacement {
+		t.Errorf("expected node-c's carved member marked %s, got %q", k8s.StateWantReplacement, rec.marked[carvedOnC.PartitionUUID])
 	}
 }
 

@@ -866,6 +866,14 @@ func selectAndRequestPartitions(
 	}
 	csilog.LogInfoS(volCtx, "requested missing partition copies",
 		"deficit", deficit, "copies", requestedNodes, "expiredRequests", expiredRequestNodes)
+	// The target finds its volumes by node label, so without this it sees the request only after the owner's next stats poll.
+	// This is a label write on the CR metadata, not a partition-entry write.
+	if requestedNodes > 0 {
+		err := k8sClient.UpdateVolumeNodeLabels(volCtx, volumeCR)
+		if err != nil {
+			csilog.LogWarningS(volCtx, "failed to relabel volume after requesting partitions; the kubelet stats poll will relabel it", "error", err)
+		}
+	}
 
 	return markDoomedCopySurvivors(volCtx, k8sClient, volumeCR, deficitNode)
 }

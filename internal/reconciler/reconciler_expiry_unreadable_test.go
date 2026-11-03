@@ -180,6 +180,8 @@ func TestRequestMissingPartitions_WantReplacementCopyOpensTheDeficit(t *testing.
 
 			return nil
 		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error { return nil })
 	t.Cleanup(patches.Reset)
 	patches.ApplyFunc(nodeinfo.ScoreNodes,
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
