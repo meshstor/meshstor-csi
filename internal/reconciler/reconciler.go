@@ -645,7 +645,7 @@ func RequestMissingPartitions(
 	}
 }
 
-//nolint:cyclop,funlen,gocognit // state machine with clear linear steps
+//nolint:cyclop,funlen,gocognit,gocyclo // state machine with clear linear steps
 func requestMissingPartitionsForVolume(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -655,6 +655,7 @@ func requestMissingPartitionsForVolume(
 ) error {
 	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 	timeout := k8s.GetMemberMissingTimeout(volumeCR)
+	requestedTimeout := k8s.GetMemberRequestedTimeout(volumeCR)
 	now := time.Now()
 
 	// Step 1: Expire timed-out Missing partitions to StateDeleting — unless
@@ -695,6 +696,7 @@ func requestMissingPartitionsForVolume(
 	// Deleting — the mark itself must open the deficit its replacement fills)
 	activePerNode := make(map[string]map[int]string, 0)
 	requestsPerNode := make(map[string]int, 0)
+	var expiredRequestNodes []string
 	hasReplacing := false
 	for _, partition := range volumeCR.Status.Partitions {
 		if partition.State == k8s.StateDeleting || partition.State == k8s.StateWantReplacement {
@@ -705,11 +707,25 @@ func requestMissingPartitionsForVolume(
 			continue
 		}
 		if partition.State == k8s.StateRequested {
-			requestsPerNode[partition.NodeID]++
+			credited := partition.NodeID != localNodeID && partition.UpdatedAt != nil &&
+				now.Sub(partition.UpdatedAt.Time) < requestedTimeout
+			if credited {
+				requestsPerNode[partition.NodeID]++
+				if activePerNode[partition.NodeID] == nil {
+					activePerNode[partition.NodeID] = make(map[int]string) // visit it in Step 3 so the credit applies
+				}
+			}
+			if !credited && partition.NodeID != localNodeID && !slices.Contains(expiredRequestNodes, partition.NodeID) {
+				expiredRequestNodes = append(expiredRequestNodes, partition.NodeID)
+			}
 		}
 
-		// volumes in any state except Requested with non-parsable
-		// or empty UUID are genuarly broken and must be ignored
+		// An entry without a parsable UUID holds no member to count. A
+		// Requested one is counted above instead, as a credit toward its
+		// node's copy, but only for another node and only while younger than
+		// memberRequestedTimeout: the owner's own requests can be filled only
+		// by a future NodeStage, and a node that never carves must not be
+		// waited on forever. Any other such entry is broken and ignored.
 		yy, yyOK := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
 		if !yyOK {
 			continue
@@ -779,10 +795,10 @@ func requestMissingPartitionsForVolume(
 	}
 
 	// Steps 5-7: Select nodes and append StateRequested entries
-	return selectAndRequestPartitions(volCtx, k8sClient, volumeCR, localNodeID, nodes, deficit, deficitNode, now)
+	return selectAndRequestPartitions(volCtx, k8sClient, volumeCR, localNodeID, nodes, deficit, deficitNode, expiredRequestNodes, now)
 }
 
-//nolint:funlen // state machine steps 5-7 with clear linear structure
+//nolint:funlen,revive // argument-limit: steps 5-7 need the whole Step 1-3 state
 func selectAndRequestPartitions(
 	volCtx context.Context,
 	k8sClient *k8s.Client,
@@ -791,6 +807,7 @@ func selectAndRequestPartitions(
 	nodes map[string]nodeinfo.NodeInfo,
 	deficit int,
 	deficitNode map[string]bool,
+	expiredRequestNodes []string,
 	now time.Time,
 ) error {
 	// Step 5: Score and select nodes, excluding every node that already holds a
@@ -848,7 +865,7 @@ func selectAndRequestPartitions(
 		requestedNodes++
 	}
 	csilog.LogInfoS(volCtx, "requested missing partition copies",
-		"deficit", deficit, "copies", requestedNodes)
+		"deficit", deficit, "copies", requestedNodes, "expiredRequests", expiredRequestNodes)
 
 	// Mark the surviving members of doomed copies for eviction, after the fresh
 	// replacement copies are provisioned above. Only data-bearing members

@@ -5,6 +5,8 @@ package reconciler //nolint:testpackage // tests unexported functions
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -23,8 +25,115 @@ import (
 const (
 	testNodeA             = "node-a"
 	testNodeC             = "node-c"
+	testNodeD             = "node-d"
+	testNodeE             = "node-e"
 	testRequestVolumeName = "pvc-0000aaaa-aaaa-4aa4-9aa2-07d927c803a7"
 )
+
+// requestRecorder holds the k8s writes of requestMissingPartitionsForVolume runs.
+type requestRecorder struct {
+	applied    []meshstorv1.MeshStorVolumePartition
+	marked     map[string]string // partition UUID -> state passed to RequestVolumePartitionStateUpdate
+	relabels   int               // UpdateVolumeNodeLabels calls
+	relabelErr error             // returned by the patched UpdateVolumeNodeLabels
+}
+
+// recordRequestWrites patches ApplyVolumeIntentPartition, RequestVolumePartitionStateUpdate and
+// UpdateVolumeNodeLabels on k8sClient into the returned recorder, and nodeinfo.ScoreNodes to offer
+// offered (in order, HasEnoughSpace) on every call; patches are reset on t.Cleanup.
+func recordRequestWrites(t *testing.T, k8sClient *k8s.Client, offered ...string) *requestRecorder {
+	t.Helper()
+	rec := &requestRecorder{marked: make(map[string]string)}
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patches.ApplyMethodFunc(k8sClient, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			rec.applied = append(rec.applied, partition)
+
+			return nil
+		})
+	patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+			rec.marked[partitionUUID] = state
+
+			return nil
+		})
+	patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels",
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume) error {
+			rec.relabels++
+
+			return rec.relabelErr
+		})
+	patches.ApplyFunc(nodeinfo.ScoreNodes,
+		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
+			scores := make([]nodeinfo.NodeScore, 0, len(offered))
+			for _, nodeID := range offered {
+				scores = append(scores, nodeinfo.NodeScore{NodeID: nodeID, HasEnoughSpace: true})
+			}
+
+			return scores
+		})
+
+	return rec
+}
+
+// countRequestsOn returns how many StateRequested applies applied holds for nodeID.
+func countRequestsOn(applied []meshstorv1.MeshStorVolumePartition, nodeID string) int {
+	count := 0
+	for _, partition := range applied {
+		if partition.NodeID == nodeID && partition.State == k8s.StateRequested {
+			count++
+		}
+	}
+
+	return count
+}
+
+// pendingVolume is a replicaCount=2 volume of the given stripeWidth owned by
+// testNodeA, holding entries.
+func pendingVolume(stripeWidth int, entries ...meshstorv1.MeshStorVolumePartition) *meshstorv1.MeshStorVolume {
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = testRequestVolumeName
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Spec.StripeWidth = stripeWidth
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI) // 1 GiB
+	volumeCR.Spec.MemberMissingTimeout = 900
+	volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2, 3, 4}
+	volumeCR.Status.NodeName = testNodeA
+	volumeCR.Status.Partitions = entries
+
+	return volumeCR
+}
+
+// memberEntry is a carved member of nodeID in column, with a parsable
+// partition UUID whose second group is fragment.
+func memberEntry(nodeID string, fragment string, column int, state string) meshstorv1.MeshStorVolumePartition {
+	now := metav1.Time{Time: time.Now()}
+
+	return meshstorv1.MeshStorVolumePartition{
+		NodeID:            nodeID,
+		PartitionUUID:     fmt.Sprintf("777777%02d-%s-44a4-9b2a-07d927c803a7", column, fragment),
+		NVMEoFNamespaceID: uint32(column), //nolint:gosec // small test value
+		State:             state,
+		UpdatedAt:         &now,
+	}
+}
+
+// fullCopy is a Synced member of nodeID in every column 1..stripeWidth.
+func fullCopy(nodeID string, fragment string, stripeWidth int) []meshstorv1.MeshStorVolumePartition {
+	entries := make([]meshstorv1.MeshStorVolumePartition, 0, stripeWidth)
+	for column := 1; column <= stripeWidth; column++ {
+		entries = append(entries, memberEntry(nodeID, fragment, column, k8s.StateSynced))
+	}
+
+	return entries
+}
+
+// requestedEntry is a not-yet-carved request (empty UUID) on nodeID, stamped
+// at (nil allowed).
+func requestedEntry(nodeID string, nsid uint32, at *metav1.Time) meshstorv1.MeshStorVolumePartition {
+	return meshstorv1.MeshStorVolumePartition{NodeID: nodeID, NVMEoFNamespaceID: nsid, State: k8s.StateRequested, UpdatedAt: at}
+}
 
 // appliedHasRequest reports whether applied contains a StateRequested apply on
 // nodeID. A doomed deficit node's surviving member is marked WantReplacement
@@ -263,25 +372,25 @@ func TestRequestMissingPartitions_ExcludesExistingNodes(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // gomonkey patches global functions
 func TestRequestMissingPartitions_NoReRequestWhenPending(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	now := metav1.Time{Time: time.Now()}
-
-	volumeCR := &meshstorv1.MeshStorVolume{}
-	volumeCR.Spec.ReplicaCount = 2
-	volumeCR.Spec.StripeWidth = 1
-	volumeCR.Spec.MemberMissingTimeout = 900
-	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: testNodeA, PartitionUUID: "uuid-a", State: k8s.StateSynced, UpdatedAt: &now},
-		{NodeID: testNodeC, State: k8s.StateRequested, UpdatedAt: &now},
+	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	volumeCR := pendingVolume(1, append(fullCopy(testNodeA, "aaaa", 1), requestedEntry(testNodeC, 1, &fresh))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeD)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
 	}
 
-	// StateRequested counts as active, deficit = 2 - 2 = 0 → no action
-	err := requestMissingPartitionsForVolume(ctx, nil, volumeCR, testNodeA, nil)
+	// node-c's fresh request counts as the second copy: deficit = 2 - 2 = 0.
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 {
+		t.Fatalf("expected no request while node-c's request is fresh, got %+v", rec.applied)
 	}
 }
 
@@ -460,7 +569,7 @@ func TestSelectAndRequestPartitions_RequestsWholeColumn(t *testing.T) {
 	// deficit = 1 missing copy; node-a holds a full copy (YY 1 and 2) so it is
 	// excluded from selection (it is present in Status.Partitions). The fresh node
 	// must get a WHOLE stripeWidth copy — one member of every column.
-	err := selectAndRequestPartitions(ctx, k8sClient, volumeCR, testNodeA, nodes, 1, map[string]bool{}, now)
+	err := selectAndRequestPartitions(ctx, k8sClient, volumeCR, testNodeA, nodes, 1, map[string]bool{}, nil, now)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -653,5 +762,413 @@ func TestRequestMissingPartitions_DoomedLocalCopyRelocated(t *testing.T) {
 	}
 	if _, found := marked[remoteY2UUID]; found {
 		t.Error("remote complete copy (YY2) must not be marked for eviction")
+	}
+}
+
+// A node holding only fresh Requested entries (nothing carved yet) is the copy
+// it was asked to be: the owner must not ask a second node.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_FreshRequestedOnlyBlocksSecondRequest(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), requestedEntry(testNodeC, 1, &fresh), requestedEntry(testNodeC, 2, &fresh))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeD)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 {
+		t.Fatalf("expected no request while node-c's whole copy is requested and fresh, got %+v", rec.applied)
+	}
+}
+
+// The owner's own request from tick 1 is still Requested on tick 2 (the fresh
+// node has not carved yet): tick 2 must credit it and not ask another node.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_SecondTickHonoursItsOwnRequest(t *testing.T) {
+	volumeCR := pendingVolume(1, append(fullCopy(testNodeA, "aaaa", 1), memberEntry("node-b", "bbbb", 1, k8s.StateDeleting))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeC, testNodeD)
+	// node-b is dead: absent from nodes, so its Deleting entry does not hold the request back.
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("tick 1: unexpected error: %v", err)
+	}
+	if countRequestsOn(rec.applied, testNodeC) != 1 {
+		t.Fatalf("tick 1: expected one request on node-c, got %+v", rec.applied)
+	}
+	appliedAfterFirstTick := len(rec.applied)
+
+	err = requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("tick 2: unexpected error: %v", err)
+	}
+	if len(rec.applied) != appliedAfterFirstTick {
+		t.Errorf("tick 2: expected no new write, got %+v", rec.applied[appliedAfterFirstTick:])
+	}
+	if countRequestsOn(rec.applied, testNodeD) != 0 {
+		t.Errorf("tick 2: node-d must not be asked while node-c's request is fresh, got %+v", rec.applied)
+	}
+}
+
+// A node whose whole copy stayed Requested past memberRequestedTimeout no
+// longer counts: the owner asks another node for a whole copy, and never
+// writes to the expired entries (an owner write could erase a late carve).
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_ExpiredRequestedOnlyAsksAnotherNode(t *testing.T) {
+	//nolint:paralleltest // gomonkey patches global functions
+	for _, stripeWidth := range []int{1, 2} {
+		t.Run("stripeWidth_"+strconv.Itoa(stripeWidth), func(t *testing.T) {
+			expired := metav1.Time{Time: time.Now().Add(-10 * time.Minute)}
+			entries := fullCopy(testNodeA, "aaaa", stripeWidth)
+			for column := 1; column <= stripeWidth; column++ {
+				entries = append(entries, requestedEntry(testNodeC, uint32(column), &expired)) //nolint:gosec // small test value
+			}
+			volumeCR := pendingVolume(stripeWidth, entries...)
+			k8sClient := &k8s.Client{}
+			rec := recordRequestWrites(t, k8sClient, testNodeC, testNodeD)
+			nodes := map[string]nodeinfo.NodeInfo{
+				testNodeA: {NodeID: testNodeA, Ready: true},
+				testNodeC: {NodeID: testNodeC, Ready: true},
+				testNodeD: {NodeID: testNodeD, Ready: true},
+			}
+
+			err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if countRequestsOn(rec.applied, testNodeD) != stripeWidth {
+				t.Errorf("expected a whole copy of %d requests on node-d, got %+v", stripeWidth, rec.applied)
+			}
+			for _, partition := range rec.applied {
+				if partition.NodeID == testNodeC {
+					t.Errorf("the owner must not write to node-c's expired request, got %+v", partition)
+				}
+			}
+		})
+	}
+}
+
+// One expired request is replaced by one fresh request; on the next tick the
+// fresh one is credited, so expiry asks one more node per timeout, not one per
+// tick.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_ExpiryAsksOneNodeNotOnePerTick(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	expired := metav1.Time{Time: time.Now().Add(-10 * time.Minute)}
+	volumeCR := pendingVolume(1, append(fullCopy(testNodeA, "aaaa", 1), requestedEntry(testNodeC, 1, &expired), requestedEntry(testNodeD, 1, &fresh))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeE)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+		testNodeE: {NodeID: testNodeE, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 {
+		t.Fatalf("expected no request while node-d's request is fresh, got %+v", rec.applied)
+	}
+}
+
+// A node with column 1 carved and column 2 still freshly Requested is on its
+// way to a whole copy: no new request and no eviction mark.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_PartlyCarvedFreshIsAFullCopy(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), memberEntry(testNodeC, "cccc", 1, k8s.StateSynced), requestedEntry(testNodeC, 2, &fresh))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeD)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 || len(rec.marked) != 0 {
+		t.Fatalf("expected no write while node-c's last column is freshly requested, got applied %+v, marked %v", rec.applied, rec.marked)
+	}
+}
+
+// A node with column 1 carved and column 2 Requested past the timeout is a
+// partial copy: a whole copy is requested elsewhere, and the carved member is
+// marked for eviction once it is data-bearing (a Created member has no kernel
+// member to evict yet).
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_PartlyCarvedExpiredIsRelocated(t *testing.T) {
+	testCases := []struct {
+		state      string
+		wantMarked bool
+	}{
+		{state: k8s.StateSynced, wantMarked: true},
+		{state: k8s.StateCreated, wantMarked: false},
+	}
+	//nolint:paralleltest // gomonkey patches global functions
+	for _, testCase := range testCases {
+		t.Run(testCase.state, func(t *testing.T) {
+			expired := metav1.Time{Time: time.Now().Add(-10 * time.Minute)}
+			carvedOnC := memberEntry(testNodeC, "cccc", 1, testCase.state)
+			volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), carvedOnC, requestedEntry(testNodeC, 2, &expired))...)
+			k8sClient := &k8s.Client{}
+			rec := recordRequestWrites(t, k8sClient, testNodeD)
+			nodes := map[string]nodeinfo.NodeInfo{
+				testNodeA: {NodeID: testNodeA, Ready: true},
+				testNodeC: {NodeID: testNodeC, Ready: true},
+				testNodeD: {NodeID: testNodeD, Ready: true},
+			}
+
+			err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if countRequestsOn(rec.applied, testNodeD) != 2 {
+				t.Errorf("expected a whole copy of 2 requests on node-d, got %+v", rec.applied)
+			}
+			markedState, found := rec.marked[carvedOnC.PartitionUUID]
+			if testCase.wantMarked && markedState != k8s.StateWantReplacement {
+				t.Errorf("expected node-c's carved member marked %s, got %q", k8s.StateWantReplacement, markedState)
+			}
+			if !testCase.wantMarked && found {
+				t.Errorf("a %s member must not be marked, got %q", testCase.state, markedState)
+			}
+		})
+	}
+}
+
+// A Requested entry without a stamp cannot be aged, so it counts as expired: an
+// expired credit costs at most an extra copy, a stuck one a permanent hole.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_NilUpdatedAtRequestCountsAsExpired(t *testing.T) {
+	volumeCR := pendingVolume(1, append(fullCopy(testNodeA, "aaaa", 1), requestedEntry(testNodeC, 1, nil))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeD)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if countRequestsOn(rec.applied, testNodeD) != 1 {
+		t.Fatalf("expected one request on node-d, got %+v", rec.applied)
+	}
+}
+
+// A fresh request for fewer than stripeWidth columns is not a copy: the credit
+// covers only the columns it names.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_PartialFreshRequestIsNotACopy(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), requestedEntry(testNodeC, 1, &fresh))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeD)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if countRequestsOn(rec.applied, testNodeD) != 2 {
+		t.Fatalf("expected a whole copy of 2 requests on node-d, got %+v", rec.applied)
+	}
+}
+
+// The owner's own Requested entries can be filled only by a future NodeStage,
+// so they are never credited: the missing copy is requested on another node.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_OwnerRequestedIsNeverCredited(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	volumeCR := pendingVolume(2, append([]meshstorv1.MeshStorVolumePartition{requestedEntry(testNodeA, 1, &fresh), requestedEntry(testNodeA, 2, &fresh)}, fullCopy("node-b", "bbbb", 2)...)...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeC)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		"node-b":  {NodeID: "node-b", Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if countRequestsOn(rec.applied, testNodeC) != 2 {
+		t.Fatalf("expected a whole copy of 2 requests on node-c, got %+v", rec.applied)
+	}
+}
+
+// An owner that is partly carved and also holds its own Requested entry is not
+// a full copy: it is a deficit node, so a whole copy is requested elsewhere and
+// its carved member is marked WantReplacement.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_PartlyCarvedOwnerIsNotAFullCopy(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	carved := memberEntry(testNodeA, "aaaa", 1, k8s.StateSynced)
+	volumeCR := pendingVolume(2, append([]meshstorv1.MeshStorVolumePartition{carved, requestedEntry(testNodeA, 2, &fresh)}, fullCopy("node-b", "bbbb", 2)...)...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeC)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		"node-b":  {NodeID: "node-b", Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if countRequestsOn(rec.applied, testNodeC) != 2 {
+		t.Fatalf("expected a whole copy of 2 requests on node-c, got %+v", rec.applied)
+	}
+	if rec.marked[carved.PartitionUUID] != k8s.StateWantReplacement {
+		t.Fatalf("expected the carved member marked %s, got %+v", k8s.StateWantReplacement, rec.marked)
+	}
+}
+
+// A fresh request is credited even when its node is absent from nodes: the
+// copy is restored only after the window runs out (the accepted delay).
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_FreshRequestOnAbsentNodeIsCredited(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	volumeCR := pendingVolume(1, append(fullCopy(testNodeA, "aaaa", 1), requestedEntry(testNodeC, 1, &fresh))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeD)
+	// node-c is absent from nodes.
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 {
+		t.Fatalf("expected no request while node-c's request is fresh, got %+v", rec.applied)
+	}
+}
+
+// The credit window is the volume's memberRequestedTimeout; a legacy CR
+// without it (0) gets the default 300 s.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_RequestedTimeoutFromSpec(t *testing.T) {
+	testCases := []struct {
+		timeoutSeconds int
+		wantRequests   int
+	}{
+		{timeoutSeconds: 120, wantRequests: 1},
+		{timeoutSeconds: 0, wantRequests: 0},
+		{timeoutSeconds: 300, wantRequests: 0},
+	}
+	//nolint:paralleltest // gomonkey patches global functions
+	for _, testCase := range testCases {
+		t.Run("timeout_"+strconv.Itoa(testCase.timeoutSeconds), func(t *testing.T) {
+			requestedAt := metav1.Time{Time: time.Now().Add(-200 * time.Second)}
+			volumeCR := pendingVolume(1, append(fullCopy(testNodeA, "aaaa", 1), requestedEntry(testNodeC, 1, &requestedAt))...)
+			volumeCR.Spec.MemberRequestedTimeout = testCase.timeoutSeconds
+			k8sClient := &k8s.Client{}
+			rec := recordRequestWrites(t, k8sClient, testNodeD)
+			nodes := map[string]nodeinfo.NodeInfo{
+				testNodeA: {NodeID: testNodeA, Ready: true},
+				testNodeC: {NodeID: testNodeC, Ready: true},
+				testNodeD: {NodeID: testNodeD, Ready: true},
+			}
+
+			err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if countRequestsOn(rec.applied, testNodeD) != testCase.wantRequests || len(rec.applied) != testCase.wantRequests {
+				t.Fatalf("expected %d request(s) on node-d and nothing else, got %+v", testCase.wantRequests, rec.applied)
+			}
+		})
+	}
+}
+
+// An owner that holds no partition (its NodeStage asked node-b for the only
+// copy, and node-b is late) must not ask another node on its first tick after
+// NodeStage returns, about 90 s after the request.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_RemoteOnlyOwnerHonoursFirstStageRequest(t *testing.T) {
+	requestedAt := metav1.Time{Time: time.Now().Add(-90 * time.Second)}
+	volumeCR := pendingVolume(1, requestedEntry("node-b", 1, &requestedAt))
+	volumeCR.Spec.ReplicaCount = 1
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeC)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		"node-b":  {NodeID: "node-b", Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 {
+		t.Fatalf("expected no request while node-b's request is fresh, got %+v", rec.applied)
+	}
+}
+
+// A request stamped ahead of the owner's clock (an earlier owner's clock skew)
+// is fresh.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_FutureStampedRequestIsCredited(t *testing.T) {
+	future := metav1.Time{Time: time.Now().Add(2 * time.Minute)}
+	volumeCR := pendingVolume(1, append(fullCopy(testNodeA, "aaaa", 1), requestedEntry(testNodeC, 1, &future))...)
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, testNodeD)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA: {NodeID: testNodeA, Ready: true},
+		testNodeC: {NodeID: testNodeC, Ready: true},
+		testNodeD: {NodeID: testNodeD, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rec.applied) != 0 {
+		t.Fatalf("expected no request while node-c's request is stamped in the future, got %+v", rec.applied)
 	}
 }
