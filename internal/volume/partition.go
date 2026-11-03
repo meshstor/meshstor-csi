@@ -96,18 +96,30 @@ func FilterFreshLocalPartitions(
 }
 
 // plannedPartitionCount returns how many local partitions CreateLocalPartitions should create for
-// localNodeID, capped at gap (= stripeWidth - len(localPartitions)). Zero means "skip": a
-// consumer/exporter without StateRequested-with-empty-UUID slots in the CR has no business creating
-// anything. See CreateLocalPartitions for the full owner-vs-consumer rationale.
+// localNodeID, capped at gap (= stripeWidth - len(localPartitions)). Zero means "skip".
+//
+// The owner fills the gap. A consumer/exporter creates one partition per StateRequested-with-empty-UUID
+// slot, but only when its staying entries (k8s.IsStayingPartition) plus those slots reach stripeWidth:
+// a node must hold a whole copy, and a late partial carve would split a healthy copy (a request left
+// over after an eviction, or an interrupted request). The count comes from CR entries, not from disk:
+// a partition on disk whose entry is in ReplacedPartitionStates is being evicted and must not count
+// toward the copy. See CreateLocalPartitions for the full owner-vs-consumer rationale.
 func plannedPartitionCount(volumeCR *meshstorv1.MeshStorVolume, localNodeID string, gap int) int {
 	if volumeCR.Status.NodeName == "" || volumeCR.Status.NodeName == localNodeID {
 		return gap
 	}
 	pendingRequests := 0
+	stayingPartitions := 0
 	for _, p := range volumeCR.Status.Partitions {
 		if p.NodeID == localNodeID && p.State == k8s.StateRequested && p.PartitionUUID == "" {
 			pendingRequests++
 		}
+		if k8s.IsStayingPartition(p, localNodeID) {
+			stayingPartitions++
+		}
+	}
+	if stayingPartitions+pendingRequests < max(volumeCR.Spec.StripeWidth, 1) {
+		return 0
 	}
 
 	return min(gap, pendingRequests)
@@ -257,12 +269,13 @@ func createPartitionsOnDevices(
 //   - Owner path (Status.NodeName == localNode.NodeID, or unset on a brand-new CR): gap-fill to
 //     stripeWidth. The owner inserts its own StateCreated entries via UpdateVolumeLocalPartition,
 //     so its needs are not visible as StateRequested slots in the CR.
-//   - Consumer/exporter path (Status.NodeName != localNode.NodeID): create exactly one partition per
-//     StateRequested-with-empty-UUID slot for this node. That count, written by the owner via
-//     RequestVolumePartitions, is the only authoritative signal that an exporter partition is wanted
-//     here. Without this gate, a consumer racing teardown — a partition still in StateReplacing keeps
-//     this function reachable from the reconciler — would backfill freshly removed exporter slots and
-//     leak orphan partitions on disk once Replacing → Deleting completes.
+//   - Consumer/exporter path (Status.NodeName != localNode.NodeID): create one partition per
+//     StateRequested-with-empty-UUID slot for this node, only when this node's staying entries plus
+//     those slots cover stripeWidth (a whole copy; see plannedPartitionCount). That count, written by
+//     the owner via RequestVolumePartitions, is the only authoritative signal that an exporter
+//     partition is wanted here. Without this gate, a consumer racing teardown — a partition still in
+//     StateReplacing keeps this function reachable from the reconciler — would backfill freshly
+//     removed exporter slots and leak orphan partitions on disk once Replacing → Deleting completes.
 func CreateLocalPartitions(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,

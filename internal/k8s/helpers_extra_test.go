@@ -593,3 +593,36 @@ func TestParseSectorSize(t *testing.T) {
 		})
 	}
 }
+
+func TestIsStayingPartition(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		partition meshstorv1.MeshStorVolumePartition
+		expected  bool
+	}{
+		{"synced", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "u1", State: k8s.StateSynced}, true},
+		{"created", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "u1", State: k8s.StateCreated}, true},
+		{"missing", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "u1", State: k8s.StateMissing}, true},
+		{"idle_spare", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "u1", State: k8s.StateIdleSpare}, true},
+		{"syncing", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "u1", State: k8s.StateSyncing}, true},
+		{"faulty", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "u1", State: k8s.StateFaulty}, true},
+		{"want_replacement", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "u1", State: k8s.StateWantReplacement}, false},
+		{"replacing", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "u1", State: k8s.StateReplacing}, false},
+		{"deleting", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "u1", State: k8s.StateDeleting}, false},
+		{"requested_empty_uuid", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "", State: k8s.StateRequested}, false},
+		{"other_node", meshstorv1.MeshStorVolumePartition{NodeID: "node-b", PartitionUUID: "u1", State: k8s.StateSynced}, false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := k8s.IsStayingPartition(testCase.partition, "node-a")
+			if got != testCase.expected {
+				t.Fatalf("IsStayingPartition(%+v) = %v, want %v", testCase.partition, got, testCase.expected)
+			}
+		})
+	}
+}

@@ -168,6 +168,13 @@ func GetNodesFromVolumeCRPartitions(partitions []meshstorv1.MeshStorVolumePartit
 	return nodes
 }
 
+// IsStayingPartition reports whether the entry is a copy member that remains on nodeID: it belongs to
+// the node, its partition exists (non-empty PartitionUUID) and it is not being evicted
+// (State outside ReplacedPartitionStates).
+func IsStayingPartition(partition meshstorv1.MeshStorVolumePartition, nodeID string) bool {
+	return partition.NodeID == nodeID && partition.PartitionUUID != "" && !slices.Contains(ReplacedPartitionStates, partition.State)
+}
+
 // ParseVolumeContextValue parses an integer value from the volume context with defaults.
 func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) (int, error) {
 	var defaultValue, minimumValue, maximumValue int
