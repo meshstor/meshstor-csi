@@ -111,7 +111,7 @@ func plannedPartitionCount(volumeCR *meshstorv1.MeshStorVolume, localNodeID stri
 	pendingRequests := 0
 	stayingPartitions := 0
 	for _, p := range volumeCR.Status.Partitions {
-		if p.NodeID == localNodeID && p.State == k8s.StateRequested && p.PartitionUUID == "" {
+		if k8s.IsPendingRequest(p, localNodeID) {
 			pendingRequests++
 		}
 		if k8s.IsStayingPartition(p, localNodeID) {

@@ -626,3 +626,31 @@ func TestIsStayingPartition(t *testing.T) {
 		})
 	}
 }
+
+func TestIsPendingRequest(t *testing.T) {
+	t.Parallel()
+
+	stamped := &metav1.Time{Time: time.Now().Add(-time.Hour)}
+	testCases := []struct {
+		name      string
+		partition meshstorv1.MeshStorVolumePartition
+		expected  bool
+	}{
+		{"requested_empty_uuid", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", State: k8s.StateRequested}, true},
+		{"requested_any_age", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", State: k8s.StateRequested, UpdatedAt: stamped}, true},
+		{"requested_with_uuid", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", PartitionUUID: "u1", State: k8s.StateRequested}, false},
+		{"created", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", State: k8s.StateCreated}, false},
+		{"other_node", meshstorv1.MeshStorVolumePartition{NodeID: "node-b", State: k8s.StateRequested}, false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := k8s.IsPendingRequest(testCase.partition, "node-a")
+			if got != testCase.expected {
+				t.Fatalf("IsPendingRequest(%+v) = %v, want %v", testCase.partition, got, testCase.expected)
+			}
+		})
+	}
+}

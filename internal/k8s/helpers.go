@@ -175,14 +175,18 @@ func IsStayingPartition(partition meshstorv1.MeshStorVolumePartition, nodeID str
 	return partition.NodeID == nodeID && partition.PartitionUUID != "" && !slices.Contains(ReplacedPartitionStates, partition.State)
 }
 
-// IsExpiredRequest reports whether the entry is a request of nodeID that the volume owner no longer
-// counts: it belongs to the node, is still Requested with no PartitionUUID filled in, and was stamped
-// at or before cutoff (now minus memberRequestedTimeout). That is the owner's credit check inverted,
-// which credits a request only while it is younger than the timeout. A nil UpdatedAt has no age, so
-// such an entry never expires.
+// IsPendingRequest reports whether the entry is a request of nodeID that is not filled yet: it belongs
+// to the node and is still Requested with no PartitionUUID, so it is an open slot for the node to carve.
+func IsPendingRequest(partition meshstorv1.MeshStorVolumePartition, nodeID string) bool {
+	return partition.NodeID == nodeID && partition.State == StateRequested && partition.PartitionUUID == ""
+}
+
+// IsExpiredRequest reports whether the entry is a pending request of nodeID (IsPendingRequest) that
+// the volume owner no longer counts: it was stamped at or before cutoff (now minus
+// memberRequestedTimeout). That is the owner's credit check inverted, which credits a request only
+// while it is younger than the timeout. A nil UpdatedAt has no age, so such an entry never expires.
 func IsExpiredRequest(partition meshstorv1.MeshStorVolumePartition, nodeID string, cutoff time.Time) bool {
-	return partition.NodeID == nodeID && partition.State == StateRequested && partition.PartitionUUID == "" &&
-		partition.UpdatedAt != nil && !partition.UpdatedAt.After(cutoff)
+	return IsPendingRequest(partition, nodeID) && partition.UpdatedAt != nil && !partition.UpdatedAt.After(cutoff)
 }
 
 // IsAnotherNodesLiveVolume reports whether the volume has an owner other than nodeID and is not being
