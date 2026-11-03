@@ -129,6 +129,44 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 			wantReady:  false,
 		},
 		{
+			// An undersized idle spare caps mdadm --grow --size=max at its own
+			// size and still returns 0 (checked on md and ms_mod), so it must
+			// hold the finish.
+			name:         "undersized_idle_spare",
+			replicaCount: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p5": mdraid.MemberStateInSync,
+				"nvme1n1":   mdraid.MemberStateInSync,
+				"nvme2n1":   "spare,idle-spare",
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme1n1", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme2n1", Size: 1 << 30, MDState: "spare,idle-spare"},
+			},
+			targetSize: 2 << 30,
+			wantReady:  false,
+		},
+		{
+			// An at-target idle spare does not cap the grow, but the exact
+			// member count still holds the finish until a heal uses or
+			// retires the spare (which is why heals must run while Expanding).
+			name:         "at_target_idle_spare",
+			replicaCount: 2, drivesPer: 1,
+			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
+				"nvme0n1p5": mdraid.MemberStateInSync,
+				"nvme1n1":   mdraid.MemberStateInSync,
+				"nvme2n1":   "spare,idle-spare",
+			}},
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p5", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme1n1", Size: 2 << 30, MDState: mdraid.MemberStateInSync},
+				{Name: "nvme2n1", Size: 2 << 30, MDState: "spare,idle-spare"},
+			},
+			targetSize: 2 << 30,
+			wantReady:  false,
+		},
+		{
 			name:         "want_replacement_in_array",
 			replicaCount: 3, drivesPer: 1,
 			mdDevice: &blkid.DeviceInfo{Name: "md0", MDMembers: map[string]string{
