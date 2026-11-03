@@ -299,6 +299,60 @@ func (c *Client) ReapVolumeStatusPartitions(ctx context.Context, name string, re
 	return remaining, nil
 }
 
+// RemoveVolumeExpiredRequests drops nodeID's expired requests (IsExpiredRequest)
+// from a fresh read of .status.partitions and writes the survivors back as a
+// whole under the non-partition field manager, returning how many it removed.
+// Only the node holding the requests calls it, and on the fresh read it writes
+// nothing to a volume that node owns (NodeStage fills those), to an unowned
+// volume, or to a Deleting one. A request has no UUID to name it, and the empty
+// UUID would match every node's pending requests, so only the node's own
+// (node, NSID) entries are matched, and only while the read still shows them
+// unfilled: the patch carries the read's resourceVersion and read, filter and
+// patch run inside one RetryOnConflict closure, so a UUID the node fills in
+// between turns the patch into a conflict and the re-read keeps the entry. An
+// unconditional apply could erase that UUID and orphan a carved partition. A
+// removal that would leave no entry writes nothing: GetVolume rejects a
+// formatted CR with no partitions.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
+func (c *Client) RemoveVolumeExpiredRequests(ctx context.Context, name string, nodeID string, cutoff time.Time) (int, error) {
+	removed := 0
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		removed = 0
+		latest, err := c.GetVolume(ctx, name)
+		if err != nil {
+			return err
+		}
+		if !IsAnotherNodesLiveVolume(latest, nodeID) {
+			return nil
+		}
+		survivors := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
+		for _, partition := range latest.Status.Partitions {
+			if IsExpiredRequest(partition, nodeID, cutoff) {
+				removed++
+				continue
+			}
+			survivors = append(survivors, partition)
+		}
+		if removed == 0 {
+			return nil
+		}
+		if len(survivors) == 0 {
+			removed = 0
+			return nil
+		}
+		patch := client.MergeFromWithOptions(latest.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		updated := latest.DeepCopy()
+		updated.Status.Partitions = survivors
+
+		return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return removed, nil
+}
+
 // FilterObservedPartitions drops entries whose current state is in
 // ReplacedPartitionStates. Exported so the observed Apply body never
 // claims ownership of intent-owned state transitions. Filtered entries are

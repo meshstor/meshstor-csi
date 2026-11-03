@@ -175,6 +175,23 @@ func IsStayingPartition(partition meshstorv1.MeshStorVolumePartition, nodeID str
 	return partition.NodeID == nodeID && partition.PartitionUUID != "" && !slices.Contains(ReplacedPartitionStates, partition.State)
 }
 
+// IsExpiredRequest reports whether the entry is a request of nodeID that the volume owner no longer
+// counts: it belongs to the node, is still Requested with no PartitionUUID filled in, and was stamped
+// at or before cutoff (now minus memberRequestedTimeout). That is the owner's credit check inverted,
+// which credits a request only while it is younger than the timeout. A nil UpdatedAt has no age, so
+// such an entry never expires.
+func IsExpiredRequest(partition meshstorv1.MeshStorVolumePartition, nodeID string, cutoff time.Time) bool {
+	return partition.NodeID == nodeID && partition.State == StateRequested && partition.PartitionUUID == "" &&
+		partition.UpdatedAt != nil && !partition.UpdatedAt.After(cutoff)
+}
+
+// IsAnotherNodesLiveVolume reports whether the volume has an owner other than nodeID and is not being
+// deleted: the only volumes on which nodeID removes its expired requests. Its own volume is NodeStage's
+// to fill, an unowned one has no owner to ask again, and a Deleting one is torn down as a whole.
+func IsAnotherNodesLiveVolume(volumeCR *meshstorv1.MeshStorVolume, nodeID string) bool {
+	return volumeCR.Status.NodeName != nodeID && volumeCR.Status.NodeName != "" && volumeCR.Status.Phase != PhaseDeleting
+}
+
 // ParseVolumeContextValue parses an integer value from the volume context with defaults.
 func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) (int, error) {
 	var defaultValue, minimumValue, maximumValue int
