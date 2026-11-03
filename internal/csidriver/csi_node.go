@@ -835,7 +835,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 // array and XFS filesystem. If not all partitions are ready, returns an
 // Internal error so the CO retries with exponential backoff.
 //
-//nolint:funlen,cyclop // orchestration function with clear sequential steps
+//nolint:funlen,cyclop,nestif // orchestration function with clear sequential steps; step 1 is one guarded block
 func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
 		csilog.LogErrorS(ctx, nil, "Volume id not provided")
@@ -865,14 +865,46 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, status.Error(codes.FailedPrecondition, "Volume expansion is only supported for StripeWidth=1")
 	}
 
-	// Step 1: Idempotent early return — if not expanding, already done.
+	// Step 1: Idempotent early return — if not expanding and the array is
+	// steady at target, finish (grow and growfs are no-ops once done), set
+	// Synced as step 7 does, and return. Another writer can replace
+	// PhaseExpanding (NodeStage's request writer, a stats patch built from an
+	// earlier read, the controller's split capacity and phase patches) while
+	// kubelet still owes the resize: an array not steady at target then means
+	// the expansion was lost, so re-assert PhaseExpanding and carry on instead
+	// of reporting success.
 	if volumeCR.Status.Phase != k8s.PhaseExpanding {
-		csilog.LogInfoS(ctx, "volume is not in Expanding phase, nothing to do",
-			"phase", volumeCR.Status.Phase)
+		owedSize, sizeErr := k8s.GetPartitionCapacityBytes(volumeCR)
+		if sizeErr != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "Failed to get partition capacity bytes: %v", sizeErr)
+		}
+		ready, readyErr := volume.AllMDMembersExpanded(ctx, volumeCR, owedSize)
+		if readyErr != nil {
+			return nil, status.Errorf(codes.Internal, "Failed to check MD readiness: %v", readyErr)
+		}
+		if ready {
+			csilog.LogInfoS(ctx, "volume is not in Expanding phase and every member is at target; finishing idempotently",
+				"phase", volumeCR.Status.Phase)
+			err := volume.FinishExpansion(ctx, req.GetVolumeId(), req.GetVolumePath())
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "Failed to finish expansion: %v", err)
+			}
+			err = n.k8sClient.UpdateVolumePhase(ctx, volumeCR.Name, k8s.PhaseSynced)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "Failed to update volume phase: %v", err)
+			}
 
-		return &csi.NodeExpandVolumeResponse{
-			CapacityBytes: volumeCR.Spec.Capacity.Value(),
-		}, nil
+			return &csi.NodeExpandVolumeResponse{
+				CapacityBytes: volumeCR.Spec.Capacity.Value(),
+			}, nil
+		}
+		csilog.LogWarningS(ctx, "volume is not in Expanding phase but its array is not steady at the expanded size; re-asserting Expanding",
+			"phase", volumeCR.Status.Phase)
+		err := n.k8sClient.UpdateVolumePhase(ctx, volumeCR.Name, k8s.PhaseExpanding)
+		if err != nil {
+			return nil, status.Errorf(codes.Unavailable, "Failed to re-assert Expanding: %v", err)
+		}
+		volumeCR.Status.Phase = k8s.PhaseExpanding
 	}
 
 	// Steps 2-4: Expand local partitions (grow in-place, create replacements,
