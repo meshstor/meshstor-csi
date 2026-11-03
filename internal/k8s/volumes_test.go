@@ -543,6 +543,23 @@ func TestRequestVolumePartitions_AppliesLocalAndRequested(t *testing.T) {
 	assert.Equal(t, k8s.PhaseRequested, got.Status.Phase)
 }
 
+// TestRequestVolumePartitions_KeepsExpandingPhase: a pod that lands on a node
+// without local partitions mid-resize stages through RequestVolumePartitions.
+// Writing Requested over PhaseExpanding made NodeExpandVolume report the new
+// capacity with md and XFS never grown (seen live: PVC 2Gi, filesystem 1Gi).
+func TestRequestVolumePartitions_KeepsExpandingPhase(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume()
+	vol.Status.Phase = k8s.PhaseExpanding
+	cli := newFakeClientWithVolume(t, vol)
+
+	_, err := cli.RequestVolumePartitions(context.Background(), vol, testNodeA, []string{testNodeA, "node-b"}, nil, 2, 1)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	assert.Equal(t, k8s.PhaseExpanding, got.Status.Phase, "a stage during a resize must not erase PhaseExpanding")
+}
+
 // TestRequestVolumePartitions_PreservesExistingLocalPartitionState pins the
 // re-stage clobber found in a live reproduction. Every
 // NodeStageVolume rebuilds the staging node's CR entries from the on-disk

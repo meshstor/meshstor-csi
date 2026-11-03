@@ -898,9 +898,15 @@ func (c *Client) RequestVolumePartitions(
 		}
 	}
 
-	err := c.UpdateVolumePhase(ctx, volumeCR.Name, PhaseRequested)
-	if err != nil {
-		return 0, err
+	// A stage during a PVC resize must not erase PhaseExpanding: it records
+	// that the md/XFS grow is still owed. Requested is display-only, nothing
+	// reads it. The phase here is the stage-start read, so NodeExpandVolume
+	// re-asserts Expanding when it finds the array short of target.
+	if volumeCR.Status.Phase != PhaseExpanding {
+		err := c.UpdateVolumePhase(ctx, volumeCR.Name, PhaseRequested)
+		if err != nil {
+			return 0, err
+		}
 	}
 
 	// UpdateVolumeNodeLabels re-fetches the CR internally to pick up the
