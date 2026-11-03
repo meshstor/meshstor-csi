@@ -823,9 +823,6 @@ func (c *Client) RequestVolumePartitions(
 			break
 		}
 		for driveIndex := range stripeWidth {
-			if len(planned) >= totalPartitions {
-				break
-			}
 			planned = append(planned, meshstorv1.MeshStorVolumePartition{
 				NodeID:            node,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],

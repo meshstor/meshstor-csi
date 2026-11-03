@@ -647,6 +647,84 @@ func TestRequestVolumePartitions_NotEnoughNodesReturnsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "not enough nodes")
 }
 
+// TestRequestVolumePartitions_MisalignedPlanRequestsWholeCopies pins that the
+// last picked node gets a whole copy (stripeWidth entries) even when the plan
+// has fewer slots left, so no node ends up holding a partial copy.
+//
+//nolint:paralleltest // gomonkey is process-global
+func TestRequestVolumePartitions_MisalignedPlanRequestsWholeCopies(t *testing.T) {
+	vol := makeVolume()
+	vol.Spec.ReplicaCount = 2
+	vol.Spec.StripeWidth = 2
+	vol.Spec.NVMEoFNamespaceIDs = []uint32{1, 2, 3, 4}
+	cli := newFakeClientWithVolume(t, vol)
+
+	requested := make(map[string]int)
+	patches := gomonkey.ApplyMethodFunc(cli, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			if partition.State == k8s.StateRequested {
+				requested[partition.NodeID]++
+			}
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	count, err := cli.RequestVolumePartitions(
+		context.Background(),
+		vol,
+		testNodeA,
+		[]string{"node-b", "node-c"},
+		[]blkid.DeviceInfo{{PartitionUUID: "u-local-1", Size: 4096}},
+		2, 2,
+	)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]int{"node-b": 2, "node-c": 2}, requested)
+	assert.Equal(t, 4, count)
+}
+
+// TestRequestVolumePartitions_DeadNodeLeftoverRequestsWholeCopy pins that a
+// replacement node picked for a dead node's leftover slot still gets a whole
+// copy rather than the single missing slot.
+//
+//nolint:paralleltest // gomonkey is process-global
+func TestRequestVolumePartitions_DeadNodeLeftoverRequestsWholeCopy(t *testing.T) {
+	vol := makeVolume(
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-a1", State: k8s.StateSynced},
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 2, PartitionUUID: "u-a2", State: k8s.StateSynced},
+		meshstorv1.MeshStorVolumePartition{NodeID: "node-b", NVMEoFNamespaceID: 1, PartitionUUID: "u-b1", State: k8s.StateDeleting},
+	)
+	vol.Spec.ReplicaCount = 2
+	vol.Spec.StripeWidth = 2
+	vol.Spec.NVMEoFNamespaceIDs = []uint32{1, 2, 3, 4}
+	cli := newFakeClientWithVolume(t, vol)
+
+	requested := make(map[string]int)
+	patches := gomonkey.ApplyMethodFunc(cli, "ApplyVolumeIntentPartition",
+		func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+			if partition.State == k8s.StateRequested {
+				requested[partition.NodeID]++
+			}
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	count, err := cli.RequestVolumePartitions(
+		context.Background(),
+		vol,
+		testNodeA,
+		[]string{"node-c"},
+		[]blkid.DeviceInfo{{PartitionUUID: "u-a1", Size: 4096}, {PartitionUUID: "u-a2", Size: 4096}},
+		2, 2,
+	)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]int{"node-c": 2}, requested)
+	assert.Equal(t, 2, count)
+}
+
 // TestUpdateVolumeNodeLabels_StripeWidth2 reproduces the striped-volume staging
 // failure seen in the 2c2d-expand e2e run and pins the label-value format. At
 // stripeWidth=2 a remote node holds two Requested partitions whose PartitionUUID
