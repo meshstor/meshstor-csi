@@ -104,3 +104,23 @@ tests:
       - equal:
           path: parameters.memberMissingTimeout
           value: "120"
+
+  - it: memberRequestedTimeout parameter propagates from values.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: parameters.memberRequestedTimeout
+          value: "300"
+
+  - it: memberRequestedTimeout is user-configurable per StorageClass
+    set:
+      storageClasses:
+        - name: slow-carve-sc
+          parameters:
+            replicaCount: "2"
+            stripeWidth: "1"
+            memberRequestedTimeout: "600"
+    asserts:
+      - equal:
+          path: parameters.memberRequestedTimeout
+          value: "600"

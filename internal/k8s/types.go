@@ -81,12 +81,17 @@ const (
 	MemberMissingTimeoutContextKey   = "memberMissingTimeout"
 	MemberMissingTimeoutDefaultValue = 900 // seconds (15 minutes)
 	MemberMissingTimeoutMinimumValue = 60  // seconds (1 minute)
-	SubsystemContextKey              = "subsystem"
-	SubsystemDefaultValue            = "auto"
-	BitmapContextKey                 = "bitmap"
-	BitmapDefaultValue               = "internal"
-	SectorSizeContextKey             = "sectorSize"
-	SectorSizeDefaultValue           = 4096 // bytes; logical_block_size when StorageClass omits sectorSize
+
+	MemberRequestedTimeoutContextKey   = "memberRequestedTimeout"
+	MemberRequestedTimeoutDefaultValue = 300 // seconds (5 minutes)
+	MemberRequestedTimeoutMinimumValue = 120 // seconds (2 minutes), above NodeStage's 60 s wait
+
+	SubsystemContextKey    = "subsystem"
+	SubsystemDefaultValue  = "auto"
+	BitmapContextKey       = "bitmap"
+	BitmapDefaultValue     = "internal"
+	SectorSizeContextKey   = "sectorSize"
+	SectorSizeDefaultValue = 4096 // bytes; logical_block_size when StorageClass omits sectorSize
 )
 
 //nolint:gochecknoglobals // it is constant...

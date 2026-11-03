@@ -16,6 +16,11 @@ type MeshStorVolumeSpec struct {
 	ReplicaCount         int               `json:"replicaCount"`
 	StripeWidth          int               `json:"stripeWidth"`
 	MemberMissingTimeout int               `json:"memberMissingTimeout"`
+	// MemberRequestedTimeout is the seconds a Requested partition entry
+	// counts toward its node's copy before the owner may ask another node.
+	// Optional so CRs created before the field existed stay valid; read via
+	// k8s.GetMemberRequestedTimeout, which maps an unset value to the default.
+	MemberRequestedTimeout int `json:"memberRequestedTimeout,omitempty"`
 	// Subsystem pins the kernel RAID subsystem ("auto", "md", or "ms").
 	// Legacy CRs may be empty; read via k8s.EffectiveSubsystem which
 	// coerces to "auto". Immutable after creation.

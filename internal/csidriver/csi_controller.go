@@ -93,6 +93,12 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse member missing timeout: %v", err)
 	}
 
+	memberRequestedTimeout, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.MemberRequestedTimeoutContextKey)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to parse member requested timeout")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse member requested timeout: %v", err)
+	}
+
 	subsystem, err := k8s.ParseVolumeContextString(req.GetParameters(), k8s.SubsystemContextKey)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to parse subsystem")
@@ -142,7 +148,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 			return nil, err
 		}
 
-		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth, memberMissingTimeout, subsystem, bitmap, sectorSize)
+		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth, memberMissingTimeout, memberRequestedTimeout, subsystem, bitmap, sectorSize)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create volume CR")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)

@@ -183,6 +183,9 @@ func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) 
 	case MemberMissingTimeoutContextKey:
 		defaultValue = MemberMissingTimeoutDefaultValue
 		minimumValue = MemberMissingTimeoutMinimumValue
+	case MemberRequestedTimeoutContextKey:
+		defaultValue = MemberRequestedTimeoutDefaultValue
+		minimumValue = MemberRequestedTimeoutMinimumValue
 	default:
 		return 0, fmt.Errorf("%w: %s", ErrInvalidFieldName, fieldName)
 	}
@@ -433,6 +436,19 @@ func GetMemberMissingTimeout(volumeCR *meshstorv1.MeshStorVolume) time.Duration 
 	timeoutSeconds := volumeCR.Spec.MemberMissingTimeout
 	if timeoutSeconds < MemberMissingTimeoutMinimumValue {
 		timeoutSeconds = MemberMissingTimeoutDefaultValue
+	}
+
+	return time.Duration(timeoutSeconds) * time.Second
+}
+
+// GetMemberRequestedTimeout returns how long a Requested partition entry
+// counts toward its node's copy before the owner may ask another node,
+// reading the value in seconds from the volume CR spec. Legacy CRs
+// without the field get the default.
+func GetMemberRequestedTimeout(volumeCR *meshstorv1.MeshStorVolume) time.Duration {
+	timeoutSeconds := volumeCR.Spec.MemberRequestedTimeout
+	if timeoutSeconds < MemberRequestedTimeoutMinimumValue {
+		timeoutSeconds = MemberRequestedTimeoutDefaultValue
 	}
 
 	return time.Duration(timeoutSeconds) * time.Second

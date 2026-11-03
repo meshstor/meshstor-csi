@@ -782,12 +782,24 @@ func TestCreateVolumeStoresSectorSize(t *testing.T) {
 	t.Parallel()
 	cli := newFakeClientWithVolume(t, nil)
 
-	err := cli.CreateVolume(context.Background(), "pvc-ss", 1<<30, 2, 1, 900, "auto", "auto", 4096)
+	err := cli.CreateVolume(context.Background(), "pvc-ss", 1<<30, 2, 1, 900, 300, "auto", "auto", 4096)
 	require.NoError(t, err)
 
 	vol, err := cli.GetVolume(context.Background(), "pvc-ss")
 	require.NoError(t, err)
 	assert.Equal(t, uint16(4096), vol.Spec.SectorSize)
+}
+
+func TestCreateVolumeStoresMemberRequestedTimeout(t *testing.T) {
+	t.Parallel()
+	cli := newFakeClientWithVolume(t, nil)
+
+	err := cli.CreateVolume(context.Background(), "pvc-rt", 1<<30, 2, 1, 900, 450, "auto", "auto", 4096)
+	require.NoError(t, err)
+
+	vol, err := cli.GetVolume(context.Background(), "pvc-rt")
+	require.NoError(t, err)
+	assert.Equal(t, 450, vol.Spec.MemberRequestedTimeout)
 }
 
 // TestNewVolumeStatusApplyObjSizeIsString pins the contract that the partition

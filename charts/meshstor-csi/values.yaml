@@ -398,6 +398,10 @@ storageClasses:
       # (re-add or re-export). Tune higher for flaky links to avoid
       # spurious rebuilds.
       memberMissingTimeout: "900"
+      # -- Seconds a requested copy may stay uncarved on its node before the
+      # owner asks another node for it. Minimum 120, above NodeStage's 60 s
+      # wait.
+      memberRequestedTimeout: "300"
       # -- Logical block size (bytes) every array member must report: `"512"`
       # or `"4096"` (default `"4096"`, immutable after creation). All members of
       # a volume share this size, so provisioning needs at least `replicaCount`
@@ -431,6 +435,7 @@ storageClasses:
       replicaCount: "1"
       stripeWidth: "1"
       memberMissingTimeout: "900"
+      memberRequestedTimeout: "300"
       sectorSize: "4096"
       subsystem: "auto"
       bitmap: "internal"

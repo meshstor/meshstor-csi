@@ -404,6 +404,60 @@ func TestGetMemberMissingTimeout(t *testing.T) {
 	}
 }
 
+func TestParseVolumeContextValue_MemberRequestedTimeout(t *testing.T) {
+	t.Parallel()
+
+	val, err := k8s.ParseVolumeContextValue(map[string]string{}, k8s.MemberRequestedTimeoutContextKey)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if val != 300 {
+		t.Fatalf("default value=%d, want 300", val)
+	}
+
+	val, err = k8s.ParseVolumeContextValue(map[string]string{k8s.MemberRequestedTimeoutContextKey: "200"}, k8s.MemberRequestedTimeoutContextKey)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if val != 200 {
+		t.Fatalf("value=%d, want 200", val)
+	}
+
+	val, err = k8s.ParseVolumeContextValue(map[string]string{k8s.MemberRequestedTimeoutContextKey: "120"}, k8s.MemberRequestedTimeoutContextKey)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if val != 120 {
+		t.Fatalf("minimum value=%d, want 120", val)
+	}
+
+	_, err = k8s.ParseVolumeContextValue(map[string]string{k8s.MemberRequestedTimeoutContextKey: "119"}, k8s.MemberRequestedTimeoutContextKey)
+	if err == nil {
+		t.Fatal("expected error for below-minimum value")
+	}
+}
+
+func TestGetMemberRequestedTimeout(t *testing.T) {
+	t.Parallel()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	for _, tt := range []struct {
+		seconds int
+		want    time.Duration
+	}{
+		{0, 300 * time.Second},
+		{119, 300 * time.Second},
+		{120, 120 * time.Second},
+		{600, 600 * time.Second},
+	} {
+		volumeCR.Spec.MemberRequestedTimeout = tt.seconds
+		got := k8s.GetMemberRequestedTimeout(volumeCR)
+		if got != tt.want {
+			t.Fatalf("spec %d: got %v, want %v", tt.seconds, got, tt.want)
+		}
+	}
+}
+
 func TestParseVolumeContextString_Subsystem(t *testing.T) {
 	t.Parallel()
 

@@ -733,6 +733,10 @@
                 "description": "Seconds before a missing MD member triggers reconciliation (re-add or re-export). Tune higher for flaky links to avoid spurious rebuilds.",
                 "type": "string"
               },
+              "memberRequestedTimeout": {
+                "description": "Seconds a requested copy may stay uncarved on its node before the owner asks another node for it. Minimum 120, above NodeStage's 60 s wait.",
+                "type": "string"
+              },
               "replicaCount": {
                 "description": "Number of MD RAID members. `\"1\"` = local-only (no replication), `\"2\"` = mirrored (one local + one remote partition).",
                 "type": "string"

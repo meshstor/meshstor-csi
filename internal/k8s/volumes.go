@@ -51,7 +51,10 @@ var (
 //
 //nolint:interfacebloat // slightly big
 type Volumes interface {
-	CreateVolume(ctx context.Context, volumeID string, capacityBytes int64, replicaCount int, stripeWidth int, memberMissingTimeout int, subsystem string, bitmap string, sectorSize uint16) error
+	CreateVolume(
+		ctx context.Context, volumeID string, capacityBytes int64, replicaCount int, stripeWidth int,
+		memberMissingTimeout int, memberRequestedTimeout int, subsystem string, bitmap string, sectorSize uint16,
+	) error
 	GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error)
 	DeleteVolume(ctx context.Context, name string) error
 	ListVolumes(ctx context.Context) ([]meshstorv1.MeshStorVolume, error)
@@ -86,6 +89,7 @@ func (c *Client) CreateVolume(
 	replicaCount int,
 	stripeWidth int,
 	memberMissingTimeout int,
+	memberRequestedTimeout int,
 	subsystem string,
 	bitmap string,
 	sectorSize uint16,
@@ -106,14 +110,15 @@ func (c *Client) CreateVolume(
 			Name: volumeID,
 		},
 		Spec: meshstorv1.MeshStorVolumeSpec{
-			Capacity:             *resource.NewQuantity(capacityBytes, resource.BinarySI),
-			NVMEoFNamespaceIDs:   nvmeofNamespaceIDs,
-			ReplicaCount:         replicaCount,
-			StripeWidth:          stripeWidth,
-			MemberMissingTimeout: memberMissingTimeout,
-			Subsystem:            subsystem,
-			Bitmap:               bitmap,
-			SectorSize:           sectorSize,
+			Capacity:               *resource.NewQuantity(capacityBytes, resource.BinarySI),
+			NVMEoFNamespaceIDs:     nvmeofNamespaceIDs,
+			ReplicaCount:           replicaCount,
+			StripeWidth:            stripeWidth,
+			MemberMissingTimeout:   memberMissingTimeout,
+			MemberRequestedTimeout: memberRequestedTimeout,
+			Subsystem:              subsystem,
+			Bitmap:                 bitmap,
+			SectorSize:             sectorSize,
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			Phase:      PhaseNew,
