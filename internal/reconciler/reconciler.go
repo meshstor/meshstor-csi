@@ -354,8 +354,10 @@ func matchPartitionNSIDs(crPartitions []meshstorv1.MeshStorVolumePartition, node
 // ExpandRemotePartitions iterates over remote volumes in PhaseExpanding and
 // creates expansion partitions on the local node for undersized partitions.
 // Runs only for volumes where this node is a provider (NodeName != localNode)
-// and holds a staying entry: inert Requested entries must not be filled by
-// expansion, which could carve two columns onto one drive.
+// and holds a staying entry: a node that holds no member of the volume (only
+// inert Requested entries, or only members on their way out) must not stage
+// a copy, since no expansion pair can use it and the resize would wait
+// behind the surplus spare.
 func ExpandRemotePartitions(
 	ctx context.Context,
 	k8sClient *k8s.Client,
