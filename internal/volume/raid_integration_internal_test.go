@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -18,6 +19,9 @@ import (
 
 // testMember0 is the in-array member name reused across the serialized-add tests.
 const testMember0 = "nvme0n1p3"
+
+// testSpareNQN names a partition imported from node spare-node.
+const testSpareNQN = blkid.NVMEoFSubsystemPrefix + ":tcp:spare-node:local-node"
 
 // yyUUID builds a valid meshstor partition UUID for column yy.
 // Format: 777777YY-XXXX-44a4-9b2a-07d927c803a7 (36 chars).
@@ -45,7 +49,7 @@ func TestAddFreshSpareSerialized_HappyPath(t *testing.T) { //nolint:paralleltest
 
 	// freeSlot 1 → column 1/2 = 0 → wantYY = 1.
 	freshSpares := []blkid.DeviceInfo{
-		{Name: "nvme2n1", PartitionUUID: yyUUID(1)},
+		{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -73,7 +77,7 @@ func TestAddFreshSpareSerialized_HappyPath(t *testing.T) { //nolint:paralleltest
 		return nil
 	})
 
-	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 1)
+	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 2, 1)
 	if err != nil {
 		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
 	}
@@ -113,7 +117,7 @@ func TestAddFreshSpareSerialized_FillsALaterColumnWhenTheLowestHasNoSpare(t *tes
 		},
 		MDMemberSlots: map[string]int{column1Member: 0, column1Replacement: 1, column2Member: 3},
 	}
-	freshSpares := []blkid.DeviceInfo{{Name: "nvme6n1", PartitionUUID: yyUUID(2)}}
+	freshSpares := []blkid.DeviceInfo{{Name: "nvme6n1", PartitionUUID: yyUUID(2), NVMEoFQualifiedName: testSpareNQN}}
 
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)
@@ -136,7 +140,7 @@ func TestAddFreshSpareSerialized_FillsALaterColumnWhenTheLowestHasNoSpare(t *tes
 		return nil
 	})
 
-	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 2)
+	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 3, 2)
 	if err != nil {
 		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
 	}
@@ -167,7 +171,7 @@ func TestAddFreshSpareSerialized_SkipsColumnWithoutSurvivor(t *testing.T) { //no
 	// A fresh spare for the missing column 1 is available, but column 1 has no
 	// survivor, so it must not be added.
 	freshSpares := []blkid.DeviceInfo{
-		{Name: "nvme2n1", PartitionUUID: yyUUID(1)},
+		{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -190,7 +194,7 @@ func TestAddFreshSpareSerialized_SkipsColumnWithoutSurvivor(t *testing.T) { //no
 		return nil
 	})
 
-	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 2)
+	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 2, 2)
 	if err != nil {
 		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
 	}
@@ -221,7 +225,7 @@ func TestAddFreshSpareSerialized_SkipsWhenGeometryUnreadable(t *testing.T) { //n
 	}
 
 	freshSpares := []blkid.DeviceInfo{
-		{Name: "nvme2n1", PartitionUUID: yyUUID(1)},
+		{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -234,7 +238,7 @@ func TestAddFreshSpareSerialized_SkipsWhenGeometryUnreadable(t *testing.T) { //n
 		return nil
 	})
 
-	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 1)
+	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 2, 1)
 	if err != nil {
 		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
 	}
@@ -273,8 +277,8 @@ func TestAddFreshSpareSerialized_UnenumerableMemberKeepsSlotBusy(t *testing.T) {
 	}
 
 	freshSpares := []blkid.DeviceInfo{
-		{Name: "nvme2n1", PartitionUUID: yyUUID(1)},
-		{Name: "nvme3n1", PartitionUUID: yyUUID(2)},
+		{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN},
+		{Name: "nvme3n1", PartitionUUID: yyUUID(2), NVMEoFQualifiedName: testSpareNQN},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -300,7 +304,7 @@ func TestAddFreshSpareSerialized_UnenumerableMemberKeepsSlotBusy(t *testing.T) {
 		return nil
 	})
 
-	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 2)
+	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 2, 2)
 	if err != nil {
 		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
 	}
@@ -335,7 +339,7 @@ func TestAddFreshSpareSerialized_UnenumerableMemberFillsArray(t *testing.T) { //
 	}
 
 	freshSpares := []blkid.DeviceInfo{
-		{Name: "nvme2n1", PartitionUUID: yyUUID(1)},
+		{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN},
 	}
 
 	patches := gomonkey.NewPatches()
@@ -357,7 +361,7 @@ func TestAddFreshSpareSerialized_UnenumerableMemberFillsArray(t *testing.T) { //
 		return nil
 	})
 
-	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 1)
+	err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, 2, 1)
 	if err != nil {
 		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
 	}
@@ -497,6 +501,69 @@ func TestColumnFreeSlot(t *testing.T) {
 			got := columnFreeSlot(array, testCase.yy, testCase.busy)
 			if got != testCase.want {
 				t.Fatalf("columnFreeSlot(yy=%d) = %d, want %d", testCase.yy, got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestAddFreshSpareSerialized_RefusesSpareBesideItsNodesCopy: the heal must not
+// seat a fresh spare into the free slot of a column whose surviving copy is on
+// the spare's own node (a resize stages such a spare beside the member it will
+// replace): from replicaCount 2 the node would hold both copies of the column,
+// and the slot would be gone for a node that lacks one. At replicaCount 1 the
+// resize relies on that very seat, so the spare is pinned beside its member.
+//
+//nolint:paralleltest // gomonkey patches package-level funcs
+func TestAddFreshSpareSerialized_RefusesSpareBesideItsNodesCopy(t *testing.T) {
+	cases := []struct {
+		name         string
+		replicaCount int
+		wantSlots    []int
+	}{
+		{name: "two copies keep the spare out", replicaCount: 2, wantSlots: nil},
+		{name: "a single copy takes the spare beside its member", replicaCount: 1, wantSlots: []int{1}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			// Slot 0: column 1's survivor, imported from spare-node. Slot 1: the
+			// other node's copy, removed.
+			mdDevice := blkid.DeviceInfo{
+				Name:          "md0",
+				MDAction:      "idle",
+				MDRaidDisks:   2,
+				MDCopies:      2,
+				MDMembers:     map[string]string{testMember0: "in_sync"},
+				MDMemberSlots: map[string]int{testMember0: 0},
+			}
+			freshSpares := []blkid.DeviceInfo{
+				{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN},
+			}
+
+			patches := gomonkey.NewPatches()
+			t.Cleanup(patches.Reset)
+			patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+				return []blkid.DeviceInfo{
+					{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN},
+				}, nil
+			})
+			patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
+				return false
+			})
+			var addedSlots []int
+			patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, slot int) error {
+				addedSlots = append(addedSlots, slot)
+
+				return nil
+			})
+
+			err := addFreshSpareSerialized(ctx, "local-node", mdDevice, freshSpares, testCase.replicaCount, 1)
+			if err != nil {
+				t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+			}
+			if !slices.Equal(addedSlots, testCase.wantSlots) {
+				t.Fatalf("added at slots %v, want %v (from replicaCount 2 a spare stays out beside its node's copy of the column)", addedSlots, testCase.wantSlots)
 			}
 		})
 	}

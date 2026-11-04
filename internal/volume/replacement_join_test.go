@@ -324,7 +324,7 @@ func TestInitiateReplaceMember_UnreadableGeometryDoesNothing(t *testing.T) {
 	recorder := recordReplaceMember(t, deviceByName)
 	patchJoinMedia(t, nil)
 	addCalls := 0
-	patches := gomonkey.ApplyFunc(AddPartitionsToMDDevice, func(context.Context, string, string, string, []blkid.DeviceInfo, []blkid.DeviceInfo) error {
+	patches := gomonkey.ApplyFunc(AddPartitionsToMDDevice, func(context.Context, string, string, string, int, []blkid.DeviceInfo, []blkid.DeviceInfo) error {
 		addCalls++
 
 		return nil
@@ -451,7 +451,7 @@ func TestInitiateReplaceMember_PinsALocalFreshCopyIntoAColumnWithRoom(t *testing
 			t.Cleanup(patches.Reset)
 			patches.ApplyMethod(reflect.TypeFor[*blkid.DeviceInfo](), "ExamineMDSuperblock",
 				func(*blkid.DeviceInfo, context.Context) (blkid.MDSuperblock, error) { return blkid.MDSuperblock{}, nil })
-			patches.ApplyFunc(AddPartitionsToMDDevice, func(_ context.Context, _ string, _ string, _ string, local []blkid.DeviceInfo, remote []blkid.DeviceInfo) error {
+			patches.ApplyFunc(AddPartitionsToMDDevice, func(_ context.Context, _ string, _ string, _ string, _ int, local []blkid.DeviceInfo, remote []blkid.DeviceInfo) error {
 				localNames := make([]string, 0, len(local))
 				for _, partition := range local {
 					localNames = append(localNames, partition.Name)

@@ -790,7 +790,7 @@ func initiateReplaceMember(
 
 				continue
 			}
-			err := AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, []blkid.DeviceInfo{device}, nil)
+			err := AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, volumeCR.Spec.ReplicaCount, []blkid.DeviceInfo{device}, nil)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to pin a local fresh copy into its mirror column", "partition", niceName, "column", yy)
 
@@ -1279,7 +1279,7 @@ func reviveHostLocalOrphan(
 		return false, nil
 	}
 
-	if !zeroAndPinPartition(ctx, localNodeID, mdDevice.Name, mdDeviceUUID, *device) {
+	if !zeroAndPinPartition(ctx, localNodeID, mdDevice.Name, mdDeviceUUID, volumeCR.Spec.ReplicaCount, *device) {
 		return false, nil
 	}
 
@@ -1302,7 +1302,7 @@ func reviveHostLocalOrphan(
 // a column with room (replicaCount 1); on a full rc>=2 column it adds nothing and
 // returns nil, and the join step takes the blank partition on the next Probe. The
 // caller decides from the live holders whether the partition actually joined.
-func zeroAndPinPartition(ctx context.Context, localNodeID, mdDeviceName, mdDeviceUUID string, device blkid.DeviceInfo) bool {
+func zeroAndPinPartition(ctx context.Context, localNodeID, mdDeviceName, mdDeviceUUID string, replicaCount int, device blkid.DeviceInfo) bool {
 	err := goparted.ZeroSuperblock(ctx, device.Name, device.ParentName)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to zero superblock for orphan revival",
@@ -1312,7 +1312,7 @@ func zeroAndPinPartition(ctx context.Context, localNodeID, mdDeviceName, mdDevic
 	}
 	devicecache.Invalidate(ctx)
 
-	err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDeviceName, []blkid.DeviceInfo{device}, nil)
+	err = AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDeviceName, replicaCount, []blkid.DeviceInfo{device}, nil)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to add revived orphan",
 			"partition", nvmeof.NicePartitionName(device, localNodeID))

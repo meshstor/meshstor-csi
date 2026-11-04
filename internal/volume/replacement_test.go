@@ -2597,7 +2597,7 @@ func TestReviveHostLocalOrphan_RevivesEligibleOrphan(t *testing.T) {
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	patchJoinMedia(t, map[string]blkid.MDSuperblock{"nvme2n1p3": dataBearingOrphan})
 	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ int, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			for _, p := range localPartitions {
 				addedUUIDs = append(addedUUIDs, p.PartitionUUID)
 			}
@@ -2660,7 +2660,7 @@ func TestReviveHostLocalOrphan_RevivesStaleCreatedHostOrphan(t *testing.T) {
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	patchJoinMedia(t, map[string]blkid.MDSuperblock{"nvme2n1p3": dataBearingOrphan})
 	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ int, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			for _, partition := range localPartitions {
 				addedUUIDs = append(addedUUIDs, partition.PartitionUUID)
 			}
@@ -2812,7 +2812,7 @@ func TestInitiateRetireOrphan_RevivesHostOrphan(t *testing.T) {
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	patchJoinMedia(t, map[string]blkid.MDSuperblock{"nvme2n1p3": dataBearingOrphan})
 	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ int, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			addCalled = true
 			return nil
 		})
@@ -2912,7 +2912,7 @@ func TestReviveHostLocalOrphan_RevivesWideStripeOrphan(t *testing.T) {
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	patchJoinMedia(t, map[string]blkid.MDSuperblock{"nvme2n1p3": dataBearingOrphan})
 	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ int, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			for _, p := range localPartitions {
 				addedUUIDs = append(addedUUIDs, p.PartitionUUID)
 			}
@@ -2997,7 +2997,7 @@ func patchReviveCalls(t *testing.T, k8sClient *k8s.Client, addErr error, holders
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	patches.ApplyFunc(blkid.GetDeviceHolders, func(_ string, _ bool) []string { return holders })
 	patches.ApplyFunc(AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ int, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			calls.added++
 			return addErr
 		})

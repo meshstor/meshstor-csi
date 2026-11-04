@@ -300,7 +300,7 @@ func IntegrateEmptyPartitions(
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.GetName())
 		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 			// Pinned adds only: a full column leaves the partition to a `--replace OLD --with NEW`.
-			err := AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, nil, group.spares)
+			err := AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, volumeCR.Spec.ReplicaCount, nil, group.spares)
 			if err != nil {
 				csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "mdDevice", mdDevice.Name)
 			}
@@ -308,7 +308,7 @@ func IntegrateEmptyPartitions(
 			continue
 		}
 
-		err := addFreshSpareSerialized(volCtx, localNodeID, mdDevice, group.spares, volumeCR.Spec.StripeWidth)
+		err := addFreshSpareSerialized(volCtx, localNodeID, mdDevice, group.spares, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth)
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to add fresh spare to MD device", "mdDevice", mdDevice.Name)
 			continue

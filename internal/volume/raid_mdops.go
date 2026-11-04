@@ -190,10 +190,23 @@ func InterleaveMDPartitions(
 // whole array, so such a partition is pinned into a free slot of its own
 // column like a fresh one, unless the running array may be behind it or its
 // node already holds a copy of that column (two copies of one mirror on one
-// node). Anything refused is left for a later call or the revive.
+// node). From replicaCount 2 a fresh partition beside its own node's copy stays
+// out as well: a resize stages the bigger partition next to the member it will
+// replace, and the slot another node's loss frees is for a node without a copy.
+// At replicaCount 1 the resize adds it beside its member on purpose, and
+// fail+remove then retires the undersized one. Anything refused is left for a
+// later call or the revive.
 //
 //nolint:gocognit,gocyclo,funlen // one refusal per branch
-func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUUID string, mdDeviceName string, localPartitions []blkid.DeviceInfo, partitions []blkid.DeviceInfo) error {
+func AddPartitionsToMDDevice(
+	ctx context.Context,
+	localNodeID string,
+	mdDeviceUUID string,
+	mdDeviceName string,
+	replicaCount int,
+	localPartitions []blkid.DeviceInfo,
+	partitions []blkid.DeviceInfo,
+) error {
 	allPartitions := addablePartitions(ctx, localNodeID, mdDeviceUUID, localPartitions, partitions)
 	if len(allPartitions) == 0 {
 		return nil
@@ -298,6 +311,15 @@ func AddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUU
 		slot := columnFreeSlot(mdDevice, yy, busy)
 		if slot < 0 {
 			csilog.LogInfoS(ctx, "partition's mirror column has no free slot; not adding this call", "partition", niceName, "column", yy)
+
+			continue
+		}
+		// From replicaCount 2 a column's copies sit on different nodes, so the
+		// free slot is for a node without one: a partition beside its own node's
+		// copy stays out, for the --replace that pairs the two.
+		if replicaCount >= 2 && //nolint:mnd // from replicaCount 2 each column has a second copy
+			nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, memberOwnerNode(live, localNodeID), yy, "", "") {
+			csilog.LogInfoS(ctx, "partition's node already holds a copy of its mirror column; not adding", "partition", niceName, "column", yy)
 
 			continue
 		}
@@ -522,11 +544,17 @@ func isSavedSlotFreeInColumn(superblock blkid.MDSuperblock, mdDevice blkid.Devic
 //
 // While a rebuild/recovery is running (IsDeviceSyncInProgress) the function does
 // nothing this tick and lets the next Probe retry once the array is idle.
+//
+// From replicaCount 2 a spare whose own node already holds a copy of the target
+// column is skipped (nodeHoldsMemberInColumn): a resize stages such a spare
+// beside the member it will replace, and the slot another node's loss freed is
+// for a node without a copy. At replicaCount 1 the resize adds it there on purpose.
 func addFreshSpareSerialized(
 	ctx context.Context,
 	localNodeID string,
 	mdDevice blkid.DeviceInfo,
 	freshSpares []blkid.DeviceInfo,
+	replicaCount int,
 	stripeWidth int,
 ) error {
 	// Role count and copies come from the array's cached DeviceInfo (kernel layout
@@ -572,6 +600,16 @@ func addFreshSpareSerialized(
 		for _, spare := range freshSpares {
 			yy, decoded := volumeid.PartitionUUIDSeq(spare.PartitionUUID)
 			if !decoded || yy != wantYY {
+				continue
+			}
+			// From replicaCount 2 a column's copies sit on different nodes, so
+			// the free slot is for a node without one: a spare beside its own
+			// node's copy stays out, for the --replace that pairs the two.
+			if replicaCount >= 2 && //nolint:mnd // from replicaCount 2 each column has a second copy
+				nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, memberOwnerNode(spare, localNodeID), wantYY, "", "") {
+				csilog.LogInfoS(ctx, "fresh spare's node already holds a copy of its mirror column; not adding it",
+					"partition", nvmeof.NicePartitionName(spare, localNodeID), "slot", freeSlot, "yy", wantYY)
+
 				continue
 			}
 			err = mdraid.AddMember(ctx, mdDevice.Name, filepath.Join("/dev", spare.Name), false, freeSlot)

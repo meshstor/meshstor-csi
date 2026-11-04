@@ -93,7 +93,7 @@ func patchStageRestagePath(t *testing.T, recordErr error) *[]string {
 			return 0, nil
 		})
 	patches.ApplyFunc(volume.AddPartitionsToMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		func(_ context.Context, _ string, _ string, _ string, _ int, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
 			*order = append(*order, "add")
 
 			return nil

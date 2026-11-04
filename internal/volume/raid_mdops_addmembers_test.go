@@ -26,6 +26,9 @@ const (
 	column2UUID   = "77777702-aaaa-44a4-9b2a-07d927c803a7"
 	// addTestRemoteNQN names a partition imported from node ms-03-04.
 	addTestRemoteNQN = blkid.NVMEoFSubsystemPrefix + ":tcp:ms-03-04:" + addTestNodeID
+	// column1SpareUUID names a second partition of column 1: the bigger one a
+	// resize stages beside the column's member on the same node.
+	column1SpareUUID = "77777701-bbbb-44a4-9b2a-07d927c803a7"
 )
 
 // addCall is one mdadm add the seat issued.
@@ -100,7 +103,7 @@ func TestAddPartitionsToMDDevice_SkipsLocalPartitionAlreadyMember(t *testing.T) 
 	fixture := patchSeat(t, stagedArrayView(remote), map[string][]string{"nvme0n1p1": {addTestMDName}}, nil)
 
 	localPartitions := []blkid.DeviceInfo{{Name: "nvme0n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID, Holders: nil}}
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, localPartitions, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, localPartitions, []blkid.DeviceInfo{remote})
 	if err != nil {
 		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 	}
@@ -123,7 +126,7 @@ func TestAddPartitionsToMDDevice_PinsEachFreshPartitionIntoItsOwnColumn(t *testi
 	remote := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID}
 	fixture := patchSeat(t, stagedArrayView(local, remote), nil, nil)
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{local}, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{local}, []blkid.DeviceInfo{remote})
 	if err != nil {
 		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 	}
@@ -149,7 +152,7 @@ func TestAddPartitionsToMDDevice_SkipsIncompleteReplacementLocalPartition(t *tes
 		}
 		fixture := patchSeat(t, stagedArrayView(local), nil, readings)
 
-		err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{local}, nil)
+		err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{local}, nil)
 		if err != nil {
 			t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 		}
@@ -162,7 +165,7 @@ func TestAddPartitionsToMDDevice_SkipsIncompleteReplacementLocalPartition(t *tes
 		local := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID}
 		fixture := patchSeat(t, stagedArrayView(local), nil, nil)
 
-		err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{local}, nil)
+		err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{local}, nil)
 		if err != nil {
 			t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 		}
@@ -190,7 +193,7 @@ func TestAddPartitionsToMDDevice_LeavesAFullColumnToTheJoin(t *testing.T) {
 	view[0].MDMemberSlots["nvme9n1"] = 3
 	fixture := patchSeat(t, view, nil, nil)
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{local}, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{local}, []blkid.DeviceInfo{remote})
 	if err != nil {
 		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 	}
@@ -215,7 +218,7 @@ func TestAddPartitionsToMDDevice_ReAddsStalePartitionNeverFreshAdds(t *testing.T
 	}
 	fixture := patchSeat(t, stagedArrayView(stale, remote), nil, readings)
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{stale}, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{stale}, []blkid.DeviceInfo{remote})
 	if err != nil {
 		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 	}
@@ -237,7 +240,7 @@ func TestAddPartitionsToMDDevice_SkipsColumnWithoutSurvivor(t *testing.T) {
 	view[0].MDMembers["nvme0n1p2"] = mdraid.MemberStateSpare // column 2's only member is still rebuilding
 	fixture := patchSeat(t, view, nil, nil)
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, nil, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, nil, []blkid.DeviceInfo{remote})
 	if err != nil {
 		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 	}
@@ -257,7 +260,7 @@ func TestAddPartitionsToMDDevice_HoldsPinnedAddsWhileSyncing(t *testing.T) {
 	view[0].MDAction = "resync"
 	fixture := patchSeat(t, view, nil, nil)
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, nil, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, nil, []blkid.DeviceInfo{remote})
 	if err != nil {
 		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 	}
@@ -280,7 +283,7 @@ func TestAddPartitionsToMDDevice_PinsWhileRecovering(t *testing.T) {
 	view[0].MDMemberSlots["nvme8n1"] = 1
 	fixture := patchSeat(t, view, nil, nil)
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, nil, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, nil, []blkid.DeviceInfo{remote})
 	if err != nil {
 		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 	}
@@ -303,7 +306,7 @@ func TestAddPartitionsToMDDevice_SkipsWhenGeometryUnreadable(t *testing.T) {
 	view[0].MDRaidDisks = 0
 	fixture := patchSeat(t, view, nil, nil)
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, nil, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, nil, []blkid.DeviceInfo{remote})
 	if err != nil {
 		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 	}
@@ -321,7 +324,7 @@ func TestAddPartitionsToMDDevice_FailsWhenArrayIsNotInTheFreshView(t *testing.T)
 	remote := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID}
 	fixture := patchSeat(t, []blkid.DeviceInfo{remote}, nil, nil)
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, nil, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, nil, []blkid.DeviceInfo{remote})
 	if !errors.Is(err, volume.ErrMDDeviceNotFound) {
 		t.Fatalf("AddPartitionsToMDDevice() error = %v, want ErrMDDeviceNotFound", err)
 	}
@@ -550,7 +553,7 @@ func TestAddPartitionsToMDDevice_PropagatesTheAddError(t *testing.T) {
 	fixture := patchSeat(t, stagedArrayView(remote), nil, nil)
 	fixture.addErr = errors.New("mdadm add failed: --slot 3 is already in use") //nolint:err113 // test-only sentinel
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, nil, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, nil, []blkid.DeviceInfo{remote})
 	if !errors.Is(err, fixture.addErr) {
 		t.Fatalf("AddPartitionsToMDDevice() error = %v, want the mdadm error", err)
 	}
@@ -567,7 +570,7 @@ func TestAddPartitionsToMDDevice_FreshAddsSpareRoleSuperblock(t *testing.T) {
 	readings := map[string]blkid.MDSuperblock{"nvme2n1": {Events: 22, Role: "spare", RaidDisks: 4, Copies: 2}}
 	fixture := patchSeat(t, stagedArrayView(remote), nil, readings)
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, nil, []blkid.DeviceInfo{remote})
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, nil, []blkid.DeviceInfo{remote})
 	if err != nil {
 		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 	}
@@ -604,7 +607,7 @@ func TestAddPartitionsToMDDevice_PinsStalePartitionIntoItsColumnWhenItsSlotIsUnu
 			view[1].NVMEoFQualifiedName = addTestRemoteNQN // column 1's member nvme0n1p1 is on another node
 			fixture := patchSeat(t, view, nil, readings)
 
-			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{stale}, nil)
+			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{stale}, nil)
 			if err != nil {
 				t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 			}
@@ -638,7 +641,7 @@ func TestAddPartitionsToMDDevice_RefusesStalePinBesideALocalCopy(t *testing.T) {
 			}
 			fixture := patchSeat(t, stagedArrayView(stale), nil, readings)
 
-			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{stale}, nil)
+			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{stale}, nil)
 			if err != nil {
 				t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 			}
@@ -667,7 +670,7 @@ func TestAddPartitionsToMDDevice_RefusedStalePinDoesNotFailTheCall(t *testing.T)
 	fixture := patchSeat(t, view, nil, readings)
 	fixture.addErr = errors.New("not large enough to join array") //nolint:err113 // test-only sentinel
 
-	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{stale}, nil)
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{stale}, nil)
 	if err != nil {
 		t.Fatalf("AddPartitionsToMDDevice() returned error %v; a refused pin of a stale partition must not fail the call", err)
 	}
@@ -701,12 +704,73 @@ func TestAddPartitionsToMDDevice_LeavesStalePartitionTheArrayMayBeBehind(t *test
 			}
 			fixture := patchSeat(t, stagedArrayView(stale), nil, readings)
 
-			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{stale}, nil)
+			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{stale}, nil)
 			if err != nil {
 				t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
 			}
 			if len(fixture.adds) != 0 {
 				t.Fatalf("adds = %+v; a stale partition the array may be behind must stay out", fixture.adds)
+			}
+		})
+	}
+}
+
+// holedColumnView is the fresh scan of a one-column array whose other node's
+// member was removed: nvme0n1p1 (column 1, in_sync) holds slot 0 and slot 1 is
+// free. memberNQN puts nvme0n1p1 on node ms-03-04; "" keeps it on this node.
+func holedColumnView(memberNQN string, candidates ...blkid.DeviceInfo) []blkid.DeviceInfo {
+	array := blkid.DeviceInfo{
+		Name: addTestMDName, DeviceType: blkid.TypeMD10, MDUUID: addTestMDUUID,
+		MDState: mdraid.MDArrayStateActive, MDAction: "idle", MDRaidDisks: 2, MDCopies: 2,
+		MDMembers:     map[string]string{"nvme0n1p1": mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{"nvme0n1p1": 0},
+	}
+	member := blkid.DeviceInfo{
+		Name: "nvme0n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID, Column: 1, Slot: 0,
+		Holders: []string{addTestMDName}, NVMEoFQualifiedName: memberNQN,
+	}
+
+	return slices.Concat([]blkid.DeviceInfo{array, member}, candidates)
+}
+
+// TestAddPartitionsToMDDevice_RefusesFreshPinBesideItsNodesCopy: a resize
+// stages a bigger blank partition for the single column on every node that
+// holds a copy, beside that node's own member, for a --replace to pair them.
+// When another node's member drops out meanwhile, the column has a free slot,
+// and from replicaCount 2 the blank partition must not be pinned into it: its
+// node would hold both copies of the column, and the slot would be gone for a
+// node that lacks one. At replicaCount 1 the resize relies on exactly that
+// pin: the bigger partition syncs beside its member, which is then retired.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_RefusesFreshPinBesideItsNodesCopy(t *testing.T) {
+	pinned := []addCall{{path: "/dev/nvme1n1p1", reAdd: false, slot: 1}}
+	cases := []struct {
+		name         string
+		nqn          string // "" for a copy on this node, else the import from node ms-03-04
+		replicaCount int
+		want         []addCall
+	}{
+		{name: "two copies, fresh copy on this node", nqn: "", replicaCount: 2, want: nil},
+		{name: "two copies, fresh copy imported from the member's node", nqn: addTestRemoteNQN, replicaCount: 2, want: nil},
+		{name: "single copy, fresh copy on this node", nqn: "", replicaCount: 1, want: pinned},
+		{name: "single copy, fresh copy imported from the member's node", nqn: addTestRemoteNQN, replicaCount: 1, want: pinned},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fresh := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1SpareUUID, NVMEoFQualifiedName: testCase.nqn}
+			fixture := patchSeat(t, holedColumnView(testCase.nqn, fresh), nil, nil)
+			local, remote := []blkid.DeviceInfo{fresh}, []blkid.DeviceInfo(nil)
+			if testCase.nqn != "" {
+				local, remote = nil, []blkid.DeviceInfo{fresh}
+			}
+
+			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, testCase.replicaCount, local, remote)
+			if err != nil {
+				t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+			}
+			if !slices.Equal(fixture.adds, testCase.want) {
+				t.Fatalf("adds = %+v, want %+v (from replicaCount 2 a fresh partition stays out beside its node's copy of the column)", fixture.adds, testCase.want)
 			}
 		})
 	}
