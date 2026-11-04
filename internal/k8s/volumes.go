@@ -814,8 +814,8 @@ func (c *Client) UpdateVolumeLocalPartition(
 }
 
 // RequestVolumePartitions assembles the target partition layout and applies
-// each partition entry via SSA under the intent field manager, then patches
-// Status.Phase via MergeFrom.
+// the entries it builds (the local node's and the new requests) via SSA under
+// the intent field manager, then patches Status.Phase via MergeFrom.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 //
 //nolint:funlen // it is just long, not complex
@@ -841,6 +841,11 @@ func (c *Client) RequestVolumePartitions(
 	}
 
 	planned := slices.Clone(volumeCR.Status.Partitions)
+	// Only the entries this stage builds are written. The other nodes' entries
+	// are theirs: the intent manager is named after the entry, not the writer,
+	// so re-applying the stage-start copy would put back what a node wrote in
+	// between, such as the size a provider grew during a resize.
+	toApply := make([]meshstorv1.MeshStorVolumePartition, 0, len(localPartitions))
 	if len(localPartitions) > 0 {
 		nsids, err := resolveLocalPartitionNSIDs(volumeCR, nodeID, localPartitions)
 		if err != nil {
@@ -868,6 +873,7 @@ func (c *Client) RequestVolumePartitions(
 				entry.State, entry.UpdatedAt = prior.State, prior.UpdatedAt
 			}
 			planned = append(planned, entry)
+			toApply = append(toApply, entry)
 		}
 	}
 
@@ -877,11 +883,13 @@ func (c *Client) RequestVolumePartitions(
 			break
 		}
 		for driveIndex := range stripeWidth {
-			planned = append(planned, meshstorv1.MeshStorVolumePartition{
+			entry := meshstorv1.MeshStorVolumePartition{
 				NodeID:            node,
 				NVMEoFNamespaceID: volumeCR.Spec.NVMEoFNamespaceIDs[driveIndex],
 				State:             StateRequested,
-			})
+			}
+			planned = append(planned, entry)
+			toApply = append(toApply, entry)
 			requestedCount++
 		}
 		csilog.LogInfoS(ctx, "requested partitions on node", "node", node, "CRpartitionsCount", len(planned), "totalPartitions", totalPartitions)
@@ -891,7 +899,7 @@ func (c *Client) RequestVolumePartitions(
 		return 0, fmt.Errorf("%w: have %d partitions, need %d", errNotEnoughNodesToRequestPartitions, len(planned), totalPartitions)
 	}
 
-	for _, partition := range planned {
+	for _, partition := range toApply {
 		err := c.ApplyVolumeIntentPartition(ctx, volumeCR.Name, partition)
 		if err != nil {
 			return 0, fmt.Errorf("apply partition for node %s nsid %d: %w", partition.NodeID, partition.NVMEoFNamespaceID, err)

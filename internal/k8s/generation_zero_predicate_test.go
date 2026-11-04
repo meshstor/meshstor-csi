@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -74,6 +75,72 @@ func TestEnvtest_RequestVolumePartitionsDoesNotRevertBump(t *testing.T) {
 	}
 	if got.Status.Partitions[0].Generation == nil || *got.Status.Partitions[0].Generation != 1 {
 		t.Fatalf("re-apply reverted the bump: generation = %v, want 1", got.Status.Partitions[0].Generation)
+	}
+}
+
+// A stage holds the CR it read at its start through assembly and local
+// carving. Another node's entry in that read is that node's to write, and the
+// intent manager is named after the entry, not the writer: re-applying the
+// stale copy here lands under the very manager the other node used and puts
+// back what it wrote in between. Seen live during a PVC resize: the provider
+// grew its partition and recorded the new size, and the owner's stage reverted
+// the entry to the old one.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestEnvtest_RequestVolumePartitionsKeepsAnotherNodesNewerSize(t *testing.T) {
+	const (
+		remoteNodeID = "node-b"
+		remoteUUID   = "77777701-bbbb-0000-0000-000000000001"
+	)
+	ctx := context.Background()
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	testenv.SeedVolume(t, cli, "pvc-stale")
+
+	for _, partition := range []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-this", NVMEoFNamespaceID: 1, State: k8s.StateSynced, PartitionUUID: memberUUID, Size: *resource.NewQuantity(oneGiB, resource.BinarySI)},
+		{NodeID: remoteNodeID, NVMEoFNamespaceID: 1, State: k8s.StateSynced, PartitionUUID: remoteUUID, Size: *resource.NewQuantity(oneGiB, resource.BinarySI)},
+	} {
+		err := meshstor.ApplyVolumeIntentPartition(ctx, "pvc-stale", partition)
+		if err != nil {
+			t.Fatalf("seed %s: %v", partition.NodeID, err)
+		}
+	}
+	stale, err := meshstor.GetVolume(ctx, "pvc-stale") // the stage-start read
+	if err != nil {
+		t.Fatalf("get snapshot: %v", err)
+	}
+
+	// node-b grows its partition for the resize and records the new size.
+	err = meshstor.UpdatePartitionSize(ctx, stale, remoteUUID, 2*oneGiB)
+	if err != nil {
+		t.Fatalf("grow: %v", err)
+	}
+
+	// node-this reaches RequestVolumePartitions with the stage-start read.
+	local := blkid.DeviceInfo{PartitionUUID: memberUUID, Size: oneGiB}
+	_, err = meshstor.RequestVolumePartitions(ctx, stale, "node-this", nil, []blkid.DeviceInfo{local}, 2, 1)
+	if err != nil {
+		t.Fatalf("re-apply: %v", err)
+	}
+
+	var got meshstorv1.MeshStorVolume
+	err = cli.Get(ctx, client.ObjectKey{Name: "pvc-stale"}, &got)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	found := false
+	for _, partition := range got.Status.Partitions {
+		if partition.NodeID != remoteNodeID {
+			continue
+		}
+		found = true
+		if partition.Size.Value() != 2*oneGiB {
+			t.Fatalf("the stage put %s's old size back: size = %s, want %s", remoteNodeID, partition.Size.String(), resource.NewQuantity(2*oneGiB, resource.BinarySI).String())
+		}
+	}
+	if !found {
+		t.Fatalf("the stage dropped %s's entry: %+v", remoteNodeID, got.Status.Partitions)
 	}
 }
 
