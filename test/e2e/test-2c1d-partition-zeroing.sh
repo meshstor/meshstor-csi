@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: every new partition reads as zero before a volume uses it.
+# Test: every new partition is zeroed before a volume uses it.
 #
 # WHY THIS TEST EXISTS:
 # Arrays are created with --assume-clean, so nothing rewrites a member
@@ -12,22 +12,34 @@
 # the mirror copies of a fresh volume differ wherever the drives held
 # different stale data (a read of a never-written block returns either
 # copy), and a new volume's raw members still carry the data of the volume
-# deleted before it on the same drive. The driver zeroes a free range
-# before it writes the range's GPT entry, and it selects only drives that
-# zero by unmap, so the zeroing fits in the call that creates the
-# partition. This test pins that from the outside, in two phases:
+# deleted before it on the same drive. The driver now creates every
+# partition as CREATING, zeroes it, and only then lets it be exported or
+# assembled. This test pins that from the outside, in three phases:
 #
 # 1. Mirrors match: an MD check on a fresh volume reports mismatch_cnt = 0.
-#    The phase also checks that the driver did the zeroing, so the match is
-#    not the luck of blank drives: the node logs report a zeroed range per
-#    member, and every selected drive reports the Unmap zeroing method.
+#    The phase also checks that the zeroing shows: a Zeroing and a Zeroed
+#    event per member on the PVC, and a zeroingMethod on every drive.
 # 2. No residue: a marker volume A wrote is absent from the raw members of
 #    volume B, created on A's node after A is deleted. A's own members are
 #    scanned first as the positive control, and B must reuse part of A's
 #    LBA range, or the probe proves nothing and the phase fails.
+# 3. Delete mid-zero: a volume deleted while its members are zeroing stops
+#    the zeroing (the worker logs the stop), is gone, its partitions
+#    included, within 60 s, and leaves no unknown partition.
 #
-# The test runs on any drive the driver selects, at the run's sector size
-# (SECTOR_SIZE, as every other test). The StorageClass pins bitmap=internal,
+# The test runs on any drive, at the run's sector size (SECTOR_SIZE, as
+# every other test). How long zeroing takes depends on the drive: one with
+# Write Zeroes and deallocation zeroes gigabytes in a second, one without
+# writes every zero. So phase 3 sizes its volume from the throughput the
+# driver logged for the members of phases 1-2, aiming at
+# MID_ZERO_TARGET_SECONDS of zeroing within the free space the drives have,
+# and skips, with the numbers, when even the largest volume that fits would
+# zero in under MID_ZERO_MIN_SECONDS. The logged throughput covers the whole
+# run, the GPT flip and the cache flush included, so a fast drive can zero
+# several times faster than it predicts: the delete must land mid-zero only
+# when a phase 1-2 member took MID_ZERO_STRICT_SAMPLE_SECONDS or more, and on
+# faster drives a missed mid-zero is reported as a SKIP while the cleanup
+# checks still hold. The StorageClass pins bitmap=internal,
 # because a check under the lockless bitmap skips never-written regions,
 # exactly where stale data would differ.
 #
@@ -39,18 +51,26 @@ init_test
 
 TEST_NAME="2c1d-partition-zeroing"
 SC_NAME="mesh-tcp-2c1d-zeroing-e2e"
+MID_ZERO_TARGET_SECONDS=120
+MID_ZERO_MIN_SECONDS=45
+MID_ZERO_STRICT_SAMPLE_SECONDS=20
 MARKER_BYTES=$((256 * 1024 * 1024))
+# "<node> <uuid>" rows of the partitions phases 1-2 zeroed; phase 3 reads
+# their logged throughput.
+zeroed_rows=""
 wl_a="zero-a"
 wl_b="zero-b"
+wl_c="zero-c"
 pvc_a="e2e-pvc-${wl_a}"
 pvc_b="e2e-pvc-${wl_b}"
+pvc_c="e2e-pvc-${wl_c}"
 
 require_sector_capacity "${STRIPE_WIDTH}" "${REPLICA_COUNT}"
 
 # ---------- cleanup on exit ----------
 cleanup_zeroing() {
 	local wl
-	for wl in "${wl_a}" "${wl_b}"; do
+	for wl in "${wl_a}" "${wl_b}" "${wl_c}"; do
 		delete_workload "${wl}" 2>/dev/null || true
 		delete_pvc "e2e-pvc-${wl}" 2>/dev/null || true
 	done
@@ -197,38 +217,99 @@ wait_msnd_refresh() {
 	log "  MeshStorNodeDevice status refreshed twice (${elapsed}s)"
 }
 
-# count_zeroed_ranges prints how many ranges the captured node logs report
-# as zeroed for a new partition since the test started.
-count_zeroed_ranges() {
-	cat "${_TEST_LOG_DIR}"/node-*.log 2>/dev/null \
-		| { grep -c -F '"zeroed the range of a new partition"' || true; }
+# zeroing_fastest_sample <rows> prints "<MiB/s> <seconds>", the throughput
+# and elapsed time of the fastest zeroing the captured node logs report for
+# the partitions of the "<node> <uuid>" rows. Prints nothing (rc 1) when
+# none is logged.
+zeroing_fastest_sample() {
+	local rows="$1" uuids best
+	uuids=$(printf '%s\n' "${rows}" | awk 'NF == 2 { print $2 }' | paste -sd' ' -)
+	[ -n "${uuids}" ] || return 1
+	best=$(cat "${_TEST_LOG_DIR}"/node-*.log 2>/dev/null \
+		| { grep -F '"zeroed partition and marked it ready"' || true; } \
+		| awk -v uuids="${uuids}" '
+			BEGIN { n = split(uuids, list, " "); for (i = 1; i <= n; i++) wanted[list[i]] = 1 }
+			match($0, /partition="[^"@]*@/) {
+				uuid = substr($0, RSTART + 11, RLENGTH - 12)
+				if (!(uuid in wanted) || !match($0, /throughput="[0-9.]+ MiB\/s"/)) next
+				rate = substr($0, RSTART + 12, RLENGTH - 19) + 0
+				if (rate <= best || !match($0, /elapsed="[0-9.]+s"/)) next
+				best = rate
+				seconds = substr($0, RSTART + 9, RLENGTH - 11)
+			}
+			END { if (best > 0) printf "%.1f %s\n", best, seconds }')
+	[ -n "${best}" ] || return 1
+	echo "${best}"
 }
 
-# check_zeroing_ran checks that the driver zeroed the members of the fresh
-# volume, so their match is not the luck of blank drives, and that it selects
-# only drives that zero by unmap. The count is a lower bound, because other
-# volumes may get partitions meanwhile. The log tailers lag a little, hence
-# the wait.
+# largest_fitting_partition_bytes prints the largest partition size, in
+# bytes, that REPLICA_COUNT nodes can each place on STRIPE_WIDTH drives of
+# the run's sector size, the rule CheckCapacity applies at CreateVolume.
+# Prints 0 when no node qualifies.
+largest_fitting_partition_bytes() {
+	local sector="${SECTOR_SIZE:-${DRIVER_DEFAULT_SECTOR_SIZE}}" drive_sector node free bytes rows=""
+	while read -r drive_sector node free; do
+		if [ "${drive_sector}" != "${sector}" ] || [ -z "${free}" ]; then
+			continue
+		fi
+		bytes=$(parse_human_size "${free}") || continue
+		rows="${rows}${node} ${bytes}"$'\n'
+	done < <(kubectl get msnd -o jsonpath='{range .items[*]}{.spec.sectorSize}{" "}{.spec.node}{" "}{.status.biggestUsableFreeSpace}{"\n"}{end}' 2>/dev/null)
+	# A node fits a partition its STRIPE_WIDTH-th roomiest drive holds, and
+	# the volume one its REPLICA_COUNT-th roomiest node fits.
+	printf '%s' "${rows}" | sort -k1,1 -k2,2nr \
+		| awk -v width="${STRIPE_WIDTH}" '$1 != node { node = $1; rank = 0 } { rank++ } rank == width { print $2 }' \
+		| sort -nr \
+		| awk -v count="${REPLICA_COUNT}" 'NR == count { found = $1 } END { print (found == "" ? 0 : found) }'
+}
+
+# count_zeroing_stops <rows> prints how many captured node-log lines report
+# the zeroing worker of a "<node> <uuid>" row's partition stopping before
+# the end: while zeroing, or while queued behind another partition on its
+# drive.
+count_zeroing_stops() {
+	local rows="$1" uuids
+	uuids=$(printf '%s\n' "${rows}" | awk 'NF == 2 { print $2 }' | paste -sd' ' -)
+	cat "${_TEST_LOG_DIR}"/node-*.log 2>/dev/null \
+		| { grep -F -e '"stopped zeroing partition' -e '"stopped waiting to zero partition' || true; } \
+		| awk -v uuids="${uuids}" '
+			BEGIN { n = split(uuids, list, " "); for (i = 1; i <= n; i++) wanted[list[i]] = 1 }
+			match($0, /partition="[^"@]*@/) && (substr($0, RSTART + 11, RLENGTH - 12) in wanted) { count++ }
+			END { print count + 0 }'
+}
+
+# count_claim_events <pvc> <reason> prints how many events with <reason> are
+# posted on the PVC.
+count_claim_events() {
+	local pvc="$1" reason="$2"
+	kubectl get events -n "${TEST_NAMESPACE}" -o name \
+		--field-selector "involvedObject.kind=PersistentVolumeClaim,involvedObject.name=${pvc},reason=${reason}" 2>/dev/null \
+		| { grep -c . || true; }
+}
+
+# check_zeroing_shown <pvc> checks that the zeroing of the PVC's volume shows
+# where a user and an admin look: a Zeroing and a Zeroed event per member on
+# the PVC, and a zeroingMethod on every MeshStorNodeDevice. The Zeroed post
+# follows the slot promotion, so it may land just after the volume is ready.
 # shellcheck disable=SC2016 # check() conditions are eval'd
-check_zeroing_ran() {
-	local zeroed methods drives other_methods deadline=$((SECONDS + 30))
+check_zeroing_shown() {
+	local pvc="$1" zeroing zeroed methods unset_methods deadline=$((SECONDS + 30))
 	while :; do
-		zeroed=$(count_zeroed_ranges)
+		zeroed=$(count_claim_events "${pvc}" Zeroed)
 		[ "${zeroed}" -ge "${EXPECTED_DEVICES}" ] && break
 		[ "${SECONDS}" -ge "${deadline}" ] && break
 		sleep 2
 	done
-	cat "${_TEST_LOG_DIR}"/node-*.log 2>/dev/null \
-		| { grep -F '"zeroed the range of a new partition"' || true; } \
-		| sed -n 's/.*\(device="[^"]*"\).*\(sizeBytes=[0-9]*\).*\(elapsed="[^"]*"\).*/\1 \2 \3/p' \
-		| while IFS= read -r line; do log "  zeroed: ${line}"; done
+	zeroing=$(count_claim_events "${pvc}" Zeroing)
+	kubectl get events -n "${TEST_NAMESPACE}" -o jsonpath='{range .items[*]}{.reason}{": "}{.message}{"\n"}{end}' \
+		--field-selector "involvedObject.kind=PersistentVolumeClaim,involvedObject.name=${pvc}" 2>/dev/null \
+		| { grep -E '^Zero(ing|ed): ' || true; } | while IFS= read -r line; do log "  event: ${line}"; done
 	methods=$(kubectl get msnd -o jsonpath='{range .items[*]}{.metadata.name}{"="}{.spec.zeroingMethod}{"\n"}{end}' 2>/dev/null) || methods=""
 	log "  zeroing methods: $(printf '%s\n' "${methods}" | paste -sd' ' -)"
-	drives=$(printf '%s\n' "${methods}" | { grep -c '=' || true; })
-	other_methods=$(printf '%s\n' "${methods}" | { grep '=' || true; } | { grep -c -v '=Unmap$' || true; })
-	check "ranges zeroed since the test started" "${zeroed}" '[ "${zeroed}" -ge "${EXPECTED_DEVICES}" ]'
-	check "selected drives" "${drives}" '[ "${drives}" -gt 0 ]'
-	check "selected drives that do not zero by unmap" "${other_methods}" '[ "${other_methods}" = "0" ]'
+	unset_methods=$(printf '%s\n' "${methods}" | { grep -c '=$' || true; })
+	check "Zeroing events on ${pvc}" "${zeroing}" '[ "${zeroing}" -ge "${EXPECTED_DEVICES}" ]'
+	check "Zeroed events on ${pvc}" "${zeroed}" '[ "${zeroed}" -ge "${EXPECTED_DEVICES}" ]'
+	check "drives without a zeroingMethod" "${unset_methods}" '[ "${unset_methods}" = "0" ]'
 }
 
 # ==========================================================================
@@ -297,11 +378,11 @@ phase_mirrors_match() {
 	fi
 
 	ok=true
-	check_zeroing_ran
+	check_zeroing_shown "${pvc_a}"
 	if [ "${ok}" = true ]; then
-		pass "${TEST_NAME}: the driver zeroed the members, on drives that zero by unmap"
+		pass "${TEST_NAME}: the zeroing shows on the PVC and on every drive"
 	else
-		fail "${TEST_NAME}: the driver zeroed the members, on drives that zero by unmap"
+		fail "${TEST_NAME}: the zeroing shows on the PVC and on every drive"
 	fi
 }
 
@@ -334,6 +415,7 @@ phase_no_residue() {
 	local a_rows a_extents="" node uuid extent count
 	a_rows=$(snapshot_msvol_partitions "${vol_a}" | awk 'NF == 2')
 	[ -n "${a_rows}" ] || die "Volume ${vol_a} lists no partitions"
+	zeroed_rows="${zeroed_rows}${a_rows}"$'\n'
 	while read -r node uuid; do
 		extent=$(partition_extent "${node}" "${uuid}") || extent=""
 		[ -n "${extent}" ] || die "Cannot locate A's member ${uuid} on ${node}"
@@ -369,6 +451,7 @@ phase_no_residue() {
 
 	local b_rows b_members disk start size overlap overlapping=0 a_node a_disk a_start a_size low high
 	b_rows=$(snapshot_msvol_partitions "${vol_b}" | awk 'NF == 2')
+	zeroed_rows="${zeroed_rows}${b_rows}"$'\n'
 	b_members=$(printf '%s\n' "${b_rows}" | grep -c . || true)
 	check "members of ${vol_b} with a partition" "${b_members}" '[ "${b_members}" = "${EXPECTED_DEVICES}" ]'
 	while read -r node uuid; do
@@ -421,6 +504,136 @@ phase_no_residue() {
 	fi
 }
 
+# ==========================================================================
+#  Phase 3: delete a volume while its partitions are being zeroed
+# ==========================================================================
+
+# shellcheck disable=SC2016 # check() conditions are eval'd
+phase_delete_mid_zero() {
+	log "=== Phase 3: delete a volume while its partitions are being zeroed ==="
+	ok=true
+
+	# Phases 1-2 must not have leaked, since the baseline below absorbs
+	# anything already counted.
+	wait_msnd_refresh 60 || log "  WARNING: the leak check below may read stale counts"
+	if ! assert_no_new_unknown_partitions; then
+		fail "${TEST_NAME}: phases 1-2 left unknown partitions"
+	fi
+	snapshot_unknown_partitions_baseline
+
+	# Size C so its members zero for about MID_ZERO_TARGET_SECONDS at the
+	# fastest throughput phases 1-2 saw, within the room the drives have
+	# (less 1 GiB, so a free-space change before CreateVolume still fits).
+	local sample throughput sample_seconds fit_bytes fit_gib want_gib part_gib expected_seconds mid_zero_size strict=false
+	local sector="${SECTOR_SIZE:-${DRIVER_DEFAULT_SECTOR_SIZE}}"
+	sample=$(zeroing_fastest_sample "${zeroed_rows}") || sample=""
+	if [ -z "${sample}" ]; then
+		log "  SKIP: ${TEST_NAME}: delete while zeroing: the captured node logs hold no zeroing throughput for the members of phases 1-2, so a mid-zero delete can be neither sized nor verified"
+		return
+	fi
+	read -r throughput sample_seconds <<<"${sample}"
+	if awk -v seconds="${sample_seconds}" -v min="${MID_ZERO_STRICT_SAMPLE_SECONDS}" 'BEGIN { exit !(seconds >= min) }'; then
+		strict=true
+	fi
+	fit_bytes=$(largest_fitting_partition_bytes) || fit_bytes=0
+	fit_gib=$((fit_bytes / (1024 * 1024 * 1024) - 1))
+	want_gib=$(awk -v rate="${throughput}" -v seconds="${MID_ZERO_TARGET_SECONDS}" 'BEGIN { gib = rate * seconds / 1024; n = int(gib); if (n < gib) n++; print (n < 1 ? 1 : n) }')
+	part_gib=$((want_gib < fit_gib ? want_gib : fit_gib))
+	if [ "${part_gib}" -lt 1 ]; then
+		log "  SKIP: ${TEST_NAME}: delete while zeroing: fewer than ${REPLICA_COUNT} node(s) have ${STRIPE_WIDTH} sectorSize=${sector} drive(s) with 2 GiB free"
+		return
+	fi
+	expected_seconds=$(awk -v gib="${part_gib}" -v rate="${throughput}" 'BEGIN { printf "%d\n", gib * 1024 / rate }')
+	log "Zeroing ran at up to ${throughput} MiB/s in phases 1-2 (that member took ${sample_seconds}s; mid-zero required: ${strict}); ${part_gib} GiB per partition (room for ${fit_gib}) zeroes in about ${expected_seconds}s"
+	if [ "${expected_seconds}" -lt "${MID_ZERO_MIN_SECONDS}" ]; then
+		log "  SKIP: ${TEST_NAME}: delete while zeroing: the largest volume that fits zeroes in about ${expected_seconds}s on these drives, under the ${MID_ZERO_MIN_SECONDS}s a delete needs to land mid-zero"
+		return
+	fi
+	mid_zero_size="$((part_gib * STRIPE_WIDTH))Gi"
+
+	create_pvc "${pvc_c}" "${mid_zero_size}" "${SC_NAME}"
+	wait_pvc_bound "${pvc_c}"
+	local vol_c
+	vol_c=$(get_pv_from_pvc "${pvc_c}")
+	[ -n "${vol_c}" ] || die "PVC ${pvc_c} is Bound but has no PV name"
+	log "Volume C: ${vol_c} (${mid_zero_size})"
+	create_workload "${wl_c}" "${SC_NAME}" "${mid_zero_size}"
+
+	# Record every partition the CR names while waiting, so the cleanup check
+	# covers each one, the remote copy too once it is recorded.
+	local saw_creating=false c_rows="" states="" elapsed=0
+	while [ "${elapsed}" -lt 120 ]; do
+		c_rows=$(printf '%s\n%s\n' "${c_rows}" "$(snapshot_msvol_partitions "${vol_c}")" | awk 'NF == 2' | sort -u)
+		states=$(msvol_partition_states "${vol_c}")
+		case " ${states} " in
+		*" Creating "*)
+			saw_creating=true
+			break
+			;;
+		esac
+		sleep 2
+		elapsed=$((elapsed + 2))
+	done
+	if [ "${saw_creating}" = true ] || [ "${strict}" = true ]; then
+		check "a slot of ${vol_c} reads Creating within 120s" "[${states}] after ${elapsed}s" '[ "${saw_creating}" = true ]'
+	fi
+	if [ "${saw_creating}" != true ]; then
+		log "  no slot of ${vol_c} read Creating within 120s ([${states}]); the delete below is not mid-zero, only its cleanup is still checked"
+	fi
+
+	c_rows=$(printf '%s\n%s\n' "${c_rows}" "$(snapshot_msvol_partitions "${vol_c}")" | awk 'NF == 2' | sort -u)
+	log "  partitions of ${vol_c} at delete: $(printf '%s' "${c_rows}" | tr '\n' ';')"
+
+	local delete_begin cleanup_begin remaining cleaned=false
+	delete_begin=${SECONDS}
+	delete_workload "${wl_c}"
+	delete_pvc "${pvc_c}"
+	cleanup_begin=${SECONDS}
+	log "  workload and PVC deleted in $((cleanup_begin - delete_begin))s"
+	if wait_msvol_deleted "${vol_c}" 60; then
+		remaining=$((60 - (SECONDS - cleanup_begin)))
+		if [ "${remaining}" -lt 0 ]; then
+			remaining=0
+		fi
+		if wait_partitions_gone "${c_rows}" "${remaining}"; then
+			cleaned=true
+		fi
+	fi
+	check "msvol and partitions of ${vol_c} gone within 60s" "${cleaned} after $((SECONDS - cleanup_begin))s" '[ "${cleaned}" = true ]'
+
+	# The worker logs a stop for a member it was zeroing, or queued to zero,
+	# when the delete reached it. Without one the delete did not land
+	# mid-zero, so the cleanup above proves nothing about it. The log
+	# tailers lag a little, hence the wait.
+	local stops waited=0 claim="delete while zeroing stops the zeroing and cleans up within 60s"
+	while :; do
+		stops=$(count_zeroing_stops "${c_rows}")
+		if [ "${stops}" -gt 0 ] || [ "${waited}" -ge 30 ]; then
+			break
+		fi
+		sleep 3
+		waited=$((waited + 3))
+	done
+	if [ "${stops}" -gt 0 ] || [ "${strict}" = true ]; then
+		check "zeroing stops logged for the members of ${vol_c}" "${stops}" '[ "${stops}" -gt 0 ]'
+	else
+		log "  SKIP: ${TEST_NAME}: delete while zeroing: no zeroing stop was logged for ${vol_c}; the fastest phase 1-2 member zeroed in ${sample_seconds}s, so these drives can finish before the delete reaches them"
+		claim="delete of a volume still being created cleans up within 60s"
+	fi
+
+	wait_msnd_refresh 60 || log "  WARNING: the leak check below may read stale counts"
+	if ! assert_no_new_unknown_partitions; then
+		ok=false
+	fi
+
+	if [ "${ok}" = true ]; then
+		pass "${TEST_NAME}: ${claim}"
+	else
+		fail "${TEST_NAME}: ${claim}"
+	fi
+}
+
 create_storageclass "${SC_NAME}" "${REPLICA_COUNT}" "${STRIPE_WIDTH}" "" "internal"
 phase_mirrors_match
 phase_no_residue
+phase_delete_mid_zero
