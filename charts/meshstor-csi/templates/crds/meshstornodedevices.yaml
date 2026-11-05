@@ -48,6 +48,9 @@ spec:
     - jsonPath: .spec.sectorSize
       name: Sector
       type: number
+    - jsonPath: .spec.zeroingMethod
+      name: Zeroing
+      type: string
     - jsonPath: .status.module
       name: Module
       type: string
@@ -99,6 +102,20 @@ spec:
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
               usedAlias:
+                type: string
+              zeroingMethod:
+                description: |-
+                  ZeroingMethod is how the kernel zeroes a new partition on this drive,
+                  read from its sysfs Write Zeroes limits and, on a kernel that does not
+                  report the unmap limit, from the NVMe namespace itself: Unmap (the
+                  drive may deallocate instead of writing, several times faster than
+                  writing but not instant), WriteZeroes (the drive zeroes it, at its
+                  firmware's speed) or Overwrite (the node writes zeros at the drive's
+                  write speed). Empty when the limits are unreadable.
+                enum:
+                - Unmap
+                - WriteZeroes
+                - Overwrite
                 type: string
             type: object
           status:

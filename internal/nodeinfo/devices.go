@@ -68,14 +68,15 @@ func (n NodeInfo) GetSelectedDevices(ctx context.Context, capacityBytes uint64) 
 					},
 				},
 				Spec: meshstorv1.MeshStorNodeDeviceSpec{
-					Node:       n.NodeID,
-					Device:     device.Name,
-					UsedAlias:  deviceAlias,
-					Model:      device.Model,
-					Serial:     device.Serial,
-					Size:       *resource.NewQuantity(int64(device.Size), resource.BinarySI), //nolint:gosec // device size fits int64
-					MultiQueue: device.MultiQueue,
-					SectorSize: device.LogicalSectorSize,
+					Node:          n.NodeID,
+					Device:        device.Name,
+					UsedAlias:     deviceAlias,
+					Model:         device.Model,
+					Serial:        device.Serial,
+					Size:          *resource.NewQuantity(int64(device.Size), resource.BinarySI), //nolint:gosec // device size fits int64
+					MultiQueue:    device.MultiQueue,
+					SectorSize:    device.LogicalSectorSize,
+					ZeroingMethod: blkid.GetDeviceZeroingMethod(ctx, device.Name),
 				},
 			}
 			selectedDevices = append(selectedDevices, deviceCR)

@@ -20,6 +20,15 @@ type MeshStorNodeDeviceSpec struct {
 	Size       resource.Quantity `json:"size,omitempty"`
 	MultiQueue uint16            `json:"multiQueue,omitempty"`
 	SectorSize uint16            `json:"sectorSize,omitempty"`
+	// ZeroingMethod is how the kernel zeroes a new partition on this drive,
+	// read from its sysfs Write Zeroes limits and, on a kernel that does not
+	// report the unmap limit, from the NVMe namespace itself: Unmap (the
+	// drive may deallocate instead of writing, several times faster than
+	// writing but not instant), WriteZeroes (the drive zeroes it, at its
+	// firmware's speed) or Overwrite (the node writes zeros at the drive's
+	// write speed). Empty when the limits are unreadable.
+	// +kubebuilder:validation:Enum=Unmap;WriteZeroes;Overwrite
+	ZeroingMethod string `json:"zeroingMethod,omitempty"`
 }
 
 // MeshStorNodeDeviceStatus defines the observed state of MeshStorNodeDevice.
@@ -44,6 +53,7 @@ type MeshStorNodeDeviceStatus struct {
 // +kubebuilder:printcolumn:name="Usable",type=string,JSONPath=".status.biggestUsableFreeSpace"
 // +kubebuilder:printcolumn:name="Size",type=string,JSONPath=".spec.size"
 // +kubebuilder:printcolumn:name="Sector",type=number,JSONPath=".spec.sectorSize"
+// +kubebuilder:printcolumn:name="Zeroing",type=string,JSONPath=".spec.zeroingMethod"
 // +kubebuilder:printcolumn:name="Module",type=string,JSONPath=".status.module"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".status.updatedAt"
 // +kubebuilder:object:root=true
