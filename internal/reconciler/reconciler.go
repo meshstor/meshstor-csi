@@ -65,6 +65,9 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 		csilog.LogErrorS(ctx, err, "failed to export partitions")
 	}
 
+	// Before the zeroing resumes, so a copy the owner stopped counting is given up, not zeroed again.
+	ExpireStaleCreatingPartitions(ctx, k8sClient, nodeID, volumeCRs)
+
 	// After the exporter pass, so the partitions it just created get their workers this tick.
 	syncLocalZeroing(ctx, k8sClient, nodeID, volumeLock, volumeCRs)
 
@@ -439,6 +442,57 @@ func syncLocalZeroing(ctx context.Context, k8sClient *k8s.Client, nodeID string,
 			if err != nil {
 				csilog.LogErrorS(volCtx, err, "failed to promote zeroed partition", logFields...)
 			}
+		}
+	}
+}
+
+// ExpireStaleCreatingPartitions gives up this node's copies whose zeroing
+// stopped making progress. A Creating entry of another node's live volume
+// that its worker has not stamped for memberRequestedTimeout
+// (k8s.IsStaleCreating) is marked Deleting: the delete pass removes the
+// partition, a worker still holding it stops, and the owner, which stopped
+// counting the copy at the same age, asks another node. It runs before the
+// zeroing resumes, so a copy given up while this node's driver was down is
+// not zeroed again and counted a second time. The entry is judged on a fresh
+// read, because the tick's snapshot may predate a stamp. A stamp that lands
+// between that read and the mark is lost with its zeroing; the copy is then
+// carved and zeroed anew, here or elsewhere.
+func ExpireStaleCreatingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) {
+	for index := range volumeCRs {
+		volumeCR := &volumeCRs[index]
+		if !k8s.IsAnotherNodesLiveVolume(volumeCR, nodeID) {
+			continue
+		}
+		cutoff := time.Now().Add(-k8s.GetMemberRequestedTimeout(volumeCR))
+		isOwnStaleCopy := func(partition meshstorv1.MeshStorVolumePartition) bool {
+			return partition.NodeID == nodeID && k8s.IsStaleCreating(partition, cutoff)
+		}
+		if !slices.ContainsFunc(volumeCR.Status.Partitions, isOwnStaleCopy) {
+			continue
+		}
+
+		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
+		latest, err := k8sClient.GetVolume(volCtx, volumeCR.Name)
+		if err != nil {
+			csilog.LogErrorS(volCtx, err, "failed to re-read the volume before giving up a copy whose zeroing stalled")
+
+			continue
+		}
+		if !k8s.IsAnotherNodesLiveVolume(latest, nodeID) {
+			continue
+		}
+		for _, partition := range latest.Status.Partitions {
+			if !isOwnStaleCopy(partition) {
+				continue
+			}
+			err = k8sClient.RequestVolumePartitionStateUpdate(volCtx, latest, partition.PartitionUUID, k8s.StateDeleting)
+			if err != nil {
+				csilog.LogErrorS(volCtx, err, "failed to give up a copy whose zeroing stalled", "partition", nvmeof.NiceMeshstorPartitionName(partition))
+
+				continue
+			}
+			csilog.LogWarningS(volCtx, "zeroing made no progress within memberRequestedTimeout, giving the copy up",
+				"partition", nvmeof.NiceMeshstorPartitionName(partition), "stampedAt", partition.UpdatedAt.Time, "staleBefore", cutoff)
 		}
 	}
 }
@@ -856,6 +910,17 @@ func requestMissingPartitionsForVolume(
 		}
 		if partition.State == k8s.StateReplacing {
 			hasReplacing = true
+			continue
+		}
+		// A copy still being zeroed on another node counts only while that
+		// node keeps stamping it. One it stopped stamping is not arriving: it
+		// opens the deficit like an expired request, and its node gives the
+		// partition up (ExpireStaleCreatingPartitions).
+		if partition.NodeID != localNodeID && k8s.IsStaleCreating(partition, now.Add(-requestedTimeout)) {
+			if !slices.Contains(expiredRequestNodes, partition.NodeID) {
+				expiredRequestNodes = append(expiredRequestNodes, partition.NodeID)
+			}
+
 			continue
 		}
 		if partition.State == k8s.StateRequested {
