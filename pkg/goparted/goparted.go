@@ -179,10 +179,6 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 // createPartitionEntry adds a new GPT entry and waits for the kernel to
 // materialize its device node, holding the device write lock for the whole
 // span (GPT read-modify-write + partprobe/settle reprobe + superblock wipe).
-// The write lock is released when this returns; CreatePartition then re-acquires
-// the device READ lock for the long zero-fill, so the shred runs concurrently
-// with sibling shreds but is excluded from any other worker's write-locked
-// partprobe span on the same parent.
 func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {
 	unlock := lockDevice(deviceName)
 	defer unlock()
@@ -239,26 +235,7 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 }
 
 func CreatePartition(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {
-	partition, err := createPartitionEntry(ctx, deviceName, partitionUUID, partitionName, partitionSizeBytes)
-	if err != nil {
-		return nil, err
-	}
-
-	// Zero-fill under the device READ lock, not the write lock. The shred holds
-	// the partition device node open for the whole rewrite (seconds to minutes);
-	// a concurrent writer's partprobe (BLKRRPART) on the same parent re-reads the
-	// entire table, tearing down and re-adding every sibling partition node and
-	// failing to re-read while a sibling is held open — which surfaces as the
-	// shred losing its node (ENOENT/ENXIO) or a just-created partition never
-	// materializing. The read lock makes the shred mutually exclusive with that
-	// write-locked partprobe span while still letting sibling shreds on the same
-	// disk run concurrently, so the long zero-fill never serializes: queued
-	// behind it, other stages on the same disk would run past their gRPC
-	// deadlines.
-	runlock := rlockDevice(deviceName)
-	defer runlock()
-
-	err = zeroPartition(ctx, partition.Name)
+	_, err := createPartitionEntry(ctx, deviceName, partitionUUID, partitionName, partitionSizeBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -269,6 +246,14 @@ func CreatePartition(ctx context.Context, deviceName string, partitionUUID strin
 	// otherwise carry the stale on-disk value and get the partition wrongly
 	// skipped as a foreign MD member (IsMeshstorMDUUID + !IsMDUUIDMatch) in
 	// downstream MD assembly.
+	//
+	// The re-read holds the device READ lock: a concurrent writer's partprobe
+	// on the same parent re-reads the entire table, tearing down and re-adding
+	// every sibling partition node, so an unlocked re-read can miss the
+	// partition just created.
+	runlock := rlockDevice(deviceName)
+	defer runlock()
+
 	return findPartitionByPartitionUUID(ctx, deviceName, partitionUUID)
 }
 
@@ -313,13 +298,10 @@ func UdevSettle(ctx context.Context) error {
 // freshly created partition, then clears any stale MD/filesystem superblock
 // left on the reused sectors. It runs UNDER the device write lock: its
 // partprobe/udev settle reprobe the parent GPT, and ZeroSuperblock flushes the
-// parent's buffers. It deliberately does NOT zero-fill the partition body —
-// CreatePartition does that under the device read lock, which still excludes any
-// other worker's write-locked partprobe span but lets sibling shreds run
-// concurrently, so the long shred is not serialized under the write lock.
+// parent's buffers.
 //
 // The returned DeviceInfo is read BEFORE the wipe, so its MDUUID may be stale;
-// CreatePartition re-reads after the shred to return a clean struct.
+// CreatePartition re-reads after the wipe to return a clean struct.
 //
 //nolint:funlen // it is just long, not complex
 func ensurePartitionVisible(ctx context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
@@ -522,18 +504,6 @@ func ZeroSuperblock(ctx context.Context, partitionName string, parentName string
 	output, err = cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("blockdev flushbufs failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
-	}
-
-	return nil
-}
-
-func zeroPartition(ctx context.Context, partitionName string) error {
-	partitionPath := filepath.Join("/dev", partitionName)
-	commandArgs := []string{"shred", "-f", "-n", "1", "-z", "-v", partitionPath}
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("shred failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
 
 	return nil
