@@ -19,9 +19,6 @@ To verify that CSI see your nvme drives:
 
   kubectl label node <node-name> meshstor.io/selected-block-devices=any
   kubectl get msnd
-
-Only drives that zero by unmap are listed. The csi-node log names every
-drive it skips.
 {{ printf "\033[1;36m" }}
 Important: meshstor-csi requires disabled MD auto-assembly the node DaemonSet runs.
 {{ printf "\033[0m" -}}

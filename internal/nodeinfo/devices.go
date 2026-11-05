@@ -29,11 +29,7 @@ import (
 //nolint:gochecknoglobals // it is constant, needed for mocking in tests
 var (
 	AllowedDeviceTypes = []string{blkid.TypeDisk}
-	// AllowedZeroingMethods lists the zeroing methods a drive must report
-	// to be selected. A new partition is zeroed inside the call that
-	// creates it, so only a drive that zeroes by unmap is used.
-	AllowedZeroingMethods = []string{blkid.ZeroingMethodUnmap}
-	devicePathPrefixes    = []string{
+	devicePathPrefixes = []string{
 		"/dev",
 		"/dev/disk/by-id",
 		"/dev/disk/by-path",
@@ -169,13 +165,6 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 		}
 		if !slices.Contains(AllowedDeviceTypes, deviceType) {
 			csilog.LogErrorS(ctx, nil, "device type is not allowed", "deviceType", deviceType, "device", deviceAlias)
-			continue
-		}
-
-		// check if the drive zeroes a new partition by an allowed method
-		zeroingMethod := blkid.GetDeviceZeroingMethod(ctx, deviceName)
-		if !slices.Contains(AllowedZeroingMethods, zeroingMethod) {
-			csilog.LogWarningS(ctx, "device zeroing method is not allowed, not using the device", "zeroingMethod", zeroingMethod, "allowed", AllowedZeroingMethods, "device", deviceName)
 			continue
 		}
 

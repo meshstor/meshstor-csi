@@ -17,7 +17,6 @@ import (
 	"github.com/diskfs/go-diskfs/backend/file"
 	"github.com/diskfs/go-diskfs/disk"
 	"github.com/diskfs/go-diskfs/partition/gpt"
-	"golang.org/x/sys/unix"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -97,25 +96,25 @@ func findGPTEntry(t *testing.T, path string, partitionUUID string) *gpt.Partitio
 	return nil
 }
 
-// TestCreatePartitionEntry_ZeroesTheRangeBeforeWritingItsEntry pins the order
-// that makes a new partition safe without any not-ready mark on the media:
-// the range is zeroed while the table does not name it yet, and the entry
-// written afterwards covers exactly the zeroed bytes.
+// TestCreatePartitionEntry_ChecksTheRangeBeforeWritingItsEntry pins the order
+// that keeps a live partition safe: the range is checked against the
+// partitions the kernel serves while the table does not name it yet, and the
+// entry written afterwards covers exactly the checked bytes.
 //
 //nolint:paralleltest // gomonkey patches are process-global
-func TestCreatePartitionEntry_ZeroesTheRangeBeforeWritingItsEntry(t *testing.T) {
+func TestCreatePartitionEntry_ChecksTheRangeBeforeWritingItsEntry(t *testing.T) {
 	imagePath, deviceName := newImageDrive(t, diskfs.SectorSize512)
 
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
 
-	zeroCalls := 0
-	var zeroedOffsetBytes, zeroedLengthBytes uint64
-	entryExistedDuringZero := false
-	patches.ApplyFunc(zeroFreeRange, func(_ context.Context, _ string, offsetBytes uint64, lengthBytes uint64) error {
-		zeroCalls++
-		zeroedOffsetBytes, zeroedLengthBytes = offsetBytes, lengthBytes
-		entryExistedDuringZero = findGPTEntry(t, imagePath, testPartitionUUID) != nil
+	checks := 0
+	var checkedOffsetBytes, checkedLengthBytes uint64
+	entryExistedDuringCheck := false
+	patches.ApplyFunc(checkRangeUnpartitioned, func(_ string, offsetBytes uint64, lengthBytes uint64) error {
+		checks++
+		checkedOffsetBytes, checkedLengthBytes = offsetBytes, lengthBytes
+		entryExistedDuringCheck = findGPTEntry(t, imagePath, testPartitionUUID) != nil
 
 		return nil
 	})
@@ -128,11 +127,11 @@ func TestCreatePartitionEntry_ZeroesTheRangeBeforeWritingItsEntry(t *testing.T) 
 		t.Fatalf("createPartitionEntry: %v", err)
 	}
 
-	if zeroCalls != 1 {
-		t.Fatalf("the range was zeroed %d times, want once", zeroCalls)
+	if checks != 1 {
+		t.Fatalf("the range was checked %d times, want once", checks)
 	}
-	if entryExistedDuringZero {
-		t.Fatal("the GPT entry existed while its range was being zeroed; an interrupted zero would leave a partition that reads ready")
+	if entryExistedDuringCheck {
+		t.Fatal("the GPT entry existed before its range was checked against the kernel's partitions")
 	}
 	entry := findGPTEntry(t, imagePath, testPartitionUUID)
 	if entry == nil {
@@ -140,54 +139,57 @@ func TestCreatePartitionEntry_ZeroesTheRangeBeforeWritingItsEntry(t *testing.T) 
 	}
 	entryOffsetBytes := entry.Start * 512
 	entryLengthBytes := (entry.End - entry.Start + 1) * 512
-	if entryOffsetBytes != zeroedOffsetBytes || entryLengthBytes != zeroedLengthBytes {
-		t.Fatalf("the entry covers bytes [%d, +%d) but [%d, +%d) was zeroed", entryOffsetBytes, entryLengthBytes, zeroedOffsetBytes, zeroedLengthBytes)
+	if entryOffsetBytes != checkedOffsetBytes || entryLengthBytes != checkedLengthBytes {
+		t.Fatalf("the entry covers bytes [%d, +%d) but [%d, +%d) was checked", entryOffsetBytes, entryLengthBytes, checkedOffsetBytes, checkedLengthBytes)
 	}
 	if entryLengthBytes != 16*testMebibyte {
 		t.Fatalf("the entry is %d bytes, want %d", entryLengthBytes, 16*testMebibyte)
 	}
 }
 
-// TestCreatePartitionEntry_FailedZeroWritesNoEntry pins the fail-closed half:
-// when the range cannot be zeroed the table stays as it was, so nothing can
-// pick up a partition that still holds old data.
+// TestCreatePartitionEntry_UncheckedRangeWritesNoEntry pins the fail-closed
+// half: when the kernel's partitions cannot be listed the table stays as it
+// was, and no reprobe is tried, because nothing says a leftover is in the way.
 //
 //nolint:paralleltest // gomonkey patches are process-global
-func TestCreatePartitionEntry_FailedZeroWritesNoEntry(t *testing.T) {
+func TestCreatePartitionEntry_UncheckedRangeWritesNoEntry(t *testing.T) {
 	imagePath, deviceName := newImageDrive(t, diskfs.SectorSize512)
+	before := readImage(t, imagePath)
+	errSysfs := errors.New("sysfs unreadable") //nolint:err113 // test error
 
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
 
-	patches.ApplyFunc(zeroFreeRange, func(_ context.Context, _ string, _ uint64, _ uint64) error {
-		return unix.EOPNOTSUPP
+	patches.ApplyFunc(checkRangeUnpartitioned, func(_ string, _ uint64, _ uint64) error {
+		return errSysfs
 	})
-	reprobed := false
+	patches.ApplyFunc(ProbeDevice, func(_ context.Context, _ string) error {
+		t.Fatal("the drive was reprobed although no partition was found in the range")
+
+		return nil
+	})
 	patches.ApplyFunc(ensurePartitionVisible, func(_ context.Context, _ string, _ string) (*blkid.DeviceInfo, error) {
-		reprobed = true
+		t.Fatal("the kernel was asked for a partition whose entry must not exist")
 
 		return &blkid.DeviceInfo{}, nil
 	})
 
 	_, err := createPartitionEntry(context.Background(), deviceName, testPartitionUUID, "pvc-test-1", 16*testMebibyte)
-	if !errors.Is(err, unix.EOPNOTSUPP) {
-		t.Fatalf("createPartitionEntry error = %v, want the zeroing error", err)
+	if !errors.Is(err, errSysfs) {
+		t.Fatalf("createPartitionEntry error = %v, want the check's error", err)
 	}
-	if findGPTEntry(t, imagePath, testPartitionUUID) != nil {
-		t.Fatal("a GPT entry was written for a range that was not zeroed")
-	}
-	if reprobed {
-		t.Fatal("the kernel was reprobed after a failed zero")
+	if !bytes.Equal(readImage(t, imagePath), before) {
+		t.Fatal("the drive changed although its range could not be checked")
 	}
 }
 
-// TestCreatePartitionEntry_ZeroesTheEntrysBytesOnA4096ByteSectorDrive pins the
-// unit of the zeroed range: the table counts in the drive's logical sectors,
+// TestCreatePartitionEntry_ChecksTheEntrysBytesOnA4096ByteSectorDrive pins the
+// unit of the checked range: the table counts in the drive's logical sectors,
 // so on a 4096-byte-sector drive a range computed in 512-byte sectors would
-// zero the wrong bytes and publish a partition that was never zeroed.
+// check the wrong bytes and miss a partition the entry lands on.
 //
 //nolint:paralleltest // gomonkey patches are process-global
-func TestCreatePartitionEntry_ZeroesTheEntrysBytesOnA4096ByteSectorDrive(t *testing.T) {
+func TestCreatePartitionEntry_ChecksTheEntrysBytesOnA4096ByteSectorDrive(t *testing.T) {
 	const sectorBytes = 4096
 	imagePath, deviceName := newImageDrive(t, diskfs.SectorSize4k)
 
@@ -204,9 +206,9 @@ func TestCreatePartitionEntry_ZeroesTheEntrysBytesOnA4096ByteSectorDrive(t *test
 
 		return diskfs.OpenBackend(storage, diskfs.WithSectorSize(diskfs.SectorSize4k))
 	})
-	var zeroedOffsetBytes, zeroedLengthBytes uint64
-	patches.ApplyFunc(zeroFreeRange, func(_ context.Context, _ string, offsetBytes uint64, lengthBytes uint64) error {
-		zeroedOffsetBytes, zeroedLengthBytes = offsetBytes, lengthBytes
+	var checkedOffsetBytes, checkedLengthBytes uint64
+	patches.ApplyFunc(checkRangeUnpartitioned, func(_ string, offsetBytes uint64, lengthBytes uint64) error {
+		checkedOffsetBytes, checkedLengthBytes = offsetBytes, lengthBytes
 
 		return nil
 	})
@@ -225,8 +227,8 @@ func TestCreatePartitionEntry_ZeroesTheEntrysBytesOnA4096ByteSectorDrive(t *test
 	}
 	entryOffsetBytes := entry.Start * sectorBytes
 	entryLengthBytes := (entry.End - entry.Start + 1) * sectorBytes
-	if entryOffsetBytes != zeroedOffsetBytes || entryLengthBytes != zeroedLengthBytes {
-		t.Fatalf("the entry covers bytes [%d, +%d) but [%d, +%d) was zeroed", entryOffsetBytes, entryLengthBytes, zeroedOffsetBytes, zeroedLengthBytes)
+	if entryOffsetBytes != checkedOffsetBytes || entryLengthBytes != checkedLengthBytes {
+		t.Fatalf("the entry covers bytes [%d, +%d) but [%d, +%d) was checked", entryOffsetBytes, entryLengthBytes, checkedOffsetBytes, checkedLengthBytes)
 	}
 	if entryLengthBytes != 16*testMebibyte {
 		t.Fatalf("the entry is %d bytes, want %d", entryLengthBytes, 16*testMebibyte)
@@ -245,9 +247,9 @@ func TestCreatePartitionEntry_ExpiredContextStartsNothing(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
 
-	zeroed := false
-	patches.ApplyFunc(zeroFreeRange, func(_ context.Context, _ string, _ uint64, _ uint64) error {
-		zeroed = true
+	checked := false
+	patches.ApplyFunc(checkRangeUnpartitioned, func(_ string, _ uint64, _ uint64) error {
+		checked = true
 
 		return nil
 	})
@@ -264,8 +266,8 @@ func TestCreatePartitionEntry_ExpiredContextStartsNothing(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("createPartitionEntry error = %v, want context.Canceled", err)
 	}
-	if zeroed {
-		t.Fatal("a range was zeroed for a caller that had already given up")
+	if checked {
+		t.Fatal("a range was picked for a caller that had already given up")
 	}
 	if reprobed {
 		t.Fatal("the kernel was reprobed for a caller that had already given up")
@@ -276,11 +278,9 @@ func TestCreatePartitionEntry_ExpiredContextStartsNothing(t *testing.T) {
 }
 
 // TestCreatePartitionEntry_RunsToItsEndPastTheCallersDeadline pins that a
-// create whose caller gives up during the zeroing still writes the entry and
-// reprobes the kernel with a live context. Stopping after the zeroing would
-// zero the range again on every retry and never finish a large partition;
-// stopping after the table write would leave an entry the kernel does not
-// know.
+// create whose caller gives up after it started still writes the entry and
+// reprobes the kernel with a live context. Stopping after the table write
+// would leave an entry the kernel does not know.
 //
 //nolint:paralleltest // gomonkey patches are process-global
 func TestCreatePartitionEntry_RunsToItsEndPastTheCallersDeadline(t *testing.T) {
@@ -292,8 +292,8 @@ func TestCreatePartitionEntry_RunsToItsEndPastTheCallersDeadline(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	patches.ApplyFunc(zeroFreeRange, func(_ context.Context, _ string, _ uint64, _ uint64) error {
-		// The caller gives up during the zeroing.
+	patches.ApplyFunc(checkRangeUnpartitioned, func(_ string, _ uint64, _ uint64) error {
+		// The caller gives up while the create is under way.
 		cancel()
 
 		return nil
@@ -329,16 +329,16 @@ func TestCreatePartitionEntry_RunsToItsEndPastTheCallersDeadline(t *testing.T) {
 func TestCreatePartitionEntry_ReprobesOnceWhenTheKernelKeptAPartition(t *testing.T) {
 	errProbe := errors.New("partprobe failed") //nolint:err113 // test error
 	tests := []struct {
-		name          string
-		heldAfter     bool
-		probeErr      error
-		wantZeroCalls int
-		wantErr       error
-		wantEntry     bool
+		name       string
+		heldAfter  bool
+		probeErr   error
+		wantChecks int
+		wantErr    error
+		wantEntry  bool
 	}{
-		{name: "the kernel drops it", wantZeroCalls: 2, wantEntry: true},
-		{name: "the partition is still in use", heldAfter: true, wantZeroCalls: 2, wantErr: ErrRangeHoldsPartition},
-		{name: "the reprobe fails", probeErr: errProbe, wantZeroCalls: 1, wantErr: errProbe},
+		{name: "the kernel drops it", wantChecks: 2, wantEntry: true},
+		{name: "the partition is still in use", heldAfter: true, wantChecks: 2, wantErr: ErrRangeHoldsPartition},
+		{name: "the reprobe fails", probeErr: errProbe, wantChecks: 1, wantErr: errProbe},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -347,10 +347,10 @@ func TestCreatePartitionEntry_ReprobesOnceWhenTheKernelKeptAPartition(t *testing
 			patches := gomonkey.NewPatches()
 			defer patches.Reset()
 
-			zeroCalls := 0
-			patches.ApplyFunc(zeroFreeRange, func(_ context.Context, _ string, _ uint64, _ uint64) error {
-				zeroCalls++
-				if zeroCalls == 1 || tt.heldAfter {
+			checks := 0
+			patches.ApplyFunc(checkRangeUnpartitioned, func(_ string, _ uint64, _ uint64) error {
+				checks++
+				if checks == 1 || tt.heldAfter {
 					return ErrRangeHoldsPartition
 				}
 
@@ -370,8 +370,8 @@ func TestCreatePartitionEntry_ReprobesOnceWhenTheKernelKeptAPartition(t *testing
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("createPartitionEntry error = %v, want %v", err, tt.wantErr)
 			}
-			if probes != 1 || zeroCalls != tt.wantZeroCalls {
-				t.Fatalf("reprobed %d times and tried the range %d times, want 1 and %d", probes, zeroCalls, tt.wantZeroCalls)
+			if probes != 1 || checks != tt.wantChecks {
+				t.Fatalf("reprobed %d times and checked the range %d times, want 1 and %d", probes, checks, tt.wantChecks)
 			}
 			if (findGPTEntry(t, imagePath, testPartitionUUID) != nil) != tt.wantEntry {
 				t.Fatalf("GPT entry written = %v, want %v", !tt.wantEntry, tt.wantEntry)

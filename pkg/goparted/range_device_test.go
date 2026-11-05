@@ -49,7 +49,7 @@ func scratchDevice(t *testing.T) string {
 func createFilledPartition(ctx context.Context, t *testing.T, deviceName string) *blkid.DeviceInfo {
 	t.Helper()
 
-	partition, err := CreatePartition(ctx, deviceName, uuid.New().String(), fmt.Sprintf("meshstor-zero-%d", time.Now().UnixNano()), scratchPartitionBytes)
+	partition, err := CreatePartition(ctx, deviceName, uuid.New().String(), fmt.Sprintf("meshstor-range-%d", time.Now().UnixNano()), scratchPartitionBytes)
 	if err != nil {
 		t.Fatalf("CreatePartition(%q): %v", deviceName, err)
 	}
@@ -127,61 +127,6 @@ func requirePartitionStart(t *testing.T, partitionName string) uint64 {
 	return startSectors
 }
 
-// TestCreatePartition_ZeroesAReusedRangeAndSparesItsNeighbours reuses the range
-// of a removed partition that was full of data, between two neighbours that
-// are still full. The new partition must read as zero from its first byte to
-// its last, and the neighbours must keep every byte: the zeros are written
-// through the drive's own node, so only the range arithmetic keeps them off
-// the neighbours. One neighbour is held exclusively meanwhile, the way an
-// array holds its members, because zeroing a drive whose partitions are in
-// use takes a different path through the kernel than zeroing an idle one.
-//
-//nolint:paralleltest // drives the shared scratch device
-func TestCreatePartition_ZeroesAReusedRangeAndSparesItsNeighbours(t *testing.T) {
-	deviceName := scratchDevice(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
-
-	before := createFilledPartition(ctx, t, deviceName)
-	removed := createFilledPartition(ctx, t, deviceName)
-	after := createFilledPartition(ctx, t, deviceName)
-	removedStartSectors := requirePartitionStart(t, removed.Name)
-
-	err := RemovePartition(ctx, removed)
-	if err != nil {
-		t.Fatalf("RemovePartition(%q): %v", removed.Name, err)
-	}
-
-	heldNeighbour, err := os.OpenFile(filepath.Join("/dev", before.Name), os.O_RDONLY|unix.O_EXCL, 0)
-	if err != nil {
-		t.Fatalf("hold %s exclusively: %v", before.Name, err)
-	}
-	reused, err := CreatePartition(ctx, deviceName, uuid.New().String(), fmt.Sprintf("meshstor-zero-%d", time.Now().UnixNano()), scratchPartitionBytes)
-	closeErr := heldNeighbour.Close()
-	if err != nil {
-		t.Fatalf("CreatePartition(%q) into the removed partition's range: %v", deviceName, err)
-	}
-	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cleanupCancel()
-		removeErr := RemovePartition(cleanupCtx, reused)
-		if removeErr != nil {
-			t.Errorf("cleanup RemovePartition(%q): %v", reused.Name, removeErr)
-		}
-	})
-	if closeErr != nil {
-		t.Fatalf("release %s: %v", before.Name, closeErr)
-	}
-
-	reusedStartSectors := requirePartitionStart(t, reused.Name)
-	if reusedStartSectors != removedStartSectors {
-		t.Fatalf("the new partition starts at sector %d, not at the removed one's %d, so it proves nothing about reused sectors", reusedStartSectors, removedStartSectors)
-	}
-	requireEveryByte(t, reused.Name, 0)
-	requireEveryByte(t, before.Name, scratchFillByte)
-	requireEveryByte(t, after.Name, scratchFillByte)
-}
-
 // dropEntryBehindTheKernel removes the partition's entry from the table on
 // the media while the kernel keeps serving the partition. The caller must
 // hold the partition open: that is what makes the kernel refuse the re-read.
@@ -205,8 +150,9 @@ func dropEntryBehindTheKernel(t *testing.T, deviceName string, partition *blkid.
 // TestCreatePartition_RefusesARangeTheKernelStillServes stages a partition
 // table that lost an entry the kernel still serves: the table lists the
 // partition's sectors as free while its data is live. A create that trusted
-// the table would zero that data. It must refuse, write no entry, and leave
-// every byte of the partition as it was.
+// the table would hand that partition's device node, and its data, to the new
+// partition. It must refuse, write no entry, and leave every byte of the
+// partition as it was.
 //
 //nolint:paralleltest // drives the shared scratch device
 func TestCreatePartition_RefusesARangeTheKernelStillServes(t *testing.T) {
@@ -236,7 +182,7 @@ func TestCreatePartition_RefusesARangeTheKernelStillServes(t *testing.T) {
 	dropEntryBehindTheKernel(t, deviceName, live)
 
 	newPartitionUUID := uuid.New().String()
-	_, err = CreatePartition(ctx, deviceName, newPartitionUUID, fmt.Sprintf("meshstor-zero-%d", time.Now().UnixNano()), scratchPartitionBytes)
+	_, err = CreatePartition(ctx, deviceName, newPartitionUUID, fmt.Sprintf("meshstor-range-%d", time.Now().UnixNano()), scratchPartitionBytes)
 	if !errors.Is(err, ErrRangeHoldsPartition) {
 		t.Fatalf("CreatePartition error = %v, want ErrRangeHoldsPartition for a range the kernel still serves", err)
 	}
@@ -251,7 +197,7 @@ func TestCreatePartition_RefusesARangeTheKernelStillServes(t *testing.T) {
 // a removal leaves when something held the partition open during its reprobe:
 // the table no longer lists the partition, the kernel still does, and nothing
 // uses it. A create must not stay refused over it forever. It reprobes, the
-// kernel drops the leftover, and the new partition takes the range, zeroed.
+// kernel drops the leftover, and the new partition takes the range.
 //
 //nolint:paralleltest // drives the shared scratch device
 func TestCreatePartition_ClearsAPartitionTheKernelKeptWithoutItsEntry(t *testing.T) {
@@ -276,7 +222,7 @@ func TestCreatePartition_ClearsAPartitionTheKernelKeptWithoutItsEntry(t *testing
 		t.Fatalf("the kernel no longer lists %s, so nothing is left over to clear: %v", leftover.Name, err)
 	}
 
-	reused, err := CreatePartition(ctx, deviceName, uuid.New().String(), fmt.Sprintf("meshstor-zero-%d", time.Now().UnixNano()), scratchPartitionBytes)
+	reused, err := CreatePartition(ctx, deviceName, uuid.New().String(), fmt.Sprintf("meshstor-range-%d", time.Now().UnixNano()), scratchPartitionBytes)
 	if err != nil {
 		t.Fatalf("CreatePartition(%q) over a partition the kernel kept without its entry: %v", deviceName, err)
 	}
@@ -293,5 +239,4 @@ func TestCreatePartition_ClearsAPartitionTheKernelKeptWithoutItsEntry(t *testing
 	if reusedStartSectors != leftoverStartSectors {
 		t.Fatalf("the new partition starts at sector %d, not at the leftover's %d, so it proves nothing about the leftover", reusedStartSectors, leftoverStartSectors)
 	}
-	requireEveryByte(t, reused.Name, 0)
 }

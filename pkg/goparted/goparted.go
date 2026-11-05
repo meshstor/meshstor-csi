@@ -180,12 +180,9 @@ func findAlignedFreeRegion(gptTable *gpt.Table, minSizeBytes uint64) (uint64, ui
 // materialize its device node, holding the device write lock for the whole
 // span (GPT read-modify-write + partprobe/settle reprobe + superblock wipe).
 //
-// It zeroes the free range before it writes the range's entry, under the same
-// lock. The range is zeroed while it is still free space, so the entry never
-// names sectors that hold another volume's old data: whatever interrupts the
-// create, a partition either does not exist or reads as zero. The write lock
-// keeps every other table change on the drive out until the entry is written,
-// so the zeroed range cannot be handed to another create.
+// Before it writes the entry it checks the free range against the partitions
+// the kernel serves, under the same lock, so the entry never names sectors of
+// a partition whose own entry is gone while the kernel still serves it.
 //
 //nolint:funlen // it is just long, not complex
 func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {
@@ -222,16 +219,10 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 		return nil, err
 	}
 
-	// The write lock stays held while the range is zeroed, and the node's
-	// reconcile loop waits on it for its free-space probe: stalled for a minute
-	// it lets the device heartbeat go stale, stalled for longer it fails the
-	// liveness probe, which restarts the driver in the middle of every
-	// operation. The zeroing has a time budget of its own that keeps that wait
-	// short; it does not follow the caller's deadline, so a caller close to
-	// its deadline does not turn a zeroing that would finish into one that
-	// every retry starts over.
 	sectorSize := uint64(gptTable.LogicalSectorSize) //nolint:gosec // findAlignedFreeRegion refused a size that is not positive
-	err = zeroFreeRange(ctx, deviceName, start*sectorSize, (end-start+1)*sectorSize)
+	offsetBytes, lengthBytes := start*sectorSize, (end-start+1)*sectorSize
+	sysfsDevicePath := filepath.Join(blkid.SysfsClassPath, deviceName)
+	err = checkRangeUnpartitioned(sysfsDevicePath, offsetBytes, lengthBytes)
 	if errors.Is(err, ErrRangeHoldsPartition) {
 		// The table lists the range as free, so the partition in it is one the
 		// kernel kept when its entry was removed, because something held it
@@ -242,10 +233,10 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 		if probeErr != nil {
 			return nil, errors.Join(err, probeErr)
 		}
-		err = zeroFreeRange(ctx, deviceName, start*sectorSize, (end-start+1)*sectorSize)
+		err = checkRangeUnpartitioned(sysfsDevicePath, offsetBytes, lengthBytes)
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("not creating a partition on %s at offset %d, length %d: %w", deviceName, offsetBytes, lengthBytes, err)
 	}
 
 	// go-diskfs v1.9+ requires a 1-based Index on every partition entry.
@@ -278,7 +269,6 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 	return ensurePartitionVisible(ctx, deviceName, partitionUUID)
 }
 
-// CreatePartition carves a new partition whose every sector reads as zero.
 func CreatePartition(ctx context.Context, deviceName string, partitionUUID string, partitionName string, partitionSizeBytes uint64) (*blkid.DeviceInfo, error) {
 	_, err := createPartitionEntry(ctx, deviceName, partitionUUID, partitionName, partitionSizeBytes)
 	if err != nil {
