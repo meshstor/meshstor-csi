@@ -87,7 +87,7 @@ import (
 //	--assume-clean                  skip the initial resync at creation
 //	                                time. Safe here because partitions
 //	                                are either freshly carved by
-//	                                CreatePartition (zeroed via shred)
+//	                                CreatePartition (zeroed before use)
 //	                                or previously wiped via
 //	                                ZeroSuperblock.
 //	--homehost=any                  allow assembly on any host; avoids

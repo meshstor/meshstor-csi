@@ -4,6 +4,7 @@
 package goparted
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,9 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 // zeroChunkBytes bounds one zeroing request. A request holds the drive's
@@ -38,6 +42,38 @@ var ErrZeroingTooSlow = errors.New("drive zeroes too slowly")
 // ErrRangeHoldsPartition refuses to zero a range that the GPT lists as free
 // while the kernel still serves a partition inside it.
 var ErrRangeHoldsPartition = errors.New("range overlaps a partition the kernel serves")
+
+// zeroFreeRange makes the free range [offsetBytes, offsetBytes+lengthBytes)
+// of the drive deviceName read as zero, durably. The caller holds the device
+// write lock, took the range from the GPT it read under that lock, and writes
+// the range's GPT entry only after this returns nil. An interruption at any
+// point therefore leaves either free space or a partition whose every sector
+// was zeroed first: no partition ever exists unzeroed, and nothing on the
+// media has to mark one as not ready.
+//
+// The zeros go through the drive's own node, where no partition boundary
+// bounds the write, so a range that overlaps a partition the kernel serves is
+// refused before the first write.
+func zeroFreeRange(ctx context.Context, deviceName string, offsetBytes uint64, lengthBytes uint64) error {
+	err := checkRangeUnpartitioned(filepath.Join(blkid.SysfsClassPath, deviceName), offsetBytes, lengthBytes)
+	if err != nil {
+		return fmt.Errorf("not zeroing %s at offset %d, length %d: %w", deviceName, offsetBytes, lengthBytes, err)
+	}
+
+	deviceFile, err := os.OpenFile(filepath.Join("/dev", deviceName), os.O_WRONLY, 0) //nolint:gosec // no user input
+	if err != nil {
+		return err
+	}
+	startTime := time.Now()
+	err = errors.Join(zeroFileRange(deviceFile, offsetBytes, lengthBytes), deviceFile.Close())
+	if err != nil {
+		return err
+	}
+	csilog.LogInfoS(ctx, "zeroed the range of a new partition",
+		"device", deviceName, "offsetBytes", offsetBytes, "sizeBytes", lengthBytes, "elapsed", time.Since(startTime).Round(time.Millisecond).String())
+
+	return nil
+}
 
 // zeroFileRange makes [offsetBytes, offsetBytes+lengthBytes) of the block
 // device open as deviceFile read as zero and flushes the drive's cache, so

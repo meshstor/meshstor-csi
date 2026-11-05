@@ -5,6 +5,7 @@ package goparted //nolint:testpackage // testing unexported functions
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -338,4 +339,30 @@ func TestCheckRangeUnpartitioned(t *testing.T) {
 			t.Fatal("checkRangeUnpartitioned() accepted a range on a drive whose partitions it cannot list")
 		}
 	})
+}
+
+// TestZeroFreeRange_ListsTheKernelsPartitionsBeforeWriting pins that the
+// overlap check gates the write: a drive whose partitions cannot be listed is
+// refused before anything is written to it. /dev/null stands in for a drive
+// that opens fine and has no sysfs directory.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestZeroFreeRange_ListsTheKernelsPartitionsBeforeWriting(t *testing.T) {
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	wrote := false
+	patches.ApplyFunc(zeroFileRange, func(_ *os.File, _ uint64, _ uint64) error {
+		wrote = true
+
+		return nil
+	})
+
+	err := zeroFreeRange(context.Background(), "null", testMebibyte, testMebibyte)
+	if err == nil {
+		t.Fatal("zeroFreeRange accepted a drive whose partitions it cannot list")
+	}
+	if wrote {
+		t.Fatal("zeros were written to a drive whose partitions could not be listed")
+	}
 }
