@@ -7,6 +7,7 @@ package blkid
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +17,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
+
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 // Values are taken from util-linux blkdev_scsi_type_to_name constant.
@@ -265,6 +269,113 @@ func GetDeviceLogicalSectorSize(deviceName string) uint16 {
 	}
 
 	return uint16(logicalSectorSize)
+}
+
+// How the kernel zeroes a range of a drive, from its Write Zeroes queue limits.
+const (
+	// ZeroingMethodUnmap: Write Zeroes may deallocate the range (NVMe DEAC,
+	// SCSI WRITE SAME with UNMAP). Several times faster than writing, but not
+	// instant, and the kernel does not guarantee the speed: the drive may
+	// still write the zeros.
+	ZeroingMethodUnmap = "Unmap"
+	// ZeroingMethodWriteZeroes: the drive zeroes the range itself, at its
+	// firmware's speed.
+	ZeroingMethodWriteZeroes = "WriteZeroes"
+	// ZeroingMethodOverwrite: the drive has no Write Zeroes, so the node
+	// writes zeros at the drive's write speed.
+	ZeroingMethodOverwrite = "Overwrite"
+)
+
+// nvmeIdentifyTimeout bounds one Identify Namespace command.
+const nvmeIdentifyTimeout = 5 * time.Second
+
+// GetDeviceZeroingMethod returns how the kernel zeroes the drive deviceName:
+// one of the ZeroingMethod values, or "" when its queue limits cannot be
+// read. A partition has no queue/ of its own, so pass its drive.
+//
+// The kernel reports whether Write Zeroes may deallocate from Linux 6.17. An
+// older kernel deallocates on an NVMe drive all the same, it only does not
+// say so, so there the drive itself is asked.
+func GetDeviceZeroingMethod(ctx context.Context, deviceName string) string {
+	deviceName = filepath.Base(deviceName)
+	queuePath := filepath.Join(SysfsClassPath, deviceName, "queue")
+	unmapMaxHardwareBytes := readSysfsFile(filepath.Join(queuePath, "write_zeroes_unmap_max_hw_bytes"))
+	method := zeroingMethod(readSysfsFile(filepath.Join(queuePath, "write_zeroes_max_bytes")), unmapMaxHardwareBytes)
+	if method != ZeroingMethodWriteZeroes || unmapMaxHardwareBytes != "" || getDeviceTransport(deviceName) != TransportNVME {
+		return method
+	}
+
+	deallocateFeatures, err := readNVMeDeallocateFeatures(ctx, deviceName)
+	if err != nil {
+		csilog.LogWarningS(ctx, "cannot tell whether the drive deallocates on Write Zeroes, reporting that it does not", "device", deviceName, "error", err)
+
+		return method
+	}
+	if !deallocatesOnWriteZeroes(deallocateFeatures) {
+		return method
+	}
+
+	return ZeroingMethodUnmap
+}
+
+// readNVMeDeallocateFeatures asks the drive for DLFEAT, the Deallocate Logical
+// Block Features byte of its Identify Namespace data.
+func readNVMeDeallocateFeatures(ctx context.Context, deviceName string) (uint8, error) {
+	ctx, cancel := context.WithTimeout(ctx, nvmeIdentifyTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "nvme", "id-ns", filepath.Join("/dev", deviceName), "--output-format=json") //nolint:gosec // it should be safe with filepath.Base
+	output, err := cmd.Output()
+	if err != nil {
+		return 0, fmt.Errorf("nvme id-ns failed: %w", err)
+	}
+
+	var identity struct {
+		DeallocateFeatures uint8 `json:"dlfeat"`
+	}
+	err = json.Unmarshal(output, &identity)
+	if err != nil {
+		return 0, fmt.Errorf("nvme id-ns printed no JSON: %w", err)
+	}
+
+	return identity.DeallocateFeatures, nil
+}
+
+// deallocatesOnWriteZeroes applies to DLFEAT the rule of the kernel's NVMe
+// driver (Linux 6.2 and newer), which sets the Deallocate bit in a Write
+// Zeroes command when the drive reads deallocated blocks as zeros (bits 2:0
+// are 001b) and supports that bit (bit 3). A kernel older than that never
+// sets the bit; a drive that reads Unmap here then zeroes at its firmware's
+// speed.
+func deallocatesOnWriteZeroes(deallocateFeatures uint8) bool {
+	const (
+		readBehaviorMask        = 0x7
+		readsZeros              = 0x1
+		deallocateInWriteZeroes = 1 << 3
+	)
+
+	return deallocateFeatures&readBehaviorMask == readsZeros && deallocateFeatures&deallocateInWriteZeroes != 0
+}
+
+// zeroingMethod maps the two Write Zeroes queue limits to a zeroing method.
+// The unmap limit exists from Linux 6.17; before that a drive that
+// deallocates reads as WriteZeroes here. The hardware limit decides, not the
+// tunable write_zeroes_unmap_max_bytes, because a fallocate PUNCH_HOLE on
+// the drive deallocates whenever the drive can, whatever the tunable says.
+func zeroingMethod(writeZeroesMaxBytes string, unmapMaxHardwareBytes string) string {
+	writeZeroesBytes, err := strconv.ParseUint(writeZeroesMaxBytes, 10, 64)
+	if err != nil {
+		return ""
+	}
+	if writeZeroesBytes == 0 {
+		return ZeroingMethodOverwrite
+	}
+	unmapBytes, err := strconv.ParseUint(unmapMaxHardwareBytes, 10, 64)
+	if err != nil || unmapBytes == 0 {
+		return ZeroingMethodWriteZeroes
+	}
+
+	return ZeroingMethodUnmap
 }
 
 // ProcessAllDevices probes all block devices in /sys/block and returns their information.
