@@ -246,3 +246,52 @@ func TestCreatePartition_RefusesARangeTheKernelStillServes(t *testing.T) {
 		t.Fatal("the refused create still wrote its GPT entry")
 	}
 }
+
+// TestCreatePartition_ClearsAPartitionTheKernelKeptWithoutItsEntry stages what
+// a removal leaves when something held the partition open during its reprobe:
+// the table no longer lists the partition, the kernel still does, and nothing
+// uses it. A create must not stay refused over it forever. It reprobes, the
+// kernel drops the leftover, and the new partition takes the range, zeroed.
+//
+//nolint:paralleltest // drives the shared scratch device
+func TestCreatePartition_ClearsAPartitionTheKernelKeptWithoutItsEntry(t *testing.T) {
+	deviceName := scratchDevice(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	leftover := createFilledPartition(ctx, t, deviceName)
+	leftoverStartSectors := requirePartitionStart(t, leftover.Name)
+
+	holder, err := os.Open(filepath.Join("/dev", leftover.Name))
+	if err != nil {
+		t.Fatalf("open %s: %v", leftover.Name, err)
+	}
+	dropEntryBehindTheKernel(t, deviceName, leftover)
+	err = holder.Close()
+	if err != nil {
+		t.Fatalf("release %s: %v", leftover.Name, err)
+	}
+	_, err = os.Stat(filepath.Join(blkid.SysfsClassPath, leftover.Name))
+	if err != nil {
+		t.Fatalf("the kernel no longer lists %s, so nothing is left over to clear: %v", leftover.Name, err)
+	}
+
+	reused, err := CreatePartition(ctx, deviceName, uuid.New().String(), fmt.Sprintf("meshstor-zero-%d", time.Now().UnixNano()), scratchPartitionBytes)
+	if err != nil {
+		t.Fatalf("CreatePartition(%q) over a partition the kernel kept without its entry: %v", deviceName, err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+		defer cleanupCancel()
+		removeErr := RemovePartition(cleanupCtx, reused)
+		if removeErr != nil {
+			t.Errorf("cleanup RemovePartition(%q): %v", reused.Name, removeErr)
+		}
+	})
+
+	reusedStartSectors := requirePartitionStart(t, reused.Name)
+	if reusedStartSectors != leftoverStartSectors {
+		t.Fatalf("the new partition starts at sector %d, not at the leftover's %d, so it proves nothing about the leftover", reusedStartSectors, leftoverStartSectors)
+	}
+	requireEveryByte(t, reused.Name, 0)
+}

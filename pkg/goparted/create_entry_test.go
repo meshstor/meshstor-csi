@@ -318,3 +318,64 @@ func TestCreatePartitionEntry_RunsToItsEndPastTheCallersDeadline(t *testing.T) {
 		t.Fatalf("reprobed = %v with context error %v, want a reprobe on a live context", reprobed, reprobeContextErr)
 	}
 }
+
+// TestCreatePartitionEntry_ReprobesOnceWhenTheKernelKeptAPartition pins what
+// happens when the range holds a partition the table no longer lists: one
+// reprobe lets the kernel drop it, and the create goes on only if the range
+// is clear afterwards. A partition still in use keeps the range refused, and
+// the create never loops.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestCreatePartitionEntry_ReprobesOnceWhenTheKernelKeptAPartition(t *testing.T) {
+	errProbe := errors.New("partprobe failed") //nolint:err113 // test error
+	tests := []struct {
+		name          string
+		heldAfter     bool
+		probeErr      error
+		wantZeroCalls int
+		wantErr       error
+		wantEntry     bool
+	}{
+		{name: "the kernel drops it", wantZeroCalls: 2, wantEntry: true},
+		{name: "the partition is still in use", heldAfter: true, wantZeroCalls: 2, wantErr: ErrRangeHoldsPartition},
+		{name: "the reprobe fails", probeErr: errProbe, wantZeroCalls: 1, wantErr: errProbe},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			imagePath, deviceName := newImageDrive(t, diskfs.SectorSize512)
+
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+
+			zeroCalls := 0
+			patches.ApplyFunc(zeroFreeRange, func(_ context.Context, _ string, _ uint64, _ uint64) error {
+				zeroCalls++
+				if zeroCalls == 1 || tt.heldAfter {
+					return ErrRangeHoldsPartition
+				}
+
+				return nil
+			})
+			probes := 0
+			patches.ApplyFunc(ProbeDevice, func(_ context.Context, _ string) error {
+				probes++
+
+				return tt.probeErr
+			})
+			patches.ApplyFunc(ensurePartitionVisible, func(_ context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
+				return &blkid.DeviceInfo{ParentName: parentName, PartitionUUID: partitionUUID}, nil
+			})
+
+			_, err := createPartitionEntry(context.Background(), deviceName, testPartitionUUID, "pvc-test-1", 16*testMebibyte)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("createPartitionEntry error = %v, want %v", err, tt.wantErr)
+			}
+			if probes != 1 || zeroCalls != tt.wantZeroCalls {
+				t.Fatalf("reprobed %d times and tried the range %d times, want 1 and %d", probes, zeroCalls, tt.wantZeroCalls)
+			}
+			if (findGPTEntry(t, imagePath, testPartitionUUID) != nil) != tt.wantEntry {
+				t.Fatalf("GPT entry written = %v, want %v", !tt.wantEntry, tt.wantEntry)
+			}
+		})
+	}
+}

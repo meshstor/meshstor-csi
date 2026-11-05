@@ -232,6 +232,18 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 	// every retry starts over.
 	sectorSize := uint64(gptTable.LogicalSectorSize) //nolint:gosec // findAlignedFreeRegion refused a size that is not positive
 	err = zeroFreeRange(ctx, deviceName, start*sectorSize, (end-start+1)*sectorSize)
+	if errors.Is(err, ErrRangeHoldsPartition) {
+		// The table lists the range as free, so the partition in it is one the
+		// kernel kept when its entry was removed, because something held it
+		// open during that reprobe. Reprobe once more: the kernel drops it
+		// unless it is still in use, and a partition in use keeps refusing
+		// the range.
+		probeErr := ProbeDevice(ctx, deviceName)
+		if probeErr != nil {
+			return nil, errors.Join(err, probeErr)
+		}
+		err = zeroFreeRange(ctx, deviceName, start*sectorSize, (end-start+1)*sectorSize)
+	}
 	if err != nil {
 		return nil, err
 	}
