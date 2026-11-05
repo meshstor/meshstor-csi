@@ -385,6 +385,8 @@ func TestGetSelectedBlockDevices_NoGPTRecommendsGPT(t *testing.T) {
 	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
 		return 0, goparted.ErrDiskNotGPT
 	})
+	// The drive zeroes by unmap, so selection reaches the free-space check.
+	patches.ApplyFunc(blkid.GetDeviceZeroingMethod, func(_ context.Context, _ string) string { return blkid.ZeroingMethodUnmap })
 
 	// Capture warnings emitted while selecting devices.
 	var warnings []string
@@ -418,5 +420,79 @@ func TestGetSelectedBlockDevices_NoGPTRecommendsGPT(t *testing.T) {
 	}
 	if !strings.Contains(warnings[0], "GPT") {
 		t.Errorf("warning should recommend creating a GPT, got: %q", warnings[0])
+	}
+}
+
+// TestGetSelectedBlockDevices_SkipsDrivesThatDoNotZeroByUnmap pins that a
+// drive is selected only when it zeroes by unmap: a new partition is zeroed
+// inside the call that creates it, and any other method would stall that
+// call. A skipped drive is never probed for free space, so the operator is
+// not told to prepare a drive the driver will not use.
+//
+//nolint:paralleltest,funlen // gomonkey patches are process-global and we mutate devicePathPrefixes; table-driven test
+func TestGetSelectedBlockDevices_SkipsDrivesThatDoNotZeroByUnmap(t *testing.T) {
+	tempDir := t.TempDir()
+	err := os.WriteFile(filepath.Join(tempDir, "nvme0n1"), []byte("device"), 0o600)
+	if err != nil {
+		t.Fatalf("failed to create device file: %v", err)
+	}
+	originalPrefixes := devicePathPrefixes
+	devicePathPrefixes = []string{tempDir}
+	defer func() { devicePathPrefixes = originalPrefixes }()
+
+	tests := []struct {
+		name          string
+		zeroingMethod string
+		wantSelected  bool
+	}{
+		{name: "unmap", zeroingMethod: blkid.ZeroingMethodUnmap, wantSelected: true},
+		{name: "write zeroes", zeroingMethod: blkid.ZeroingMethodWriteZeroes, wantSelected: false},
+		{name: "overwrite", zeroingMethod: blkid.ZeroingMethodOverwrite, wantSelected: false},
+		{name: "unreadable limits", zeroingMethod: "", wantSelected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+
+			patches.ApplyFunc(blkid.GetDeviceZeroingMethod, func(_ context.Context, _ string) string { return tt.zeroingMethod })
+			freeSpaceProbes := 0
+			patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+				freeSpaceProbes++
+
+				return 1024 * 1024 * 1024, nil
+			})
+			var warnings []string
+			patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, message string, _ ...any) {
+				warnings = append(warnings, message)
+			})
+
+			ctx := devicecache.NewContext(context.Background())
+			devicecache.Preload(ctx, []blkid.DeviceInfo{
+				{Name: "nvme0n1", ParentName: "", DeviceType: blkid.TypeDisk},
+			})
+
+			selected, err := getSelectedBlockDevices(ctx, []string{"nvme0n1"}, 512*1024*1024)
+			if err != nil {
+				t.Fatalf("getSelectedBlockDevices: %v", err)
+			}
+
+			if tt.wantSelected {
+				if len(selected["nvme0n1"]) != 1 || len(warnings) != 0 {
+					t.Fatalf("selected %v with warnings %v, want the drive selected without a warning", selected, warnings)
+				}
+
+				return
+			}
+			if len(selected) != 0 {
+				t.Fatalf("selected %v, want the drive skipped", selected)
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], "zeroing method") {
+				t.Fatalf("warnings = %v, want one that names the zeroing method", warnings)
+			}
+			if freeSpaceProbes != 0 {
+				t.Fatalf("free space probed %d times for a skipped drive, want 0", freeSpaceProbes)
+			}
+		})
 	}
 }

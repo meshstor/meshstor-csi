@@ -46,6 +46,8 @@ func TestSanity(t *testing.T) {
 
 	// Prepare constants to avoid interference with real workload
 	nodeinfo.AllowedDeviceTypes = []string{blkid.TypeLoop}
+	// a loop device zeroes by Write Zeroes, with or without the unmap limit
+	nodeinfo.AllowedZeroingMethods = []string{blkid.ZeroingMethodUnmap, blkid.ZeroingMethodWriteZeroes}
 	volumeid.PartitionPrefix = "887777"
 	volumeid.MDPrefix = "88777801-"
 	volumeid.FSPrefix = "88777901-"
