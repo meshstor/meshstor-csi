@@ -43,7 +43,6 @@ func TestSanity(t *testing.T) {
 	}
 	deviceEnv := filepath.Base(os.Getenv(testDeviceEnv))
 	testdevice.LockDevice(t, deviceEnv)
-	testdevice.UseGNUShred(t)
 
 	// Prepare constants to avoid interference with real workload
 	nodeinfo.AllowedDeviceTypes = []string{blkid.TypeLoop}
