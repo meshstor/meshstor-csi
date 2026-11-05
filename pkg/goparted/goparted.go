@@ -183,6 +183,15 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 	unlock := lockDevice(deviceName)
 	defer unlock()
 
+	// An expired caller starts nothing. A create that has started runs to its
+	// end whatever happens to the caller's deadline: nothing stops between the
+	// table write and the reprobe, where the kernel does not know the entry
+	// yet. The next attempt finds the partition this one created.
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	ctx = context.WithoutCancel(ctx)
+
 	devicePath := filepath.Join("/dev", deviceName)
 	disk, err := diskfs.Open(devicePath, diskfs.WithOpenMode(diskfs.ReadWrite))
 	if err != nil {
