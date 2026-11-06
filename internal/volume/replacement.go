@@ -711,9 +711,9 @@ func matchExpansionMember(
 // column takes it only through `mdadm --replace OLD --with NEW`, which the fork
 // mdadm runs inside one freeze (mark OLD, add NEW, pin NEW into OLD's slot), so
 // the column keeps its redundancy during the copy and no idle spare is left for
-// md to seat column-blind. A local copy whose column has a free slot is pinned
-// there instead, unless the local node already holds that column; a remote one
-// is left to IntegrateEmptyPartitions.
+// md to seat column-blind. A local copy whose column has a free slot is offered
+// to the pinned add instead, which keeps it out beside the local node's own
+// copy of the column; a remote one is left to IntegrateEmptyPartitions.
 //
 // NEW is the device its CR entry (Created, Missing or Spare) names on the
 // entry's node, judged by isJoinableFreshPartition. OLD is the member of
@@ -792,11 +792,6 @@ func initiateReplaceMember(
 		// pins a remote copy; nothing else pins a local one after NodeStage.
 		if columnFreeSlot(mdDevice, yy, busy) >= 0 {
 			if owner != localNodeID {
-				continue
-			}
-			if nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, localNodeID, yy, device.Name, "") {
-				csilog.LogInfoS(ctx, "not pinning: the local node already holds a copy of this column", "partition", niceName, "column", yy)
-
 				continue
 			}
 			err := AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, volumeCR.Spec.ReplicaCount, []blkid.DeviceInfo{device}, nil)

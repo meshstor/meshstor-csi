@@ -413,31 +413,22 @@ func pinArray() (*meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.
 // other way in (IntegrateEmptyPartitions sees only remote partitions), so the
 // join pins it itself. The remote c2 is left to IntegrateEmptyPartitions. The
 // join acts only when the pin seated the copy: AddPartitionsToMDDevice also
-// returns nil when it skips a partition. A local node that already holds the
-// column never takes it a second time.
+// returns nil when it skips a partition, as it does for a copy beside the
+// local node's own copy of the column.
 //
 //nolint:paralleltest // gomonkey patches global functions
 func TestInitiateReplaceMember_PinsALocalFreshCopyIntoAColumnWithRoom(t *testing.T) {
 	testCases := []struct {
-		name        string
-		seats       bool
-		holdsColumn bool
-		wantPins    int
-		wantActed   bool
+		name      string
+		seats     bool
+		wantActed bool
 	}{
-		{name: "a pin that seats the copy acts", seats: true, wantPins: 1, wantActed: true},
-		{name: "a pin that adds nothing does not act", seats: false, wantPins: 1, wantActed: false},
-		{name: "a local node that holds the column does not pin", seats: true, holdsColumn: true, wantPins: 0, wantActed: false},
+		{name: "a pin that seats the copy acts", seats: true, wantActed: true},
+		{name: "a pin that adds nothing does not act", seats: false, wantActed: false},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			volumeCR, mdDevice, deviceByName := pinArray()
-			if testCase.holdsColumn {
-				localB2 := deviceByName["b2"]
-				localB2.NVMEoFQualifiedName = "" // b2 becomes the local node's own column-2 copy
-				deviceByName["b2"] = localB2
-				volumeCR.Status.Partitions[2].NodeID = testNodeA
-			}
 			recorder := recordReplaceMember(t, deviceByName)
 			pinned := false
 			var pins []string // per AddPartitionsToMDDevice call: "local names | remote names"
@@ -470,8 +461,8 @@ func TestInitiateReplaceMember_PinsALocalFreshCopyIntoAColumnWithRoom(t *testing
 			if err != nil {
 				t.Fatalf("initiateReplaceMember() err = %v", err)
 			}
-			if len(pins) != testCase.wantPins || (testCase.wantPins == 1 && pins[0] != testLocalFresh+" | ") {
-				t.Fatalf("pinned adds %q (local | remote); want %d call(s) pinning only the local %s", pins, testCase.wantPins, testLocalFresh)
+			if len(pins) != 1 || pins[0] != testLocalFresh+" | " {
+				t.Fatalf("pinned adds %q (local | remote); want one call pinning only the local %s", pins, testLocalFresh)
 			}
 			if acted != testCase.wantActed || recorder.oldMember != "" {
 				t.Fatalf("acted=%v, --replace %q --with %q; want acted=%v and no --replace", acted, recorder.oldMember, recorder.newMember, testCase.wantActed)
