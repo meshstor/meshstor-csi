@@ -88,15 +88,18 @@ func patchHealProbe(t *testing.T, devices []blkid.DeviceInfo, slowMember string)
 	return recorder
 }
 
-// A heal set up before the resize — the new copy on node-c waits as an idle
-// spare to --replace node-b's WantReplacement member — starts in PhaseExpanding
-// as it does in PhaseSynced. Expansion pairs are same-node only, so this spare
-// can never be one, and AllMDMembersExpanded waits for the array to hold
-// exactly its members: holding the heal until the expansion ends never ends.
+// A heal set up before the resize — the new copy on node-c waits as a fresh
+// non-member (Created, no holder, blank superblock) to --replace node-b's
+// WantReplacement member — starts in PhaseExpanding as it does in
+// PhaseSynced. Expansion pairs are same-node only and the provider pass stages
+// nothing for a node whose entry is on its way out, so node-b's member can
+// leave only through this heal: holding the heal until the expansion ends
+// never ends.
 func TestProcessPartitionReplacement_HealStartsWhileExpanding(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	mdDevice := blkid.DeviceInfo{
-		Name: testMDName, MDAction: "idle", MDState: "active",
-		MDMembers: map[string]string{testPartition0n1: "in_sync", testPartition1n1: "in_sync", testPartition3n1: "idle-spare"},
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2,
+		MDMembers:     map[string]string{testPartition0n1: "in_sync", testPartition1n1: "in_sync"},
+		MDMemberSlots: map[string]int{testPartition0n1: 0, testPartition1n1: 1},
 	}
 	devices := []blkid.DeviceInfo{
 		{Name: testPartition0n1, Holders: []string{testMDName}, MDState: "in_sync", Slot: 0, Column: 1, PartitionUUID: healOwnerUUID, Size: expandGiB},
@@ -105,7 +108,7 @@ func TestProcessPartitionReplacement_HealStartsWhileExpanding(t *testing.T) { //
 			PartitionUUID: healMovedUUID, Size: expandGiB, NVMEoFQualifiedName: remoteNQNFrom(testNodeB),
 		},
 		{
-			Name: testPartition3n1, Holders: []string{testMDName}, MDState: "idle-spare", Slot: -1, Column: -1,
+			Name: testPartition3n1, Slot: -1, Column: -1,
 			PartitionUUID: healCopyUUID, Size: 2 * expandGiB, NVMEoFQualifiedName: remoteNQNFrom(testNodeC),
 		},
 	}
@@ -118,9 +121,10 @@ func TestProcessPartitionReplacement_HealStartsWhileExpanding(t *testing.T) { //
 			volumeCR := expandingVolume(phase, 2,
 				meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, PartitionUUID: healOwnerUUID, State: k8s.StateSynced, Size: expandQuantity(expandGiB)},
 				meshstorv1.MeshStorVolumePartition{NodeID: testNodeB, PartitionUUID: healMovedUUID, State: k8s.StateWantReplacement, Size: expandQuantity(expandGiB)},
-				meshstorv1.MeshStorVolumePartition{NodeID: testNodeC, PartitionUUID: healCopyUUID, State: k8s.StateIdleSpare, Size: expandQuantity(2 * expandGiB)},
+				meshstorv1.MeshStorVolumePartition{NodeID: testNodeC, PartitionUUID: healCopyUUID, State: k8s.StateCreated, Size: expandQuantity(2 * expandGiB)},
 			)
 			recorder := patchHealProbe(t, devices, "")
+			patchJoinMedia(t, nil)
 
 			err := ProcessPartitionReplacement(context.Background(), &k8s.Client{}, volumeCR, mdDevice, testNodeA, nodes)
 			if err != nil {

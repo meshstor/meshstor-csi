@@ -76,7 +76,7 @@ func ProcessPartitionReplacement(
 	// a pair that waits (rc=1, its new member not yet seen in the column)
 	// must hold the heals, or fail+remove could pick the new member.
 	if volumeCR.Status.Phase == k8s.PhaseExpanding {
-		old, _ := findExpansionReplacementPair(volumeCR, mdDevice, deviceByName)
+		old, _ := findExpansionReplacementPair(ctx, volumeCR, mdDevice, deviceByName, localNodeID)
 		if old != nil {
 			return initiateExpansionReplacement(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID)
 		}

@@ -450,21 +450,22 @@ func TestInitiateReplaceMember_UnknownSpareOwnerDefers(t *testing.T) { //nolint:
 // dispatch that keeps the co-location guard out of expansion's reach: while the
 // volume is PhaseExpanding, no replacement is in flight and an expansion pair
 // exists, the Probe goes to initiateExpansionReplacement (node-paired by
-// design, unguarded) and never to initiateReplaceMember — even with an idle
-// spare the latter would act on.
+// design, unguarded) and never to initiateReplaceMember — even with a fresh
+// copy the latter would act on.
 func TestProcessPartitionReplacement_ExpandingDispatchesToExpansionOnly(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	mdDevice := blkid.DeviceInfo{
 		Name: testMDName, MDAction: "idle", MDState: "active",
-		MDMembers: map[string]string{"a1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync, "a1s": blkid.MDMemberStateIdleSpare},
+		MDMembers: map[string]string{"a1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		"a1":  {Name: "a1", PartitionUUID: testColumn1AUUID, Slot: 0, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}},
 		"c1":  {Name: "c1", PartitionUUID: testColumn1CUUID, Slot: 1, Column: 1, MDState: mdraid.MemberStateInSync, Holders: []string{testMDName}, NVMEoFQualifiedName: remoteNQNFrom(testNodeC)},
-		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1, Holders: []string{testMDName}},
+		"a1s": {Name: "a1s", PartitionUUID: testColumn1SpareAUUID, Slot: -1, Column: -1},
 	}
 	volumeCR := replaceVolumeCR()
 	volumeCR.Status.Phase = k8s.PhaseExpanding
-	// The expansion pair: a1 undersized, a1s an at-target spare on a1's node.
+	// The expansion pair: a1 undersized, a1s an at-target fresh non-member on
+	// a1's node (no holder, blank superblock).
 	volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI)
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: testNodeA, PartitionUUID: testColumn1AUUID, State: k8s.StateSynced, Size: *resource.NewQuantity(1<<30, resource.BinarySI)},
@@ -472,6 +473,7 @@ func TestProcessPartitionReplacement_ExpandingDispatchesToExpansionOnly(t *testi
 		{NodeID: testNodeA, PartitionUUID: testColumn1SpareAUUID, State: k8s.StateCreated, Size: *resource.NewQuantity(2<<30, resource.BinarySI)},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
 
 	expansionCalls, replaceCalls := 0, 0
 	patches := gomonkey.ApplyFunc(initiateExpansionReplacement,
