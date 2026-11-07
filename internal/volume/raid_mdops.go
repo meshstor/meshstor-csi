@@ -184,7 +184,9 @@ func InterleaveMDPartitions(
 // Nothing is added unpinned, so no idle spare is left for md to seat
 // column-blind: a full column is left alone, and the
 // partition stays a non-member for the join step (initiateReplaceMember),
-// which takes it only through `--replace OLD --with NEW`. A partition that
+// which from replicaCount 2 takes it only through `--replace OLD --with NEW`
+// and at replicaCount 1 pins it once fail+remove has retired the column's old
+// copy. A partition that
 // turns out to hold this array's data (a re-stage's stale local) is
 // `--re-add`ed to its saved slot when that slot is free and inside its column,
 // whatever else the column syncs, so the bitmap completes it; `--re-add` fails

@@ -24,6 +24,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 // Fresh copies of the join tests besides d1: node-e's column-1 copy and the
@@ -599,6 +600,216 @@ func TestInitiateReplaceMember_WaitsForTheArrayOrTheColumnToSync(t *testing.T) {
 			}
 			if acted || recorder.oldMember != "" || len(recorder.states) != 0 {
 				t.Fatalf("acted=%v, --replace %q --with %q, states %v; want nothing joined", acted, recorder.oldMember, recorder.newMember, recorder.states)
+			}
+		})
+	}
+}
+
+// singleCopyArray is a replicaCount=1, stripeWidth=1 array after a move to
+// the local node: the one copy b1 (node-b, slot 0) is imported, the second
+// slot of the column is free, and the local node's fresh copy waits outside
+// with a Created entry.
+func singleCopyArray() (*meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.DeviceInfo) {
+	localFresh := blkid.DeviceInfo{
+		Name: testLocalFresh, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+		PartitionUUID: testColumn1AUUID, Slot: -1, Column: blkid.ColumnNone, Holders: nil,
+	}
+	deviceByName := deviceMap(
+		remoteMember("b1", testNodeB, testColumn1BUUID, 0, 1, mdraid.MemberStateInSync),
+		localFresh,
+	)
+	mdDevice := blkid.DeviceInfo{
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2,
+		MDMembers:     map[string]string{"b1": mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{"b1": 0},
+	}
+	volumeCR := replaceVolumeCR()
+	volumeCR.Name = "pvc-single-copy"
+	volumeCR.Spec.ReplicaCount = 1
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeB, PartitionUUID: testColumn1BUUID, State: k8s.StateSynced},
+		{NodeID: testNodeA, PartitionUUID: testColumn1AUUID, State: k8s.StateCreated},
+	}
+
+	return volumeCR, mdDevice, deviceByName
+}
+
+// patchSingleCopyPin stands in for the pinned add at replicaCount 1: it
+// counts the adds, checks each offers the local fresh copy alone at
+// replicaCount 1, reads reading as every partition's superblock, and shows
+// the copy with seatedHolders once an add ran: the array's name when the pin
+// seats it, nil when the add left it out.
+func patchSingleCopyPin(t *testing.T, reading blkid.MDSuperblock, seatedHolders []string) *int {
+	t.Helper()
+	pins := new(int)
+	patches := gomonkey.ApplyFunc(blkid.GetDeviceHolders, func(deviceName string, _ bool) []string {
+		if *pins > 0 && deviceName == testLocalFresh {
+			return seatedHolders
+		}
+
+		return nil
+	})
+	t.Cleanup(patches.Reset)
+	patches.ApplyMethod(reflect.TypeFor[*blkid.DeviceInfo](), "ExamineMDSuperblock",
+		func(*blkid.DeviceInfo, context.Context) (blkid.MDSuperblock, error) { return reading, nil })
+	patches.ApplyFunc(AddPartitionsToMDDevice, func(_ context.Context, _ string, _ string, _ string, replicaCount int, local []blkid.DeviceInfo, remote []blkid.DeviceInfo) error {
+		if replicaCount != 1 || len(local) != 1 || local[0].Name != testLocalFresh || len(remote) != 0 {
+			t.Errorf("pinned add at replicaCount %d of local %v, remote %v; want the local %s alone at replicaCount 1", replicaCount, local, remote, testLocalFresh)
+		}
+		*pins++
+
+		return nil
+	})
+
+	return pins
+}
+
+// At replicaCount 1 the join pins a local fresh copy into its column's free
+// slot like at any other replicaCount, a Missing entry's blank partition
+// included, but never one whose superblock holds a slot: that partition may
+// hold this array's data and stays with the revive. It refuses a copy itself
+// when this node already holds a copy of the column, as the add seats such a
+// copy on purpose there; a remote copy is the import pass's; and a full
+// column is never --replaced at replicaCount 1.
+//
+//nolint:paralleltest,funlen // gomonkey patches global functions; one case per join rule at replicaCount 1
+func TestInitiateReplaceMember_PinsALocalFreshCopyAtReplicaCountOne(t *testing.T) {
+	testCases := []struct {
+		name      string
+		arrange   func(volumeCR *meshstorv1.MeshStorVolume, mdDevice *blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo)
+		reading   blkid.MDSuperblock
+		wantPins  int
+		wantActed bool
+	}{
+		{
+			name:      "a column with room takes the copy",
+			arrange:   func(*meshstorv1.MeshStorVolume, *blkid.DeviceInfo, map[string]blkid.DeviceInfo) {},
+			wantPins:  1,
+			wantActed: true,
+		},
+		{
+			name: "a Missing entry's blank partition is pinned too",
+			arrange: func(volumeCR *meshstorv1.MeshStorVolume, _ *blkid.DeviceInfo, _ map[string]blkid.DeviceInfo) {
+				volumeCR.Status.Partitions[1].State = k8s.StateMissing
+			},
+			wantPins:  1,
+			wantActed: true,
+		},
+		{
+			name: "a Missing entry's partition with a slot in its superblock is left alone",
+			arrange: func(volumeCR *meshstorv1.MeshStorVolume, _ *blkid.DeviceInfo, _ map[string]blkid.DeviceInfo) {
+				volumeCR.Status.Partitions[1].State = k8s.StateMissing
+			},
+			reading: blkid.MDSuperblock{Events: 42, Role: "Active device 1", RaidDisks: 2, Copies: 2},
+		},
+		{
+			name: "a remote fresh copy in a column with room is left to the import pass",
+			arrange: func(volumeCR *meshstorv1.MeshStorVolume, _ *blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo) {
+				delete(deviceByName, testLocalFresh)
+				freshC1 := remoteMember("c1", testNodeC, testColumn1CUUID, -1, blkid.ColumnNone, "")
+				freshC1.Holders = nil
+				deviceByName["c1"] = freshC1
+				volumeCR.Status.Partitions[1] = meshstorv1.MeshStorVolumePartition{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateCreated}
+			},
+		},
+		{
+			name: "a remote fresh copy on a full column is not --replaced",
+			arrange: func(volumeCR *meshstorv1.MeshStorVolume, mdDevice *blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo) {
+				deviceByName[testLocalFresh] = blkid.DeviceInfo{
+					Name: testLocalFresh, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+					PartitionUUID: testColumn1AUUID, Slot: 1, Column: 1, Holders: []string{testMDName}, MDState: mdraid.MemberStateInSync,
+				}
+				mdDevice.MDMembers[testLocalFresh] = mdraid.MemberStateInSync
+				mdDevice.MDMemberSlots[testLocalFresh] = 1
+				volumeCR.Status.Partitions[1].State = k8s.StateSynced
+				freshC1 := remoteMember("c1", testNodeC, testColumn1CUUID, -1, blkid.ColumnNone, "")
+				freshC1.Holders = nil
+				deviceByName["c1"] = freshC1
+				volumeCR.Status.Partitions = append(volumeCR.Status.Partitions,
+					meshstorv1.MeshStorVolumePartition{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateCreated})
+			},
+		},
+		{
+			name: "a copy beside this node's own member is refused",
+			arrange: func(volumeCR *meshstorv1.MeshStorVolume, mdDevice *blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo) {
+				// The local node holds the column; the fresh copy is a second local one.
+				delete(deviceByName, "b1")
+				deviceByName["nvme0n1p1"] = blkid.DeviceInfo{
+					Name: "nvme0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+					PartitionUUID: testColumn1BUUID, Slot: 0, Column: 1, Holders: []string{testMDName}, MDState: mdraid.MemberStateInSync,
+				}
+				mdDevice.MDMembers = map[string]string{"nvme0n1p1": mdraid.MemberStateInSync}
+				mdDevice.MDMemberSlots = map[string]int{"nvme0n1p1": 0}
+				volumeCR.Status.Partitions[0].NodeID = testNodeA
+			},
+		},
+		{
+			name: "a full column is not --replaced",
+			arrange: func(volumeCR *meshstorv1.MeshStorVolume, mdDevice *blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo) {
+				deviceByName["c1"] = remoteMember("c1", testNodeC, testColumn1CUUID, 1, 1, mdraid.MemberStateInSync)
+				mdDevice.MDMembers["c1"] = mdraid.MemberStateInSync
+				mdDevice.MDMemberSlots["c1"] = 1
+				volumeCR.Status.Partitions = append(volumeCR.Status.Partitions,
+					meshstorv1.MeshStorVolumePartition{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateSynced})
+			},
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR, mdDevice, deviceByName := singleCopyArray()
+			testCase.arrange(volumeCR, &mdDevice, deviceByName)
+			recorder := recordReplaceMember(t, deviceByName)
+			pins := patchSingleCopyPin(t, testCase.reading, []string{testMDName})
+
+			acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+			if err != nil {
+				t.Fatalf("initiateReplaceMember() err = %v", err)
+			}
+			if *pins != testCase.wantPins || acted != testCase.wantActed || recorder.oldMember != "" {
+				t.Fatalf("pins=%d acted=%v --replace %q --with %q; want pins=%d acted=%v and no --replace",
+					*pins, acted, recorder.oldMember, recorder.newMember, testCase.wantPins, testCase.wantActed)
+			}
+		})
+	}
+}
+
+// At replicaCount 1 a fresh local copy, however long it has waited, is pinned
+// by the join on an idle Probe: it is neither left to the orphan revival's
+// memberMissingTimeout nor retired. A pin that seats nothing does not end the
+// Probe: the dispatcher goes on, and a copy younger than memberMissingTimeout
+// is touched by nothing else.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestProcessPartitionReplacement_PinsALocalFreshCopyAtReplicaCountOne(t *testing.T) {
+	testCases := []struct {
+		name          string
+		age           time.Duration
+		seatedHolders []string
+	}{
+		{name: "a copy past the orphan timeout is pinned before the revival wipes it", age: time.Hour, seatedHolders: []string{testMDName}},
+		{name: "a pin that seats nothing lets the Probe go on", age: time.Minute},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR, mdDevice, deviceByName := singleCopyArray()
+			written := metav1.NewTime(time.Now().Add(-testCase.age))
+			volumeCR.Status.Partitions[1].UpdatedAt = &written
+			recorder := recordReplaceMember(t, deviceByName)
+			pins := patchSingleCopyPin(t, blkid.MDSuperblock{}, testCase.seatedHolders)
+			patches := gomonkey.ApplyFunc(goparted.ZeroSuperblock, func(_ context.Context, partitionName string, _ string) error {
+				t.Errorf("the orphan revival wiped %s; the join must take the copy first", partitionName)
+
+				return nil
+			})
+			t.Cleanup(patches.Reset)
+
+			err := ProcessPartitionReplacement(context.Background(), &k8s.Client{}, volumeCR, mdDevice, testNodeA, nil)
+			if err != nil {
+				t.Fatalf("ProcessPartitionReplacement() err = %v", err)
+			}
+			if *pins != 1 || recorder.oldMember != "" || len(recorder.states) != 0 {
+				t.Fatalf("pins=%d, --replace %q --with %q, states %v; want one pinned add, no --replace and no entry written",
+					*pins, recorder.oldMember, recorder.newMember, recorder.states)
 			}
 		})
 	}

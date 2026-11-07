@@ -82,13 +82,14 @@ func ProcessPartitionReplacement(
 		}
 	}
 
-	// No replacement in progress — at replicaCount >= 2, join a fresh copy
-	// first, so one that waited out another rebuild is used, not retired.
-	if volumeCR.Spec.ReplicaCount >= 2 { //nolint:mnd // from replicaCount 2 each column has a second copy
-		joined, err := initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, nodes)
-		if joined || err != nil {
-			return err
-		}
+	// No replacement in progress — join a fresh copy first, so one that
+	// waited out another rebuild is used, not retired. At replicaCount 1 the
+	// join only pins a local copy into its column's free slot, on the Probe
+	// after the copy turns fresh; left to the orphan revival below, a Created
+	// copy would wait out memberMissingTimeout.
+	joined, err := initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, localNodeID, nodes)
+	if joined || err != nil {
+		return err
 	}
 
 	// Retire CR-only orphans after the join, so that retire never sees a
@@ -706,14 +707,18 @@ func matchExpansionMember(
 	return ""
 }
 
-// initiateReplaceMember is the join step for replicaCount >= 2: it takes at
-// most one fresh non-member copy into the array per Probe. A full mirror
-// column takes it only through `mdadm --replace OLD --with NEW`, which the fork
-// mdadm runs inside one freeze (mark OLD, add NEW, pin NEW into OLD's slot), so
-// the column keeps its redundancy during the copy and no idle spare is left for
+// initiateReplaceMember is the join step: it takes at most one fresh
+// non-member copy into the array per Probe. A full mirror column takes it
+// only through `mdadm --replace OLD --with NEW`, which the fork mdadm runs
+// inside one freeze (mark OLD, add NEW, pin NEW into OLD's slot), so the
+// column keeps its redundancy during the copy and no idle spare is left for
 // md to seat column-blind. A local copy whose column has a free slot is offered
-// to the pinned add instead, which keeps it out beside the local node's own
-// copy of the column; a remote one is left to IntegrateEmptyPartitions.
+// to the pinned add instead, which from replicaCount 2 keeps it out beside the
+// local node's own copy of the column; a remote one is left to
+// IntegrateEmptyPartitions. At replicaCount 1 only the pinned add runs, and
+// the join refuses a copy beside its own node's member itself, since there the
+// add seats one on purpose: a full column at replicaCount 1 is a relocation or
+// resize in flight, which fail+remove settles.
 //
 // NEW is the device its CR entry (Created, Missing or Spare) names on the
 // entry's node, judged by isJoinableFreshPartition. OLD is the member of
@@ -758,6 +763,7 @@ func initiateReplaceMember(
 	}
 	syncing := syncingColumns(mdDevice)
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.Name)
+	singleCopy := volumeCR.Spec.ReplicaCount == 1 //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
 
 	deviceNames := slices.Sorted(maps.Keys(deviceByName))
 	for _, entry := range volumeCR.Status.Partitions {
@@ -804,6 +810,17 @@ func initiateReplaceMember(
 			if owner != localNodeID {
 				continue
 			}
+			// From replicaCount 2 the add leaves a copy beside its own node's
+			// copy of the column out; at replicaCount 1 it seats one there on
+			// purpose, for the resize, so the resize's bigger partition and any
+			// second local copy of a column are refused here. The check skips a
+			// member the scan did not resolve; the add then finds no in_sync
+			// source in that column and refuses the pin.
+			if singleCopy && nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, localNodeID, yy, "", "") {
+				csilog.LogInfoS(ctx, "not pinning the local fresh copy: this node already holds a copy of its column", "partition", niceName, "column", yy)
+
+				continue
+			}
 			err := AddPartitionsToMDDevice(ctx, localNodeID, mdDeviceUUID, mdDevice.Name, volumeCR.Spec.ReplicaCount, []blkid.DeviceInfo{device}, nil)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to pin a local fresh copy into its mirror column", "partition", niceName, "column", yy)
@@ -815,6 +832,16 @@ func initiateReplaceMember(
 				return true, nil
 			}
 			csilog.LogInfoS(ctx, "local fresh copy was not pinned this Probe", "partition", niceName, "column", yy)
+
+			continue
+		}
+		// A full column at replicaCount 1 holds the two copies of a relocation
+		// or resize in flight, and fail+remove retires the old one. No
+		// --replace may start there: a Replacing entry at replicaCount 1 is
+		// completed by fail+remove, which would fail OLD while NEW's copy is
+		// still syncing.
+		if singleCopy {
+			csilog.LogInfoS(ctx, "not joining: the column is full, and replicaCount 1 fills it through fail+remove, not --replace", "partition", niceName, "column", yy)
 
 			continue
 		}
@@ -1228,12 +1255,14 @@ func findRevivableHostOrphan(
 // not a kernel member) whose physical partition still exists on disk and whose column
 // (YY, decoded from the PartitionUUID) has no in-array local member, zeroes the
 // partition's stale superblock, offers it to AddPartitionsToMDDevice and records
-// the entry Created. There is no idle spare: the add pins only into a column with
-// room (replicaCount 1); on a full column it adds nothing, and the join step
-// (initiateReplaceMember) consumes the now-blank partition on the next Probe with
-// a slot-targeted --replace --with, which keeps the old member until the new
-// copy is in_sync. On rc>=2 an orphan that is already fresh belongs to the join,
-// so it is neither zeroed nor written here.
+// the entry Created. There is no idle spare: the add pins only into a column
+// with room; on a full column it adds nothing, and the join step
+// (initiateReplaceMember) takes the now-blank partition on a later Probe,
+// pinned once the column has room or, from replicaCount 2, by a slot-targeted
+// --replace --with, which keeps the old member until the new copy is in_sync.
+// From replicaCount 2 an orphan that is already fresh belongs to the join, so
+// it is neither zeroed nor written here; at replicaCount 1 the join pins such
+// a copy earlier in the Probe, and the revive takes the one it did not seat.
 //
 // Data safety: the array holds its full in-sync complement (caller's gate), so the
 // orphan is surplus and zeroing it cannot lose data; redundancy never drops below
@@ -1315,9 +1344,9 @@ func reviveHostLocalOrphan(
 
 // zeroAndPinPartition wipes a partition's stale superblock and offers it to the MD
 // array, returning true once both steps have returned nil. The add pins only into
-// a column with room (replicaCount 1); on a full rc>=2 column it adds nothing and
-// returns nil, and the join step takes the blank partition on the next Probe. The
-// caller decides from the live holders whether the partition actually joined.
+// a column with room; on a full column it adds nothing and returns nil, and the
+// join step takes the blank partition on a later Probe. The caller decides from
+// the live holders whether the partition actually joined.
 func zeroAndPinPartition(ctx context.Context, localNodeID, mdDeviceName, mdDeviceUUID string, replicaCount int, device blkid.DeviceInfo) bool {
 	err := goparted.ZeroSuperblock(ctx, device.Name, device.ParentName)
 	if err != nil {

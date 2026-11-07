@@ -3089,9 +3089,10 @@ func TestReviveHostLocalOrphan_PinnedStaleCreatedOrphanActs(t *testing.T) {
 	}
 }
 
-// rc=1 has no join step: a blank orphan is still zeroed and pinned by the
-// revive, or it would never be re-pinned. The orphan has no holder until the
-// add seats it.
+// rc=1: the join pins a blank copy first, but one it does not consider (an
+// entry past Created, or a pin it could not make) is still zeroed and pinned
+// by the revive, or it would never be re-pinned. The orphan has no holder
+// until the add seats it.
 //
 //nolint:paralleltest // gomonkey patches global functions
 func TestReviveHostLocalOrphan_PinsABlankOrphanAtReplicaCountOne(t *testing.T) {
