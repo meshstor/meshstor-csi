@@ -679,75 +679,79 @@ func collectMirrorDivergences(devices []blkid.DeviceInfo, mdDeviceName string, w
 	return diverged
 }
 
-// UpdateVolumeNodeLabels re-fetches the volume CR and updates the node labels based on its partitions.
-// It fetches the latest CR to avoid conflicts from concurrent updates to the status subresource.
+// UpdateVolumeNodeLabels sets the volume CR's node labels from its
+// partitions. Other writers update the CR's status at any time, such as a
+// provider node carving its requested partition: the read, the label
+// computation and the update run inside one RetryOnConflict closure, so a
+// write landing between the read and the update re-reads the CR and
+// recomputes the labels from it instead of failing the caller. The passed-in
+// volumeCR names the volume; its contents may be stale.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 func (c *Client) UpdateVolumeNodeLabels(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 ) error {
-	// Re-fetch the CR to get the latest ResourceVersion. The passed-in volumeCR
-	// may be stale after a preceding status subresource update or concurrent
-	// modifications by other nodes.
-	volumeCR, err := c.GetVolume(ctx, volumeCR.Name)
-	if err != nil {
-		return fmt.Errorf("failed to get fresh volume CR: %w", err)
-	}
-
-	if volumeCR.Labels == nil {
-		volumeCR.Labels = make(map[string]string)
-	}
-
-	for label := range volumeCR.Labels {
-		if !strings.HasPrefix(label, NodeLabelPrefix) {
-			continue
-		}
-		delete(volumeCR.Labels, label)
-	}
-
-	if volumeCR.Status.NodeName != "" {
-		label, err := GetNodeLabelFromName(volumeCR.Status.NodeName)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest, err := c.GetVolume(ctx, volumeCR.Name)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to get fresh volume CR: %w", err)
 		}
-		volumeCR.Labels[label] = ""
-	}
 
-	// With StripeWidth > 1, a node can have multiple partitions. Record each
-	// partition by the 4-char random XXXX fragment of its UUID (777777YY-XXXX-...),
-	// joined with ".." -- compact enough that the value never approaches the
-	// Kubernetes 63-char label limit. Skip partitions with no fragment: a remote
-	// replica starts life as a Requested partition with an empty PartitionUUID,
-	// and joining empties would yield ".." (or a leading/trailing ".."), which the
-	// apiserver rejects as a label value. The node still gets a registered key
-	// (possibly with an empty value) so reconciler discovery -- which keys off the
-	// label key, not its value -- finds the volume even before any partition UUID
-	// is known.
-	nodePartitionFragments := make(map[string][]string)
-	for _, partition := range volumeCR.Status.Partitions {
-		_, registered := nodePartitionFragments[partition.NodeID]
-		if !registered {
-			nodePartitionFragments[partition.NodeID] = nil
+		if latest.Labels == nil {
+			latest.Labels = make(map[string]string)
 		}
-		fragment := volumeid.PartitionUUIDFragment(partition.PartitionUUID)
-		if fragment == "" {
-			continue
-		}
-		nodePartitionFragments[partition.NodeID] = append(nodePartitionFragments[partition.NodeID], fragment)
-	}
-	for nodeName, fragments := range nodePartitionFragments {
-		label, err := GetNodeLabelFromName(nodeName)
-		if err != nil {
-			return err
-		}
-		value := strings.Join(fragments, "..")
-		if len(value) > maxLabelValueLength {
-			value = value[:maxLabelValueLength]
-		}
-		volumeCR.Labels[label] = value
-	}
 
-	return c.inner.Update(ctx, volumeCR)
+		for label := range latest.Labels {
+			if !strings.HasPrefix(label, NodeLabelPrefix) {
+				continue
+			}
+			delete(latest.Labels, label)
+		}
+
+		if latest.Status.NodeName != "" {
+			label, err := GetNodeLabelFromName(latest.Status.NodeName)
+			if err != nil {
+				return err
+			}
+			latest.Labels[label] = ""
+		}
+
+		// With StripeWidth > 1, a node can have multiple partitions. Record each
+		// partition by the 4-char random XXXX fragment of its UUID (777777YY-XXXX-...),
+		// joined with ".." -- compact enough that the value never approaches the
+		// Kubernetes 63-char label limit. Skip partitions with no fragment: a remote
+		// replica starts life as a Requested partition with an empty PartitionUUID,
+		// and joining empties would yield ".." (or a leading/trailing ".."), which the
+		// apiserver rejects as a label value. The node still gets a registered key
+		// (possibly with an empty value) so reconciler discovery -- which keys off the
+		// label key, not its value -- finds the volume even before any partition UUID
+		// is known.
+		nodePartitionFragments := make(map[string][]string)
+		for _, partition := range latest.Status.Partitions {
+			_, registered := nodePartitionFragments[partition.NodeID]
+			if !registered {
+				nodePartitionFragments[partition.NodeID] = nil
+			}
+			fragment := volumeid.PartitionUUIDFragment(partition.PartitionUUID)
+			if fragment == "" {
+				continue
+			}
+			nodePartitionFragments[partition.NodeID] = append(nodePartitionFragments[partition.NodeID], fragment)
+		}
+		for nodeName, fragments := range nodePartitionFragments {
+			label, err := GetNodeLabelFromName(nodeName)
+			if err != nil {
+				return err
+			}
+			value := strings.Join(fragments, "..")
+			if len(value) > maxLabelValueLength {
+				value = value[:maxLabelValueLength]
+			}
+			latest.Labels[label] = value
+		}
+
+		return c.inner.Update(ctx, latest)
+	})
 }
 
 // UpdateVolumeLocalPartition upserts a partition entry for the local node.

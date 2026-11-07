@@ -790,6 +790,42 @@ func TestUpdateVolumeNodeLabels_StripeWidth2(t *testing.T) {
 	assert.Empty(t, value, "remote node has no partition UUID yet, so its value is empty")
 }
 
+// A status write lands between the label update's read and its update: the
+// remote node carves its requested partition. The update must not fail the
+// caller with a conflict, and the labels must come from the CR as it is after
+// that write.
+func TestUpdateVolumeNodeLabels_RetriesAWriteBetweenReadAndUpdate(t *testing.T) {
+	t.Parallel()
+	vol := makeVolume(
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, PartitionUUID: "77777701-00e5-4ae6-b0b2-3b7e1ddd7c36", NVMEoFNamespaceID: 1, State: k8s.StateCreated},
+		meshstorv1.MeshStorVolumePartition{NodeID: "node-b", NVMEoFNamespaceID: 2, State: k8s.StateRequested},
+	)
+	vol.Status.NodeName = testNodeA
+	raced := false
+	funcs := interceptor.Funcs{
+		Update: func(ctx context.Context, inner client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if !raced {
+				raced = true
+				carved := &meshstorv1.MeshStorVolume{}
+				require.NoError(t, inner.Get(ctx, client.ObjectKey{Name: testVolumeName}, carved))
+				carved.Status.Partitions[1].PartitionUUID = "77777701-c4f2-4ae6-b0b2-3b7e1ddd7c36"
+				carved.Status.Partitions[1].State = k8s.StateCreated
+				require.NoError(t, inner.Status().Update(ctx, carved))
+			}
+
+			return inner.Update(ctx, obj, opts...)
+		},
+	}
+	cli := newFakeClientWithObjects(t, funcs, vol)
+
+	err := cli.UpdateVolumeNodeLabels(context.Background(), vol)
+	require.NoError(t, err)
+
+	remoteKey, err := k8s.GetNodeLabelFromName("node-b")
+	require.NoError(t, err)
+	assert.Equal(t, "c4f2", getVolume(t, cli).Labels[remoteKey], "the labels are computed from the CR read after the write")
+}
+
 func TestFilterObservedPartitions_DropsReplacingAndDeleting(t *testing.T) {
 	t.Parallel()
 	observed := []meshstorv1.MeshStorVolumePartition{
