@@ -29,6 +29,10 @@ const (
 	// column1SpareUUID names a second partition of column 1: the bigger one a
 	// resize stages beside the column's member on the same node.
 	column1SpareUUID = "77777701-bbbb-44a4-9b2a-07d927c803a7"
+	// column2SecondUUID names another node's partition of column 2.
+	column2SecondUUID = "77777702-bbbb-44a4-9b2a-07d927c803a7"
+	// addTestOtherRemoteNQN names a partition imported from node ms-05-06.
+	addTestOtherRemoteNQN = blkid.NVMEoFSubsystemPrefix + ":tcp:ms-05-06:" + addTestNodeID
 )
 
 // addCall is one mdadm add the seat issued.
@@ -455,6 +459,43 @@ func TestReAddPartitionsToMDDevice_RefusesMemberItsColumnCannotTake(t *testing.T
 	}
 }
 
+// TestReAddPartitionsToMDDevice_ReAddsButNeverPinsBesideASyncingMember: a
+// reconnected member whose column (replicaCount 3) still rebuilds another
+// member goes back to its free saved slot by --re-add, which the bitmap
+// completes, but is not pinned into the column's other free slot for a full
+// rebuild: a column rebuilds one copy at a time.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_ReAddsButNeverPinsBesideASyncingMember(t *testing.T) {
+	cases := []struct {
+		name string
+		role string
+		want []addCall
+	}{
+		{name: "saved slot free", role: "Active device 5", want: []addCall{{path: "/dev/nvme2n1", reAdd: true, slot: -1}}},
+		{name: "saved slot taken", role: "Active device 4"}, // slot 4 is held by the rebuilding nvme9n1; slot 5 is free
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+			readings := map[string]blkid.MDSuperblock{"nvme2n1": {Events: 42, Role: testCase.role, RaidDisks: 6, Copies: 3}}
+			view := tripleCopyView("", member)
+			view[0].MDAction = mdraid.MDActionRecover
+			view[0].MDMembers["nvme9n1"] = mdraid.MemberStateSpare // column 2's second member, still rebuilding
+			view[0].MDMemberSlots["nvme9n1"] = 4
+			fixture := patchSeat(t, view, nil, readings)
+
+			err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+			if err != nil {
+				t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+			}
+			if !slices.Equal(fixture.adds, testCase.want) {
+				t.Fatalf("adds = %+v, want %+v (a --re-add goes through beside a syncing member, a pin waits)", fixture.adds, testCase.want)
+			}
+		})
+	}
+}
+
 // TestReAddPartitionsToMDDevice_SkipsBrokenArray verifies nothing is added to
 // a broken array. md keeps the in_sync flag on a column's last member when it
 // fails, so the column still shows a member to rebuild from, but the array
@@ -773,5 +814,121 @@ func TestAddPartitionsToMDDevice_RefusesFreshPinBesideItsNodesCopy(t *testing.T)
 				t.Fatalf("adds = %+v, want %+v (from replicaCount 2 a fresh partition stays out beside its node's copy of the column)", fixture.adds, testCase.want)
 			}
 		})
+	}
+}
+
+// tripleCopyView is the fresh scan of a replicaCount=3, stripeWidth=2 array
+// (six slots, three per column) whose only members are in_sync: nvme0n1p1 at
+// slot 0 (column 1) and nvme0n1p2 at slot 3 (column 2), so slots 1 and 2 are
+// column 1's free slots and 4 and 5 column 2's. memberNQN puts both members
+// on node ms-03-04; "" keeps them on this node. The candidates follow.
+func tripleCopyView(memberNQN string, candidates ...blkid.DeviceInfo) []blkid.DeviceInfo {
+	array := blkid.DeviceInfo{
+		Name: addTestMDName, DeviceType: blkid.TypeMD10, MDUUID: addTestMDUUID,
+		MDState: mdraid.MDArrayStateActive, MDAction: mdraid.MDActionIdle, MDRaidDisks: 6, MDCopies: 3,
+		MDMembers:     map[string]string{"nvme0n1p1": mdraid.MemberStateInSync, "nvme0n1p2": mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme0n1p2": 3},
+	}
+	members := []blkid.DeviceInfo{
+		{Name: "nvme0n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID, Column: 1, Slot: 0, Holders: []string{addTestMDName}, NVMEoFQualifiedName: memberNQN},
+		{Name: "nvme0n1p2", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, Column: 2, Slot: 3, Holders: []string{addTestMDName}, NVMEoFQualifiedName: memberNQN},
+	}
+
+	return slices.Concat([]blkid.DeviceInfo{array}, members, candidates)
+}
+
+// TestAddPartitionsToMDDevice_PinsOnlyIntoAColumnWithNoMemberSyncing: a
+// mirror column rebuilds one copy at a time. Column 1's second member is
+// still rebuilding, so column 1's fresh partition waits for a later call,
+// while column 2's fresh partition is pinned beside the running recovery.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_PinsOnlyIntoAColumnWithNoMemberSyncing(t *testing.T) {
+	column1 := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column1UUID, NVMEoFQualifiedName: addTestRemoteNQN}
+	column2 := blkid.DeviceInfo{Name: "nvme3n1", PartitionUUID: column2UUID, NVMEoFQualifiedName: addTestRemoteNQN}
+	view := tripleCopyView("", column1, column2)
+	view[0].MDAction = mdraid.MDActionRecover
+	view[0].MDMembers["nvme8n1"] = mdraid.MemberStateSpare // column 1's second member, still rebuilding
+	view[0].MDMemberSlots["nvme8n1"] = 1
+	fixture := patchSeat(t, view, nil, nil)
+
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 3, nil, []blkid.DeviceInfo{column1, column2})
+	if err != nil {
+		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+	}
+
+	want := []addCall{{path: "/dev/nvme3n1", reAdd: false, slot: 4}}
+	if !slices.Equal(fixture.adds, want) {
+		t.Fatalf("adds = %+v, want %+v (column 1 still syncs a member; column 2 takes its partition)", fixture.adds, want)
+	}
+}
+
+// TestAddPartitionsToMDDevice_PinsOneFreshPartitionPerColumnPerCall: two
+// fresh partitions of one column, from two nodes, arrive in one call while
+// the column has two free slots. Only the first is pinned; the second would
+// be a second copy syncing in the column, and waits for a later call.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_PinsOneFreshPartitionPerColumnPerCall(t *testing.T) {
+	first := blkid.DeviceInfo{Name: "nvme3n1", PartitionUUID: column2UUID, NVMEoFQualifiedName: addTestRemoteNQN}
+	second := blkid.DeviceInfo{Name: "nvme4n1", PartitionUUID: column2SecondUUID, NVMEoFQualifiedName: addTestOtherRemoteNQN}
+	fixture := patchSeat(t, tripleCopyView("", first, second), nil, nil)
+
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 3, nil, []blkid.DeviceInfo{first, second})
+	if err != nil {
+		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+	}
+
+	want := []addCall{{path: "/dev/nvme3n1", reAdd: false, slot: 4}}
+	if !slices.Equal(fixture.adds, want) {
+		t.Fatalf("adds = %+v, want %+v (one fresh partition per column per call)", fixture.adds, want)
+	}
+}
+
+// TestAddPartitionsToMDDevice_ReAddsBesideASyncingMember: a stale partition
+// whose saved slot is free in its column goes back by --re-add even while the
+// column still syncs another member: the bitmap completes it, and holding it
+// would keep data out for nothing.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_ReAddsBesideASyncingMember(t *testing.T) {
+	stale := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1SpareUUID, MDUUID: addTestMDUUID}
+	readings := map[string]blkid.MDSuperblock{"nvme1n1p1": {Events: 42, Role: "Active device 2", RaidDisks: 6, Copies: 3}}
+	view := tripleCopyView(addTestRemoteNQN, stale)
+	view[0].MDAction = mdraid.MDActionRecover
+	view[0].MDMembers["nvme8n1"] = mdraid.MemberStateSpare // column 1's second member, still rebuilding
+	view[0].MDMemberSlots["nvme8n1"] = 1
+	fixture := patchSeat(t, view, nil, readings)
+
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 3, []blkid.DeviceInfo{stale}, nil)
+	if err != nil {
+		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+	}
+
+	want := []addCall{{path: "/dev/nvme1n1p1", reAdd: true, slot: -1}}
+	if !slices.Equal(fixture.adds, want) {
+		t.Fatalf("adds = %+v, want %+v (a --re-add is not held by the column's running sync)", fixture.adds, want)
+	}
+}
+
+// TestAddPartitionsToMDDevice_ReAddCountsForTheFreshPinsAfterIt: the stale
+// partition's --re-add starts the column's one sync, so the fresh partition
+// of the same column that follows it in the call is not pinned.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_ReAddCountsForTheFreshPinsAfterIt(t *testing.T) {
+	stale := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1SpareUUID, MDUUID: addTestMDUUID}
+	fresh := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column1UUID, NVMEoFQualifiedName: addTestOtherRemoteNQN}
+	readings := map[string]blkid.MDSuperblock{"nvme1n1p1": {Events: 42, Role: "Active device 1", RaidDisks: 6, Copies: 3}}
+	fixture := patchSeat(t, tripleCopyView(addTestRemoteNQN, stale, fresh), nil, readings)
+
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 3, []blkid.DeviceInfo{stale}, []blkid.DeviceInfo{fresh})
+	if err != nil {
+		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+	}
+
+	want := []addCall{{path: "/dev/nvme1n1p1", reAdd: true, slot: -1}}
+	if !slices.Equal(fixture.adds, want) {
+		t.Fatalf("adds = %+v, want %+v (the re-add is the column's one sync this call)", fixture.adds, want)
 	}
 }

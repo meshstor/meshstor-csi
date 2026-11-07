@@ -177,25 +177,28 @@ func InterleaveMDPartitions(
 // add could put a column-2 partition into column 1: two copies of one column
 // on one node, none of the other, while the CR read a complete copy. Each
 // partition is therefore pinned (`--add --slot N`) into a free slot of the
-// column its partition UUID names, and only while that column keeps an
-// in_sync member to rebuild from. Nothing is added unpinned, so no idle spare
-// is left for md to seat column-blind: a full column is left alone, and the
+// column its partition UUID names, only while that column keeps an in_sync
+// member to rebuild from, and one per column at a time: a column that still
+// syncs a member (a rebuild or a replacement copy), or that took a pin or a
+// re-add earlier in the call, takes no fresh partition until a later call.
+// Nothing is added unpinned, so no idle spare is left for md to seat
+// column-blind: a full column is left alone, and the
 // partition stays a non-member for the join step (initiateReplaceMember),
 // which takes it only through `--replace OLD --with NEW`. A partition that
 // turns out to hold this array's data (a re-stage's stale local) is
 // `--re-add`ed to its saved slot when that slot is free and inside its column,
-// so the bitmap completes it; `--re-add` fails closed where `--add` would fall
-// through to a fresh add. Any other slot is a full rebuild, and the kernel
-// would seat a re-add whose slot is taken in the lowest free slot of the
-// whole array, so such a partition is pinned into a free slot of its own
-// column like a fresh one, unless the running array may be behind it or its
-// node already holds a copy of that column (two copies of one mirror on one
-// node). From replicaCount 2 a fresh partition beside its own node's copy stays
-// out as well: a resize stages the bigger partition next to the member it will
-// replace, and the slot another node's loss frees is for a node without a copy.
-// At replicaCount 1 the resize adds it beside its member on purpose, and
-// fail+remove then retires the undersized one. Anything refused is left for a
-// later call or the revive.
+// whatever else the column syncs, so the bitmap completes it; `--re-add` fails
+// closed where `--add` would fall through to a fresh add. Any other slot is a
+// full rebuild, and the kernel would seat a re-add whose slot is taken in the
+// lowest free slot of the whole array, so such a partition is pinned into a
+// free slot of its own column like a fresh one, unless the running array may
+// be behind it or its node already holds a copy of that column (two copies of
+// one mirror on one node). From replicaCount 2 a fresh partition beside its
+// own node's copy stays out as well: a resize stages the bigger partition next
+// to the member it will replace, and the slot another node's loss frees is for
+// a node without a copy. At replicaCount 1 the resize adds it beside its
+// member on purpose, and fail+remove then retires the undersized one. Anything
+// refused is left for a later call or the revive.
 //
 //nolint:gocognit,gocyclo,funlen // one refusal per branch
 func AddPartitionsToMDDevice(
@@ -235,13 +238,14 @@ func AddPartitionsToMDDevice(
 	holed := LowestMissingSlot(mdDevice, mdDevice.MDRaidDisks) >= 0
 	// mdadm pins only into a frozen array. A resync cannot be frozen, so wait
 	// for it; a recovery can (it is paused around the pin and then resumes).
-	if holed && mdraid.IsDeviceSyncInProgress(mdDevice) && mdDevice.MDAction != "recover" {
+	if holed && mdraid.IsDeviceSyncInProgress(mdDevice) && mdDevice.MDAction != mdraid.MDActionRecover {
 		csilog.LogInfoS(ctx, "array is syncing; not pinning partitions into it this call", "mdDevice", mdDeviceName, "syncAction", mdDevice.MDAction)
 
 		return nil
 	}
 	stripeWidth := mdDevice.MDRaidDisks / mdDevice.MDCopies
 	survivors := presentColumnsCount(mdDevice, deviceByName, stripeWidth)
+	syncing := syncingColumns(mdDevice)
 	busy := make(map[int]bool, mdDevice.MDRaidDisks)
 	for _, slot := range mdDevice.MDMemberSlots {
 		busy[slot] = true
@@ -280,6 +284,7 @@ func AddPartitionsToMDDevice(
 				continue
 			}
 			busy[savedSlot] = true
+			syncing[yy] = true
 			csilog.LogInfoS(ctx, "re-added stale partition to MD device", "partition", niceName, "mdDevice", mdDeviceName, "slot", savedSlot)
 
 			continue
@@ -308,6 +313,13 @@ func AddPartitionsToMDDevice(
 
 			continue
 		}
+		// One syncing member per mirror column at a time. The --re-add above is
+		// not held by it, but counts for the fresh pins after it.
+		if syncing[yy] {
+			csilog.LogInfoS(ctx, "partition's mirror column already syncs a member; not adding this call", "partition", niceName, "column", yy)
+
+			continue
+		}
 		slot := columnFreeSlot(mdDevice, yy, busy)
 		if slot < 0 {
 			csilog.LogInfoS(ctx, "partition's mirror column has no free slot; not adding this call", "partition", niceName, "column", yy)
@@ -333,6 +345,7 @@ func AddPartitionsToMDDevice(
 		if err != nil {
 			return err
 		}
+		syncing[yy] = true
 		csilog.LogInfoS(ctx, "added partition to MD device", "partition", niceName, "mdDevice", mdDeviceName, "slot", slot)
 	}
 
@@ -350,11 +363,13 @@ func AddPartitionsToMDDevice(
 // kernel seats the member in the lowest free slot of the whole array, which
 // may lie in another mirror column. Such a member is therefore pinned with
 // `mdadm --add --slot` into a free slot of its own column while that column
-// keeps an in_sync member to rebuild from; the caller has already queued a
-// member the running array is behind for reassembly, so the rebuild discards
-// only a stale copy. A member mdadm refuses, or whose column has no free slot
-// or no in_sync member, stays out: it is tried again on later calls and
-// retired once the array is fully synced.
+// keeps an in_sync member to rebuild from and syncs no other member (a column
+// rebuilds one copy at a time; the `--re-add` is not held by that); the caller
+// has already queued a member the running array is behind for reassembly, so
+// the rebuild discards only a stale copy. A member mdadm refuses, or whose
+// column has no free slot, no in_sync member or a member still syncing, stays
+// out: it is tried again on later calls and retired once the array is fully
+// synced.
 //
 //nolint:gocognit,gocyclo,funlen // one refusal per branch
 func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUUID string, mdDeviceName string, partitions []blkid.DeviceInfo) error {
@@ -387,6 +402,7 @@ func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDevice
 	}
 	stripeWidth := mdDevice.MDRaidDisks / mdDevice.MDCopies
 	survivors := presentColumnsCount(mdDevice, deviceByName, stripeWidth)
+	syncing := syncingColumns(mdDevice)
 	busy := make(map[int]bool, mdDevice.MDRaidDisks)
 	for _, slot := range mdDevice.MDMemberSlots {
 		busy[slot] = true
@@ -429,6 +445,7 @@ func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDevice
 				continue
 			}
 			busy[savedSlot] = true
+			syncing[yy] = true
 			csilog.LogInfoS(ctx, "re-added reconnected member to MD device", "partition", niceName, "mdDevice", mdDeviceName, "slot", savedSlot)
 
 			continue
@@ -440,6 +457,13 @@ func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDevice
 
 			continue
 		}
+		// One syncing member per mirror column at a time; the --re-add above is
+		// not held by it.
+		if syncing[yy] {
+			csilog.LogInfoS(ctx, "reconnected member's mirror column already syncs a member; not pinning it this call", "partition", niceName, "savedSlot", savedSlot, "column", yy)
+
+			continue
+		}
 		err = mdraid.AddMember(ctx, mdDeviceName, partitionPath, false, slot)
 		if err != nil {
 			csilog.LogWarningS(ctx, "pin of reconnected member into its column refused; retrying on a later call", "partition", niceName, "slot", slot, "err", err.Error())
@@ -447,6 +471,7 @@ func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDevice
 			continue
 		}
 		busy[slot] = true
+		syncing[yy] = true
 		csilog.LogInfoS(ctx, "pinned reconnected member into a free slot of its column for a full rebuild",
 			"partition", niceName, "mdDevice", mdDeviceName, "slot", slot, "savedSlot", savedSlot)
 	}
@@ -524,6 +549,23 @@ func isSavedSlotFreeInColumn(superblock blkid.MDSuperblock, mdDevice blkid.Devic
 	return savedSlot >= 0 && !busy[savedSlot] && superblock.GetSuperblockColumn(mdDevice.MDRaidDisks, mdDevice.MDCopies) == yy
 }
 
+// syncingColumns returns the 1-based mirror columns in which a positioned
+// member still syncs: the kernel marks a member that is neither in_sync nor
+// faulty "spare", and one holding a slot is rebuilding into it or copying as
+// a replacement. Each column takes one such member at a time. Reads only the
+// array's own sysfs view; an idle spare holds no slot and names no column.
+func syncingColumns(mdDevice blkid.DeviceInfo) map[int]bool {
+	columns := make(map[int]bool, len(mdDevice.MDMemberSlots))
+	for memberName, slot := range mdDevice.MDMemberSlots {
+		if slot < 0 || slot >= mdDevice.MDRaidDisks || !mdraid.HasMemberStateFlag(mdDevice.MDMembers[memberName], mdraid.MemberStateSpare) {
+			continue
+		}
+		columns[slot/mdDevice.MDCopies+1] = true
+	}
+
+	return columns
+}
+
 // addFreshSpareSerialized adds at most ONE fresh (empty-superblock) spare to an
 // MD device per call, targeting the lowest missing raid slot whose column has
 // a spare (its YY) and a survivor. It is Probe-iterative: the
@@ -542,8 +584,10 @@ func isSavedSlotFreeInColumn(superblock blkid.MDSuperblock, mdDevice blkid.Devic
 // (presentColumnsCount): a member whose block device is not enumerable this scan
 // must still keep its kernel slot busy, but must never count as a rebuild source.
 //
-// While a rebuild/recovery is running (IsDeviceSyncInProgress) the function does
-// nothing this tick and lets the next Probe retry once the array is idle.
+// While a resync, check or repair is running the function does nothing this
+// tick and lets a later Probe retry. A recovery holds only its own column: a
+// missing slot whose column still syncs a member is skipped, and a slot of
+// another column is filled beside the running recovery.
 //
 // From replicaCount 2 a spare whose own node already holds a copy of the target
 // column is skipped (nodeHoldsMemberInColumn): a resize stages such a spare
@@ -574,10 +618,12 @@ func addFreshSpareSerialized(
 	// holds a rebuild source before seating a fresh spare into it.
 	presentColumns := presentColumnsCount(mdDevice, deviceByName, stripeWidth)
 
-	// A rebuild in progress: do nothing this tick; next Probe retries when idle.
-	if mdraid.IsDeviceSyncInProgress(mdDevice) {
+	// mdadm pins only into a frozen array: wait out a resync, check or repair;
+	// a recovery is paused around the pin and resumes covering the new member.
+	if mdraid.IsDeviceSyncInProgress(mdDevice) && mdDevice.MDAction != mdraid.MDActionRecover {
 		return nil
 	}
+	syncing := syncingColumns(mdDevice)
 
 	busy := make(map[int]bool, len(mdDevice.MDMemberSlots))
 	for _, slot := range mdDevice.MDMemberSlots {
@@ -593,8 +639,9 @@ func addFreshSpareSerialized(
 		}
 		wantYY := freeSlot/mdDevice.MDCopies + 1
 		// No surviving member in the target column means no rebuild source: a
-		// fresh `--add` would seat zeroed data with nothing to mirror from.
-		if presentColumns[wantYY] == 0 {
+		// fresh `--add` would seat zeroed data with nothing to mirror from. A
+		// column that still syncs a member takes one at a time.
+		if presentColumns[wantYY] == 0 || syncing[wantYY] {
 			continue
 		}
 		for _, spare := range freshSpares {

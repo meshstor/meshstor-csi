@@ -46,6 +46,16 @@ const (
 	MDArrayStateBroken = "broken"
 )
 
+// Sync actions (sync_action sysfs, DeviceInfo.MDAction) the driver tells
+// apart, from https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c
+// (action_name[]): idle, and a recovery, which rebuilds the members that are
+// not in_sync and is the one action mdadm pauses around a pin. The others
+// (resync, check, repair, reshape, frozen) are only ever read as "not idle".
+const (
+	MDActionIdle    = "idle"
+	MDActionRecover = "recover"
+)
+
 // HasMemberStateFlag checks if a comma-separated member state string contains
 // a specific flag. The kernel exposes MD member state via sysfs as a
 // comma-separated list of flags (e.g. "in_sync,want_replacement").
@@ -287,7 +297,7 @@ func AreDeviceMembersSynced(mdDevice blkid.DeviceInfo, replicaCount int, stripeW
 	}
 
 	// sync_action must be "idle" — any other value means sync in progress
-	if mdDevice.MDAction != "" && mdDevice.MDAction != "idle" {
+	if mdDevice.MDAction != "" && mdDevice.MDAction != MDActionIdle {
 		return false
 	}
 
@@ -313,7 +323,7 @@ func AreDeviceMembersSynced(mdDevice blkid.DeviceInfo, replicaCount int, stripeW
 // reducing redundancy during resync risks permanent data loss. Mirrors the
 // MDAction gate in AreDeviceMembersSynced.
 func IsDeviceSyncInProgress(mdDevice blkid.DeviceInfo) bool {
-	return mdDevice.MDAction != "" && mdDevice.MDAction != "idle"
+	return mdDevice.MDAction != "" && mdDevice.MDAction != MDActionIdle
 }
 
 // AreExpectedMembersSynced checks if the MD device has all expected members

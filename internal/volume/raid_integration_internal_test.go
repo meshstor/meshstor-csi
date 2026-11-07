@@ -568,3 +568,63 @@ func TestAddFreshSpareSerialized_RefusesSpareBesideItsNodesCopy(t *testing.T) {
 		})
 	}
 }
+
+// TestAddFreshSpareSerialized_FillsAnotherColumnWhileOneRecovers: a recovery
+// holds only its own column. Column 1's slot-1 member still rebuilds and its
+// slot 2 is missing (replicaCount 3, stripeWidth 2), so column 1 takes no
+// second spare this tick, while column 2's missing slot 4 is filled beside the
+// running recovery. A resync holds the whole array.
+//
+//nolint:paralleltest // gomonkey patches package-level funcs
+func TestAddFreshSpareSerialized_FillsAnotherColumnWhileOneRecovers(t *testing.T) {
+	testCases := []struct {
+		name      string
+		action    string
+		wantSlots []int
+	}{
+		{name: "recovery", action: mdraid.MDActionRecover, wantSlots: []int{4}},
+		{name: "resync", action: "resync"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			mdDevice := blkid.DeviceInfo{
+				Name:        "md0",
+				MDAction:    testCase.action,
+				MDRaidDisks: 6,
+				MDCopies:    3,
+				MDMembers: map[string]string{
+					testMember0: mdraid.MemberStateInSync,
+					"nvme0n1p4": mdraid.MemberStateSpare, // column 1's second member, still rebuilding
+					"nvme0n1p5": mdraid.MemberStateInSync,
+				},
+				MDMemberSlots: map[string]int{testMember0: 0, "nvme0n1p4": 1, "nvme0n1p5": 3},
+			}
+			freshSpares := []blkid.DeviceInfo{
+				{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN},
+				{Name: "nvme3n1", PartitionUUID: yyUUID(2), NVMEoFQualifiedName: testSpareNQN},
+			}
+			patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+				return []blkid.DeviceInfo{
+					{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)},
+					{Name: "nvme0n1p4", Slot: 1, Column: 1, PartitionUUID: yyUUID(1)},
+					{Name: "nvme0n1p5", Slot: 3, Column: 2, PartitionUUID: yyUUID(2)},
+				}, nil
+			})
+			t.Cleanup(patches.Reset)
+			var addedSlots []int
+			patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, slot int) error {
+				addedSlots = append(addedSlots, slot)
+
+				return nil
+			})
+
+			err := addFreshSpareSerialized(context.Background(), "local-node", mdDevice, freshSpares, 3, 2)
+			if err != nil {
+				t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+			}
+			if !slices.Equal(addedSlots, testCase.wantSlots) {
+				t.Fatalf("pinned slots %v, want %v (column 1 still syncs a member; a recovery holds only its own column)", addedSlots, testCase.wantSlots)
+			}
+		})
+	}
+}

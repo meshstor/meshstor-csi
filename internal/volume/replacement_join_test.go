@@ -471,6 +471,139 @@ func TestInitiateReplaceMember_PinsALocalFreshCopyIntoAColumnWithRoom(t *testing
 	}
 }
 
+// A recovery holds only its own column. Column 1's c1 still rebuilds, and the
+// local fresh copy of column 2 is pinned into column 2's hole beside it.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_PinsWhileAnotherColumnRecovers(t *testing.T) {
+	volumeCR, mdDevice, deviceByName := pinArray()
+	mdDevice.MDAction = mdraid.MDActionRecover
+	mdDevice.MDMembers["c1"] = mdraid.MemberStateSpare
+	recorder := recordReplaceMember(t, deviceByName)
+	pinned := false
+	var pins []string
+	patches := gomonkey.ApplyFunc(blkid.GetDeviceHolders, func(deviceName string, _ bool) []string {
+		if pinned && deviceName == testLocalFresh {
+			return []string{testMDName}
+		}
+
+		return nil
+	})
+	t.Cleanup(patches.Reset)
+	patches.ApplyMethod(reflect.TypeFor[*blkid.DeviceInfo](), "ExamineMDSuperblock",
+		func(*blkid.DeviceInfo, context.Context) (blkid.MDSuperblock, error) { return blkid.MDSuperblock{}, nil })
+	patches.ApplyFunc(AddPartitionsToMDDevice, func(_ context.Context, _ string, _ string, _ string, _ int, local []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+		for _, partition := range local {
+			pins = append(pins, partition.Name)
+		}
+		pinned = true
+
+		return nil
+	})
+
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+	if err != nil {
+		t.Fatalf("initiateReplaceMember() err = %v", err)
+	}
+	if !acted || !slices.Equal(pins, []string{testLocalFresh}) || recorder.oldMember != "" {
+		t.Fatalf("acted=%v, pins %v, --replace %q --with %q; want the local copy pinned into column 2 while column 1 recovers", acted, pins, recorder.oldMember, recorder.newMember)
+	}
+}
+
+// recoveringArray is a replicaCount=2, stripeWidth=2 array mid-rebuild: column
+// 1 is full with b1 (slot 0) and c1 (slot 1) in_sync, column 2 is full with b2
+// (slot 2) in_sync and c2 (slot 3) still rebuilding. node-d's fresh copies d2
+// (column 2) and d1 (column 1) wait outside, d2's entry first. b1's entry is
+// WantReplacement, so the ranking picks it without a latency probe.
+func recoveringArray() (*meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.DeviceInfo) {
+	freshD1 := remoteMember("d1", testNodeD, testJoinColumn1DUUID, -1, blkid.ColumnNone, "")
+	freshD1.Holders = nil // a non-member
+	freshD2 := remoteMember("d2", testNodeD, testJoinColumn2DUUID, -1, blkid.ColumnNone, "")
+	freshD2.Holders = nil // a non-member
+	deviceByName := deviceMap(
+		remoteMember("b1", testNodeB, testColumn1BUUID, 0, 1, mdraid.MemberStateInSync),
+		remoteMember("c1", testNodeC, testColumn1CUUID, 1, 1, mdraid.MemberStateInSync),
+		remoteMember("b2", testNodeB, testColumn2BUUID, 2, 2, mdraid.MemberStateInSync),
+		remoteMember("c2", testNodeC, testJoinColumn2CUUID, 3, 2, mdraid.MemberStateSpare),
+		freshD1,
+		freshD2,
+	)
+	mdDevice := blkid.DeviceInfo{
+		Name: testMDName, MDAction: mdraid.MDActionRecover, MDState: "active", MDRaidDisks: 4, MDCopies: 2,
+		MDMembers:     map[string]string{"b1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync, "b2": mdraid.MemberStateInSync, "c2": mdraid.MemberStateSpare},
+		MDMemberSlots: map[string]int{"b1": 0, "c1": 1, "b2": 2, "c2": 3},
+	}
+	volumeCR := replaceVolumeCR()
+	volumeCR.Spec.StripeWidth = 2
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeB, PartitionUUID: testColumn1BUUID, State: k8s.StateWantReplacement},
+		{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateSynced},
+		{NodeID: testNodeB, PartitionUUID: testColumn2BUUID, State: k8s.StateSynced},
+		{NodeID: testNodeC, PartitionUUID: testJoinColumn2CUUID, State: k8s.StateSyncing},
+		{NodeID: testNodeD, PartitionUUID: testJoinColumn2DUUID, State: k8s.StateCreated},
+		{NodeID: testNodeD, PartitionUUID: testJoinColumn1DUUID, State: k8s.StateCreated},
+	}
+
+	return volumeCR, mdDevice, deviceByName
+}
+
+// A column that still syncs a member takes no --replace, and the recovery
+// holds only that column: d2 waits for column 2's rebuild, and d1 replaces b1
+// in the idle column 1 meanwhile.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_ReplacesWhileAnotherColumnRecovers(t *testing.T) {
+	volumeCR, mdDevice, deviceByName := recoveringArray()
+	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
+
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+	if err != nil {
+		t.Fatalf("initiateReplaceMember() err = %v", err)
+	}
+	if !acted || recorder.oldMember != "b1" || recorder.newMember != "d1" {
+		t.Fatalf("acted=%v, --replace %q --with %q; want --replace b1 --with d1: column 2 still syncs c2, column 1 is idle", acted, recorder.oldMember, recorder.newMember)
+	}
+	if recorder.states[testColumn1BUUID] != k8s.StateReplacing {
+		t.Fatalf("states %v; want b1 Replacing", recorder.states)
+	}
+}
+
+// Nothing joins while the whole array syncs (a resync, check or repair runs
+// over every column), nor into a column that still syncs a member.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_WaitsForTheArrayOrTheColumnToSync(t *testing.T) {
+	testCases := []struct {
+		name    string
+		action  string
+		syncing string // the member of d1's column that still syncs, if any
+	}{
+		{name: "a resync runs", action: "resync"},
+		{name: "a check runs", action: "check"},
+		{name: "the copy's own column rebuilds a member", action: mdraid.MDActionRecover, syncing: "c1"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR, mdDevice, deviceByName := joinArray()
+			mdDevice.MDAction = testCase.action
+			if testCase.syncing != "" {
+				mdDevice.MDMembers[testCase.syncing] = mdraid.MemberStateSpare
+			}
+			recorder := recordReplaceMember(t, deviceByName)
+			patchJoinMedia(t, nil)
+
+			acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+			if err != nil {
+				t.Fatalf("initiateReplaceMember() err = %v", err)
+			}
+			if acted || recorder.oldMember != "" || len(recorder.states) != 0 {
+				t.Fatalf("acted=%v, --replace %q --with %q, states %v; want nothing joined", acted, recorder.oldMember, recorder.newMember, recorder.states)
+			}
+		})
+	}
+}
+
 // partialNodeArray is a replicaCount=2, stripeWidth=2 array mid-move from
 // node-b to node-d: d1 (node-d, slot 0) already replaced b1, c1 (node-c,
 // slot 1), b2 (node-b, slot 2) and c2 (node-c, slot 3). node-d's fresh

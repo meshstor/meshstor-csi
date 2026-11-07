@@ -718,8 +718,8 @@ func matchExpansionMember(
 // NEW is the device its CR entry (Created, Missing or Spare) names on the
 // entry's node, judged by isJoinableFreshPartition. OLD is the member of
 // NEW's own column that FindFaultyOrSlowestPartition picks for NEW. A column
-// that still positions a faulty member, a NEW whose node already holds the
-// column and an OLD with no entry to mark are skipped.
+// that still syncs a member or positions a faulty one, a NEW whose node
+// already holds the column and an OLD with no entry to mark are skipped.
 //
 // It reports true only when the array changed: a --replace started, or a pin
 // left the partition held by the array. A failed mdadm call is logged and
@@ -735,13 +735,14 @@ func initiateReplaceMember(
 	localNodeID string,
 	nodes map[string]nodeinfo.NodeInfo,
 ) (bool, error) {
-	// Never start a member replacement while a sync/recovery is running.
-	// A --replace evicts the candidate once the spare finishes; initiating it
-	// mid-sync stacks operations on a transient/degraded array (the wedge's
-	// want_replacement priming). initiateFailRemove already gates on
-	// AreDeviceMembersSynced; this is the weaker, healing-safe gate for the
-	// replicaCount>=2 path so a degraded-but-idle array can still heal.
-	if mdraid.IsDeviceSyncInProgress(mdDevice) {
+	// mdadm pins only into a frozen array: like the add, the join waits out a
+	// resync, check or repair, which runs over every column, and goes on
+	// during a recovery, which mdadm pauses around the pin or the --replace
+	// and which resumes covering the new copy. A recovery is a column
+	// rebuilding a member, and each column takes one at a time: a copy whose
+	// column still syncs a member waits below, the other columns join
+	// meanwhile. initiateFailRemove gates on AreDeviceMembersSynced instead.
+	if mdraid.IsDeviceSyncInProgress(mdDevice) && mdDevice.MDAction != mdraid.MDActionRecover {
 		return false, nil
 	}
 	// An unreadable geometry maps no column to its slots: never pick a slot or an OLD from it.
@@ -755,6 +756,7 @@ func initiateReplaceMember(
 	for _, slot := range mdDevice.MDMemberSlots {
 		busy[slot] = true
 	}
+	syncing := syncingColumns(mdDevice)
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.Name)
 
 	deviceNames := slices.Sorted(maps.Keys(deviceByName))
@@ -787,6 +789,14 @@ func initiateReplaceMember(
 			continue
 		}
 		owner := entry.NodeID
+
+		// One syncing member per mirror column at a time: no pin (the add
+		// refuses it too) and no --replace into a column that still syncs one.
+		if syncing[yy] {
+			csilog.LogInfoS(ctx, "not joining: the mirror column already syncs a member", "partition", niceName, "column", yy)
+
+			continue
+		}
 
 		// A column with room belongs to the pinned path. IntegrateEmptyPartitions
 		// pins a remote copy; nothing else pins a local one after NodeStage.
