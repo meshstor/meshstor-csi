@@ -200,6 +200,7 @@ func TestValidateVolumeCapability(t *testing.T) {
 	}
 }
 
+//nolint:dupl // structurally similar to TestNodeGetCapabilities: both check a static capability list
 func TestControllerGetCapabilities(t *testing.T) {
 	t.Parallel()
 
@@ -214,7 +215,6 @@ func TestControllerGetCapabilities(t *testing.T) {
 
 	expectedCaps := map[csi.ControllerServiceCapability_RPC_Type]bool{
 		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME: true,
-		csi.ControllerServiceCapability_RPC_GET_CAPACITY:         true,
 		csi.ControllerServiceCapability_RPC_LIST_VOLUMES:         true,
 		csi.ControllerServiceCapability_RPC_GET_VOLUME:           true,
 		csi.ControllerServiceCapability_RPC_EXPAND_VOLUME:        true,
@@ -235,6 +235,7 @@ func TestControllerGetCapabilities(t *testing.T) {
 	}
 }
 
+//nolint:dupl // structurally similar to TestControllerGetCapabilities: both check a static capability list
 func TestNodeGetCapabilities(t *testing.T) {
 	t.Parallel()
 

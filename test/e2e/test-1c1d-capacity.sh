@@ -15,8 +15,8 @@
 # - After deletion, the staging node's capacity must be fully reclaimed
 #
 # If the capacity reporting doesn't account for single-copy correctly:
-# - GetCapacity could overcount consumed space (reporting 2x usage for
-#   a 1-copy volume because it counts the placeholder slot)
+# - biggestUsableFreeSpace could overcount consumed space (reporting 2x
+#   usage for a 1-copy volume because it counts the placeholder slot)
 # - localPartitions on MeshStorNodeDevice could increment by 2 instead
 #   of 1 (counting the placeholder as a real partition)
 # - After deletion, free space might not be reclaimed if the placeholder

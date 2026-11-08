@@ -9,7 +9,6 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/volume"
@@ -30,7 +29,6 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 	// capabilities are static for this CSI.
 	controllerCaps := []csi.ControllerServiceCapability_RPC_Type{
 		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
-		csi.ControllerServiceCapability_RPC_GET_CAPACITY,
 		csi.ControllerServiceCapability_RPC_LIST_VOLUMES,
 		csi.ControllerServiceCapability_RPC_GET_VOLUME,
 		csi.ControllerServiceCapability_RPC_EXPAND_VOLUME,
@@ -329,41 +327,6 @@ func (d *controllerServer) ListVolumes(ctx context.Context, req *csi.ListVolumes
 	return &csi.ListVolumesResponse{
 		Entries:   entries,
 		NextToken: nextToken,
-	}, nil
-}
-
-// GetCapacity get capacity.
-func (d *controllerServer) GetCapacity(ctx context.Context, req *csi.GetCapacityRequest) (*csi.GetCapacityResponse, error) {
-	volumeCapabilities := req.GetVolumeCapabilities()
-	for _, volumeCapability := range volumeCapabilities {
-		wrappedErr := ValidateVolumeCapability(volumeCapability)
-		if wrappedErr != nil {
-			csilog.LogErrorS(ctx, wrappedErr, "failed to validate volume capability")
-			return nil, wrappedErr
-		}
-	}
-
-	replicaCount, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.ReplicaCountContextKey)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to parse number of replicas")
-		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of replicas: %v", err)
-	}
-
-	stripeWidth, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.StripeWidthContextKey)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to parse number of replicas")
-		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse number of replicas: %v", err)
-	}
-
-	availableBytes, maximumVolumeSize, err := d.k8sClient.GetDeviceCapacity(ctx, replicaCount, stripeWidth, MinimalVolumeSize)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to get capacity from device CRs")
-		return nil, status.Errorf(codes.Unavailable, "Failed to get capacity from device CRs: %v", err)
-	}
-
-	return &csi.GetCapacityResponse{
-		AvailableCapacity: availableBytes,
-		MaximumVolumeSize: &wrapperspb.Int64Value{Value: maximumVolumeSize},
 	}, nil
 }
 

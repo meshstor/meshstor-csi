@@ -10,8 +10,6 @@ package k8s
 import (
 	"context"
 	"encoding/json"
-	"math"
-	"slices"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -26,7 +24,6 @@ import (
 // NodeDevices defines operations on MeshStorNodeDevice custom resources.
 type NodeDevices interface {
 	ListNodeDevices(ctx context.Context) (map[string]meshstorv1.MeshStorNodeDevice, error)
-	GetDeviceCapacity(ctx context.Context, replicaCount int, stripeWidth int, minVolumeSize int64) (availableCapacity int64, maximumVolumeSize int64, err error)
 	UpdateDeviceStats(ctx context.Context, nodeID string, selectedDevices []meshstorv1.MeshStorNodeDevice) error
 }
 
@@ -44,54 +41,6 @@ func (c *Client) ListNodeDevices(ctx context.Context) (map[string]meshstorv1.Mes
 	}
 
 	return nodeDevices, nil
-}
-
-// GetDeviceCapacity returns available and maximum volume capacity across node devices.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
-func (c *Client) GetDeviceCapacity(ctx context.Context, replicaCount int, stripeWidth int, minVolumeSize int64) (int64, int64, error) {
-	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
-	err := c.inner.List(ctx, nodeDeviceList)
-	if err != nil {
-		return 0, 0, status.Errorf(codes.Unavailable, "Failed to list node devices: %v", err)
-	}
-
-	nodeAllCapacities := make(map[string][]int64)
-	for _, nodeDevice := range nodeDeviceList.Items {
-		freeSpaceBytes := nodeDevice.Status.BiggestUsableFreeSpace.Value()
-		if freeSpaceBytes < minVolumeSize {
-			continue
-		}
-
-		nodeAllCapacities[nodeDevice.Spec.Node] = append(nodeAllCapacities[nodeDevice.Spec.Node], freeSpaceBytes)
-	}
-
-	fullCapacity := int64(0)
-	allNodesMaxCapacity := make([]int64, 0, len(nodeAllCapacities))
-	for nodeID := range nodeAllCapacities {
-		if len(nodeAllCapacities[nodeID]) < stripeWidth {
-			continue
-		}
-
-		slices.SortFunc(nodeAllCapacities[nodeID], func(a, b int64) int {
-			return int(b - a) // Descending sort
-		})
-
-		allNodesMaxCapacity = append(allNodesMaxCapacity, nodeAllCapacities[nodeID][stripeWidth-1])
-		for index := range len(nodeAllCapacities[nodeID]) {
-			fullCapacity += nodeAllCapacities[nodeID][index]
-		}
-	}
-	availableCapacity := int64(math.Round(float64(fullCapacity) / float64(replicaCount)))
-
-	if len(allNodesMaxCapacity) < replicaCount {
-		return availableCapacity, 0, status.Errorf(codes.Unavailable, "not enough nodes to create volumes with %d replicas and %d drives per stripe", replicaCount, stripeWidth)
-	}
-
-	slices.SortFunc(allNodesMaxCapacity, func(a, b int64) int {
-		return int(b - a) // Descending sort
-	})
-
-	return availableCapacity, allNodesMaxCapacity[replicaCount-1], nil
 }
 
 // CheckCapacity verifies that enough free space exists across nodes for the

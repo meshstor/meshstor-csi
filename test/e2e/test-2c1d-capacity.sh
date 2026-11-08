@@ -3,21 +3,23 @@
 # SPDX-License-Identifier: Apache-2.0
 
 #
-# Test: GetCapacity reports accurate free space, updated after volume creation.
+# Test: MeshStorNodeDevice CRs report accurate free space, updated after
+# volume creation.
 #
 # WHY THIS TEST EXISTS:
-# Kubernetes uses GetCapacity (via MeshStorNodeDevice CRs) to decide where
-# volumes can be placed. If free space reporting is wrong, the scheduler may:
-# - Attempt to place volumes on nodes with insufficient space (creation fails)
+# CreateVolume's capacity check and remote-copy placement read free space
+# from MeshStorNodeDevice CRs. If free space reporting is wrong, the driver
+# may:
+# - Admit volumes that no node has room for (NodeStage fails)
 # - Skip nodes that actually have plenty of space (unbalanced placement)
-# - Report zero capacity when space exists (all PVCs stay Pending)
+# - Refuse volumes when space exists (all PVCs stay Pending)
 #
 # The reconciler periodically updates MeshStorNodeDevice CRs with current
 # disk usage. This test verifies that after creating a volume, the reported
 # free space actually decreases - proving the feedback loop between volume
 # creation and capacity reporting works. Without this test, capacity
 # reporting could silently drift from reality, causing hard-to-debug
-# scheduling failures in production.
+# placement failures in production.
 
 . "$(dirname "$0")/lib.sh"
 init_test

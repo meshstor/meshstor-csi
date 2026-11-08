@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-MeshStor CSI is a Kubernetes CSI driver for distributed block storage: it partitions local NVMe drives, exports partitions to remote nodes via NVMe-oF, and assembles them into Linux MD RAID arrays with an XFS filesystem. The driver runs as one binary in two roles, auto-detected by the presence of `/sys/kernel/config/nvmet`: **Controller** (StatefulSet, 1 replica) handles CreateVolume/DeleteVolume/ListVolumes/GetCapacity; **Node** (DaemonSet, every node) handles NodeStage/NodePublish, disk partitioning, NVMe-oF export/import, MD assembly, XFS format/mount, and a 10s reconciliation loop. Full picture: `README.md` and <https://docs.meshstor.io>.
+MeshStor CSI is a Kubernetes CSI driver for distributed block storage: it partitions local NVMe drives, exports partitions to remote nodes via NVMe-oF, and assembles them into Linux MD RAID arrays with an XFS filesystem. The driver runs as one binary in two roles, auto-detected by the presence of `/sys/kernel/config/nvmet`: **Controller** (StatefulSet, 1 replica) handles CreateVolume/DeleteVolume/ListVolumes; **Node** (DaemonSet, every node) handles NodeStage/NodePublish, disk partitioning, NVMe-oF export/import, MD assembly, XFS format/mount, and a 10s reconciliation loop. Full picture: `README.md` and <https://docs.meshstor.io>.
 
 ## Data Safety (MANDATORY)
 
