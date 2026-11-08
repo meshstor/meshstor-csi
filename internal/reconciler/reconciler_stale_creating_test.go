@@ -33,13 +33,15 @@ func creatingEntry(nodeID string, fragment string, at *metav1.Time) meshstorv1.M
 // the owner counts a copy that is still being zeroed on another node: while
 // that node keeps stamping it, and never once the stamp is older than
 // memberRequestedTimeout. A stale copy opens the deficit like an expired
-// request, and its node is not asked again. The owner's own zeroing copy is
-// its NodeStage's business and always counts.
+// request, and its node is not asked again: that holds in the minute after
+// the timeout too, while the copy's node still keeps its entry. The owner's
+// own zeroing copy is its NodeStage's business and always counts.
 //
 //nolint:paralleltest // gomonkey patches package-level functions
 func TestRequestMissingPartitions_CreatingCopyCountsWhileItIsStamped(t *testing.T) {
 	old := &metav1.Time{Time: time.Now().Add(-10 * time.Minute)}
 	fresh := &metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	justStale := &metav1.Time{Time: time.Now().Add(-(k8s.MemberRequestedTimeoutDefaultValue*time.Second + 30*time.Second))}
 	tests := []struct {
 		name         string
 		entries      []meshstorv1.MeshStorVolumePartition
@@ -56,6 +58,11 @@ func TestRequestMissingPartitions_CreatingCopyCountsWhileItIsStamped(t *testing.
 		{
 			name:         "not_stamped_for_longer_than_the_timeout",
 			entries:      append(fullCopy(testNodeA, "aaaa", 1), creatingEntry(testNodeC, "cccc", old)),
+			wantRequests: 1,
+		},
+		{
+			name:         "stale_by_less_than_a_minute_past_the_timeout",
+			entries:      append(fullCopy(testNodeA, "aaaa", 1), creatingEntry(testNodeC, "cccc", justStale)),
 			wantRequests: 1,
 		},
 		{
@@ -91,14 +98,16 @@ func TestRequestMissingPartitions_CreatingCopyCountsWhileItIsStamped(t *testing.
 
 // TestExpireStaleCreatingPartitions pins which copies a node gives up: its
 // own Creating entries of another node's live volume that a fresh read still
-// shows unstamped for memberRequestedTimeout. They are marked Deleting, which
-// is what removes the partition. A failed mark on one volume does not stop
-// the next.
+// shows unstamped for a minute past memberRequestedTimeout. They are marked
+// Deleting, which is what removes the partition. Inside that minute the owner
+// has already stopped counting the copy and asked another node, so the node
+// keeps it. A failed mark on one volume does not stop the next.
 //
 //nolint:paralleltest,funlen // gomonkey patches package-level functions; table-driven test is inherently long
 func TestExpireStaleCreatingPartitions(t *testing.T) {
 	old := &metav1.Time{Time: time.Now().Add(-10 * time.Minute)}
 	fresh := &metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
+	justStale := &metav1.Time{Time: time.Now().Add(-(k8s.MemberRequestedTimeoutDefaultValue*time.Second + 30*time.Second))}
 	staleOnC := creatingEntry(testNodeC, "cccc", old)
 	staleOnD := creatingEntry(testNodeD, "dddd", old)
 
@@ -114,6 +123,7 @@ func TestExpireStaleCreatingPartitions(t *testing.T) {
 	secondVolume := staleVolume()
 	secondVolume.Name = testSecondRequestVolumeName
 	stampedMeanwhile := pendingVolume(1, append(fullCopy(testNodeA, "aaaa", 1), creatingEntry(testNodeC, "cccc", fresh))...)
+	staleForTheOwnerOnly := pendingVolume(1, append(fullCopy(testNodeA, "aaaa", 1), creatingEntry(testNodeC, "cccc", justStale))...)
 
 	tests := []struct {
 		name        string
@@ -130,6 +140,10 @@ func TestExpireStaleCreatingPartitions(t *testing.T) {
 		{
 			name:      "stamped_copy_kept",
 			volumeCRs: []meshstorv1.MeshStorVolume{*stampedMeanwhile},
+		},
+		{
+			name:      "copy_the_owner_just_stopped_counting_kept_for_a_minute",
+			volumeCRs: []meshstorv1.MeshStorVolume{*staleForTheOwnerOnly},
 		},
 		{
 			name:      "stamp_that_landed_after_the_snapshot_keeps_the_copy",

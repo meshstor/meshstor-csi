@@ -446,24 +446,37 @@ func syncLocalZeroing(ctx context.Context, k8sClient *k8s.Client, nodeID string,
 	}
 }
 
+// staleCopyGiveUpDelay is how long past memberRequestedTimeout a node keeps a
+// copy whose zeroing stopped making progress. The owner stops counting the
+// copy at the timeout and asks another node, leaving out every node that
+// holds an entry of the volume. The stale entry must still be there when it
+// does: once it is erased, the owner sees a plain deficit and may rank this
+// node first and ask it again. The minute covers the owner's reconcile
+// interval plus a slow tick.
+const staleCopyGiveUpDelay = time.Minute
+
 // ExpireStaleCreatingPartitions gives up this node's copies whose zeroing
 // stopped making progress. A Creating entry of another node's live volume
-// that its worker has not stamped for memberRequestedTimeout
-// (k8s.IsStaleCreating) is marked Deleting: the delete pass removes the
-// partition, a worker still holding it stops, and the owner, which stopped
-// counting the copy at the same age, asks another node. It runs before the
-// zeroing resumes, so a copy given up while this node's driver was down is
-// not zeroed again and counted a second time. The entry is judged on a fresh
-// read, because the tick's snapshot may predate a stamp. A stamp that lands
-// between that read and the mark is lost with its zeroing; the copy is then
-// carved and zeroed anew, here or elsewhere.
+// that its worker has not stamped for memberRequestedTimeout plus
+// staleCopyGiveUpDelay is marked Deleting: the delete pass removes the
+// partition and a worker still holding it stops. The owner stopped counting
+// the copy a minute earlier (k8s.IsStaleCreating) and has asked another node
+// meanwhile, if it had one. A stamp or a promotion inside that minute keeps
+// the copy; the volume may then hold one copy more than it needs until the
+// owner retires the one its array does not take. It runs before the zeroing
+// resumes, so a copy given up while this node's driver was down is not zeroed
+// again and counted a second time; a driver back inside the minute resumes
+// the zero. The entry is judged on a fresh read, because the tick's snapshot
+// may predate a stamp. A stamp that lands between that read and the mark is
+// lost with its zeroing; the copy is then carved and zeroed anew, here or
+// elsewhere.
 func ExpireStaleCreatingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
 		if !k8s.IsAnotherNodesLiveVolume(volumeCR, nodeID) {
 			continue
 		}
-		cutoff := time.Now().Add(-k8s.GetMemberRequestedTimeout(volumeCR))
+		cutoff := time.Now().Add(-k8s.GetMemberRequestedTimeout(volumeCR) - staleCopyGiveUpDelay)
 		isOwnStaleCopy := func(partition meshstorv1.MeshStorVolumePartition) bool {
 			return partition.NodeID == nodeID && k8s.IsStaleCreating(partition, cutoff)
 		}
