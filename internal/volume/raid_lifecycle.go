@@ -415,11 +415,11 @@ func ProcessMDDevice(
 		// Faulty members are removed. An idle hot spare is removed too, but
 		// only while no sync is in progress: every fresh add is pinned (a full
 		// column is joined only by --replace --with) except a single-copy
-		// expansion's, whose --replace follows in the same NodeExpandVolume
-		// call under the volume lock this pass also takes. An idle spare
-		// outside a sync is therefore a crash leftover, a stale assembly or
-		// an expansion spare whose call failed before its --replace (the
-		// retry adds it again), and holds no data a column needs. During a recovery or resync it
+		// expansion's, made under the volume lock this pass also takes, which
+		// md seats in the column's empty second slot. An idle spare outside a
+		// sync is therefore a crash leftover, a stale assembly or a single-copy
+		// expansion spare added while that slot was taken (the retry adds it
+		// again), and holds no data a column needs. During a recovery or resync it
 		// may be the queued re-add about to be slotted, and while the array is
 		// frozen (IsDeviceSyncInProgress is true for it) it may sit inside a
 		// concurrent pin's window, so it is left alone. A live replacement

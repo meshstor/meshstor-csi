@@ -443,7 +443,13 @@ func TestExpandLocalPartitions_GrowsInPlace(t *testing.T) { //nolint:paralleltes
 	}
 }
 
-func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+// TestExpandLocalPartitions_SingleCopyAddsSpareWithoutReplace pins the
+// replicaCount 1 path: the array keeps a second, empty slot, so the add seats
+// the spare there and md rebuilds it from the member. NodeExpandVolume adds it
+// once and stops: no --replace (mdadm refuses a --with device that holds a
+// slot) and no Replacing write (the Probe marks the member once the spare is
+// in_sync).
+func TestExpandLocalPartitions_SingleCopyAddsSpareWithoutReplace(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
 	ctx := context.Background()
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
@@ -452,7 +458,8 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 	volumeCR.Spec.StripeWidth = 1
 
 	replaceCalled := false
-	addMemberCalled := false
+	stateWrites := 0
+	addMemberCount := 0
 	findCallCount := 0
 	patches := gomonkey.NewPatches()
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
@@ -496,7 +503,7 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 			return volumeCR, nil
 		})
 	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, _ int) error {
-		addMemberCalled = true
+		addMemberCount++
 
 		return nil
 	})
@@ -509,6 +516,8 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 		})
 	patches.ApplyFunc((*k8s.Client).RequestVolumePartitionStateUpdate,
 		func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
+			stateWrites++
+
 			return nil
 		})
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
@@ -518,11 +527,14 @@ func TestExpandLocalPartitions_CreatesReplacementAndInitiatesReplace(t *testing.
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !addMemberCalled {
-		t.Fatal("expected AddMember to be called")
+	if addMemberCount != 1 {
+		t.Fatalf("expected AddMember to be called once, got %d", addMemberCount)
 	}
-	if !replaceCalled {
-		t.Fatal("expected ReplaceMember to be called")
+	if replaceCalled {
+		t.Fatal("ReplaceMember must NOT be called at replicaCount 1: the add seats the spare in the free slot")
+	}
+	if stateWrites != 0 {
+		t.Fatalf("NodeExpandVolume must not write a partition state at replicaCount 1 (the Probe marks the member), got %d writes", stateWrites)
 	}
 }
 
@@ -681,9 +693,11 @@ func TestExpandLocalPartitions_MidReplaceIsNoOp(t *testing.T) { //nolint:paralle
 }
 
 // TestExpandLocalPartitions_RetryAfterAddMemberSucceeded simulates a retry
-// where AddMember succeeded on a prior call but ReplaceMember was not reached.
-// The replacement partition is now a spare member. The function must skip
-// AddMember and proceed directly to ReplaceMember.
+// at replicaCount 1 after a prior call added the spare: md seated it in the
+// column's free slot and it still rebuilds there (spare at slot 1). The retry
+// must neither add it again nor --replace (mdadm refuses a --with device that
+// holds a slot) nor write a partition state; the Probe retires the member once
+// the spare is in_sync.
 func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
 	ctx := context.Background()
 
@@ -694,6 +708,7 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 
 	addMemberCalled := false
 	replaceCalled := false
+	stateWrites := 0
 	patches := gomonkey.NewPatches()
 	// Disk shows both old undersized member and new resized partition.
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
@@ -703,7 +718,7 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 				{Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30},
 			}, nil
 		})
-	// MD device shows nvme1n1p1 as spare — it was added on the prior call.
+	// MD device shows nvme1n1p1 rebuilding in slot 1 — it was added on the prior call.
 	patches.ApplyFunc(FindMDDeviceByVolumeID,
 		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{
@@ -712,10 +727,11 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 					"nvme0n1p1": "in_sync",
 					"nvme1n1p1": "spare",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
 			}, nil
 		})
 	// Array is whole (the sole in_sync member covers column 1 for rc=1), so the
-	// guard does not fire and the retry reaches the alreadyMember/ReplaceMember path.
+	// guard does not fire and the retry reaches the alreadyMember path.
 	patches.ApplyFunc(deviceInfoByName,
 		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
 			return map[string]blkid.DeviceInfo{
@@ -750,6 +766,8 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 		})
 	patches.ApplyFunc((*k8s.Client).RequestVolumePartitionStateUpdate,
 		func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ string) error {
+			stateWrites++
+
 			return nil
 		})
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
@@ -760,10 +778,13 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if addMemberCalled {
-		t.Fatal("AddMember should NOT be called — partition is already a spare member")
+		t.Fatal("AddMember should NOT be called — partition is already a member")
 	}
-	if !replaceCalled {
-		t.Fatal("expected ReplaceMember to be called")
+	if replaceCalled {
+		t.Fatal("ReplaceMember must NOT be called for a spare that already rebuilds in a slot")
+	}
+	if stateWrites != 0 {
+		t.Fatalf("NodeExpandVolume must not write a partition state at replicaCount 1 (the Probe marks the member), got %d writes", stateWrites)
 	}
 }
 
@@ -1091,7 +1112,7 @@ func TestExpandLocal_DoesNotAddCreatingSpare(t *testing.T) { //nolint:parallelte
 // a healthy rc=1 array. Such an array is BORN with a structural "missing" pad
 // (created 1-real + 1-missing), so the unpinned `--add` seats the expansion partition
 // into that pad — mirroring the sole local copy onto the larger partition, same node,
-// no cross-node mirror to co-locate. The add must proceed.
+// no cross-node mirror to co-locate. The add must proceed, and no --replace follows it.
 func TestExpandLocalPartitions_AllowsAddOnHealthyRC1(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
 	ctx := context.Background()
 
@@ -1160,7 +1181,7 @@ func TestExpandLocalPartitions_AllowsAddOnHealthyRC1(t *testing.T) { //nolint:pa
 	if addMemberCount != 1 {
 		t.Fatalf("expected AddMember to be called once on a healthy rc=1 array, got %d", addMemberCount)
 	}
-	if !replaceCalled {
-		t.Fatal("expected ReplaceMember to be called after the add on a healthy rc=1 array")
+	if replaceCalled {
+		t.Fatal("ReplaceMember must NOT follow the add on a healthy rc=1 array: the spare already holds the pad's slot")
 	}
 }
