@@ -366,7 +366,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		// zeroing holds the create, as does a remote slot Requested less than
 		// the wait's timeout ago. A remote copy still zeroing after the wait is
 		// left out: the array starts degraded, and the copy joins it once it is
-		// zeroed and exported.
+		// zeroed and exported. The create still refuses while a column has no
+		// member at all, as on a node that holds no local copy.
 		pendingCount := volume.PendingZeroingMembers(volumeCR, localPartitions, n.nodeID, nodes, time.Now())
 		if pendingCount > 0 {
 			return nil, status.Errorf(codes.Unavailable, "waiting for %d partitions to finish zeroing", pendingCount)

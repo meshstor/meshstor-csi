@@ -180,9 +180,9 @@ func TestInterleaveMDPartitions(t *testing.T) {
 		},
 		{
 			// Members belonging to a different volume carry a different UUID suffix
-			// and must be excluded by the membership filter. Here YY=2 is foreign on
-			// both nodes, so that column stays unpopulated (missing, missing)
-			// rather than assembling another volume's data into this array.
+			// and must be excluded by the membership filter. Here the local YY=2
+			// is foreign, so that column holds only the remote member and a
+			// "missing" rather than another volume's data.
 			name:         "foreign_volume_skipped",
 			replicaCount: 2,
 			stripeWidth:  2,
@@ -192,12 +192,39 @@ func TestInterleaveMDPartitions(t *testing.T) {
 			},
 			connectedPartitions: []blkid.DeviceInfo{
 				remote("nvme2c0n1p1", 1, "cccc", 1),
-				part("nvme2c0n2p1", foreignVolumeID, 2, "dddd", 2),
+				remote("nvme2c0n2p1", 2, "dddd", 2),
 			},
 			expectedPaths: []string{
 				"/dev/nvme0n1p1", "/dev/nvme2c0n1p1",
-				"missing", "missing",
+				"/dev/nvme2c0n2p1", "missing",
 			},
+		},
+		{
+			// A node without a local copy builds from remote copies only, and
+			// each column's copies zero on their own: here column 2 has none
+			// connected yet. mdadm would write the array's superblock to the
+			// column 1 members and then fail to start an array missing a whole
+			// mirror, so the layout fails closed.
+			name:            "column_without_member_fails_closed",
+			replicaCount:    2,
+			stripeWidth:     2,
+			localPartitions: []blkid.DeviceInfo{},
+			connectedPartitions: []blkid.DeviceInfo{
+				remote("nvme2c0n1p1", 1, "cccc", 1),
+				remote("nvme3c0n1p1", 1, "eeee", 1),
+			},
+			expectedPaths: nil,
+		},
+		{
+			// At replicaCount 1 a column's only copy is its whole mirror.
+			name:         "column_without_member_fails_closed_at_rc1",
+			replicaCount: 1,
+			stripeWidth:  2,
+			localPartitions: []blkid.DeviceInfo{
+				local("nvme0n1p1", 1, "aaaa"),
+			},
+			connectedPartitions: []blkid.DeviceInfo{},
+			expectedPaths:       nil,
 		},
 		{
 			// A non-meshstor partition (no decodable identity) fails IsMeshstorPartition

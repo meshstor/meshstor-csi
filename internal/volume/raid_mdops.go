@@ -88,7 +88,10 @@ func CreateMDDevice(
 // member whose UUID does not decode to a valid YY is skipped (fail-closed); a
 // column with more than effectiveReplicaCount members, or a member whose
 // decoded YY falls outside [1, stripeWidth], returns nil (fail-closed) rather than
-// silently dropping a member.
+// silently dropping a member. A column with no member returns nil as well:
+// mdadm writes the array's superblock to the members it is given and then
+// cannot start an array that misses a whole mirror, so the create waits until
+// every column has a member.
 //
 // Only `mdadm --create` consumes this ordering (sole caller CreateMDDevice) on a
 // brand-new all-blank array, where the ordering *defines* the mirror layout.
@@ -150,10 +153,16 @@ func InterleaveMDPartitions(
 	}
 
 	// Emit mirror groups in column order YY=1..stripeWidth, padded to
-	// effectiveReplicaCount with "missing". An over-populated slot fails closed.
+	// effectiveReplicaCount with "missing". An empty or over-populated column
+	// fails closed.
 	allPaths := make([]string, 0, effectiveReplicaCount*stripeWidth)
 	for yy := 1; yy <= stripeWidth; yy++ {
 		group := byYY[yy]
+		if len(group) == 0 {
+			csilog.LogWarningS(ctx, "column has no member; refusing to create", "yy", yy)
+
+			return nil
+		}
 		if len(group) > effectiveReplicaCount {
 			csilog.LogErrorS(ctx, nil, "column over-populated; refusing to create",
 				"yy", yy, "members", len(group), "want", effectiveReplicaCount)
