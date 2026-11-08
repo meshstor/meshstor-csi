@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -121,15 +123,25 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// assembled — treat them as a signal to fall through, not as a hard
 	// failure.
 	mdDevice, findErr := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
+	//nolint:nestif // one lookup of the array decides both the early exit and the stop
 	if findErr == nil && mdDevice != nil && mdraid.HasActiveMembers(*mdDevice) {
-		alreadyStaged, mountErr := volume.IsMountedDeviceAndPath(mdDevice.Name, req.GetStagingTargetPath())
+		mountPaths, mountErr := volume.MountPathsForDevice(mdDevice.Name)
 		if mountErr != nil {
-			csilog.LogErrorS(ctx, mountErr, "failed to check staging target path mount state")
-			return nil, mountErr
+			csilog.LogErrorS(ctx, mountErr, "failed to check MD device mount state", "mdDeviceName", mdDevice.Name)
+			return nil, status.Errorf(codes.Unavailable, "Failed to check MD device mount state: %v", mountErr)
 		}
-		if alreadyStaged {
+		stagingTargetPath := filepath.Clean(req.GetStagingTargetPath())
+		if slices.ContainsFunc(mountPaths, func(mountPath string) bool { return filepath.Clean(mountPath) == stagingTargetPath }) {
 			csilog.LogInfoS(ctx, "volume already staged at staging target path", "mdDeviceName", mdDevice.Name)
 			return &csi.NodeStageVolumeResponse{}, nil
+		}
+		if len(mountPaths) == 0 {
+			err := mdraid.Stop(ctx, mdDevice.Name)
+			if err != nil {
+				csilog.LogErrorS(ctx, err, "failed to stop unmounted MD device", "mdDeviceName", mdDevice.Name)
+				return nil, status.Errorf(codes.Unavailable, "Failed to stop unmounted MD device: %v", err)
+			}
+			csilog.LogInfoS(ctx, "stopped MD device nobody serves from", "mdDeviceName", mdDevice.Name)
 		}
 	}
 
