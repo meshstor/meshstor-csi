@@ -80,6 +80,7 @@ snapshot matches:
                 - --leader-election
                 - --http-endpoint=:8081
                 - --default-fstype=xfs
+                - --extra-create-metadata
               env:
                 - name: ADDRESS
                   value: /var/lib/csi/sockets/pluginproxy/csi.sock

@@ -11,14 +11,11 @@ import (
 	"context"
 	"encoding/json"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
-	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 // NodeDevices defines operations on MeshStorNodeDevice custom resources.
@@ -41,54 +38,6 @@ func (c *Client) ListNodeDevices(ctx context.Context) (map[string]meshstorv1.Mes
 	}
 
 	return nodeDevices, nil
-}
-
-// CheckCapacity verifies that enough free space exists across nodes for the
-// requested TOTAL volume capacity. It computes the per-partition size
-// (totalCapacityBytes / stripeWidth) and checks that at least replicaCount
-// nodes each have stripeWidth drives with BiggestUsableFreeSpace >= that
-// per-partition size and a matching sector size. Both CreateVolume and
-// ControllerExpandVolume call it with the full (new) volume capacity.
-// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstornodedevices,verbs=list
-func (c *Client) CheckCapacity(ctx context.Context, replicaCount int, stripeWidth int, totalCapacityBytes int64, sectorSize uint16) error {
-	partitionSize := PartitionSizeBytes(totalCapacityBytes, stripeWidth)
-
-	nodeDeviceList := &meshstorv1.MeshStorNodeDeviceList{}
-	err := c.inner.List(ctx, nodeDeviceList)
-	if err != nil {
-		return status.Errorf(codes.Unavailable, "Failed to list node devices: %v", err)
-	}
-
-	// Group drives by node, counting how many have enough free space AND a
-	// matching sector size (see blkid.SectorSizeMatches). Filtering by sector
-	// size here keeps the create-time preflight consistent with the placement
-	// filter (nodeinfo.ScoreNodes), so an LBS-incompatible volume fails loudly
-	// at CreateVolume instead of binding and then stranding at NodeStage.
-	nodeDrivesWithSpace := make(map[string]int)
-	for _, nodeDevice := range nodeDeviceList.Items {
-		if nodeDevice.Status.BiggestUsableFreeSpace.Value() < partitionSize {
-			continue
-		}
-		if !blkid.SectorSizeMatches(sectorSize, nodeDevice.Spec.SectorSize) {
-			continue
-		}
-		nodeDrivesWithSpace[nodeDevice.Spec.Node]++
-	}
-
-	// Count nodes with enough drives
-	nodesWithSpace := 0
-	for _, driveCount := range nodeDrivesWithSpace {
-		if driveCount >= stripeWidth {
-			nodesWithSpace++
-		}
-	}
-	if nodesWithSpace < replicaCount {
-		return status.Errorf(codes.FailedPrecondition,
-			"Not enough nodes with %d bytes free space and sectorSize %d for %d replicas (have %d nodes, need %d)",
-			partitionSize, sectorSize, replicaCount, nodesWithSpace, replicaCount)
-	}
-
-	return nil
 }
 
 // UpdateDeviceStats reconciles MeshStorNodeDevice CRs for the given node.

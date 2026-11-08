@@ -361,7 +361,9 @@ crds:
 # volumeBindingMode is not configurable per SC: the driver does not consume
 # CSI topology hints today, but WaitForFirstConsumer still defers
 # CreateVolume until a pod is scheduled — avoiding zombie PVs from PVCs that
-# are never claimed. Hardcoded to WaitForFirstConsumer.
+# are never claimed — and lets CreateVolume read the node the scheduler picked
+# for the pod, so its capacity check knows which node carves the local copy.
+# Hardcoded to WaitForFirstConsumer.
 storageClasses:
   - # -- StorageClass name. Must be unique within the cluster.
     name: meshstor-replicated

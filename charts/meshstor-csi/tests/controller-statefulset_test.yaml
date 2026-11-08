@@ -356,6 +356,15 @@ tests:
           path: spec.template.spec.containers[1].args
           content: --default-fstype=xfs
 
+  - it: csi-provisioner names the claim in CreateVolume so the driver can read its selected node
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: csi-provisioner
+      - contains:
+          path: spec.template.spec.containers[1].args
+          content: --extra-create-metadata
+
   - it: csi-provisioner exposes provisioner-hp port 8081
     asserts:
       - equal:

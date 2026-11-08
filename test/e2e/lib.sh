@@ -108,7 +108,7 @@ get_msnd_free_space() {
 # must be among the qualifying nodes.
 #
 # This mirrors the controller expand preflight (ControllerExpandVolume ->
-# CheckCapacity in internal/k8s/nodedevices.go), which requires the owner node to
+# CheckCapacity in internal/nodeinfo/scoring.go), which requires the owner node to
 # have a sector-matched drive with >= the new per-partition size free. Deleting a
 # MeshStorVolume only reports that the CR object is gone; the reconciler tears down
 # the partition and refreshes MeshStorNodeDevice free space afterwards (a ~10-30s+

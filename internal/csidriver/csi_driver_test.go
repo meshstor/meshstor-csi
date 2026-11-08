@@ -5,6 +5,7 @@ package csidriver //nolint:testpackage // it tests internal functions
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -844,13 +846,17 @@ func TestDriverStopOnTestDriverDoesNotPanic(t *testing.T) {
 }
 
 // newControllerWithObjects builds a controllerServer backed by a fake client
-// seeded with the given CRs. The MeshStorVolume status subresource is enabled
-// so UpdateVolumeCapacity's status-phase patch works; MeshStorNodeDevice status
-// is read inline from the seeded objects.
+// seeded with the given CRs and Nodes. The MeshStorVolume status subresource is
+// enabled so UpdateVolumeCapacity's status-phase patch works; MeshStorNodeDevice
+// status is read inline from the seeded objects.
 func newControllerWithObjects(t *testing.T, objs ...client.Object) *controllerServer {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	err := meshstorv1.AddToScheme(scheme)
+	if err != nil {
+		t.Fatalf("add scheme: %v", err)
+	}
+	err = corev1.AddToScheme(scheme)
 	if err != nil {
 		t.Fatalf("add scheme: %v", err)
 	}
@@ -999,5 +1005,129 @@ func TestCreateVolume_RequiresFullPerPartitionSize(t *testing.T) {
 	})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("expected FailedPrecondition (needs 1Gi/drive), got: %v", err)
+	}
+}
+
+// Every drive has room for the 10Gi copy, but a 10% reserve of a 100Gi drive
+// leaves only 5Gi for a remote copy. The owner's local copy may use its
+// reserve; the second copy is remote and no node can take it, so the create
+// must fail closed before the PVC binds.
+func TestCreateVolume_RefusesRemoteCopiesThatEatTheRelocationReserve(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	nodes := []string{"ms-01-01", "ms-01-02", "ms-01-03"}
+	objects := make([]client.Object, 0, 2*len(nodes))
+	for _, node := range nodes {
+		objects = append(objects,
+			&corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name:   node,
+				Labels: map[string]string{k8s.RelocationReservePercentLabelKey: "10"},
+			}},
+			&meshstorv1.MeshStorNodeDevice{
+				ObjectMeta: metav1.ObjectMeta{Name: node + "-nvme0n1"},
+				Spec:       meshstorv1.MeshStorNodeDeviceSpec{Node: node, Device: "nvme0n1", SectorSize: testSectorSize, Size: resource.MustParse("100Gi")},
+				Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse("15Gi")},
+			},
+		)
+	}
+	controller := newControllerWithObjects(t, objects...)
+
+	_, err := controller.CreateVolume(ctx, &csi.CreateVolumeRequest{
+		Name: "vol-create-reserve",
+		VolumeCapabilities: []*csi.VolumeCapability{{
+			AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+			AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"}},
+		}},
+		CapacityRange: &csi.CapacityRange{RequiredBytes: 10 << 30},
+		Parameters: map[string]string{
+			k8s.ReplicaCountContextKey: "2",
+			k8s.StripeWidthContextKey:  "1",
+			k8s.SectorSizeContextKey:   "512",
+		},
+	})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition (no remote node keeps its reserve), got: %v", err)
+	}
+	_, err = controller.k8sClient.GetVolume(ctx, "vol-create-reserve")
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("a refused create must not leave a volume CR, got: %v", err)
+	}
+}
+
+// The scheduler names the pod's node on the claim before CreateVolume runs.
+// Nodes ms-01-01 and ms-01-03 hold the 10Gi copy only inside their 10%
+// reserve; ms-01-02 keeps its reserve. A pod on ms-01-01 carves its copy
+// locally and ms-01-02 takes the remote one. A pod on ms-01-02 leaves no other
+// node keeping its reserve. With no claim metadata, or no selected node, the
+// owner is unknown and both copies need such a node.
+//
+//nolint:funlen // table fixtures expand the function length
+func TestCreateVolume_CountsRemoteCopiesOffTheSelectedNode(t *testing.T) {
+	t.Parallel()
+	freeByNode := map[string]string{"ms-01-01": "15Gi", "ms-01-02": "50Gi", "ms-01-03": "15Gi"}
+	tests := []struct {
+		name         string
+		selectedNode string
+		claimName    string
+		wantErr      codes.Code
+	}{
+		{name: "owner with room inside its reserve", selectedNode: "ms-01-01", claimName: "data", wantErr: codes.OK},
+		{name: "owner that is the only node keeping its reserve", selectedNode: "ms-01-02", claimName: "data", wantErr: codes.FailedPrecondition},
+		{name: "claim without a selected node", claimName: "data", wantErr: codes.FailedPrecondition},
+		{name: "no claim metadata", selectedNode: "ms-01-01", wantErr: codes.FailedPrecondition},
+		{name: "claim that cannot be read", selectedNode: "ms-01-01", claimName: "missing", wantErr: codes.Unavailable},
+	}
+	for index, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "apps"}}
+			if tt.selectedNode != "" {
+				claim.Annotations = map[string]string{k8s.SelectedNodeAnnotationKey: tt.selectedNode}
+			}
+			objects := make([]client.Object, 0, 1+2*len(freeByNode))
+			objects = append(objects, claim)
+			for node, free := range freeByNode {
+				objects = append(objects,
+					&corev1.Node{ObjectMeta: metav1.ObjectMeta{
+						Name:   node,
+						Labels: map[string]string{k8s.RelocationReservePercentLabelKey: "10"},
+					}},
+					&meshstorv1.MeshStorNodeDevice{
+						ObjectMeta: metav1.ObjectMeta{Name: node + "-nvme0n1"},
+						Spec:       meshstorv1.MeshStorNodeDeviceSpec{Node: node, Device: "nvme0n1", SectorSize: testSectorSize, Size: resource.MustParse("100Gi")},
+						Status:     meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse(free)},
+					},
+				)
+			}
+			controller := newControllerWithObjects(t, objects...)
+			parameters := map[string]string{
+				k8s.ReplicaCountContextKey: "2",
+				k8s.StripeWidthContextKey:  "1",
+				k8s.SectorSizeContextKey:   "512",
+			}
+			if tt.claimName != "" {
+				parameters[k8s.ClaimNameContextKey] = tt.claimName
+				parameters[k8s.ClaimNamespaceContextKey] = "apps"
+			}
+			volumeName := "vol-selected-node-" + strconv.Itoa(index)
+
+			_, err := controller.CreateVolume(ctx, &csi.CreateVolumeRequest{
+				Name: volumeName,
+				VolumeCapabilities: []*csi.VolumeCapability{{
+					AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+					AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"}},
+				}},
+				CapacityRange: &csi.CapacityRange{RequiredBytes: 10 << 30},
+				Parameters:    parameters,
+			})
+			if status.Code(err) != tt.wantErr {
+				t.Fatalf("expected %v, got: %v", tt.wantErr, err)
+			}
+			_, err = controller.k8sClient.GetVolume(ctx, volumeName)
+			if tt.wantErr != codes.OK && status.Code(err) != codes.NotFound {
+				t.Fatalf("a refused create must not leave a volume CR, got: %v", err)
+			}
+		})
 	}
 }

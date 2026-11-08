@@ -6,12 +6,20 @@ package nodeinfo_test
 import (
 	"context"
 	"slices"
+	"strconv"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 )
 
@@ -539,5 +547,251 @@ func TestScoreNodesFiltersBySectorSize(t *testing.T) {
 	}
 	if !slices.Contains(ranked, "node-4k") {
 		t.Fatalf("node-4k (match) must be kept; got %v", ranked)
+	}
+}
+
+// TestCheckCapacity pins the CreateVolume and ControllerExpandVolume preflight
+// to the placement predicate (CountPlaceableDrives): replicaCount nodes with
+// stripeWidth drives that hold a partition, and, with keepRemoteReserve, the
+// remote copies on nodes other than the owner that hold it while each drive
+// keeps its relocation reserve. An owner with room carves its local copy, which
+// may use its reserve, so replicaCount-1 copies are remote; an owner without
+// room, or an unknown one, leaves all replicaCount copies remote. The SN7100
+// drives mirror the live cluster: 488386584Ki raw, 420228100Ki (400.8 GiB)
+// free, so a 10% reserve leaves room for 354 GiB.
+//
+//nolint:funlen,maintidx // table fixtures expand the function length
+func TestCheckCapacity(t *testing.T) {
+	t.Parallel()
+
+	type drive struct {
+		node, size, free string
+		sectorSize       uint16
+	}
+	sn7100 := func(node string) drive {
+		return drive{node: node, size: "488386584Ki", free: "420228100Ki", sectorSize: 4096}
+	}
+	const gib = int64(1) << 30
+	// Node b keeps its reserve for a 10Gi copy; a and c hold one only inside
+	// their reserve.
+	oneKeeper := []drive{
+		{node: "a", size: "100Gi", free: "15Gi", sectorSize: 4096},
+		{node: "b", size: "100Gi", free: "50Gi", sectorSize: 4096},
+		{node: "c", size: "100Gi", free: "15Gi", sectorSize: 4096},
+	}
+
+	tests := []struct {
+		name              string
+		reserveLabel      string
+		drives            []drive
+		replicaCount      int
+		stripeWidth       int
+		capacityBytes     int64
+		keepRemoteReserve bool
+		owner             string
+		wantErr           codes.Code
+	}{
+		{
+			name:         "remote copy that keeps the reserve is admitted",
+			reserveLabel: "10",
+			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 354 * gib, keepRemoteReserve: true, owner: "a",
+			wantErr: codes.OK,
+		},
+		{
+			name:         "remote copy that would eat the reserve is refused",
+			reserveLabel: "10",
+			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 355 * gib, keepRemoteReserve: true, owner: "a",
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "without keepRemoteReserve the reserve does not apply",
+			reserveLabel: "10",
+			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 355 * gib, keepRemoteReserve: false,
+			wantErr: codes.OK,
+		},
+		{
+			name:         "drives fuller than the reserve admit no remote copy at all",
+			reserveLabel: "10",
+			drives: []drive{
+				{node: "a", size: "100Gi", free: "9Gi", sectorSize: 4096},
+				{node: "b", size: "100Gi", free: "9Gi", sectorSize: 4096},
+				{node: "c", size: "100Gi", free: "9Gi", sectorSize: 4096},
+			},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: gib, keepRemoteReserve: true, owner: "a",
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "an owner with room needs replicaCount-1 other nodes keeping their reserve",
+			reserveLabel: "10",
+			drives:       oneKeeper,
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "a",
+			wantErr: codes.OK,
+		},
+		{
+			name:         "an owner keeping its reserve takes no remote copy",
+			reserveLabel: "10",
+			drives:       oneKeeper,
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "b",
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "an owner without room needs replicaCount other nodes keeping their reserve",
+			reserveLabel: "10",
+			drives: []drive{
+				{node: "a", size: "100Gi", free: "50Gi", sectorSize: 4096},
+				{node: "b", size: "100Gi", free: "15Gi", sectorSize: 4096},
+				{node: "c", size: "100Gi", free: "5Gi", sectorSize: 4096},
+			},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "c",
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "an owner without room is admitted when replicaCount other nodes keep their reserve",
+			reserveLabel: "10",
+			drives: []drive{
+				{node: "a", size: "100Gi", free: "50Gi", sectorSize: 4096},
+				{node: "b", size: "100Gi", free: "50Gi", sectorSize: 4096},
+				{node: "c", size: "100Gi", free: "5Gi", sectorSize: 4096},
+			},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "c",
+			wantErr: codes.OK,
+		},
+		{
+			name:         "an owner without drives needs replicaCount other nodes keeping their reserve",
+			reserveLabel: "10",
+			drives:       oneKeeper,
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "compute",
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "an unknown owner needs replicaCount nodes keeping their reserve",
+			reserveLabel: "10",
+			drives:       oneKeeper,
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true,
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "an unknown owner is admitted when replicaCount nodes keep their reserve",
+			reserveLabel: "10",
+			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 354 * gib, keepRemoteReserve: true,
+			wantErr: codes.OK,
+		},
+		{
+			name:         "replicaCount 3 needs two other nodes keeping their reserve",
+			reserveLabel: "10",
+			drives:       oneKeeper,
+			replicaCount: 3, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "a",
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "replicaCount nodes with room are needed even when the reserve holds",
+			reserveLabel: "10",
+			drives:       []drive{{node: "a", size: "100Gi", free: "50Gi", sectorSize: 4096}},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "a",
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "a node counts only with stripeWidth drives keeping the reserve",
+			reserveLabel: "10",
+			drives: []drive{
+				{node: "a", size: "100Gi", free: "50Gi", sectorSize: 4096},
+				{node: "a", size: "100Gi", free: "15Gi", sectorSize: 4096},
+				{node: "b", size: "100Gi", free: "50Gi", sectorSize: 4096},
+				{node: "b", size: "100Gi", free: "15Gi", sectorSize: 4096},
+			},
+			replicaCount: 2, stripeWidth: 2, capacityBytes: 2 * 10 * gib, keepRemoteReserve: true, owner: "a",
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "a node counts only with stripeWidth drives that hold the partition",
+			reserveLabel: "0",
+			drives: []drive{
+				{node: "a", size: "100Gi", free: "768Mi", sectorSize: 4096},
+				{node: "a", size: "100Gi", free: "768Mi", sectorSize: 4096},
+				{node: "b", size: "100Gi", free: "768Mi", sectorSize: 4096},
+				{node: "b", size: "100Gi", free: "768Mi", sectorSize: 4096},
+			},
+			replicaCount: 2, stripeWidth: 2, capacityBytes: 2 * gib, keepRemoteReserve: false,
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "drives of another sector size do not count",
+			reserveLabel: "10",
+			drives: []drive{
+				{node: "a", size: "100Gi", free: "50Gi", sectorSize: 512},
+				{node: "b", size: "100Gi", free: "50Gi", sectorSize: 512},
+			},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: gib, keepRemoteReserve: false,
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "drives of an unknown sector size do not count",
+			reserveLabel: "10",
+			drives: []drive{
+				{node: "a", size: "100Gi", free: "50Gi", sectorSize: 0},
+				{node: "b", size: "100Gi", free: "50Gi", sectorSize: 0},
+			},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: gib, keepRemoteReserve: false,
+			wantErr: codes.FailedPrecondition,
+		},
+		{
+			name:         "a reserve label of 0 disables the reserve",
+			reserveLabel: "0",
+			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
+			replicaCount: 2, stripeWidth: 1, capacityBytes: 399 * gib, keepRemoteReserve: true, owner: "a",
+			wantErr: codes.OK,
+		},
+		{
+			name:         "a single-copy volume whose owner has room has no remote copy",
+			reserveLabel: "10",
+			drives:       []drive{sn7100("a")},
+			replicaCount: 1, stripeWidth: 1, capacityBytes: 399 * gib, keepRemoteReserve: true, owner: "a",
+			wantErr: codes.OK,
+		},
+		{
+			name:         "a single-copy volume whose owner lacks room needs a node keeping its reserve",
+			reserveLabel: "10",
+			drives:       []drive{sn7100("a"), sn7100("b")},
+			replicaCount: 1, stripeWidth: 1, capacityBytes: 399 * gib, keepRemoteReserve: true, owner: "compute",
+			wantErr: codes.FailedPrecondition,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, meshstorv1.AddToScheme(scheme))
+			builder := fake.NewClientBuilder().WithScheme(scheme)
+			nodeNames := map[string]bool{}
+			for i, nodeDrive := range tt.drives {
+				device := "nvme" + strconv.Itoa(i) + "n1"
+				builder = builder.WithObjects(&meshstorv1.MeshStorNodeDevice{
+					ObjectMeta: metav1.ObjectMeta{Name: nodeDrive.node + "-" + device},
+					Spec: meshstorv1.MeshStorNodeDeviceSpec{
+						Node: nodeDrive.node, Device: device, SectorSize: nodeDrive.sectorSize, Size: resource.MustParse(nodeDrive.size),
+					},
+					Status: meshstorv1.MeshStorNodeDeviceStatus{BiggestUsableFreeSpace: resource.MustParse(nodeDrive.free)},
+				})
+				if nodeNames[nodeDrive.node] {
+					continue
+				}
+				nodeNames[nodeDrive.node] = true
+				builder = builder.WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{
+					Name:   nodeDrive.node,
+					Labels: map[string]string{k8s.RelocationReservePercentLabelKey: tt.reserveLabel},
+				}})
+			}
+			cli := k8s.NewClient(builder.Build())
+
+			err := nodeinfo.CheckCapacity(context.Background(), cli, tt.replicaCount, tt.stripeWidth, tt.capacityBytes, 4096, tt.keepRemoteReserve, tt.owner)
+			require.Equal(t, tt.wantErr, status.Code(err), "error: %v", err)
+		})
 	}
 }

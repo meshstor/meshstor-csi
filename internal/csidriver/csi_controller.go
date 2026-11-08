@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
@@ -51,7 +52,7 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 
 // CreateVolume creates a volume.
 //
-//nolint:funlen // it is long, but still readable
+//nolint:funlen,gocognit // a flat run of parse-and-refuse steps; long, but still readable
 func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
 	if req.GetName() == "" {
 		csilog.LogErrorS(ctx, nil, "Volume Name cannot be empty")
@@ -139,8 +140,24 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
 		return nil, wrappedErr
 	} else if status.Code(wrappedErr) == codes.NotFound {
-		// Pre-flight: verify enough nodes have drives with sufficient free space per partition
-		err = d.k8sClient.CheckCapacity(ctx, replicaCount, stripeWidth, alignedCapacityBytes, sectorSize)
+		// The scheduler records the pod's node on a WaitForFirstConsumer
+		// claim before provisioning. With no claim metadata or no selected
+		// node the owner stays unknown.
+		ownerNodeID := ""
+		claimName := req.GetParameters()[k8s.ClaimNameContextKey]
+		claimNamespace := req.GetParameters()[k8s.ClaimNamespaceContextKey]
+		if claimName != "" && claimNamespace != "" {
+			claim, err := d.k8sClient.GetPVC(ctx, claimNamespace, claimName)
+			if err != nil {
+				csilog.LogErrorS(ctx, err, "failed to get claim %s/%s", claimNamespace, claimName)
+				return nil, status.Errorf(codes.Unavailable, "Failed to get claim %s/%s: %v", claimNamespace, claimName, err)
+			}
+			ownerNodeID = claim.GetAnnotations()[k8s.SelectedNodeAnnotationKey]
+		}
+
+		// Pre-flight: verify enough nodes have drives with sufficient free space
+		// per partition, the remote copies beyond the relocation reserve
+		err = nodeinfo.CheckCapacity(ctx, d.k8sClient, replicaCount, stripeWidth, alignedCapacityBytes, sectorSize, true, ownerNodeID)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "not enough space to create volume")
 			return nil, err
@@ -394,13 +411,14 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	// recreation worst case. In-place tail-grow is not guaranteed (no contiguous
 	// free space after a partition), in which case expansion recreates the member
 	// at full size — so we size the check for the full per-partition capacity, the
-	// same check CreateVolume uses, not a growth delta.
+	// same check CreateVolume uses, not a growth delta. Each member node carves
+	// its own spare, so the relocation reserve for remote copies does not apply.
 	//
 	// NOTE: this verifies replicaCount qualifying nodes exist, not that THIS
 	// volume's specific member nodes have room. Recreation happens on the node
 	// already holding the member, so a full member node can still stall NodeExpand
 	// retries. Accepted: no worse than the prior owner-only check.
-	err := d.k8sClient.CheckCapacity(ctx, volumeCR.Spec.ReplicaCount, stripeWidth, alignedCapacityBytes, volumeCR.Spec.SectorSize)
+	err := nodeinfo.CheckCapacity(ctx, d.k8sClient, volumeCR.Spec.ReplicaCount, stripeWidth, alignedCapacityBytes, volumeCR.Spec.SectorSize, false, "")
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "not enough space to expand volume")
 		return nil, err

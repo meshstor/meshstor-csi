@@ -93,6 +93,15 @@ const (
 	BitmapDefaultValue     = "internal"
 	SectorSizeContextKey   = "sectorSize"
 	SectorSizeDefaultValue = 4096 // bytes; logical_block_size when StorageClass omits sectorSize
+
+	// ClaimNameContextKey and ClaimNamespaceContextKey name the claim a
+	// CreateVolume provisions; csi-provisioner --extra-create-metadata adds
+	// them to the parameters.
+	ClaimNameContextKey      = "csi.storage.k8s.io/pvc/name"
+	ClaimNamespaceContextKey = "csi.storage.k8s.io/pvc/namespace"
+	// SelectedNodeAnnotationKey names the node the scheduler picked for the
+	// pod of a WaitForFirstConsumer claim; it is set before provisioning.
+	SelectedNodeAnnotationKey = "volume.kubernetes.io/selected-node"
 )
 
 //nolint:gochecknoglobals // it is constant...

@@ -8,6 +8,10 @@ import (
 	"slices"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
@@ -205,6 +209,93 @@ func CountPlaceableDrives(node NodeInfo, capacityBytes uint64, sectorSize uint16
 	}
 
 	return placeable, sectorMismatch, notEnoughSpace
+}
+
+// CheckCapacity is the CreateVolume and ControllerExpandVolume preflight for
+// the full (new) volume capacity. It requires replicaCount nodes that each have
+// stripeWidth drives able to hold a partition (totalCapacityBytes /
+// stripeWidth), counted by CountPlaceableDrives without a reserve: the sector
+// size and free space rule placement applies, so a volume that cannot be
+// placed fails here instead of binding and then stranding at NodeStage.
+//
+// keepRemoteReserve adds the relocation reserve for the copies NodeStage places
+// on remote nodes. NodeStage carves one copy on the owner, the node the pod
+// runs on, when the owner has stripeWidth drives with room, and that local copy
+// may use the owner's reserve: the reserve is the room kept so a pod that moves
+// to a node can carve its local copy there. ScoreNodes places every other copy
+// on another node and only on drives that keep their reserve, under the reserve
+// each node resolves from its label or the cluster default. So the nodes other
+// than ownerNodeID must take replicaCount-1 remote copies when the owner has
+// room, and replicaCount when it has none or ownerNodeID is empty (the owner is
+// not known). Expansion carves each member's spare on that member's node, so
+// ControllerExpandVolume leaves the reserve out.
+//
+//nolint:revive // keepRemoteReserve is a control flag
+func CheckCapacity(ctx context.Context, k8sClient *k8s.Client, replicaCount int, stripeWidth int, totalCapacityBytes int64, sectorSize uint16, keepRemoteReserve bool, ownerNodeID string) error {
+	partitionSize := uint64(k8s.PartitionSizeBytes(totalCapacityBytes, stripeWidth)) //nolint:gosec // both callers refuse a non-positive capacity first
+
+	nodeDevices, err := k8sClient.ListNodeDevices(ctx)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "Failed to list node devices: %v", err)
+	}
+
+	// Placement reads a node's reserve from its Node object, so a node without
+	// one takes no remote copy.
+	reservePercentByNode := make(map[string]uint8)
+	if keepRemoteReserve {
+		nodes, err := k8sClient.ListNodes(ctx)
+		if err != nil {
+			return status.Errorf(codes.Unavailable, "Failed to list nodes: %v", err)
+		}
+		for _, node := range nodes {
+			reservePercentByNode[node.GetName()] = resolveRelocationReservePercent(ctx, node.GetLabels(), defaultRelocationReservePercent, node.GetName())
+		}
+	}
+
+	nodesWithSpace := 0
+	nodesKeepingReserve := 0
+	ownerHasSpace := false
+	for nodeName, devices := range groupDevicesByNode(nodeDevices) {
+		placeable, _, _ := CountPlaceableDrives(NodeInfo{PreSelectedDevices: devices}, partitionSize, sectorSize)
+		if placeable < stripeWidth {
+			continue
+		}
+		nodesWithSpace++
+
+		// ScoreNodes never places a remote copy on the owner.
+		if nodeName == ownerNodeID {
+			ownerHasSpace = true
+
+			continue
+		}
+		reservePercent, ok := reservePercentByNode[nodeName]
+		if !ok {
+			continue
+		}
+		placeable, _, _ = CountPlaceableDrives(NodeInfo{RelocationReservePercent: reservePercent, PreSelectedDevices: devices}, partitionSize, sectorSize)
+		if placeable >= stripeWidth {
+			nodesKeepingReserve++
+		}
+	}
+	if nodesWithSpace < replicaCount {
+		return status.Errorf(codes.FailedPrecondition,
+			"Not enough nodes with %d bytes free space and sectorSize %d for %d replicas (have %d nodes, need %d)",
+			partitionSize, sectorSize, replicaCount, nodesWithSpace, replicaCount)
+	}
+	remoteCopyCount := 0
+	if keepRemoteReserve {
+		remoteCopyCount = replicaCount
+		if ownerHasSpace {
+			remoteCopyCount = replicaCount - 1
+		}
+	}
+	if nodesKeepingReserve < remoteCopyCount {
+		return status.Errorf(codes.FailedPrecondition,
+			"Not enough nodes with %d bytes free beyond the relocation reserve and sectorSize %d for %d remote copies off owner node %q (have %d nodes, need %d)",
+			partitionSize, sectorSize, remoteCopyCount, ownerNodeID, nodesKeepingReserve, remoteCopyCount)
+	}
+
+	return nil
 }
 
 // estimateLatency returns estimated latency for a node based on its transport.
