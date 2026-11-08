@@ -451,6 +451,31 @@ func TestUpdateVolumeLocalPartition_AllocatesNewNSIDForBrandNewNode(t *testing.T
 	assert.Contains(t, []uint32{1, 2}, got.Status.Partitions[0].NVMEoFNamespaceID)
 }
 
+func TestUpdateVolumeLocalPartition_StampsOnlyAStateChange(t *testing.T) {
+	t.Parallel()
+	creatingSince := metav1.NewTime(time.Now().Add(-5 * time.Minute).Truncate(time.Second))
+	vol := makeVolume(meshstorv1.MeshStorVolumePartition{
+		NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-1", State: k8s.StateCreating, UpdatedAt: &creatingSince,
+	})
+	cli := newFakeClientWithVolume(t, vol)
+
+	_, err := cli.UpdateVolumeLocalPartition(context.Background(), vol, testNodeA, "u-1", k8s.StateCreating, 2048)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	require.Len(t, got.Status.Partitions, 1)
+	assert.Equal(t, int64(2048), got.Status.Partitions[0].Size.Value())
+	assert.True(t, got.Status.Partitions[0].UpdatedAt.Equal(&creatingSince), "a re-registration in the same state must keep the stamp")
+
+	_, err = cli.UpdateVolumeLocalPartition(context.Background(), vol, testNodeA, "u-1", k8s.StateCreated, 2048)
+	require.NoError(t, err)
+
+	got = getVolume(t, cli)
+	require.Len(t, got.Status.Partitions, 1)
+	assert.Equal(t, k8s.StateCreated, got.Status.Partitions[0].State)
+	assert.True(t, got.Status.Partitions[0].UpdatedAt.After(creatingSince.Time), "a state change must stamp now")
+}
+
 func TestUpdatePartitionSize_PatchesOnlyTarget(t *testing.T) {
 	t.Parallel()
 	existing := []meshstorv1.MeshStorVolumePartition{
@@ -974,6 +999,33 @@ func TestRequestVolumeAllPartitionsDeletion_MarksAllPartitionsDeleting(t *testin
 	for _, p := range got.Status.Partitions {
 		assert.Equal(t, k8s.StateDeleting, p.State)
 	}
+}
+
+func TestRequestVolumeAllPartitionsDeletion_StampsOnlyTheTransition(t *testing.T) {
+	t.Parallel()
+	fiveMinutesAgo := metav1.NewTime(time.Now().Add(-5 * time.Minute).Truncate(time.Second))
+	existing := []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: "u-1", State: k8s.StateDeleting, UpdatedAt: &fiveMinutesAgo},
+		{NodeID: testNodeA, NVMEoFNamespaceID: 2, PartitionUUID: "u-2", State: k8s.StateDeleting},
+		{NodeID: "node-b", NVMEoFNamespaceID: 1, PartitionUUID: "u-3", State: k8s.StateSynced, UpdatedAt: &fiveMinutesAgo},
+	}
+	vol := makeVolume(existing...)
+	vol.Status.Phase = k8s.PhaseDeleting
+	cli := newFakeClientWithVolume(t, vol)
+
+	err := cli.RequestVolumeAllPartitionsDeletion(context.Background(), vol)
+	require.NoError(t, err)
+
+	got := getVolume(t, cli)
+	stampByUUID := map[string]*metav1.Time{}
+	for _, p := range got.Status.Partitions {
+		assert.Equal(t, k8s.StateDeleting, p.State)
+		stampByUUID[p.PartitionUUID] = p.UpdatedAt
+	}
+	require.Len(t, stampByUUID, 3)
+	assert.True(t, stampByUUID["u-1"].Equal(&fiveMinutesAgo), "a DeleteVolume retry must keep the Deleting stamp")
+	assert.NotNil(t, stampByUUID["u-2"], "a Deleting entry with no stamp must be stamped")
+	assert.True(t, stampByUUID["u-3"].After(fiveMinutesAgo.Time), "an entry turning Deleting must be stamped now")
 }
 
 func TestClearVolumeNodeName_EmptiesNodeName(t *testing.T) {

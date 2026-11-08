@@ -809,7 +809,9 @@ func (c *Client) UpdateVolumeNodeLabels(
 
 // UpdateVolumeLocalPartition upserts a partition entry for the local node.
 // Fetches the latest CR to pick a free NSID for new entries, then applies
-// the resulting partition via SSA under the intent field manager.
+// the resulting partition via SSA under the intent field manager. UpdatedAt
+// moves only when the recorded state changes (one without it is stamped), so
+// a caller that re-registers a partition on every retry keeps its age.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 //
 //nolint:funlen // it is just long, not complex
@@ -857,10 +859,12 @@ func (c *Client) UpdateVolumeLocalPartition(
 		target = slot
 	}
 
+	if target.State != state {
+		target.UpdatedAt = &metav1.Time{Time: time.Now()}
+	}
 	target.State = state
 	target.PartitionUUID = partitionUUID
 	target.Size = *resource.NewQuantity(sizeBytes, resource.BinarySI)
-	target.UpdatedAt = &metav1.Time{Time: time.Now()}
 
 	err = c.ApplyVolumeIntentPartition(ctx, volumeCR.Name, target)
 	if err != nil {
@@ -1057,6 +1061,12 @@ func freeNVMEoFNamespaceID(pool []uint32, requestedSlots []uint32, occupied map[
 // treats arrays as opaque), so the patch carries the read's resourceVersion
 // and read and patch run inside one RetryOnConflict closure: a write landing
 // in between is re-read instead of reverted, and no entry escapes marking.
+//
+// DeleteVolume calls this on every retry until the CR is gone. Each retry
+// marks entries written since the last one, but an entry already Deleting
+// keeps its UpdatedAt (one without it is stamped): the node's CR-only cleanup
+// waits on its age, and a stamp moved on every retry would restart that wait
+// for as long as the retries come faster than it.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) RequestVolumeAllPartitionsDeletion(
 	ctx context.Context,
@@ -1072,8 +1082,12 @@ func (c *Client) RequestVolumeAllPartitionsDeletion(
 		updated.Status.Phase = PhaseDeleting
 		now := metav1.Time{Time: time.Now()}
 		for idx := range updated.Status.Partitions {
-			updated.Status.Partitions[idx].State = StateDeleting
-			updated.Status.Partitions[idx].UpdatedAt = &now
+			entry := &updated.Status.Partitions[idx]
+			if entry.State == StateDeleting && entry.UpdatedAt != nil {
+				continue
+			}
+			entry.State = StateDeleting
+			entry.UpdatedAt = &now
 		}
 
 		return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
