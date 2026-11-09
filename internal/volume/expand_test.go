@@ -306,10 +306,10 @@ func TestTryGrowPartition_GrowSucceeds(t *testing.T) { //nolint:paralleltest,fun
 			return nil
 		})
 
-	var reenableCalled bool
-	patches.ApplyFunc(nvmeof.ReenablePartitionExport,
+	var revalidateCalled bool
+	patches.ApplyFunc(nvmeof.RevalidatePartitionExportSize,
 		func(partition nvmeof.Partition, localNodeID string) error {
-			reenableCalled = true
+			revalidateCalled = true
 			if partition.PartitionUUID != "uuid-old" {
 				t.Fatalf("expected PartitionUUID uuid-old, got %s", partition.PartitionUUID)
 			}
@@ -343,8 +343,8 @@ func TestTryGrowPartition_GrowSucceeds(t *testing.T) { //nolint:paralleltest,fun
 	if !growCalled {
 		t.Fatal("GrowPartition was not called")
 	}
-	if !reenableCalled {
-		t.Fatal("ReenablePartitionExport was not called")
+	if !revalidateCalled {
+		t.Fatal("RevalidatePartitionExportSize was not called")
 	}
 	if updatedSize != 2<<30 {
 		t.Fatalf("expected updated size %d, got %d", 2<<30, updatedSize)

@@ -619,48 +619,61 @@ func TestConfigurePartitionExport(t *testing.T) {
 }
 
 //nolint:paralleltest // tests modify TargetRootPath global
-func TestReenablePartitionExport(t *testing.T) {
-	t.Run("reenables_namespace", func(t *testing.T) {
-		dir := t.TempDir()
-		setTargetRootPath(t, dir)
+func TestRevalidatePartitionExportSize(t *testing.T) {
+	partition := nvmeof.Partition{
+		PartitionUUID:     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		RemoteNodeID:      "remote-node",
+		NVMEoFNamespaceID: 1,
+		NVMEoFTransport:   "tcp",
+	}
 
-		partition := nvmeof.Partition{
-			PartitionUUID:     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-			RemoteNodeID:      "remote-node",
-			NVMEoFNamespaceID: 1,
-			NVMEoFTransport:   "tcp",
-		}
+	// the enable file is read-only: a write to it fails the test's call
+	createNamespace := func(t *testing.T, enable string) string {
+		t.Helper()
+		setTargetRootPath(t, t.TempDir())
 
-		// Pre-create the namespace directory with enable file set to "1"
-		subsystemNQN := blkid.NVMEoFSubsystemPrefix + ":tcp:local-node:remote-node"
-		namespacePath := filepath.Join(dir, "subsystems", subsystemNQN, "namespaces", "1")
+		namespacePath := nvmeof.PartitionNamespacePath(partition, "local-node")
 		err := os.MkdirAll(namespacePath, 0o750)
 		require.NoError(t, err)
-		err = os.WriteFile(filepath.Join(namespacePath, "enable"), []byte("1\n"), 0o600)
+		err = os.WriteFile(filepath.Join(namespacePath, "enable"), []byte(enable+"\n"), 0o400)
 		require.NoError(t, err)
 
-		err = nvmeof.ReenablePartitionExport(partition, "local-node")
+		return namespacePath
+	}
+
+	t.Run("revalidates_enabled_namespace_without_disabling_it", func(t *testing.T) {
+		namespacePath := createNamespace(t, "1")
+
+		err := nvmeof.RevalidatePartitionExportSize(partition, "local-node")
 		require.NoError(t, err)
 
-		// Verify final state is enabled
-		val, err := nvmeof.ReadConfigValue(filepath.Join(namespacePath, "enable"))
+		val, err := nvmeof.ReadConfigValue(filepath.Join(namespacePath, "revalidate_size"))
+		require.NoError(t, err)
+		assert.Equal(t, "1", val)
+
+		val, err = nvmeof.ReadConfigValue(filepath.Join(namespacePath, "enable"))
 		require.NoError(t, err)
 		assert.Equal(t, "1", val)
 	})
 
+	t.Run("leaves_disabled_namespace_alone", func(t *testing.T) {
+		namespacePath := createNamespace(t, "0")
+
+		err := nvmeof.RevalidatePartitionExportSize(partition, "local-node")
+		require.NoError(t, err)
+
+		assert.NoFileExists(t, filepath.Join(namespacePath, "revalidate_size"))
+
+		val, err := nvmeof.ReadConfigValue(filepath.Join(namespacePath, "enable"))
+		require.NoError(t, err)
+		assert.Equal(t, "0", val)
+	})
+
 	t.Run("namespace_not_found", func(t *testing.T) {
-		dir := t.TempDir()
-		setTargetRootPath(t, dir)
+		setTargetRootPath(t, t.TempDir())
 
-		partition := nvmeof.Partition{
-			PartitionUUID:     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-			RemoteNodeID:      "remote-node",
-			NVMEoFNamespaceID: 1,
-			NVMEoFTransport:   "tcp",
-		}
-
-		err := nvmeof.ReenablePartitionExport(partition, "local-node")
-		assert.ErrorIs(t, err, nvmeof.ErrWriteConfigValue)
+		err := nvmeof.RevalidatePartitionExportSize(partition, "local-node")
+		assert.ErrorIs(t, err, os.ErrNotExist)
 	})
 }
 

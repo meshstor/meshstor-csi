@@ -178,8 +178,8 @@ func crHasAtTargetEntry(volumeCR *meshstorv1.MeshStorVolume, nodeID, partitionUU
 }
 
 // tryGrowPartition attempts to grow an existing partition in place to the
-// target size. On success it re-enables the NVMe-oF namespace export and
-// updates the CR partition size. Returns (true, nil) on success,
+// target size. On success it makes the NVMe-oF target re-read the size of
+// the exported partition and updates the CR partition size. Returns (true, nil) on success,
 // (false, nil) when growth is not possible (not enough contiguous space or
 // partition not found on disk), or (false, err) on unexpected errors.
 //
@@ -234,9 +234,9 @@ func tryGrowPartition(
 		NVMEoFNamespaceID: partition.NVMEoFNamespaceID,
 		NVMEoFTransport:   transport,
 	}
-	err = nvmeof.ReenablePartitionExport(nvmeofPartition, localNode.NodeID)
+	err = nvmeof.RevalidatePartitionExportSize(nvmeofPartition, localNode.NodeID)
 	if err != nil {
-		return false, fmt.Errorf("failed to reenable partition export: %w", err)
+		return false, fmt.Errorf("failed to revalidate partition export size: %w", err)
 	}
 
 	err = k8sClient.UpdatePartitionSize(ctx, volumeCR, partition.PartitionUUID, int64(targetSize)) //nolint:gosec // size is always positive

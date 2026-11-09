@@ -517,22 +517,29 @@ func IsPartitionExported(partitionUUID string) (bool, error) {
 	return false, nil
 }
 
-// ReenablePartitionExport disables and re-enables an NVMe-oF namespace to
-// force the target to re-read the backing device size. This is needed after
-// growing a partition — nvmet caches device geometry at enable time.
-func ReenablePartitionExport(partition Partition, localNodeID string) error {
-	subsystemNQN := SubsystemQualifiedName(partition.NVMEoFTransport, localNodeID, partition.RemoteNodeID)
-	nsID := strconv.FormatUint(uint64(partition.NVMEoFNamespaceID), 10)
-	enablePath := filepath.Join(TargetRootPath, "subsystems", subsystemNQN, "namespaces", nsID, "enable")
+// RevalidatePartitionExportSize makes the target re-read the size of the
+// device behind an NVMe-oF namespace and announce a change to the connected
+// host. This is needed after growing a partition: nvmet reads the device
+// size when the namespace is enabled and keeps it. The namespace stays
+// enabled throughout; disabling it to force the re-read fails every command
+// the host has in flight, and MD drops a member whose write failed.
+//
+// A namespace that is not enabled is left alone: enabling it reads the
+// current size.
+func RevalidatePartitionExportSize(partition Partition, localNodeID string) error {
+	namespacePath := PartitionNamespacePath(partition, localNodeID)
 
-	err := os.WriteFile(enablePath, []byte("0\n"), ConfigFilePermission)
+	enabled, err := ReadConfigValue(filepath.Join(namespacePath, "enable"))
 	if err != nil {
-		return fmt.Errorf("%w: disable: %w", ErrWriteConfigValue, err)
+		return fmt.Errorf("failed to read the namespace enable state: %w", err)
+	}
+	if enabled != "1" {
+		return nil
 	}
 
-	err = os.WriteFile(enablePath, []byte("1\n"), ConfigFilePermission)
+	err = os.WriteFile(filepath.Join(namespacePath, "revalidate_size"), []byte("1\n"), ConfigFilePermission)
 	if err != nil {
-		return fmt.Errorf("%w: enable: %w", ErrWriteConfigValue, err)
+		return fmt.Errorf("%w: revalidate_size: %w", ErrWriteConfigValue, err)
 	}
 
 	return nil
