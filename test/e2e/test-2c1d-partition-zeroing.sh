@@ -243,24 +243,47 @@ zeroing_fastest_sample() {
 }
 
 # largest_fitting_partition_bytes prints the largest partition size, in
-# bytes, that REPLICA_COUNT nodes can each place on STRIPE_WIDTH drives of
-# the run's sector size, the rule CheckCapacity applies at CreateVolume.
-# Prints 0 when no node qualifies.
+# bytes, that CreateVolume admits at the run's sector size for a claim with
+# no selected node, as the suite's Immediate StorageClasses provision
+# (CheckCapacity with the owner unknown): REPLICA_COUNT nodes that each
+# place it on STRIPE_WIDTH drives while every such drive keeps its
+# relocation reserve. A drive's reserve is the node's
+# meshstor.io/relocation-reserve-percent label, else the controller's
+# --default-relocation-reserve-percent (10 when the flag is absent), as a
+# percent of the drive's raw size. Prints 0 when no node qualifies.
 largest_fitting_partition_bytes() {
-	local sector="${SECTOR_SIZE:-${DRIVER_DEFAULT_SECTOR_SIZE}}" drive_sector node free bytes rows=""
-	while read -r drive_sector node free; do
+	local sector="${SECTOR_SIZE:-${DRIVER_DEFAULT_SECTOR_SIZE}}" default_percent labels drive_sector node free size
+	local percent free_bytes size_bytes bytes rows=""
+	default_percent=$(kubectl get statefulset -n "${CSI_NAMESPACE}" "${STS_NAME}" -o jsonpath='{.spec.template.spec.containers[*].args}' 2>/dev/null \
+		| grep -o -e '--default-relocation-reserve-percent=[0-9]*' | head -n 1 | cut -d= -f2 || true)
+	default_percent="${default_percent:-10}"
+	[ "$((10#${default_percent}))" -le 100 ] || default_percent=100
+	labels=$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.labels.meshstor\.io/relocation-reserve-percent}{"\n"}{end}' 2>/dev/null || true)
+	while read -r drive_sector node free size; do
 		if [ "${drive_sector}" != "${sector}" ] || [ -z "${free}" ]; then
 			continue
 		fi
-		bytes=$(parse_human_size "${free}") || continue
+		free_bytes=$(parse_human_size "${free}") || continue
+		size_bytes=$(parse_human_size "${size:-0}") || size_bytes=0
+		percent=$(printf '%s\n' "${labels}" | awk -v node="${node}" '$1 == node { print $2 }')
+		case "${percent}" in
+		'' | *[!0-9]*) percent="${default_percent}" ;;
+		esac
+		[ "$((10#${percent}))" -le 100 ] || percent="${default_percent}"
+		bytes=$((free_bytes - 10#${percent} * size_bytes / 100))
+		# The driver refuses a remote copy on a drive whose raw size it cannot
+		# read while a reserve applies.
+		if [ "${size_bytes}" -le 0 ] && [ "$((10#${percent}))" -gt 0 ]; then
+			bytes=0
+		fi
 		rows="${rows}${node} ${bytes}"$'\n'
-	done < <(kubectl get msnd -o jsonpath='{range .items[*]}{.spec.sectorSize}{" "}{.spec.node}{" "}{.status.biggestUsableFreeSpace}{"\n"}{end}' 2>/dev/null)
+	done < <(kubectl get msnd -o jsonpath='{range .items[*]}{.spec.sectorSize}{" "}{.spec.node}{" "}{.status.biggestUsableFreeSpace}{" "}{.spec.size}{"\n"}{end}' 2>/dev/null)
 	# A node fits a partition its STRIPE_WIDTH-th roomiest drive holds, and
 	# the volume one its REPLICA_COUNT-th roomiest node fits.
 	printf '%s' "${rows}" | sort -k1,1 -k2,2nr \
 		| awk -v width="${STRIPE_WIDTH}" '$1 != node { node = $1; rank = 0 } { rank++ } rank == width { print $2 }' \
 		| sort -nr \
-		| awk -v count="${REPLICA_COUNT}" 'NR == count { found = $1 } END { print (found == "" ? 0 : found) }'
+		| awk -v count="${REPLICA_COUNT}" 'NR == count { found = $1 } END { print (found == "" || found < 0 ? 0 : found) }'
 }
 
 # count_zeroing_stops <rows> prints how many captured node-log lines report
@@ -540,7 +563,7 @@ phase_delete_mid_zero() {
 	want_gib=$(awk -v rate="${throughput}" -v seconds="${MID_ZERO_TARGET_SECONDS}" 'BEGIN { gib = rate * seconds / 1024; n = int(gib); if (n < gib) n++; print (n < 1 ? 1 : n) }')
 	part_gib=$((want_gib < fit_gib ? want_gib : fit_gib))
 	if [ "${part_gib}" -lt 1 ]; then
-		log "  SKIP: ${TEST_NAME}: delete while zeroing: fewer than ${REPLICA_COUNT} node(s) have ${STRIPE_WIDTH} sectorSize=${sector} drive(s) with 2 GiB free"
+		log "  SKIP: ${TEST_NAME}: delete while zeroing: fewer than ${REPLICA_COUNT} node(s) have ${STRIPE_WIDTH} sectorSize=${sector} drive(s) with 2 GiB free beyond the relocation reserve"
 		return
 	fi
 	expected_seconds=$(awk -v gib="${part_gib}" -v rate="${throughput}" 'BEGIN { printf "%d\n", gib * 1024 / rate }')
