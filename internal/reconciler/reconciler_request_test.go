@@ -547,6 +547,70 @@ func TestRequestMissingPartitions_DeletingOnAbsentNode_Appends(t *testing.T) {
 	}
 }
 
+// A Ready node's removal of a Deleting partition is waited for only while it
+// is recent. One pending far longer than a removal takes no longer holds the
+// replacement back, whether it sits on another node or on the owner's own.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_DeletingOnLiveNode_WaitIsBounded(t *testing.T) {
+	deletingFor := func(nodeID string, fragment string, age time.Duration) meshstorv1.MeshStorVolumePartition {
+		entry := memberEntry(nodeID, fragment, 1, k8s.StateDeleting)
+		entry.UpdatedAt = &metav1.Time{Time: time.Now().Add(-age)}
+
+		return entry
+	}
+	unstamped := memberEntry("node-b", "bbbb", 1, k8s.StateDeleting)
+	unstamped.UpdatedAt = nil
+
+	tests := []struct {
+		name         string
+		entries      []meshstorv1.MeshStorVolumePartition
+		wantRequests int // on node-c, the only node offered
+	}{
+		{
+			name:         "another node, Deleting for a minute: waits",
+			entries:      []meshstorv1.MeshStorVolumePartition{memberEntry(testNodeA, "aaaa", 1, k8s.StateSynced), deletingFor("node-b", "bbbb", time.Minute)},
+			wantRequests: 0,
+		},
+		{
+			name:         "another node, Deleting for an hour: asks the free node",
+			entries:      []meshstorv1.MeshStorVolumePartition{memberEntry(testNodeA, "aaaa", 1, k8s.StateSynced), deletingFor("node-b", "bbbb", time.Hour)},
+			wantRequests: 1,
+		},
+		{
+			name:         "the owner's node, Deleting for an hour: asks the free node",
+			entries:      []meshstorv1.MeshStorVolumePartition{deletingFor(testNodeA, "aaaa", time.Hour), memberEntry("node-b", "bbbb", 1, k8s.StateSynced)},
+			wantRequests: 1,
+		},
+		{
+			name:         "another node, Deleting with no timestamp: asks the free node",
+			entries:      []meshstorv1.MeshStorVolumePartition{memberEntry(testNodeA, "aaaa", 1, k8s.StateSynced), unstamped},
+			wantRequests: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			volumeCR := pendingVolume(1, tt.entries...)
+			k8sClient := &k8s.Client{}
+			rec := recordRequestWrites(t, k8sClient, testNodeC)
+			nodes := map[string]nodeinfo.NodeInfo{
+				testNodeA: {NodeID: testNodeA, Ready: true},
+				"node-b":  {NodeID: "node-b", Ready: true},
+				testNodeC: {NodeID: testNodeC, Ready: true},
+			}
+
+			err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			requests := countRequestsOn(rec.applied, testNodeC)
+			if requests != tt.wantRequests {
+				t.Fatalf("requests on node-c = %d, want %d (applied %+v)", requests, tt.wantRequests, rec.applied)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest,funlen // gomonkey patches global functions
 func TestSelectAndRequestPartitions_RequestsWholeColumn(t *testing.T) {
 	ctx := context.Background()

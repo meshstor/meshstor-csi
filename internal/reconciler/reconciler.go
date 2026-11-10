@@ -833,6 +833,15 @@ func ProcessPartitionReplacements(
 	}
 }
 
+// deletingDrainWait is how long the owner holds a replacement request back
+// for a Deleting partition that its node has yet to remove. A removal takes a
+// tick or two. One still pending after this long is not finishing on its own
+// (the partition has a holder, or its drive refuses writes), and the volume
+// must not stay a copy short for as long as that lasts. The entry stays in
+// the CR until its node removes the partition, which keeps that node out of
+// the selection for the new copy.
+const deletingDrainWait = 3 * time.Minute
+
 // RequestMissingPartitions checks consumer volumes for partition deficits
 // caused by timed-out Missing partitions or increased ReplicaCount, and
 // requests new partitions on healthy nodes to fill the gap.
@@ -1008,16 +1017,24 @@ func requestMissingPartitionsForVolume(
 	// is maintained during transient disruptions. Escape hatch: if the
 	// owner node is absent from the nodes map or its CSI driver is dead
 	// (both covered by CanCleanupDeletions), cleanup will not run there,
-	// so proceed with the append.
-	for _, p := range volumeCR.Status.Partitions {
-		if p.State != k8s.StateDeleting {
+	// so proceed with the append. The wait ends after deletingDrainWait: an
+	// entry Deleting for longer, or with no timestamp to age it by, is not
+	// waited for either.
+	for _, partition := range volumeCR.Status.Partitions {
+		if partition.State != k8s.StateDeleting {
 			continue
 		}
-		nodeInfoEntry, present := nodes[p.NodeID]
+		nodeInfoEntry, present := nodes[partition.NodeID]
 		if !present {
 			continue
 		}
 		if !nodeInfoEntry.CanCleanupDeletions() {
+			continue
+		}
+		if partition.UpdatedAt == nil || now.Sub(partition.UpdatedAt.Time) >= deletingDrainWait {
+			csilog.LogWarningS(volCtx, "not waiting for a Deleting partition any longer: its node has not removed it",
+				"partition", nvmeof.NiceMeshstorPartitionName(partition), "deletingSince", partition.UpdatedAt)
+
 			continue
 		}
 
