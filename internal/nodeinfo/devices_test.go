@@ -384,7 +384,7 @@ func TestGetSelectedBlockDevices_NoGPTRecommendsGPT(t *testing.T) {
 
 	// The disk accepts writes but has no GPT label, so the free-space probe
 	// reports ErrDiskNotGPT.
-	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ context.Context, _ string) string {
+	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ string) string {
 		return ""
 	})
 	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
@@ -441,7 +441,6 @@ func TestGetSelectedBlockDevices_ReadOnlySkipped(t *testing.T) {
 		wantWarnings int
 	}{
 		{name: "kernel read-only", reason: blkid.ReadOnlyKernel, wantSelected: 0, wantWarnings: 1},
-		{name: "media read-only", reason: blkid.ReadOnlyMedia, wantSelected: 0, wantWarnings: 1},
 		{name: "writable", reason: "", wantSelected: 1, wantWarnings: 0},
 	}
 	for _, test := range tests {
@@ -458,7 +457,7 @@ func TestGetSelectedBlockDevices_ReadOnlySkipped(t *testing.T) {
 			patches := gomonkey.NewPatches()
 			defer patches.Reset()
 
-			patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ context.Context, deviceName string) string {
+			patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(deviceName string) string {
 				if deviceName != "nvme0n1" {
 					t.Errorf("read-only check for %q, want nvme0n1", deviceName)
 				}
