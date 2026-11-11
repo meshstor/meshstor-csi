@@ -18,7 +18,7 @@ COPY go.sum go.sum
 RUN go mod download
 
 RUN apk add --no-cache musl-dev gcc util-linux-dev util-linux-static
-RUN apk add --no-cache git make linux-headers eudev-dev coreutils
+RUN apk add --no-cache git make linux-headers coreutils
 
 # Copy the go source
 COPY cmd/ cmd/
@@ -49,10 +49,11 @@ RUN git clone --depth 1 https://github.com/meshstor/mdadm /workspace/mdadm
 # fails on this tagless shallow clone ("fatal: No names found") once per compiled
 # file and leaves the binary reporting the bare upstream fallback. Take the base
 # from that same fallback and mark the fork build via EXTRAVERSION.
+# NO_LIBUDEV: only `mdadm --monitor` calls libudev, and the driver never runs it.
 RUN cd /workspace/mdadm && git log -n 1 && make \
     VERSION="$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' ReadMe.c)" \
     EXTRAVERSION="meshstor-$(git rev-parse --short HEAD)" \
-    CXFLAGS="-D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64"
+    CXFLAGS="-D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -DNO_LIBUDEV"
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
@@ -61,8 +62,7 @@ FROM alpine:latest
 LABEL org.opencontainers.image.source=https://github.com/meshstor/meshstor-csi
 WORKDIR /
 
-# eudev-libs provides libudev.so.1 for the mdadm built above.
-RUN apk add --no-cache nvme-cli parted partx xfsprogs xfsprogs-extra eudev-libs blkid wipefs iproute2-rdma iptables
+RUN apk add --no-cache nvme-cli parted partx xfsprogs xfsprogs-extra blkid wipefs iproute2-rdma iptables
 COPY --from=builder /workspace/manager .
 COPY --from=builder /workspace/meshstor-cleanup /usr/local/bin/meshstor-cleanup
 COPY --from=builder /workspace/csi-client /usr/local/bin/csi-client
