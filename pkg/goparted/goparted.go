@@ -42,7 +42,7 @@ var (
 	ErrInvalidSectorSize         = errors.New("invalid sector size")
 	ErrNoSuitableFreeRegionFound = errors.New("no suitable free region found")
 	ErrDiskNotGPT                = errors.New("disk is not GPT")
-	ErrPartitionNotFound         = errors.New("partition not found after 10 seconds")
+	ErrPartitionNotFound         = errors.New("partition not found")
 	ErrPartitionDevNodeNotFound  = errors.New("partition exists in sysfs but has no /dev node")
 	ErrMDDeviceNotFound          = errors.New("MD device not found")
 	ErrPartitionInUse            = errors.New("partition is in use by")

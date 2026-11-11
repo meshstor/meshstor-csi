@@ -751,3 +751,14 @@ func TestUdevSettle_ReturnsCallerCancellation(t *testing.T) {
 		t.Fatalf("UdevSettle: %v, want context.Canceled", err)
 	}
 }
+
+// TestErrPartitionNotFound_ClaimsNoWaitTime pins that the error names no
+// duration: GrowPartition returns it from one table lookup, a single scan miss
+// returns it, and the wait for a new partition ends after a varying time.
+func TestErrPartitionNotFound_ClaimsNoWaitTime(t *testing.T) {
+	t.Parallel()
+
+	if strings.Contains(ErrPartitionNotFound.Error(), "second") {
+		t.Fatalf("ErrPartitionNotFound claims a wait time: %q", ErrPartitionNotFound)
+	}
+}
