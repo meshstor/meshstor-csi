@@ -398,6 +398,81 @@ func TestEnsurePartitionVisible_WipesAndReturnsLocated(t *testing.T) {
 	}
 }
 
+// TestEnsurePartitionVisible_GivesUpByWallClock pins that a partition that
+// never shows up holds the device write lock for partitionVisibleTimeout, not
+// for every retry: with a busy udev queue each round waits out the settle, and
+// a hundred such rounds kept the drive locked for over a quarter of an hour.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestEnsurePartitionVisible_GivesUpByWallClock(t *testing.T) {
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+
+	rounds := 0
+	patches.ApplyFunc(ProbeDevice, func(_ context.Context, _ string) error {
+		rounds++
+
+		return nil
+	})
+	patches.ApplyFunc(UdevSettle, func(_ context.Context) error {
+		time.Sleep(20 * time.Millisecond)
+
+		return nil
+	})
+	patches.ApplyFunc(findPartitionByPartitionUUID, func(_ context.Context, _ string, _ string) (*blkid.DeviceInfo, error) {
+		return nil, ErrPartitionNotFound
+	})
+
+	original := partitionVisibleTimeout
+	partitionVisibleTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { partitionVisibleTimeout = original })
+
+	start := time.Now()
+	_, err := ensurePartitionVisible(context.Background(), "loop0", "77777770-f4bc-4070-98ec-64eef6e9f4ad")
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, ErrPartitionNotFound) {
+		t.Fatalf("expected ErrPartitionNotFound, got %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("ensurePartitionVisible ran %v over %d rounds, exceeding the wall-clock bound", elapsed, rounds)
+	}
+}
+
+// TestEnsurePartitionVisible_ReprobesOnceWhenBoundIsSpent pins that the bound
+// never skips the first reprobe: the table already holds the new entry, and
+// until a reprobe the kernel does not know it.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestEnsurePartitionVisible_ReprobesOnceWhenBoundIsSpent(t *testing.T) {
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+
+	rounds := 0
+	patches.ApplyFunc(ProbeDevice, func(_ context.Context, _ string) error {
+		rounds++
+
+		return nil
+	})
+	patches.ApplyFunc(UdevSettle, func(_ context.Context) error { return nil })
+	patches.ApplyFunc(findPartitionByPartitionUUID, func(_ context.Context, _ string, _ string) (*blkid.DeviceInfo, error) {
+		return nil, ErrPartitionNotFound
+	})
+
+	original := partitionVisibleTimeout
+	partitionVisibleTimeout = 0
+	t.Cleanup(func() { partitionVisibleTimeout = original })
+
+	_, err := ensurePartitionVisible(context.Background(), "loop0", "77777770-f4bc-4070-98ec-64eef6e9f4ad")
+
+	if !errors.Is(err, ErrPartitionNotFound) {
+		t.Fatalf("expected ErrPartitionNotFound, got %v", err)
+	}
+	if rounds != 1 {
+		t.Fatalf("ensurePartitionVisible reprobed %d times with the bound spent; want 1", rounds)
+	}
+}
+
 //nolint:funlen // table-driven test with many cases
 func TestBuildDynamicOpts(t *testing.T) {
 	t.Parallel()

@@ -352,6 +352,9 @@ func UdevSettle(ctx context.Context) error {
 	return nil
 }
 
+//nolint:gochecknoglobals // tunable from tests; bounds the under-lock wait for a new partition
+var partitionVisibleTimeout = 90 * time.Second
+
 // ensurePartitionVisible waits for /dev/<partition> to materialize for a
 // freshly created partition, then clears any stale MD/filesystem superblock
 // left on the reused sectors. It runs UNDER the device write lock: its
@@ -370,8 +373,17 @@ func ensurePartitionVisible(ctx context.Context, parentName string, partitionUUI
 		retryInterval = 100 * time.Millisecond
 	)
 
+	// Bound the wall clock as well as the rounds: on a busy host udev queue
+	// every round waits out a whole UdevSettle, all of it under the device
+	// write lock. The first round always runs: the table already holds the
+	// new entry, and until a reprobe the kernel does not know it.
+	deadline := time.Now().Add(partitionVisibleTimeout)
 	var lastErr error
-	for range retries {
+	for round := range retries {
+		if round > 0 && time.Now().After(deadline) {
+			break
+		}
+
 		err := ProbeDevice(ctx, parentName)
 		if err != nil {
 			return nil, err
