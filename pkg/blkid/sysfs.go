@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -289,13 +290,29 @@ const (
 // nvmeIdentifyTimeout bounds one Identify Namespace command.
 const nvmeIdentifyTimeout = 5 * time.Second
 
+// deallocateAnswers keeps each drive's answer to whether Write Zeroes
+// deallocates, keyed by its name and wwid, so that a drive is asked once per
+// driver run and a drive that later takes over the name is asked again.
+//
+//nolint:gochecknoglobals // process-wide per-drive cache
+var (
+	deallocateAnswersMutex sync.Mutex
+	deallocateAnswers      = map[string]bool{}
+)
+
 // GetDeviceZeroingMethod returns how the kernel zeroes the drive deviceName:
 // one of the ZeroingMethod values, or "" when its queue limits cannot be
 // read. A partition has no queue/ of its own, so pass its drive.
 //
 // The kernel reports whether Write Zeroes may deallocate from Linux 6.17. An
 // older kernel deallocates on an NVMe drive all the same, it only does not
-// say so, so there the drive itself is asked.
+// say so, so there the drive itself is asked, once per driver run: this runs
+// for every selected drive on every reconcile pass, the answer does not
+// change, and each ask is an admin command that a drive whose admin queue
+// hangs holds for up to the kernel's admin timeout and then answers with a
+// controller reset. A drive that cannot be asked counts, until the driver
+// restarts, as one that does not deallocate; only a caller that gave up
+// before the drive answered leaves the question for the next call.
 func GetDeviceZeroingMethod(ctx context.Context, deviceName string) string {
 	deviceName = filepath.Base(deviceName)
 	queuePath := filepath.Join(SysfsClassPath, deviceName, "queue")
@@ -305,13 +322,24 @@ func GetDeviceZeroingMethod(ctx context.Context, deviceName string) string {
 		return method
 	}
 
-	deallocateFeatures, err := readNVMeDeallocateFeatures(ctx, deviceName)
-	if err != nil {
-		csilog.LogWarningS(ctx, "cannot tell whether the drive deallocates on Write Zeroes, reporting that it does not", "device", deviceName, "error", err)
-
-		return method
+	answerKey := deviceName + " " + readSysfsFile(filepath.Join(SysfsClassPath, deviceName, "wwid"))
+	deallocateAnswersMutex.Lock()
+	deallocates, answered := deallocateAnswers[answerKey]
+	deallocateAnswersMutex.Unlock()
+	if !answered {
+		deallocateFeatures, err := readNVMeDeallocateFeatures(ctx, deviceName)
+		if err != nil && ctx.Err() != nil {
+			return method
+		}
+		if err != nil {
+			csilog.LogWarningS(ctx, "cannot tell whether the drive deallocates on Write Zeroes, reporting that it does not until the driver restarts", "device", deviceName, "error", err)
+		}
+		deallocates = err == nil && deallocatesOnWriteZeroes(deallocateFeatures)
+		deallocateAnswersMutex.Lock()
+		deallocateAnswers[answerKey] = deallocates
+		deallocateAnswersMutex.Unlock()
 	}
-	if !deallocatesOnWriteZeroes(deallocateFeatures) {
+	if !deallocates {
 		return method
 	}
 

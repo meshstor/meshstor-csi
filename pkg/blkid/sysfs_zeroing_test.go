@@ -134,6 +134,20 @@ func TestReadNVMeDeallocateFeatures(t *testing.T) {
 	}
 }
 
+// forgetDeallocateAnswers empties GetDeviceZeroingMethod's per-drive answers
+// now and when the test ends, so each case asks its drive afresh.
+func forgetDeallocateAnswers(t *testing.T) {
+	t.Helper()
+
+	forget := func() {
+		deallocateAnswersMutex.Lock()
+		clear(deallocateAnswers)
+		deallocateAnswersMutex.Unlock()
+	}
+	forget()
+	t.Cleanup(forget)
+}
+
 // TestGetDeviceZeroingMethod_AsksTheDriveOnlyWhenTheKernelCannotTell pins when
 // the drive is asked: only for an NVMe drive with Write Zeroes on a kernel
 // that has no unmap limit. A kernel that reports the limit is believed, even
@@ -173,6 +187,7 @@ func TestGetDeviceZeroingMethod_AsksTheDriveOnlyWhenTheKernelCannotTell(t *testi
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			forgetDeallocateAnswers(t)
 			patches := gomonkey.NewPatches()
 			defer patches.Reset()
 
@@ -199,6 +214,109 @@ func TestGetDeviceZeroingMethod_AsksTheDriveOnlyWhenTheKernelCannotTell(t *testi
 			}
 			if asked != test.wantAsked {
 				t.Fatalf("drive asked = %v, want %v", asked, test.wantAsked)
+			}
+		})
+	}
+}
+
+// TestGetDeviceZeroingMethod_AsksEachDriveOnce pins that a drive is asked
+// for DLFEAT once per driver run: the call runs for every selected drive on
+// every reconcile pass, and each ask is an NVMe admin command. A failed ask
+// is not repeated either; the drive keeps counting as one that does not
+// deallocate. Only a caller that gave up before the drive answered, and a
+// different drive under the same name, ask again.
+//
+//nolint:paralleltest,funlen // gomonkey patches are process-global; it is a test
+func TestGetDeviceZeroingMethod_AsksEachDriveOnce(t *testing.T) {
+	errIdentify := errors.New("nvme id-ns failed") //nolint:err113 // test error
+	type ask struct {
+		wwid               string
+		callerGaveUp       bool
+		deallocateFeatures uint8
+		identifyErr        error
+		want               string
+	}
+	tests := []struct {
+		name       string
+		deviceName string
+		asks       []ask
+		wantAsked  int
+	}{
+		{
+			name: "answer reused", deviceName: "nvme5n1", wantAsked: 1,
+			asks: []ask{
+				{wwid: "eui.5", deallocateFeatures: 9, want: ZeroingMethodUnmap},
+				{wwid: "eui.5", deallocateFeatures: 9, want: ZeroingMethodUnmap},
+				{wwid: "eui.5", deallocateFeatures: 9, want: ZeroingMethodUnmap},
+			},
+		},
+		{
+			name: "failed ask not repeated", deviceName: "nvme6n1", wantAsked: 1,
+			asks: []ask{
+				{wwid: "eui.6", identifyErr: errIdentify, want: ZeroingMethodWriteZeroes},
+				{wwid: "eui.6", deallocateFeatures: 9, want: ZeroingMethodWriteZeroes},
+			},
+		},
+		{
+			name: "caller gave up, asked again", deviceName: "nvme7n1", wantAsked: 2,
+			asks: []ask{
+				{wwid: "eui.7", callerGaveUp: true, want: ZeroingMethodWriteZeroes},
+				{wwid: "eui.7", deallocateFeatures: 9, want: ZeroingMethodUnmap},
+				{wwid: "eui.7", deallocateFeatures: 9, want: ZeroingMethodUnmap},
+			},
+		},
+		{
+			name: "another drive under the same name, asked again", deviceName: "nvme8n1", wantAsked: 2,
+			asks: []ask{
+				{wwid: "eui.8-old", deallocateFeatures: 9, want: ZeroingMethodUnmap},
+				{wwid: "eui.8-new", deallocateFeatures: 1, want: ZeroingMethodWriteZeroes},
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			forgetDeallocateAnswers(t)
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+
+			var current ask
+			patches.ApplyFunc(readSysfsFile, func(path string) string {
+				switch path {
+				case "/sys/class/block/" + test.deviceName + "/queue/write_zeroes_max_bytes":
+					return "1048576"
+				case "/sys/class/block/" + test.deviceName + "/wwid":
+					return current.wwid
+				default:
+					return ""
+				}
+			})
+			asked := 0
+			patches.ApplyFunc(readNVMeDeallocateFeatures, func(ctx context.Context, deviceName string) (uint8, error) {
+				asked++
+				if deviceName != test.deviceName {
+					t.Errorf("asked %q, want %q", deviceName, test.deviceName)
+				}
+				if ctx.Err() != nil {
+					return 0, fmt.Errorf("nvme id-ns failed: %w", ctx.Err())
+				}
+
+				return current.deallocateFeatures, current.identifyErr
+			})
+
+			for index := range test.asks {
+				current = test.asks[index]
+				ctx, cancel := context.WithCancel(context.Background())
+				if current.callerGaveUp {
+					cancel()
+				}
+				got := GetDeviceZeroingMethod(ctx, test.deviceName)
+				cancel()
+				if got != current.want {
+					t.Fatalf("call %d: GetDeviceZeroingMethod(%q) = %q, want %q", index+1, test.deviceName, got, current.want)
+				}
+			}
+			if asked != test.wantAsked {
+				t.Fatalf("drive asked %d times, want %d", asked, test.wantAsked)
 			}
 		})
 	}
