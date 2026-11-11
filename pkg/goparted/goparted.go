@@ -20,6 +20,7 @@ import (
 	"github.com/diskfs/go-diskfs/partition/gpt"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/udevsettle"
 )
 
 const alignBytes = uint64(1024 * 1024) // 1 MiB
@@ -328,14 +329,17 @@ func ProbeResizePartition(ctx context.Context, deviceName string, partitionNumbe
 	return nil
 }
 
-func UdevSettle(ctx context.Context) error {
-	cmd := exec.CommandContext(ctx, "udevadm", "settle", "--timeout=10") //nolint:gosec // ignore security risk and freezing risk here
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("udevadm settle failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
-	}
+// udevSettleTimeout bounds one UdevSettle call.
+const udevSettleTimeout = 10 * time.Second
 
-	return nil
+// UdevSettle waits up to udevSettleTimeout for the host's udevd to handle
+// every queued uevent. It does not run udevadm: the node image ships eudev's,
+// which gets no answer from systemd-udevd and sleeps out its whole timeout.
+func UdevSettle(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, udevSettleTimeout)
+	defer cancel()
+
+	return udevsettle.Settle(ctx)
 }
 
 // ensurePartitionVisible waits for /dev/<partition> to materialize for a
@@ -507,10 +511,10 @@ var waitForMDDeviceTimeout = 100 * time.Second
 
 func WaitForMDDevice(ctx context.Context, mdDeviceName string) error {
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
-	// Bound the wall clock, not the iteration count: each UdevSettle runs
-	// `udevadm settle --timeout=10`, so a fixed iteration cap could ride well
-	// past the gRPC deadline and SIGKILL an in-flight settle. A wall-clock
-	// deadline lets us return ErrMDDeviceNotFound cleanly and let kubelet retry.
+	// Bound the wall clock, not the iteration count: each UdevSettle can wait
+	// up to udevSettleTimeout, so a fixed iteration cap could ride well past
+	// the gRPC deadline. A wall-clock deadline lets us return
+	// ErrMDDeviceNotFound cleanly and let kubelet retry.
 	deadline := time.Now().Add(waitForMDDeviceTimeout)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {

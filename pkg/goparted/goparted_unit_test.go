@@ -20,6 +20,7 @@ import (
 	"github.com/diskfs/go-diskfs/partition/gpt"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/udevsettle"
 )
 
 func TestAlignUpSector(t *testing.T) {
@@ -610,5 +611,33 @@ func TestWaitForMDDevice_TimesOutByWallClock(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("WaitForMDDevice ran %v, exceeding the wall-clock bound", elapsed)
+	}
+}
+
+// TestUdevSettle_BoundsSettleWithoutUdevadm checks UdevSettle waits through
+// udevsettle.Settle for at most 10 s and runs no udevadm: the node image's
+// eudev udevadm never gets an answer from the host's systemd-udevd.
+//
+//nolint:paralleltest // gomonkey patches are process-global; t.Setenv
+func TestUdevSettle_BoundsSettleWithoutUdevadm(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	var deadline time.Time
+	patches := gomonkey.ApplyFunc(udevsettle.Settle, func(ctx context.Context) error {
+		deadline, _ = ctx.Deadline()
+
+		return nil
+	})
+	defer patches.Reset()
+
+	start := time.Now()
+	err := UdevSettle(context.Background())
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("UdevSettle: %v", err)
+	}
+	bound := deadline.Sub(start)
+	if bound <= 0 || bound > 10*time.Second+elapsed {
+		t.Fatalf("udevsettle.Settle deadline %v after the call, want within 10 s", bound)
 	}
 }
