@@ -27,6 +27,7 @@ var (
 	ErrInvalidTag             = errors.New("invalid tag")
 	ErrSuperblockUnreadable   = errors.New("MD superblock region unreadable")
 	ErrSuperblockMagicPresent = errors.New("mdadm reported no MD superblock but the media carries MD magic")
+	ErrNoCriticalWarning      = errors.New("nvme smart-log printed no critical_warning")
 )
 
 const (

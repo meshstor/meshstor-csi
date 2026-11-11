@@ -779,9 +779,12 @@ func hasUnidentifiedLocalPartition(devices []blkid.DeviceInfo) bool {
 // (returned by RemovePartition only after its holder check passes, so nothing
 // live uses the partition) AND the disk's MeshStorNodeDevice CR is absent —
 // UpdateDeviceStats prunes that CR for any disk whose GPT the device scan
-// cannot read, making absence the settled, non-transient confirmation. It fails
-// closed: a non-GPT error, a failed list, or a still-present CR (a transient
-// torn read) returns false so the caller keeps retrying.
+// cannot read, making absence the settled, non-transient confirmation. It also
+// prunes it for a disk that refuses writes, whose GPT the scan does not read;
+// while the disk refuses writes no write can be midway through the table, so a
+// non-GPT read there is not a torn one either. It fails closed: a non-GPT
+// error, a failed list, or a still-present CR (a transient torn read) returns
+// false so the caller keeps retrying.
 func parentDiskGPTGone(ctx context.Context, k8sClient *k8s.Client, nodeID, parentName string, removeErr error) bool {
 	if !errors.Is(removeErr, goparted.ErrDiskNotGPT) {
 		return false

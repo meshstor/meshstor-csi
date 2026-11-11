@@ -357,6 +357,82 @@ func deallocatesOnWriteZeroes(deallocateFeatures uint8) bool {
 	return deallocateFeatures&readBehaviorMask == readsZeros && deallocateFeatures&deallocateInWriteZeroes != 0
 }
 
+// Why a drive refuses writes, as GetDeviceReadOnlyReason reports it.
+const (
+	// ReadOnlyKernel: the kernel marks the drive read-only. For an NVMe drive
+	// that is a namespace the drive write-protects (NVMe feature 0x84) or one
+	// the kernel cannot fully write; for any drive, an operator's
+	// `blockdev --setro`.
+	ReadOnlyKernel = "the kernel marks the drive read-only (NVMe namespace write protection or blockdev --setro)"
+	// ReadOnlyMedia: the drive reports in its SMART log that it has placed its
+	// media in read-only mode, as a worn-out drive does. The kernel never
+	// reads that log, so it keeps calling the drive writable.
+	ReadOnlyMedia = "the drive reports its media read-only (SMART critical warning), as a worn-out drive does"
+)
+
+// nvmeHealthLogTimeout bounds one SMART / Health Information log read.
+const nvmeHealthLogTimeout = 5 * time.Second
+
+// GetDeviceReadOnlyReason reports why the drive refuses writes by its own
+// account, or "" when nothing says it does. A drive the kernel calls
+// read-only fails every write from user space (partition table edits,
+// zeroing, superblock wipes); one with read-only media fails every write.
+//
+// A drive whose SMART log cannot be read counts as writable: the read is
+// there to keep new partitions off a drive that will refuse them, and a
+// tooling failure must not take every NVMe drive of the node out of use.
+func GetDeviceReadOnlyReason(ctx context.Context, deviceName string) string {
+	deviceName = filepath.Base(deviceName)
+	if readSysfsFile(filepath.Join(SysfsClassPath, deviceName, "ro")) == "1" {
+		return ReadOnlyKernel
+	}
+	if getDeviceTransport(deviceName) != TransportNVME {
+		return ""
+	}
+
+	criticalWarning, err := readNVMeCriticalWarning(ctx, deviceName)
+	if err != nil {
+		csilog.LogWarningS(ctx, "cannot read the drive's SMART log, counting it as writable", "device", deviceName, "error", err)
+
+		return ""
+	}
+	// Bit 3 of Critical Warning: the media has been placed in read-only mode.
+	// The drive leaves it clear when the cause is namespace write protection,
+	// which the kernel flag above already covers.
+	const mediaReadOnly = 1 << 3
+	if criticalWarning&mediaReadOnly != 0 {
+		return ReadOnlyMedia
+	}
+
+	return ""
+}
+
+// readNVMeCriticalWarning asks the drive for the Critical Warning byte of its
+// SMART / Health Information log.
+func readNVMeCriticalWarning(ctx context.Context, deviceName string) (uint8, error) {
+	ctx, cancel := context.WithTimeout(ctx, nvmeHealthLogTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "nvme", "smart-log", filepath.Join("/dev", deviceName), "--output-format=json") //nolint:gosec // it should be safe with filepath.Base
+	output, err := cmd.Output()
+	if err != nil {
+		return 0, fmt.Errorf("nvme smart-log failed: %w", err)
+	}
+
+	var healthLog struct {
+		CriticalWarning *uint8 `json:"critical_warning"` //nolint:tagliatelle // nvme-cli's field name
+	}
+	err = json.Unmarshal(output, &healthLog)
+	if err != nil {
+		return 0, fmt.Errorf("nvme smart-log printed no JSON: %w", err)
+	}
+	if healthLog.CriticalWarning == nil {
+		return 0, ErrNoCriticalWarning
+	}
+
+	return *healthLog.CriticalWarning, nil
+}
+
 // zeroingMethod maps the two Write Zeroes queue limits to a zeroing method.
 // The unmap limit exists from Linux 6.17; before that a drive that
 // deallocates reads as WriteZeroes here. The hardware limit decides, not the

@@ -168,6 +168,16 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 			continue
 		}
 
+		// A drive that refuses writes would fail every partition create, zero
+		// and table edit placed on it, so it leaves the selection, and with it
+		// placement, until it accepts writes again. Checked before the GPT so
+		// the operator is not told to write a table the drive will refuse.
+		readOnlyReason := blkid.GetDeviceReadOnlyReason(ctx, deviceName)
+		if readOnlyReason != "" {
+			csilog.LogWarningS(ctx, "device is read-only, so it gets no new partitions", "device", deviceName, "reason", readOnlyReason)
+			continue
+		}
+
 		// check if it has enough space
 		freeSpaceBytes, err := goparted.GetBiggestGap(deviceName)
 		if errors.Is(err, goparted.ErrDiskNotGPT) {

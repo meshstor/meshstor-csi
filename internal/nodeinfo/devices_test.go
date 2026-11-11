@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -381,7 +382,11 @@ func TestGetSelectedBlockDevices_NoGPTRecommendsGPT(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
 
-	// The disk has no GPT label, so the free-space probe reports ErrDiskNotGPT.
+	// The disk accepts writes but has no GPT label, so the free-space probe
+	// reports ErrDiskNotGPT.
+	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ context.Context, _ string) string {
+		return ""
+	})
 	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
 		return 0, goparted.ErrDiskNotGPT
 	})
@@ -418,5 +423,82 @@ func TestGetSelectedBlockDevices_NoGPTRecommendsGPT(t *testing.T) {
 	}
 	if !strings.Contains(warnings[0], "GPT") {
 		t.Errorf("warning should recommend creating a GPT, got: %q", warnings[0])
+	}
+}
+
+// TestGetSelectedBlockDevices_ReadOnlySkipped keeps a drive that refuses
+// writes out of the selection, so it gets no new partitions and drops out of
+// placement, and names the reason in the warning; a drive that accepts writes
+// is selected as before. Both drives have room and a GPT, so the read-only
+// check alone decides.
+//
+//nolint:paralleltest,funlen // gomonkey patches are process-global and we mutate devicePathPrefixes; it is a test
+func TestGetSelectedBlockDevices_ReadOnlySkipped(t *testing.T) {
+	tests := []struct {
+		name         string
+		reason       string
+		wantSelected int
+		wantWarnings int
+	}{
+		{name: "kernel read-only", reason: blkid.ReadOnlyKernel, wantSelected: 0, wantWarnings: 1},
+		{name: "media read-only", reason: blkid.ReadOnlyMedia, wantSelected: 0, wantWarnings: 1},
+		{name: "writable", reason: "", wantSelected: 1, wantWarnings: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			err := os.WriteFile(filepath.Join(tempDir, "nvme0n1"), []byte("device"), 0o600)
+			if err != nil {
+				t.Fatalf("failed to create device file: %v", err)
+			}
+			originalPrefixes := devicePathPrefixes
+			devicePathPrefixes = []string{tempDir}
+			defer func() { devicePathPrefixes = originalPrefixes }()
+
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+
+			patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ context.Context, deviceName string) string {
+				if deviceName != "nvme0n1" {
+					t.Errorf("read-only check for %q, want nvme0n1", deviceName)
+				}
+
+				return test.reason
+			})
+			patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+				return 8 * 1024 * 1024 * 1024, nil
+			})
+			var warnings []string
+			var warningArgs [][]any
+			patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, message string, keysAndValues ...any) {
+				warnings = append(warnings, message)
+				warningArgs = append(warningArgs, keysAndValues)
+			})
+
+			ctx := devicecache.NewContext(context.Background())
+			devicecache.Preload(ctx, []blkid.DeviceInfo{
+				{Name: "nvme0n1", ParentName: "", DeviceType: blkid.TypeDisk},
+			})
+
+			selected, err := getSelectedBlockDevices(ctx, []string{"nvme0n1"}, 512*1024*1024)
+			if err != nil {
+				t.Fatalf("getSelectedBlockDevices: %v", err)
+			}
+			if len(selected["nvme0n1"]) != test.wantSelected {
+				t.Fatalf("getSelectedBlockDevices selected %d devices, want %d", len(selected["nvme0n1"]), test.wantSelected)
+			}
+			if len(warnings) != test.wantWarnings {
+				t.Fatalf("got %d warnings, want %d: %v", len(warnings), test.wantWarnings, warnings)
+			}
+			if test.wantWarnings == 0 {
+				return
+			}
+			if !strings.Contains(warnings[0], "read-only") {
+				t.Errorf("warning should say the drive is read-only, got: %q", warnings[0])
+			}
+			if !slices.Contains(warningArgs[0], any(test.reason)) {
+				t.Errorf("warning should carry the reason %q, got: %v", test.reason, warningArgs[0])
+			}
+		})
 	}
 }
