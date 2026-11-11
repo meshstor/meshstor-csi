@@ -20,6 +20,7 @@ import (
 	"github.com/diskfs/go-diskfs/partition/gpt"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 	"github.com/meshstor/meshstor-csi/pkg/udevsettle"
 )
 
@@ -333,13 +334,22 @@ func ProbeResizePartition(ctx context.Context, deviceName string, partitionNumbe
 const udevSettleTimeout = 10 * time.Second
 
 // UdevSettle waits up to udevSettleTimeout for the host's udevd to handle
-// every queued uevent. It does not run udevadm: the node image ships eudev's,
-// which gets no answer from systemd-udevd and sleeps out its whole timeout.
+// every queued uevent. A settle that fails is only logged: the host queue is
+// node-wide, so one slow event on any device would otherwise fail a step whose
+// on-disk change already happened, and no step relies on the settle for
+// safety (the holder check and wipefs's exclusive open guard the wipe). It
+// returns an error only when ctx itself ends.
 func UdevSettle(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, udevSettleTimeout)
+	settleCtx, cancel := context.WithTimeout(ctx, udevSettleTimeout)
 	defer cancel()
 
-	return udevsettle.Settle(ctx)
+	err := udevsettle.Settle(settleCtx)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	csilog.LogWarningS(ctx, "udev did not settle, carrying on", "error", err)
+
+	return nil
 }
 
 // ensurePartitionVisible waits for /dev/<partition> to materialize for a

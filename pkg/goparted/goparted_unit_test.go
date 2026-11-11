@@ -641,3 +641,38 @@ func TestUdevSettle_BoundsSettleWithoutUdevadm(t *testing.T) {
 		t.Fatalf("udevsettle.Settle deadline %v after the call, want within 10 s", bound)
 	}
 }
+
+// TestUdevSettle_CarriesOnWhenUdevDoesNotSettle checks a host udev queue that
+// stays busy past the bound does not fail the caller: its on-disk change has
+// already happened by the time it settles.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestUdevSettle_CarriesOnWhenUdevDoesNotSettle(t *testing.T) {
+	patches := gomonkey.ApplyFunc(udevsettle.Settle, func(_ context.Context) error {
+		return fmt.Errorf("udev queue not empty: %w", context.DeadlineExceeded)
+	})
+	defer patches.Reset()
+
+	err := UdevSettle(context.Background())
+	if err != nil {
+		t.Fatalf("UdevSettle: %v, want nil", err)
+	}
+}
+
+// TestUdevSettle_ReturnsCallerCancellation checks the caller's own end still
+// stops it: a cancelled NodeStage must not carry on to the next step.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestUdevSettle_ReturnsCallerCancellation(t *testing.T) {
+	patches := gomonkey.ApplyFunc(udevsettle.Settle, func(ctx context.Context) error {
+		return fmt.Errorf("connect to udevd: %w", ctx.Err())
+	})
+	defer patches.Reset()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := UdevSettle(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("UdevSettle: %v, want context.Canceled", err)
+	}
+}
