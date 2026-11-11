@@ -398,9 +398,11 @@ func TestGetSelectedBlockDevices_NoGPTRecommendsGPT(t *testing.T) {
 	})
 
 	// Cache must report the device as a disk (allowed type) so selection reaches the free-space check.
+	// Another disk's partition must not count as one of this disk's.
 	ctx := devicecache.NewContext(context.Background())
 	devicecache.Preload(ctx, []blkid.DeviceInfo{
 		{Name: "nvme0n1", ParentName: "", DeviceType: blkid.TypeDisk},
+		{Name: "nvme1n1p1", ParentName: "nvme1n1", DeviceType: blkid.TypePartition},
 	})
 
 	selected, err := getSelectedBlockDevices(ctx, []string{"nvme0n1"}, 512*1024*1024)
@@ -421,7 +423,7 @@ func TestGetSelectedBlockDevices_NoGPTRecommendsGPT(t *testing.T) {
 	if strings.Contains(warnings[0], "not enough space") {
 		t.Errorf("warning is misleading for a no-GPT disk: %q", warnings[0])
 	}
-	if !strings.Contains(warnings[0], "GPT") {
+	if !strings.Contains(warnings[0], "GPT") || !strings.Contains(warnings[0], "sgdisk -o") {
 		t.Errorf("warning should recommend creating a GPT, got: %q", warnings[0])
 	}
 }
@@ -499,5 +501,64 @@ func TestGetSelectedBlockDevices_ReadOnlySkipped(t *testing.T) {
 				t.Errorf("warning should carry the reason %q, got: %v", test.reason, warningArgs[0])
 			}
 		})
+	}
+}
+
+// TestGetSelectedBlockDevices_NoGPTWithPartitionsWarnsAgainstNewTable skips a
+// disk whose GPT cannot be read while the kernel still sees partitions on it,
+// and must not tell the operator to create a new table: with a damaged
+// primary GPT the kernel partitions the disk from the backup, and a new table
+// would erase those partitions, and the copies on them, at the next reboot.
+//
+//nolint:paralleltest // gomonkey patches are process-global and we mutate devicePathPrefixes
+func TestGetSelectedBlockDevices_NoGPTWithPartitionsWarnsAgainstNewTable(t *testing.T) {
+	tempDir := t.TempDir()
+	err := os.WriteFile(filepath.Join(tempDir, "nvme0n1"), []byte("device"), 0o600)
+	if err != nil {
+		t.Fatalf("failed to create device file: %v", err)
+	}
+	originalPrefixes := devicePathPrefixes
+	devicePathPrefixes = []string{tempDir}
+	defer func() { devicePathPrefixes = originalPrefixes }()
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ string) string {
+		return ""
+	})
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+		return 0, goparted.ErrDiskNotGPT
+	})
+	var warnings []string
+	patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, message string, _ ...any) {
+		warnings = append(warnings, message)
+	})
+
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "nvme0n1", ParentName: "", DeviceType: blkid.TypeDisk},
+		{Name: "nvme0n1p1", ParentName: "nvme0n1", DeviceType: blkid.TypePartition},
+		{Name: "nvme1n1p1", ParentName: "nvme1n1", DeviceType: blkid.TypePartition},
+	})
+
+	selected, err := getSelectedBlockDevices(ctx, []string{"nvme0n1"}, 512*1024*1024)
+	if err != nil {
+		t.Fatalf("getSelectedBlockDevices: %v", err)
+	}
+	if len(selected) != 0 {
+		t.Fatalf("getSelectedBlockDevices selected %d devices, want 0 (a disk without a readable GPT must be skipped)", len(selected))
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("got %d warnings, want 1: %v", len(warnings), warnings)
+	}
+	if strings.Contains(warnings[0], "sgdisk -o") {
+		t.Errorf("warning tells the operator to create a new table on a disk the kernel still partitions: %q", warnings[0])
+	}
+	if !strings.Contains(warnings[0], "partitions") {
+		t.Errorf("warning should say the disk has partitions, got: %q", warnings[0])
+	}
+	if !strings.Contains(warnings[0], "sgdisk -v /dev/nvme0n1") || !strings.Contains(warnings[0], "sgdisk -e /dev/nvme0n1") {
+		t.Errorf("warning should give the check and the fix command, got: %q", warnings[0])
 	}
 }

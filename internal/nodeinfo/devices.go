@@ -180,6 +180,19 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 
 		// check if it has enough space
 		freeSpaceBytes, err := goparted.GetBiggestGap(deviceName)
+		hasPartitions := slices.ContainsFunc(cachedDevices, func(d blkid.DeviceInfo) bool {
+			return d.ParentName == deviceName && d.DeviceType == blkid.TypePartition
+		})
+		if errors.Is(err, goparted.ErrDiskNotGPT) && hasPartitions {
+			// The kernel still has partitions on a disk whose GPT cannot be read
+			// here: it keeps the ones it read before the main table was damaged
+			// (or the disk carries another kind of table). A new table would
+			// erase them, and the copies on them, at the next reboot; `sgdisk -e`
+			// rebuilds the main table from the backup at the end of the disk.
+			csilog.LogWarningS(ctx, "device has partitions but no readable GPT; check: `sgdisk -v /dev/"+deviceName+"`, fix: `sgdisk -e /dev/"+deviceName+"`", "device", deviceName)
+
+			continue
+		}
 		if errors.Is(err, goparted.ErrDiskNotGPT) {
 			// The disk is usable but carries no GPT partition table, so it has no usable free
 			// region yet. The driver never initializes a GPT itself (to avoid wiping a disk that
