@@ -50,20 +50,26 @@ For the component breakdown, see [Internals](https://docs.meshstor.io/concepts/i
 
 ## Quickstart
 
-**1. Disable udev MD auto-assembly on each node** (one-time prerequisite):
+**1. Disable udev MD auto-assembly of MeshStor devices on each node** (one-time prerequisite):
 
 ```bash
 sudo tee /etc/udev/rules.d/10-mdadm-no-udev-assemble.rules > /dev/null <<'EOF'
+# Keep udev from assembling MeshStor's MD members; other MD arrays still assemble.
 SUBSYSTEM!="block", GOTO="md_no_udev_end"
 ACTION=="remove", GOTO="md_no_udev_end"
-ENV{ID_FS_TYPE}=="linux_raid_member", ENV{ANACONDA}="1"
+ENV{ID_FS_TYPE}=="", IMPORT{builtin}="blkid"
+ENV{ID_PART_ENTRY_UUID}=="77777[0-9][0-9][0-9]-*", ENV{ANACONDA}="1"
+ATTR{nguid}=="77777[0-9][0-9][0-9]-*", ENV{ANACONDA}="1"
+ATTR{md/uuid}=="77777[0-9][0-9][0-9]-*", ENV{ANACONDA}="1"
+ATTR{ms/uuid}=="77777[0-9][0-9][0-9]-*", ENV{ANACONDA}="1"
+ENV{ID_FS_TYPE}=="linux_raid_member", ENV{ID_FS_UUID}=="77777[0-9][0-9][0-9]-*", ENV{ANACONDA}="1"
 LABEL="md_no_udev_end"
 EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 ```
 
-> Without this, udev auto-assembles MD arrays as soon as it sees `linux_raid_member` devices, racing MeshStor's reconciler. See [Prerequisites](https://docs.meshstor.io/getting-started/prerequisites/) for the full node-side checklist.
+> Without this, udev auto-assembles MD arrays as soon as it sees `linux_raid_member` devices, racing MeshStor's reconciler. The rule matches only MeshStor devices, so the node's own MD arrays still assemble. See [Prerequisites](https://docs.meshstor.io/getting-started/prerequisites/) for the full node-side checklist.
 
 **2. Install the chart:**
 
