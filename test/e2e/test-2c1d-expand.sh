@@ -13,10 +13,17 @@
 # continues writing without interruption. This test validates:
 #
 # 1. In-place expansion (1Gi -> 2Gi): partition growth with I/O continuity
-# 2. Blocker volume: 1Gi volume on all nodes consumes free space
-# 3. Blocked expansion (2Gi -> 3Gi): forces mdadm replacement path
+# 2. Blocker volumes: take the free space directly behind each copy
+# 3. Blocked expansion (2Gi -> 3Gi): each copy moves to a new, full-size
+#    partition on its own node through mdadm --replace
 # 4. Idempotency (3Gi -> 3Gi): re-patching to same size is a no-op
 # 5. Expansion with disruption (3Gi -> 4Gi + CSI restart)
+#
+# Where a blocker volume lands is the driver's choice, so scenario 2 measures
+# the space behind each copy (block_grow_in_place in lib.sh) and scenario 3
+# asserts the replacement for every copy it could block. A copy the drive
+# layout does not let it block is logged as a SKIP with the numbers; the
+# resize is still checked, without a claim about that copy's path.
 
 . "$(dirname "$0")/lib.sh"
 
@@ -38,15 +45,9 @@ pvc="e2e-pvc-${wl_name}"
 # ungrown filesystem cannot pass.
 FS_MIN_PCT=90
 
-BLOCKER_SC_NAME="mesh-tcp-blocker-e2e"
-blocker_wl_name="blocker"
-blocker_pvc="e2e-pvc-${blocker_wl_name}"
-
 # ---------- cleanup on exit ----------
 cleanup_expand() {
-	delete_workload "${blocker_wl_name}" 2>/dev/null || true
-	delete_pvc "${blocker_pvc}" 2>/dev/null || true
-	delete_storageclass "${BLOCKER_SC_NAME}" 2>/dev/null || true
+	delete_blockers 2>/dev/null || true
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
 	delete_storageclass "${SC_NAME}" 2>/dev/null || true
@@ -161,21 +162,20 @@ verify_expand "1Gi->2Gi" "2Gi" "${initial_uid}" "${initial_restarts}" "${initial
 initial_writes=$(get_write_count "${wl_name}")
 
 # ==========================================================================
-#  Phase 3: Create blocker volume to consume free space
+#  Phase 3: Take the free space behind each copy
 # ==========================================================================
 
-node_count=$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')
-log "Creating blocker volume on all ${node_count} nodes"
-
-create_storageclass "${BLOCKER_SC_NAME}" "${node_count}" "1"
-create_workload "${blocker_wl_name}" "${BLOCKER_SC_NAME}" "1Gi"
-wait_workload_ready "${blocker_wl_name}"
-
-blocker_vol=$(get_pv_from_pvc "${blocker_pvc}")
-[ -z "${blocker_vol}" ] && die "Blocker PVC has no PV"
-wait_msvol_phase "${blocker_vol}" "Synced" 300 \
-	|| die "Blocker volume did not reach Synced phase"
-pass "${TEST_NAME}: blocker volume created"
+# One "<node>=<partition UUID>" word per copy that can no longer grow in place.
+grow_bytes=$(parse_human_size "1Gi")
+target_bytes=$(parse_human_size "3Gi")
+blocked_copies=""
+for copy in $(snapshot_msvol_partitions "${vol_name}" | tr ' ' '='); do
+	if block_grow_in_place "${TEST_NAME}: 2Gi->3Gi through a new partition on ${copy%%=*}" \
+		"${copy%%=*}" "${vol_name}" "${copy#*=}" "${grow_bytes}" "${target_bytes}"; then
+		blocked_copies="${blocked_copies} ${copy}"
+	fi
+done
+log "Copies that cannot grow in place:${blocked_copies:- none}"
 
 # ==========================================================================
 #  Phase 4: Blocked expansion 2Gi -> 3Gi (mdadm replacement path)
@@ -190,7 +190,7 @@ pass "${TEST_NAME}: blocker volume created"
 # checks for, or that preflight fails with FailedPrecondition -- retried silently by
 # the external resizer and surfaced only as a misleading "did not reach 3Gi" timeout.
 expand_owner=$(get_workload_node "${wl_name}")
-wait_sector_free_space "$(parse_human_size "3Gi")" 1 "${expand_owner}" 300 \
+wait_sector_free_space "${target_bytes}" 1 "${expand_owner}" 300 \
 	|| die "owner node ${expand_owner} lacks a sectorSize-matched drive with >=3Gi free (prior-test partition not reclaimed?); the 2Gi->3Gi expand preflight would fail"
 
 log "Expanding 2Gi -> 3Gi (replacement path expected)"
@@ -198,19 +198,49 @@ resize_pvc "${pvc}" "3Gi"
 
 verify_expand "2Gi->3Gi" "3Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
 
-# Clean up blocker. Wait for the blocker's MeshStorVolume CR to be fully
-# gone before proceeding: DeleteVolume + reconciler teardown of the
-# blocker's local partition (and the MSND free-space refresh that follows)
-# is asynchronous and can take ~2min. Phase 6's 3Gi->4Gi expand needs a
-# sector-matched drive on the owner node with enough free space, and the
-# owner node also hosts a blocker partition; racing ahead before that space
-# is reclaimed makes the ControllerExpandVolume capacity preflight fail with
-# FailedPrecondition ("0 drives with <size> free space"), which surfaces
-# only as a misleading "PVC capacity did not reach 4Gi" timeout.
-delete_workload "${blocker_wl_name}"
-delete_pvc "${blocker_pvc}"
-wait_msvol_deleted "${blocker_vol}" 300 \
-	|| die "blocker volume ${blocker_vol} did not delete; its partition would strand owner-node free space and block the 3Gi->4Gi expand"
+# A blocked copy had no room to grow, so the resize can only have finished
+# with that node holding another partition of the same column and the old one
+# deleted. The PVC reports the new size once md and XFS have grown; the
+# replaced partitions leave the CR after that.
+if [ -n "${blocked_copies}" ]; then
+	log "--- Verifying the blocked copies were replaced ---"
+	ok=true
+	wait_node_aligned_copies "${vol_name}" 2 300 \
+		|| {
+			log "  FAIL: volume did not settle on two copies (partitions: $(snapshot_msvol_partitions "${vol_name}" | tr '\n' ';'))"
+			ok=false
+		}
+	for copy in ${blocked_copies}; do
+		copy_node="${copy%%=*}"
+		old_uuid="${copy#*=}"
+		new_uuid=$(partition_uuid_for_column "${vol_name}" "${copy_node}" "$(partition_uuid_seq "${old_uuid}")") || new_uuid=""
+		check "copy on ${copy_node} replaced by a new partition" "${new_uuid}" \
+			'[ -n "${new_uuid}" ] && [ "${new_uuid}" != "${old_uuid}" ]'
+		if partition_exists_on_node "${copy_node}" "${old_uuid}"; then
+			log "  FAIL: old partition ${old_uuid} still on ${copy_node}"
+			ok=false
+		else
+			log "  OK: old partition ${old_uuid} removed from ${copy_node}"
+		fi
+	done
+	if [ "${ok}" = true ]; then
+		pass "${TEST_NAME}: 2Gi->3Gi: blocked copies replaced through new partitions"
+	else
+		fail "${TEST_NAME}: 2Gi->3Gi: blocked copies replaced through new partitions"
+	fi
+fi
+
+# Clean up the blockers and wait for their MeshStorVolume CRs to be fully
+# gone before proceeding: DeleteVolume + reconciler teardown of a blocker's
+# partition (and the MSND free-space refresh that follows) is asynchronous
+# and can take ~2min. Phase 6's 3Gi->4Gi expand needs a sector-matched drive
+# on the owner node with enough free space, and the owner node also hosts
+# blocker partitions; racing ahead before that space is reclaimed makes the
+# ControllerExpandVolume capacity preflight fail with FailedPrecondition
+# ("0 drives with <size> free space"), which surfaces only as a misleading
+# "PVC capacity did not reach 4Gi" timeout.
+delete_blockers \
+	|| die "a blocker volume did not delete; its partition would strand owner-node free space and block the 3Gi->4Gi expand"
 
 # wait_msvol_deleted only confirms the CR is gone; the partition teardown and the
 # owner node's MeshStorNodeDevice free-space refresh lag behind it. Gate Phase 6
