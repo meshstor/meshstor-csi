@@ -293,10 +293,11 @@ func isBetterWantCandidate(candidate, current meshstorv1.MeshStorVolumePartition
 }
 
 // StopMDDevices walks the local node's MD devices and runs ProcessMDDevice
-// against each one whose UUID is the meshstor signature. The volume index
-// is built from ALL meshstor volumes (not just the per-node label-filtered
-// set) so ProcessMDDevice can locate the volume name -- and thus the
-// volumeLock key -- even for an in-flight assembly that has not yet
+// against each one that may be MeshStor's: a running array whose UUID is the
+// meshstor signature, and an inactive array unless every UUID read from it is
+// foreign. The volume index is built from ALL meshstor volumes (not just the
+// per-node label-filtered set) so ProcessMDDevice can locate the volume name
+// -- and thus the volumeLock key -- even for an in-flight assembly that has not yet
 // reached RequestVolumePartitions / UpdateVolumeNodeLabels. Filtering by
 // the per-node label is unsafe here: csi_node.go's NodeStageVolume calls
 // AssembleMDDevice (which materialises /dev/{md,ms}N with our MDUUID) several
@@ -328,6 +329,19 @@ func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vo
 			continue
 		}
 		if device.MDState != "inactive" && !volumeid.IsMeshstorMDUUID(device.MDUUID) {
+			continue
+		}
+		// An inactive array is another program's (an imsm container, or a
+		// foreign array inside its create or assembly) when a UUID read
+		// from it is readable and none is MeshStor's. Its own UUID often
+		// reads empty: the kernel fills it in only when the array starts,
+		// and the fallback, mdadm's map file, belongs to this container and
+		// lists only arrays its own mdadm handled. The members' superblock
+		// UUIDs come from the media. An array with no readable UUID (a
+		// MeshStor create before its superblocks are written) goes on.
+		memberUUIDs := lo.MapToSlice(device.MDMembers, func(memberName string, _ string) string { return deviceByName[memberName].MDUUID })
+		readUUIDs := lo.Compact(append(memberUUIDs, device.MDUUID))
+		if device.MDState == "inactive" && len(readUUIDs) > 0 && !lo.SomeBy(readUUIDs, volumeid.IsMeshstorMDUUID) {
 			continue
 		}
 		ProcessMDDevice(ctx, k8sClient, volumeLock, nodeID, device, mdVolumeCR, deviceByName)
