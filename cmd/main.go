@@ -44,6 +44,18 @@ func main() {
 		"Default minimum free-space percent reserved for relocation. Per-node label "+
 			"meshstor.io/relocation-reserve-percent overrides this. 0 disables the gate.",
 	)
+	defaultRebuildSpeedLimit := flag.String(
+		"default-rebuild-speed-limit",
+		"400M",
+		"Default average speed md may sync each MeshStor array at, as a quantity in bytes per second (400M, 1Gi). "+
+			"Per-node label meshstor.io/rebuild-speed-limit overrides this. 0 leaves md's own limit.",
+	)
+	const defaultRebuildSyncDepth uint = 4
+	rebuildSyncDepth := flag.Uint(
+		"rebuild-sync-io-depth",
+		defaultRebuildSyncDepth,
+		"md sync_io_depth written on every MeshStor array: how much sync I/O md keeps in flight while the array serves application I/O. 0 leaves md's own depth.",
+	)
 
 	flag.Parse()
 
@@ -54,6 +66,13 @@ func main() {
 		clampedReserve = uint(nodeinfo.MaxRelocationReservePercent)
 	}
 	nodeinfo.SetDefaultRelocationReservePercent(uint8(clampedReserve)) //nolint:gosec // clamped to MaxRelocationReservePercent above
+
+	rebuildSpeedLimit, err := nodeinfo.ParseRebuildSpeedLimit(*defaultRebuildSpeedLimit)
+	if err != nil {
+		klog.Fatalf("invalid --default-rebuild-speed-limit=%q: %v", *defaultRebuildSpeedLimit, err)
+	}
+	nodeinfo.SetDefaultRebuildSpeedLimit(rebuildSpeedLimit)
+	nodeinfo.SetRebuildSyncDepth(*rebuildSyncDepth)
 
 	if *role == "" {
 		fileInfo, err := os.Stat("/sys/kernel/config/nvmet")
@@ -111,7 +130,7 @@ func main() {
 	stopped := make(chan struct{})
 	go handleSignals(sigChan, driver, stopped)
 
-	err := driver.Run()
+	err = driver.Run()
 	if err != nil {
 		klog.Fatalln(err)
 	}

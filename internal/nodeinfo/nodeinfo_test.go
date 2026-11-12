@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
 )
 
 func TestDriverAlive(t *testing.T) {
@@ -214,5 +215,81 @@ func TestSetDefaultRelocationReservePercent(t *testing.T) {
 	if defaultRelocationReservePercent != MaxRelocationReservePercent {
 		t.Fatalf("after SetDefaultRelocationReservePercent(200): got %d, want clamp to %d",
 			defaultRelocationReservePercent, MaxRelocationReservePercent)
+	}
+}
+
+func TestParseRebuildSpeedLimit(t *testing.T) {
+	t.Parallel()
+
+	valid := map[string]uint64{
+		"400M":   400000000,
+		"1G":     1000000000,
+		"1500Mi": 1572864000,
+		"1.5G":   1500000000,
+		"4e+08":  400000000,
+		"1Ki":    1024,
+		"0":      0,
+		// the largest limit that reads back as what was typed
+		"9223372036854775807": 9223372036854775807,
+	}
+	for raw, want := range valid {
+		t.Run("valid_"+raw, func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseRebuildSpeedLimit(raw)
+			if err != nil {
+				t.Fatalf("ParseRebuildSpeedLimit(%q) failed: %v", raw, err)
+			}
+			if got != want {
+				t.Fatalf("ParseRebuildSpeedLimit(%q) = %d, want %d", raw, got, want)
+			}
+		})
+	}
+
+	// 400m is a valid quantity (0.4 bytes per second) one key away from 400M.
+	// The last four are valid quantities past int64, one for each way such a
+	// quantity reads back: as 0, as a negative number, wrapped to a small
+	// number (this one to 1024), and capped at exactly the largest int64.
+	invalid := []string{"", "abc", "400MB", "-400M", "-1", "400m", "0.5", "1023", "10E", "9223372036854775808", "18446744073709552640", "8Ei"}
+	for _, raw := range invalid {
+		t.Run("invalid_"+raw, func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseRebuildSpeedLimit(raw)
+			if err == nil {
+				t.Fatalf("ParseRebuildSpeedLimit(%q) = %d, want an error", raw, got)
+			}
+		})
+	}
+}
+
+func TestResolveRebuildSpeedLimit(t *testing.T) {
+	t.Parallel()
+
+	const clusterDefault uint64 = 400000000
+
+	tests := []struct {
+		name   string
+		labels map[string]string
+		want   uint64
+	}{
+		{name: "nil_labels_fall_back_to_default", labels: nil, want: clusterDefault},
+		{name: "label_absent_falls_back_to_default", labels: map[string]string{k8s.RelocationReservePercentLabelKey: "30"}, want: clusterDefault},
+		{name: "label_empty_string_falls_back_to_default", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: ""}, want: clusterDefault},
+		{name: "label_overrides_default", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: "1G"}, want: 1000000000},
+		{name: "label_zero_leaves_the_limit_to_md_for_this_node", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: "0"}, want: 0},
+		{name: "label_garbage_falls_back_to_default", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: "abc"}, want: clusterDefault},
+		{name: "label_negative_falls_back_to_default", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: "-1"}, want: clusterDefault},
+		{name: "label_milli_suffix_falls_back_to_default", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: "400m"}, want: clusterDefault},
+	}
+
+	ctx := context.Background()
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := resolveRebuildSpeedLimit(ctx, tt.labels, clusterDefault, "test-node")
+			if got != tt.want {
+				t.Fatalf("resolveRebuildSpeedLimit = %d, want %d", got, tt.want)
+			}
+		})
 	}
 }

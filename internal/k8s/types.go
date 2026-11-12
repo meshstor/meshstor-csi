@@ -21,6 +21,7 @@ const (
 	AddressTCPLabelKey               = "meshstor.io/nvme-over-tcp-address"
 	AddressRDMALabelKey              = "meshstor.io/nvme-over-rdma-address"
 	RelocationReservePercentLabelKey = "meshstor.io/relocation-reserve-percent"
+	RebuildSpeedLimitLabelKey        = "meshstor.io/rebuild-speed-limit"
 )
 
 const (

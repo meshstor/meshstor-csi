@@ -99,3 +99,74 @@ func TestListNodes_ByIDLabelRemoteUsesAllCRs(t *testing.T) {
 	require.Equal(t, "nvme1n1", got[1].Spec.Device)
 	require.Equal(t, uint16(4096), got[1].Spec.SectorSize)
 }
+
+// Each node needs only its own rebuild settings: ListNodes carries them on the
+// local node and leaves every remote node at zero, whatever its label says.
+//
+//nolint:paralleltest // mutates package-level state, must run sequentially
+func TestListNodes_RebuildSettingsOnTheLocalNodeOnly(t *testing.T) {
+	nodeinfo.SetDefaultRebuildSpeedLimit(400000000)
+	nodeinfo.SetRebuildSyncDepth(4)
+	t.Cleanup(func() {
+		nodeinfo.SetDefaultRebuildSpeedLimit(0)
+		nodeinfo.SetRebuildSyncDepth(0)
+	})
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, meshstorv1.AddToScheme(scheme))
+
+	// Neither node has an address, so the probe of the local node's interfaces
+	// has nothing to look up and cannot fail on the test host.
+	labels := map[string]string{k8s.RebuildSpeedLimitLabelKey: "1G"}
+	local := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "local", Labels: labels}}
+	remote := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "remote", Labels: labels}}
+	cli := k8s.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(local, remote).Build())
+
+	result, err := nodeinfo.ListNodes(context.Background(), cli, "local")
+	require.NoError(t, err)
+	require.Contains(t, result, "local")
+	require.Contains(t, result, "remote")
+	require.Equal(t, uint64(1000000000), result["local"].RebuildSpeedLimit, "the label overrides the default on the local node")
+	require.Equal(t, uint(4), result["local"].RebuildSyncDepth)
+	require.Zero(t, result["remote"].RebuildSpeedLimit, "a remote node's label is not resolved")
+	require.Zero(t, result["remote"].RebuildSyncDepth)
+
+	localNode, err := nodeinfo.GetLocalNode(context.Background(), cli, "local")
+	require.NoError(t, err)
+	require.Equal(t, uint64(1000000000), localNode.RebuildSpeedLimit)
+	require.Equal(t, uint(4), localNode.RebuildSyncDepth)
+}
+
+// A node without the label is the common case: as the local node it gets the
+// cluster default, from the node listing and from the single-node lookup alike.
+//
+//nolint:paralleltest // mutates package-level state, must run sequentially
+func TestListNodes_LocalNodeWithoutTheLabelGetsTheDefaultRebuildSettings(t *testing.T) {
+	nodeinfo.SetDefaultRebuildSpeedLimit(400000000)
+	nodeinfo.SetRebuildSyncDepth(4)
+	t.Cleanup(func() {
+		nodeinfo.SetDefaultRebuildSpeedLimit(0)
+		nodeinfo.SetRebuildSyncDepth(0)
+	})
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, meshstorv1.AddToScheme(scheme))
+
+	// The node has no address, so the probe of the local node's interfaces has
+	// nothing to look up and cannot fail on the test host.
+	local := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "local"}}
+	cli := k8s.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(local).Build())
+
+	result, err := nodeinfo.ListNodes(context.Background(), cli, "local")
+	require.NoError(t, err)
+	require.Contains(t, result, "local")
+	require.Equal(t, uint64(400000000), result["local"].RebuildSpeedLimit, "a node without the label gets the cluster default")
+	require.Equal(t, uint(4), result["local"].RebuildSyncDepth)
+
+	localNode, err := nodeinfo.GetLocalNode(context.Background(), cli, "local")
+	require.NoError(t, err)
+	require.Equal(t, uint64(400000000), localNode.RebuildSpeedLimit, "a node without the label gets the cluster default")
+	require.Equal(t, uint(4), localNode.RebuildSyncDepth)
+}

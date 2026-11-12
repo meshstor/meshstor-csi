@@ -5,12 +5,15 @@ package nodeinfo
 
 import (
 	"context"
+	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -30,6 +33,14 @@ type NodeInfo struct {
 	Ready                    bool
 	RelocationReservePercent uint8
 	PreSelectedDevices       []meshstorv1.MeshStorNodeDevice
+
+	// RebuildSpeedLimit is the average speed md may sync each array of the node
+	// at, in bytes per second; 0 leaves md's own limit. Set for the local node
+	// only.
+	RebuildSpeedLimit uint64
+	// RebuildSyncDepth is the md sync_io_depth of each array of the node; 0
+	// leaves md's own depth. Set for the local node only.
+	RebuildSyncDepth uint
 }
 
 // MaxRelocationReservePercent caps the reserve at 100%. Values above the cap
@@ -86,6 +97,92 @@ func resolveRelocationReservePercent(ctx context.Context, labels map[string]stri
 	}
 
 	return uint8(parsed)
+}
+
+// minRebuildSpeedLimit is the smallest non-zero limit, in bytes per second: md
+// counts sync speed in KiB per second.
+const minRebuildSpeedLimit = 1024
+
+var errRebuildSpeedLimitOutOfRange = errors.New("must be 0, or at least 1Ki (md counts in KiB per second) and less than 8Ei")
+
+//nolint:gochecknoglobals // package-level default is set once at startup from cmd/main.go
+var defaultRebuildSpeedLimit uint64
+
+//nolint:gochecknoglobals // package-level setting is set once at startup from cmd/main.go
+var rebuildSyncDepth uint
+
+// SetDefaultRebuildSpeedLimit stores the cluster-wide default rebuild speed
+// limit, in bytes per second, that ListNodes/GetLocalNode give the local node
+// when it has no meshstor.io/rebuild-speed-limit label. 0 leaves md's own
+// limit. Call once at startup after CLI flags are parsed.
+func SetDefaultRebuildSpeedLimit(bytesPerSecond uint64) {
+	defaultRebuildSpeedLimit = bytesPerSecond
+}
+
+// SetRebuildSyncDepth stores the md sync_io_depth that ListNodes/GetLocalNode
+// give the local node. 0 leaves md's own depth. Call once at startup after CLI
+// flags are parsed.
+func SetRebuildSyncDepth(depth uint) {
+	rebuildSyncDepth = depth
+}
+
+// ParseRebuildSpeedLimit reads a rebuild speed limit, a quantity in bytes per
+// second (400M, 1Gi). 0 means "leave md's own limit". Three kinds of limit are
+// refused: a negative one; a non-zero one under 1 KiB/s, which md could only
+// round to nothing (this is what stops 400m, 0.4 bytes per second and one key
+// away from 400M); and one past int64, which does not read back as what was
+// typed.
+func ParseRebuildSpeedLimit(raw string) (uint64, error) {
+	quantity, err := resource.ParseQuantity(raw)
+	if err != nil {
+		return 0, err
+	}
+
+	if quantity.Sign() == 0 {
+		return 0, nil
+	}
+
+	// Past int64, a quantity in plain digits or with a decimal suffix keeps its
+	// value but reads back wrapped or as 0. One with a binary suffix is capped
+	// by the parser at exactly the largest int64, so that value in that format
+	// stands for anything from there up.
+	comparison := quantity.CmpInt64(math.MaxInt64)
+	if comparison > 0 || (comparison == 0 && quantity.Format == resource.BinarySI) {
+		return 0, errRebuildSpeedLimitOutOfRange
+	}
+
+	bytesPerSecond := quantity.Value()
+	if quantity.Sign() < 0 || bytesPerSecond < minRebuildSpeedLimit {
+		return 0, errRebuildSpeedLimitOutOfRange
+	}
+
+	return uint64(bytesPerSecond), nil //nolint:gosec // at least minRebuildSpeedLimit, so not negative
+}
+
+// resolveRebuildSpeedLimit returns the effective rebuild speed limit of a
+// node, in bytes per second. A meshstor.io/rebuild-speed-limit label that
+// ParseRebuildSpeedLimit accepts wins; otherwise the cluster default is used.
+// A refused value logs a warning so operators can spot the typo without the
+// node silently syncing at another speed.
+func resolveRebuildSpeedLimit(ctx context.Context, labels map[string]string, clusterDefault uint64, nodeName string) uint64 {
+	raw, ok := labels[k8s.RebuildSpeedLimitLabelKey]
+	if !ok || raw == "" {
+		return clusterDefault
+	}
+
+	bytesPerSecond, err := ParseRebuildSpeedLimit(raw)
+	if err != nil {
+		csilog.LogWarningS(ctx, "invalid rebuild-speed-limit label (want 0, or a quantity in bytes per second of at least 1Ki and less than 8Ei), using cluster default",
+			"nodeID", nodeName,
+			"labelKey", k8s.RebuildSpeedLimitLabelKey,
+			"labelValue", raw,
+			"clusterDefault", clusterDefault,
+		)
+
+		return clusterDefault
+	}
+
+	return bytesPerSecond
 }
 
 // DriverAliveThreshold bounds how recent an MSND.Status.UpdatedAt must
@@ -220,6 +317,11 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 			// Local node: PreSelectedDevices carries the selection tokens (incl.
 			// the "any" wildcard) so GetSelectedDevices can re-probe local disks.
 			nodeInfo.PreSelectedDevices = labelSelectedDevices(node)
+			// Each node needs only its own rebuild settings, and resolving the
+			// label for the local node alone keeps one node's typo out of every
+			// other node's log.
+			nodeInfo.RebuildSpeedLimit = resolveRebuildSpeedLimit(ctx, node.GetLabels(), defaultRebuildSpeedLimit, node.GetName())
+			nodeInfo.RebuildSyncDepth = rebuildSyncDepth
 		} else {
 			// Remote node: the published CR set IS the node's selected drives
 			// (UpdateDeviceStats prunes CRs to exactly those), matching CheckCapacity.
@@ -275,6 +377,8 @@ func GetLocalNode(ctx context.Context, k8sClient *k8s.Client, localNodeID string
 	nodeInfo.Unschedulable = node.Spec.Unschedulable
 	nodeInfo.RelocationReservePercent = resolveRelocationReservePercent(
 		ctx, node.GetLabels(), defaultRelocationReservePercent, node.GetName())
+	nodeInfo.RebuildSpeedLimit = resolveRebuildSpeedLimit(ctx, node.GetLabels(), defaultRebuildSpeedLimit, node.GetName())
+	nodeInfo.RebuildSyncDepth = rebuildSyncDepth
 	// Local: the driver that would populate MSND.Status is this process.
 	// Ignore driverAlive and trust k8s Ready alone.
 	nodeInfo.Ready = k8s.IsNodeReady(node)
