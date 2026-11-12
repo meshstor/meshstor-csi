@@ -30,11 +30,10 @@
 # its own node: one member in a two-slot array, no leftover partition.
 #
 # Scenarios 2 and 3 need the space directly behind the volume's partition
-# taken. Where a new partition lands is the driver's choice, so the test
-# measures that space and adds small single-copy volumes pinned to the same
-# node until growing in place is impossible. When the drive layout does not
-# let it get there, or leaves no room for the new copy, the scenario is
-# skipped with the numbers instead of passing through the in-place path.
+# taken, which block_grow_in_place (lib.sh) arranges with blocker volumes on
+# the same node. When the drive layout does not let it get there, or leaves
+# no room for the new copy, the scenario is skipped with the numbers instead
+# of passing through the in-place path.
 
 . "$(dirname "$0")/lib.sh"
 
@@ -53,30 +52,14 @@ pvc="e2e-pvc-${wl_name}"
 # it, rebuilds it and waits out kubelet's retry backoff in between.
 EXPAND_TIMEOUT="${EXPAND_TIMEOUT:-900}"
 
-# Blocker volumes take the space behind the volume's partition. Each one may
-# land in another free region first, so several can be needed.
-BLOCKER_SC_NAME="mesh-tcp-1c1d-expand-blocker-e2e"
-BLOCKER_SIZE="${BLOCKER_SIZE:-1Gi}"
-MAX_BLOCKERS="${MAX_BLOCKERS:-8}"
-blocker_count=0
-blocker_vols=""
-
 # A grown filesystem must exceed this share of the new size. Every step here
 # adds 1Gi, so the previous size is at most 75% of the new one and an
 # ungrown filesystem cannot pass.
 FS_MIN_PCT=90
 
-# Free space read from sysfs runs to the raw end of a drive and ignores the
-# 1 MiB partition alignment, so it can read up to this much too high.
-SLACK_BYTES=$((1024 * 1024))
-
 # ---------- cleanup on exit ----------
 cleanup_expand() {
-	local i
-	for i in $(seq 1 "${blocker_count}"); do
-		delete_workload "${wl_name}-blocker-${i}" 2>/dev/null || true
-	done
-	delete_storageclass "${BLOCKER_SC_NAME}" 2>/dev/null || true
+	delete_blockers 2>/dev/null || true
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
 	delete_storageclass "${SC_NAME}" 2>/dev/null || true
@@ -111,99 +94,16 @@ copy_uuid() {
 	esac
 }
 
-# owner_drives prints the owner's drives that can hold a partition of this
-# volume: those of the volume's sector size, or all of them when the volume
-# has none set.
-owner_drives() {
-	local sector
-	sector=$(get_msvol_field "${vol_name}" '{.spec.sectorSize}')
-	kubectl get msnd -o jsonpath='{range .items[*]}{.spec.node}{" "}{.spec.sectorSize}{" "}{.spec.device}{"\n"}{end}' 2>/dev/null \
-		| awk -v node="${owner}" -v want="${sector:-0}" '$1 == node && (want == 0 || $2 == want) { print $3 }'
-}
-
-# copy_free_space prints "<behind> <biggest>" in bytes for partition <uuid> on
-# the owner. <behind> is the free space directly behind the partition, up to
-# the next partition on its drive or the drive's end: growing in place by
-# more than that is impossible. <biggest> is the biggest free region on any
-# of the owner's drives the volume can use: a new partition up to that size
-# still fits. Both are read from sysfs (start and size are in 512-byte units
-# whatever the logical block size) and can read SLACK_BYTES too high.
-# shellcheck disable=SC2016 # the script expands in the csi-plugin container
-copy_free_space() {
-	local uuid="$1" drives
-	drives=$(owner_drives | paste -sd' ' -)
-	# shellcheck disable=SC2086 # one argument per drive
-	exec_on_csi_pod "${owner}" sh -c '
-		uuid="$1"; shift
-		dev=$(readlink -f "/dev/disk/by-partuuid/${uuid}") || exit 1
-		sys=$(readlink -f "/sys/class/block/${dev##*/}") || exit 1
-		[ -e "${sys}/partition" ] || exit 1
-		end=$(($(cat "${sys}/start") + $(cat "${sys}/size")))
-		behind=$(cat "${sys%/*}/size")
-		for start in "${sys%/*}"/*/start; do
-			[ -e "${start}" ] || continue
-			s=$(cat "${start}")
-			if [ "${s}" -ge "${end}" ] && [ "${s}" -lt "${behind}" ]; then behind="${s}"; fi
-		done
-		behind=$((behind - end))
-		biggest=0
-		for drive in "$@"; do
-			cursor=2048
-			for row in $(for start in "/sys/block/${drive}"/*/start; do
-				[ -e "${start}" ] || continue
-				echo "$(cat "${start}"):$(cat "${start%/start}/size")"
-			done | sort -n -t: -k1,1); do
-				s="${row%%:*}"
-				if [ "${s}" -gt "${cursor}" ] && [ $((s - cursor)) -gt "${biggest}" ]; then biggest=$((s - cursor)); fi
-				if [ $((s + ${row##*:})) -gt "${cursor}" ]; then cursor=$((s + ${row##*:})); fi
-			done
-			total=$(cat "/sys/block/${drive}/size")
-			if [ "${total}" -gt "${cursor}" ] && [ $((total - cursor)) -gt "${biggest}" ]; then biggest=$((total - cursor)); fi
-		done
-		echo "$((behind * 512)) $((biggest * 512))"
-	' _ "${uuid}" ${drives} 2>/dev/null
-}
-
 # stage_new_copy_resize arranges for a resize to <size> to go through a new
-# copy: it adds blocker volumes on the owner until less free space lies
-# behind the volume's partition than the resize adds, then checks that the
-# owner still has room for the full-size new copy. rc 1, with the reason
-# logged as a SKIP, when this cluster's drive layout does not allow it.
+# copy: no room to grow the volume's partition in place, and room on the
+# owner for the full-size new copy. rc 1, with the reason logged as a SKIP,
+# when this cluster's drive layout does not allow it.
 stage_new_copy_resize() {
-	local size="$1" target delta blocker_bytes uuid free behind biggest name
+	local size="$1" target uuid
 	target=$(parse_human_size "${size}")
-	delta=$((target - $(msvol_capacity_bytes "${vol_name}")))
-	blocker_bytes=$(parse_human_size "${BLOCKER_SIZE}")
-	while :; do
-		uuid=$(copy_uuid) || die "${TEST_NAME}: volume is not on one copy on ${owner} (partitions: $(snapshot_msvol_partitions "${vol_name}" | tr '\n' ';'))"
-		free=$(copy_free_space "${uuid}") || free=""
-		behind="${free%% *}"
-		biggest="${free##* }"
-		[ -n "${free}" ] || die "${TEST_NAME}: cannot read the free space around ${uuid} on ${owner}"
-		if [ "${behind}" -lt "${delta}" ]; then
-			break
-		fi
-		if [ "${blocker_count}" -ge "${MAX_BLOCKERS}" ]; then
-			log "  SKIP: ${TEST_NAME}: resize to ${size} through a new copy: ${behind} bytes still free behind the partition after ${blocker_count} blocker volume(s), growing in place needs only ${delta}"
-			return 1
-		fi
-		if [ "${biggest}" -lt $((blocker_bytes + SLACK_BYTES)) ]; then
-			log "  SKIP: ${TEST_NAME}: resize to ${size} through a new copy: biggest free region on ${owner} is ${biggest} bytes, too small for a ${BLOCKER_SIZE} blocker volume"
-			return 1
-		fi
-		blocker_count=$((blocker_count + 1))
-		name="${wl_name}-blocker-${blocker_count}"
-		log "Blocker ${blocker_count}: ${behind} bytes free behind ${uuid}, the resize adds ${delta}"
-		create_workload "${name}" "${BLOCKER_SC_NAME}" "${BLOCKER_SIZE}" "${owner}"
-		wait_workload_ready "${name}"
-		blocker_vols="${blocker_vols} $(get_pv_from_pvc "e2e-pvc-${name}")"
-	done
-	if [ "${biggest}" -lt $((target + SLACK_BYTES)) ]; then
-		log "  SKIP: ${TEST_NAME}: resize to ${size} through a new copy: biggest free region on ${owner} is ${biggest} bytes, the new copy needs ${target}"
-		return 1
-	fi
-	log "Staged resize to ${size} through a new copy: ${behind} bytes free behind ${uuid} (it adds ${delta}), ${biggest} bytes free for the new copy"
-	return 0
+	uuid=$(copy_uuid) || die "${TEST_NAME}: volume is not on one copy on ${owner} (partitions: $(snapshot_msvol_partitions "${vol_name}" | tr '\n' ';'))"
+	block_grow_in_place "${TEST_NAME}: resize to ${size} through a new copy" "${owner}" "${vol_name}" "${uuid}" \
+		"$((target - $(msvol_capacity_bytes "${vol_name}")))" "${target}"
 }
 
 # wait_second_member waits until the volume's array holds a second member:
@@ -353,7 +253,6 @@ snapshot_resources "before-${TEST_NAME}"
 partitions_before=$(get_total_partition_count)
 
 create_storageclass "${SC_NAME}" 1 1
-create_storageclass "${BLOCKER_SC_NAME}" 1 1
 
 create_workload "${wl_name}" "${SC_NAME}" "1Gi"
 wait_workload_ready "${wl_name}"
@@ -380,11 +279,11 @@ pass "${TEST_NAME}: volume created at 1Gi"
 
 log "--- Scenario 1: grow in place (1Gi -> 2Gi) ---"
 uuid_before=$(copy_uuid) || die "${TEST_NAME}: volume is not on one copy on ${owner}"
-free=$(copy_free_space "${uuid_before}") || free=""
+free=$(partition_free_space "${owner}" "${vol_name}" "${uuid_before}") || free=""
 [ -n "${free}" ] || die "${TEST_NAME}: cannot read the free space around ${uuid_before} on ${owner}"
 grow_bytes=$(parse_human_size "1Gi")
 want_path="in-place"
-if [ "${free%% *}" -lt $((grow_bytes + SLACK_BYTES)) ]; then
+if [ "${free%% *}" -lt $((grow_bytes + FREE_SPACE_SLACK_BYTES)) ]; then
 	# The resize is still checked; it just cannot be pinned to the in-place path.
 	log "  SKIP: ${TEST_NAME}: in-place path: ${free%% *} bytes free behind ${uuid_before}, growing in place needs ${grow_bytes}"
 	want_path="any"
@@ -427,7 +326,7 @@ if [ "${staged}" = true ]; then
 	verify_resize "new copy + CSI node restart" "4Gi" "${state_before}" "${uuid_before}" "new-copy"
 fi
 
-log "All expand scenarios completed (${blocker_count} blocker volume(s) used)"
+log "All expand scenarios completed"
 
 # ==========================================================================
 #  Cleanup and leak check
@@ -435,11 +334,10 @@ log "All expand scenarios completed (${blocker_count} blocker volume(s) used)"
 
 assert_no_orphan_partitions "${TEST_NAME}" || true
 
+delete_blockers || fail "${TEST_NAME}: a blocker volume was not deleted"
 cleanup_expand
-for volume in ${vol_name} ${blocker_vols}; do
-	wait_msvol_deleted "${volume}" 300 \
-		|| fail "${TEST_NAME}: volume ${volume} was not deleted"
-done
+wait_msvol_deleted "${vol_name}" 300 \
+	|| fail "${TEST_NAME}: volume ${vol_name} was not deleted"
 
 # A volume's CR goes before the per-drive partition counts are refreshed.
 elapsed=0

@@ -2942,6 +2942,134 @@ get_write_count() {
 		sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null
 }
 
+# ---------- blocking a grow in place ----------
+
+# A partition grows in place only into the free space directly behind it, and
+# where a new partition lands is the driver's choice. A test that needs a
+# resize to leave the in-place path measures that space and adds blocker
+# volumes, small single-copy volumes whose pod is pinned to the node, until
+# the grow no longer fits. Each one may land in another free region first, so
+# several can be needed.
+BLOCKER_SC_NAME="${BLOCKER_SC_NAME:-mesh-tcp-blocker-e2e}"
+BLOCKER_SIZE="${BLOCKER_SIZE:-1Gi}"
+MAX_BLOCKERS="${MAX_BLOCKERS:-8}"
+_BLOCKER_COUNT=0
+_BLOCKER_VOLUMES=""
+
+# Free space read from sysfs runs to the raw end of a drive and ignores the
+# 1 MiB partition alignment, so it can read up to this much too high.
+FREE_SPACE_SLACK_BYTES=$((1024 * 1024))
+
+# partition_free_space prints "<behind> <biggest>" in bytes for partition
+# <uuid> of <volume> on <node>. <behind> is the free space directly behind the
+# partition, up to the next partition on its drive or the drive's end: growing
+# in place by more than that is impossible. <biggest> is the biggest free
+# region on any of the node's drives the volume can use (those of its sector
+# size, or all of them when it has none set): a new partition up to that size
+# still fits. Both are read from sysfs (start and size are in 512-byte units
+# whatever the logical block size) and can read FREE_SPACE_SLACK_BYTES too high.
+# shellcheck disable=SC2016 # the script expands in the csi-plugin container
+partition_free_space() {
+	local node="$1" vol_name="$2" uuid="$3" sector drives
+	sector=$(get_msvol_field "${vol_name}" '{.spec.sectorSize}')
+	drives=$(kubectl get msnd -o jsonpath='{range .items[*]}{.spec.node}{" "}{.spec.sectorSize}{" "}{.spec.device}{"\n"}{end}' 2>/dev/null \
+		| awk -v node="${node}" -v want="${sector:-0}" '$1 == node && (want == 0 || $2 == want) { print $3 }' \
+		| paste -sd' ' -)
+	# shellcheck disable=SC2086 # one argument per drive
+	exec_on_csi_pod "${node}" sh -c '
+		uuid="$1"; shift
+		dev=$(readlink -f "/dev/disk/by-partuuid/${uuid}") || exit 1
+		sys=$(readlink -f "/sys/class/block/${dev##*/}") || exit 1
+		[ -e "${sys}/partition" ] || exit 1
+		end=$(($(cat "${sys}/start") + $(cat "${sys}/size")))
+		behind=$(cat "${sys%/*}/size")
+		for start in "${sys%/*}"/*/start; do
+			[ -e "${start}" ] || continue
+			s=$(cat "${start}")
+			if [ "${s}" -ge "${end}" ] && [ "${s}" -lt "${behind}" ]; then behind="${s}"; fi
+		done
+		behind=$((behind - end))
+		biggest=0
+		for drive in "$@"; do
+			cursor=2048
+			for row in $(for start in "/sys/block/${drive}"/*/start; do
+				[ -e "${start}" ] || continue
+				echo "$(cat "${start}"):$(cat "${start%/start}/size")"
+			done | sort -n -t: -k1,1); do
+				s="${row%%:*}"
+				if [ "${s}" -gt "${cursor}" ] && [ $((s - cursor)) -gt "${biggest}" ]; then biggest=$((s - cursor)); fi
+				if [ $((s + ${row##*:})) -gt "${cursor}" ]; then cursor=$((s + ${row##*:})); fi
+			done
+			total=$(cat "/sys/block/${drive}/size")
+			if [ "${total}" -gt "${cursor}" ] && [ $((total - cursor)) -gt "${biggest}" ]; then biggest=$((total - cursor)); fi
+		done
+		echo "$((behind * 512)) $((biggest * 512))"
+	' _ "${uuid}" ${drives} 2>/dev/null
+}
+
+# block_grow_in_place arranges for partition <uuid> of <volume> on <node> to
+# have no room to grow in place by <grow> bytes: it adds blocker volumes on
+# the node until less free space than that lies behind the partition, then
+# checks that the node still has a free region for a new partition of <new>
+# bytes. rc 1, with the reason logged as a SKIP under <label>, when the node's
+# drive layout does not allow it. The blockers stay until delete_blockers.
+block_grow_in_place() {
+	local label="$1" node="$2" vol_name="$3" uuid="$4" grow_bytes="$5" new_bytes="$6"
+	local blocker_bytes free behind biggest name added=0
+	blocker_bytes=$(parse_human_size "${BLOCKER_SIZE}")
+	while :; do
+		free=$(partition_free_space "${node}" "${vol_name}" "${uuid}") || free=""
+		[ -n "${free}" ] || die "${label}: cannot read the free space around ${uuid} on ${node}"
+		behind="${free%% *}"
+		biggest="${free##* }"
+		if [ "${behind}" -lt "${grow_bytes}" ]; then
+			break
+		fi
+		if [ "${added}" -ge "${MAX_BLOCKERS}" ]; then
+			log "  SKIP: ${label}: ${behind} bytes still free behind ${uuid} on ${node} after ${added} blocker volume(s), growing in place needs only ${grow_bytes}"
+			return 1
+		fi
+		if [ "${biggest}" -lt $((blocker_bytes + FREE_SPACE_SLACK_BYTES)) ]; then
+			log "  SKIP: ${label}: biggest free region on ${node} is ${biggest} bytes, too small for a ${BLOCKER_SIZE} blocker volume"
+			return 1
+		fi
+		if [ "${_BLOCKER_COUNT}" -eq 0 ]; then
+			create_storageclass "${BLOCKER_SC_NAME}" 1 1
+		fi
+		_BLOCKER_COUNT=$((_BLOCKER_COUNT + 1))
+		added=$((added + 1))
+		name="blocker-${_BLOCKER_COUNT}"
+		log "Blocker ${_BLOCKER_COUNT} on ${node}: ${behind} bytes free behind ${uuid}, growing in place needs ${grow_bytes}"
+		create_workload "${name}" "${BLOCKER_SC_NAME}" "${BLOCKER_SIZE}" "${node}"
+		wait_workload_ready "${name}"
+		_BLOCKER_VOLUMES="${_BLOCKER_VOLUMES} $(get_pv_from_pvc "e2e-pvc-${name}")"
+	done
+	if [ "${biggest}" -lt $((new_bytes + FREE_SPACE_SLACK_BYTES)) ]; then
+		log "  SKIP: ${label}: biggest free region on ${node} is ${biggest} bytes, a new partition needs ${new_bytes}"
+		return 1
+	fi
+	log "${label}: ${behind} bytes free behind ${uuid} on ${node} (growing in place needs ${grow_bytes}), ${biggest} bytes free for a new partition"
+	return 0
+}
+
+# delete_blockers deletes every blocker volume block_grow_in_place added and
+# waits for their MeshStorVolume CRs to go. rc 1 when one is still there.
+delete_blockers() {
+	local i volume rc=0
+	for i in $(seq 1 "${_BLOCKER_COUNT}"); do
+		delete_workload "blocker-${i}"
+	done
+	if [ "${_BLOCKER_COUNT}" -gt 0 ]; then
+		delete_storageclass "${BLOCKER_SC_NAME}"
+	fi
+	for volume in ${_BLOCKER_VOLUMES}; do
+		wait_msvol_deleted "${volume}" 300 || rc=1
+	done
+	_BLOCKER_COUNT=0
+	_BLOCKER_VOLUMES=""
+	return "${rc}"
+}
+
 # cordon_node prevents new pods from being scheduled on a node.
 cordon_node() {
 	local node="$1"
