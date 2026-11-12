@@ -27,6 +27,10 @@ EXPECTED_DEVICES=$(($REPLICA_COUNT * $STRIPE_WIDTH))
 # DRIVER_DEFAULT_SECTOR_SIZE mirrors internal/k8s/types.go SectorSizeDefaultValue:
 # the logical_block_size the driver enforces when a StorageClass omits sectorSize.
 DRIVER_DEFAULT_SECTOR_SIZE=4096
+# DRIVER_INTENT_FIELD_MANAGER mirrors internal/k8s/types.go FieldManagerIntent:
+# the driver applies the intent for one partition entry under the field manager
+# "<this>-<nodeID>-<nvmeofNamespaceID>" (intentManagerForPartition).
+DRIVER_INTENT_FIELD_MANAGER="meshstor-csi-intent"
 PROVISIONER="io.meshstor.csi.mesh"
 DS_NAME="meshstor-csi-node"
 STS_NAME="meshstor-csi-controller"
@@ -2368,6 +2372,72 @@ wait_replacement_logged() {
 		elapsed=$((elapsed + 3))
 	done
 	return 1
+}
+
+# mark_partition_want_replacement <vol> <partition_uuid> marks one copy of
+# <vol> WantReplacement the way the volume owner writes that mark
+# (ApplyVolumeIntentPartition in internal/k8s/volumes.go): a forced server-side
+# apply of that single entry on the status subresource under the entry's own
+# intent field manager, carrying the fields an intent apply carries: never slot
+# or column, and generation 0 only for an entry that has none. The driver marks
+# a copy when the data has to be moved off it; a test uses this to start that
+# move on a healthy copy.
+#
+# Two refusals keep the write inside what the driver itself does. Only a Synced
+# entry is marked: the owner never marks a copy that is already being replaced
+# or deleted, and the mark written over such a state would undo a step in
+# flight. And the entry's intent field manager must already be among the CR's
+# managed fields, as it is for every entry the driver wrote: when it is not,
+# the manager name built here no longer matches the driver's, and the apply
+# would add a foreign owner to the entry instead of acting as the driver.
+# rc 1 with the reason logged when it refuses, when the apply fails or when
+# the entry does not read WantReplacement afterwards.
+mark_partition_want_replacement() {
+	local vol_name="$1" partition_uuid="$2"
+	local cr entry node nsid state size generation manager marked
+	cr=$(kubectl get msvol "${vol_name}" -o json --show-managed-fields 2>/dev/null) || cr=""
+	entry=$(printf '%s' "${cr}" | jq -c --arg uuid "${partition_uuid}" '.status.partitions[]? | select(.partitionUUID == $uuid)' 2>/dev/null) || entry=""
+	if [ -z "${entry}" ]; then
+		log "mark_partition_want_replacement: ${vol_name} has no partition ${partition_uuid}"
+		return 1
+	fi
+	node=$(printf '%s' "${entry}" | jq -r '.nodeID')
+	nsid=$(printf '%s' "${entry}" | jq -r '.nvmeofNamespaceID')
+	state=$(printf '%s' "${entry}" | jq -r '.state // ""')
+	size=$(printf '%s' "${entry}" | jq -r '.size // ""')
+	generation=$(printf '%s' "${entry}" | jq -r '.generation // ""')
+	if [ "${state}" != "Synced" ]; then
+		log "mark_partition_want_replacement: ${partition_uuid}@${node} is ${state:-without a state}, only a Synced copy is marked"
+		return 1
+	fi
+	manager="${DRIVER_INTENT_FIELD_MANAGER}-${node}-${nsid}"
+	if ! printf '%s' "${cr}" | jq -e --arg manager "${manager}" 'any(.metadata.managedFields[]?; .manager == $manager)' >/dev/null 2>&1; then
+		log "mark_partition_want_replacement: ${vol_name} has no field manager ${manager} (it has: $(printf '%s' "${cr}" | jq -r '[.metadata.managedFields[]?.manager] | unique | join(" ")' 2>/dev/null))"
+		return 1
+	fi
+	log "Marking ${partition_uuid}@${node} of ${vol_name} WantReplacement"
+	{
+		cat <<EOF
+apiVersion: csi.meshstor.io/v1
+kind: MeshStorVolume
+metadata:
+  name: ${vol_name}
+status:
+  partitions:
+  - nodeID: "${node}"
+    nvmeofNamespaceID: ${nsid}
+    partitionUUID: "${partition_uuid}"
+    state: WantReplacement
+    updatedAt: "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+EOF
+		[ -n "${size}" ] && printf '    size: "%s"\n' "${size}"
+		[ -z "${generation}" ] && printf '    generation: 0\n'
+	} | kubectl apply --server-side --force-conflicts --subresource=status --field-manager="${manager}" -f - >&2 || return 1
+	marked=$(get_msvol_field "${vol_name}" "{.status.partitions[?(@.partitionUUID==\"${partition_uuid}\")].state}")
+	if [ "${marked}" != "WantReplacement" ]; then
+		log "mark_partition_want_replacement: ${partition_uuid}@${node} reads ${marked:-no state} after the apply"
+		return 1
+	fi
 }
 
 # get_cluster_nodes returns all worker node names, space-separated.
