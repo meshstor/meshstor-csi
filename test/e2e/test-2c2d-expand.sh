@@ -61,6 +61,11 @@ pvc="e2e-pvc-${wl_name}"
 # (e.g. 4Gi -> 2Gi/member; 90% = 1.8Gi > the prior 3Gi step's 1.5Gi/member).
 MEMBER_AT_TARGET_PCT=90
 
+# A grown filesystem must exceed this share of the new size. Every step here
+# adds 1Gi, so the previous size is at most 75% of the new one and an
+# ungrown filesystem cannot pass.
+FS_MIN_PCT=90
+
 BLOCKER_SC_NAME="mesh-tcp-blocker-e2e"
 blocker_wl_name="blocker"
 blocker_pvc="e2e-pvc-${blocker_wl_name}"
@@ -168,12 +173,11 @@ verify_expand() {
 		'[ "${capacity}" -ge "${expected_bytes}" ]'
 
 	# Verify filesystem grew inside pod. RAID10 n2 usable capacity is the full
-	# volume capacity (sum of members / 2), so the >=70% check holds as for RAID1.
+	# volume capacity (sum of members / 2), so the share holds as for RAID1.
 	local fs_size
 	fs_size=$(get_pod_fs_size "${wl_name}" "/volume")
-	local min_fs=$((expected_bytes * 70 / 100))
-	check "filesystem size >= 70% of ${expected_size}" "${fs_size}" \
-		'[ "${fs_size}" -ge "${min_fs}" ]'
+	check "filesystem size >= ${FS_MIN_PCT}% of ${expected_size}" "${fs_size}" \
+		'[ "${fs_size}" -ge "$((expected_bytes * FS_MIN_PCT / 100))" ]'
 
 	# Verify pod was not restarted.
 	local pod post_uid post_restarts post_writes

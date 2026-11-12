@@ -33,6 +33,11 @@ SC_NAME="mesh-tcp-expand-e2e"
 wl_name="expand"
 pvc="e2e-pvc-${wl_name}"
 
+# A grown filesystem must exceed this share of the new size. Every step here
+# adds 1Gi, so the previous size is at most 75% of the new one and an
+# ungrown filesystem cannot pass.
+FS_MIN_PCT=90
+
 BLOCKER_SC_NAME="mesh-tcp-blocker-e2e"
 blocker_wl_name="blocker"
 blocker_pvc="e2e-pvc-${blocker_wl_name}"
@@ -84,9 +89,8 @@ verify_expand() {
 	# Verify filesystem grew inside pod.
 	local fs_size
 	fs_size=$(get_pod_fs_size "${wl_name}" "/volume")
-	local min_fs=$((expected_bytes * 70 / 100))
-	check "filesystem size >= 70% of ${expected_size}" "${fs_size}" \
-		'[ "${fs_size}" -ge "${min_fs}" ]'
+	check "filesystem size >= ${FS_MIN_PCT}% of ${expected_size}" "${fs_size}" \
+		'[ "${fs_size}" -ge "$((expected_bytes * FS_MIN_PCT / 100))" ]'
 
 	# Verify pod was not restarted.
 	local pod post_uid post_restarts post_writes
