@@ -723,8 +723,9 @@ func matchExpansionMember(
 // NEW is the device its CR entry (Created, Missing or Spare) names on the
 // entry's node, judged by isJoinableFreshPartition. OLD is the member of
 // NEW's own column that FindFaultyOrSlowestPartition picks for NEW. A column
-// that still syncs a member or positions a faulty one, a NEW whose node
-// already holds the column and an OLD with no entry to mark are skipped.
+// that still syncs a member or positions a faulty one, a NEW smaller than the
+// array's members, a NEW whose node already holds the column and an OLD with
+// no entry to mark are skipped.
 //
 // It reports true only when the array changed: a --replace started, or a pin
 // left the partition held by the array. A failed mdadm call is logged and
@@ -791,6 +792,21 @@ func initiateReplaceMember(
 		yy, decoded := volumeid.PartitionUUIDSeq(entry.PartitionUUID)
 		if !decoded || yy > stripeWidth {
 			csilog.LogErrorS(ctx, nil, "fresh copy's UUID names no mirror column of this array; not joining it", "partition", niceName, "stripeWidth", stripeWidth)
+
+			continue
+		}
+		// mdadm refuses a NEW whose size less its data offset is under the
+		// array's member size, on the pinned add and on --replace alike, and
+		// --replace finds out only after it has frozen the array and marked
+		// OLD. The array holds stripeWidth columns, none bigger than a member,
+		// so a copy smaller than the array's size over stripeWidth is refused
+		// whatever its data offset. It is left out: the next fresh copy is
+		// offered in its place, and initiateRetireOrphan retires a stale
+		// remote one. Both sizes are bytes read from sysfs; one that did not
+		// read (0) leaves the judgment to mdadm.
+		if device.Size > 0 && device.Size*uint64(stripeWidth) < mdDevice.Size { //nolint:gosec // stripeWidth >= yy >= 1 here
+			csilog.LogWarningS(ctx, "not joining: the fresh copy is smaller than the array's members",
+				"partition", niceName, "column", yy, "partitionSize", device.Size, "mdDevice", mdDevice.Name, "mdDeviceSize", mdDevice.Size, "stripeWidth", stripeWidth)
 
 			continue
 		}

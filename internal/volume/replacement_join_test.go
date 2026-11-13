@@ -37,6 +37,10 @@ const (
 	testLocalFresh       = "nvme0n1p2"
 )
 
+// testColumnSize is the size in bytes of every fresh copy in the join
+// fixtures and of each mirror column of their md arrays.
+const testColumnSize uint64 = 1 << 30
+
 // patchJoinMedia stubs the join's media reads: no device has a live holder,
 // and each device's superblock reads as readings[name], an absent reading
 // meaning blank.
@@ -52,18 +56,19 @@ func patchJoinMedia(t *testing.T, readings map[string]blkid.MDSuperblock) {
 
 // joinArray is a full replicaCount=2, stripeWidth=1 array of node-b's b1
 // (slot 0) and node-c's c1 (slot 1), with node-d's fresh column-1 copy d1
-// outside it. b1's entry is WantReplacement, so the ranking picks it without
-// a latency probe. d1's entry is Partitions[2].
+// outside it, as big as the array. b1's entry is WantReplacement, so the
+// ranking picks it without a latency probe. d1's entry is Partitions[2].
 func joinArray() (*meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.DeviceInfo) {
 	freshD1 := remoteMember("d1", testNodeD, testJoinColumn1DUUID, -1, blkid.ColumnNone, "")
 	freshD1.Holders = nil // a non-member: FindFaultyOrSlowestPartition reads membership from Holders
+	freshD1.Size = testColumnSize
 	deviceByName := deviceMap(
 		remoteMember("b1", testNodeB, testColumn1BUUID, 0, 1, mdraid.MemberStateInSync),
 		remoteMember("c1", testNodeC, testColumn1CUUID, 1, 1, mdraid.MemberStateInSync),
 		freshD1,
 	)
 	mdDevice := blkid.DeviceInfo{
-		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2,
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 2, MDCopies: 2, Size: testColumnSize,
 		MDMembers:     map[string]string{"b1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync},
 		MDMemberSlots: map[string]int{"b1": 0, "c1": 1},
 	}
@@ -425,13 +430,14 @@ func TestInitiateReplaceMember_OneReplacePerProbe(t *testing.T) {
 // pinArray is a replicaCount=2, stripeWidth=2 array with b1 (slot 0) and c1
 // (slot 1) in column 1 and b2 (slot 2) in column 2; slot 3, column 2's second
 // slot, is a hole. The local fresh copy nvme0n1p2 and node-c's fresh copy c2
-// both belong to column 2; c2's entry comes first.
+// both belong to column 2, each as big as a column; c2's entry comes first.
 func pinArray() (*meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.DeviceInfo) {
 	freshC2 := remoteMember("c2", testNodeC, testJoinColumn2CUUID, -1, blkid.ColumnNone, "")
 	freshC2.Holders = nil // a non-member
+	freshC2.Size = testColumnSize
 	localFresh := blkid.DeviceInfo{
 		Name: testLocalFresh, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
-		PartitionUUID: testColumn2AUUID, Slot: -1, Column: blkid.ColumnNone, Holders: nil,
+		PartitionUUID: testColumn2AUUID, Slot: -1, Column: blkid.ColumnNone, Holders: nil, Size: testColumnSize,
 	}
 	deviceByName := deviceMap(
 		remoteMember("b1", testNodeB, testColumn1BUUID, 0, 1, mdraid.MemberStateInSync),
@@ -441,7 +447,7 @@ func pinArray() (*meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.
 		localFresh,
 	)
 	mdDevice := blkid.DeviceInfo{
-		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 4, MDCopies: 2,
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 4, MDCopies: 2, Size: 2 * testColumnSize,
 		MDMembers:     map[string]string{"b1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync, "b2": mdraid.MemberStateInSync},
 		MDMemberSlots: map[string]int{"b1": 0, "c1": 1, "b2": 2},
 	}
@@ -562,13 +568,16 @@ func TestInitiateReplaceMember_PinsWhileAnotherColumnRecovers(t *testing.T) {
 // recoveringArray is a replicaCount=2, stripeWidth=2 array mid-rebuild: column
 // 1 is full with b1 (slot 0) and c1 (slot 1) in_sync, column 2 is full with b2
 // (slot 2) in_sync and c2 (slot 3) still rebuilding. node-d's fresh copies d2
-// (column 2) and d1 (column 1) wait outside, d2's entry first. b1's entry is
-// WantReplacement, so the ranking picks it without a latency probe.
+// (column 2) and d1 (column 1) wait outside, each as big as a column, d2's
+// entry first. b1's entry is WantReplacement, so the ranking picks it without
+// a latency probe.
 func recoveringArray() (*meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.DeviceInfo) {
 	freshD1 := remoteMember("d1", testNodeD, testJoinColumn1DUUID, -1, blkid.ColumnNone, "")
 	freshD1.Holders = nil // a non-member
+	freshD1.Size = testColumnSize
 	freshD2 := remoteMember("d2", testNodeD, testJoinColumn2DUUID, -1, blkid.ColumnNone, "")
 	freshD2.Holders = nil // a non-member
+	freshD2.Size = testColumnSize
 	deviceByName := deviceMap(
 		remoteMember("b1", testNodeB, testColumn1BUUID, 0, 1, mdraid.MemberStateInSync),
 		remoteMember("c1", testNodeC, testColumn1CUUID, 1, 1, mdraid.MemberStateInSync),
@@ -578,7 +587,7 @@ func recoveringArray() (*meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string
 		freshD2,
 	)
 	mdDevice := blkid.DeviceInfo{
-		Name: testMDName, MDAction: mdraid.MDActionRecover, MDState: "active", MDRaidDisks: 4, MDCopies: 2,
+		Name: testMDName, MDAction: mdraid.MDActionRecover, MDState: "active", MDRaidDisks: 4, MDCopies: 2, Size: 2 * testColumnSize,
 		MDMembers:     map[string]string{"b1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync, "b2": mdraid.MemberStateInSync, "c2": mdraid.MemberStateSpare},
 		MDMemberSlots: map[string]int{"b1": 0, "c1": 1, "b2": 2, "c2": 3},
 	}
@@ -1124,5 +1133,135 @@ func TestInitiateExpansionReplacement_RefusesANameReassignedSinceTheScan(t *test
 				t.Fatalf("--replace %q --with %q, states %v; %s must not be paired", recorder.oldMember, recorder.newMember, recorder.states, testCase.reassigned)
 			}
 		})
+	}
+}
+
+// mdadm refuses a NEW smaller than the array's members, and only after it
+// has frozen the array and marked OLD for replacement, so such a copy is
+// never offered. The bound is one mirror column of the array: a copy as big
+// as a column joins, and so does a bigger one, as an at-target copy does
+// before md grows the array. A size that did not read decides nothing and
+// leaves the judgment to mdadm.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_NeverOffersACopySmallerThanTheArraysMembers(t *testing.T) {
+	testCases := []struct {
+		name          string
+		fixture       func() (*meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.DeviceInfo)
+		mdDeviceSize  uint64
+		partitionSize uint64
+		wantJoin      bool
+	}{
+		{name: "one column, one sector short", fixture: joinArray, mdDeviceSize: testColumnSize, partitionSize: testColumnSize - 512},
+		{name: "one column, as big as the column", fixture: joinArray, mdDeviceSize: testColumnSize, partitionSize: testColumnSize, wantJoin: true},
+		{name: "one column, bigger than an array md has not grown yet", fixture: joinArray, mdDeviceSize: testColumnSize, partitionSize: 2 * testColumnSize, wantJoin: true},
+		{name: "two columns, one sector short of a column", fixture: recoveringArray, mdDeviceSize: 2 * testColumnSize, partitionSize: testColumnSize - 512},
+		{name: "two columns, as big as a column", fixture: recoveringArray, mdDeviceSize: 2 * testColumnSize, partitionSize: testColumnSize, wantJoin: true},
+		{name: "the copy's size did not read", fixture: joinArray, mdDeviceSize: testColumnSize, partitionSize: 0, wantJoin: true},
+		{name: "the array's size did not read", fixture: joinArray, mdDeviceSize: 0, partitionSize: testColumnSize - 512, wantJoin: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR, mdDevice, deviceByName := testCase.fixture()
+			mdDevice.Size = testCase.mdDeviceSize
+			freshD1 := deviceByName["d1"]
+			freshD1.Size = testCase.partitionSize
+			deviceByName["d1"] = freshD1
+			recorder := recordReplaceMember(t, deviceByName)
+			patchJoinMedia(t, nil)
+
+			acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+			if err != nil {
+				t.Fatalf("initiateReplaceMember() err = %v", err)
+			}
+			if testCase.wantJoin {
+				if !acted || recorder.oldMember != "b1" || recorder.newMember != "d1" {
+					t.Fatalf("acted=%v, --replace %q --with %q; want --replace b1 --with d1", acted, recorder.oldMember, recorder.newMember)
+				}
+
+				return
+			}
+			if acted || recorder.oldMember != "" || len(recorder.states) != 0 {
+				t.Fatalf("acted=%v, --replace %q --with %q, states %v; want d1 left out", acted, recorder.oldMember, recorder.newMember, recorder.states)
+			}
+		})
+	}
+}
+
+// A copy too small for the array does not hold up the fresh copies after
+// it: the same Probe offers node-e's e1 in its place.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_OffersTheNextCopyAfterOneTooSmall(t *testing.T) {
+	volumeCR, mdDevice, deviceByName := joinArray()
+	shortD1 := deviceByName["d1"]
+	shortD1.Size = testColumnSize - 512
+	deviceByName["d1"] = shortD1
+	freshE1 := remoteMember("e1", testNodeE, testJoinColumn1EUUID, -1, blkid.ColumnNone, "")
+	freshE1.Holders = nil // a non-member
+	freshE1.Size = testColumnSize
+	deviceByName["e1"] = freshE1
+	volumeCR.Status.Partitions = append(volumeCR.Status.Partitions,
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeE, PartitionUUID: testJoinColumn1EUUID, State: k8s.StateCreated})
+	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
+
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+	if err != nil {
+		t.Fatalf("initiateReplaceMember() err = %v", err)
+	}
+	if !acted || recorder.oldMember != "b1" || recorder.newMember != "e1" {
+		t.Fatalf("acted=%v, --replace %q --with %q; want --replace b1 --with e1 in the Probe that leaves out the too-small d1", acted, recorder.oldMember, recorder.newMember)
+	}
+}
+
+// A local fresh copy too small for the array is not pinned into its column's
+// hole either: mdadm's add refuses it on the same size test.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestInitiateReplaceMember_NeverPinsACopySmallerThanTheArraysMembers(t *testing.T) {
+	volumeCR, mdDevice, deviceByName := pinArray()
+	shortLocal := deviceByName[testLocalFresh]
+	shortLocal.Size = testColumnSize - 512
+	deviceByName[testLocalFresh] = shortLocal
+	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
+	pins := 0
+	patches := gomonkey.ApplyFunc(AddPartitionsToMDDevice, func(context.Context, string, string, string, int, []blkid.DeviceInfo, []blkid.DeviceInfo) error {
+		pins++
+
+		return nil
+	})
+	t.Cleanup(patches.Reset)
+
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+	if err != nil {
+		t.Fatalf("initiateReplaceMember() err = %v", err)
+	}
+	if acted || pins != 0 || recorder.oldMember != "" {
+		t.Fatalf("acted=%v, pinned adds %d, --replace %q --with %q; want nothing for a local copy one sector short of a column", acted, pins, recorder.oldMember, recorder.newMember)
+	}
+}
+
+// A stale fresh copy too small for the array is retired by the Probe that
+// leaves it out of the join, with no --replace tried first.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestProcessPartitionReplacement_RetiresAStaleCopyTooSmallForTheArray(t *testing.T) {
+	volumeCR, mdDevice, deviceByName := joinArray()
+	stale := metav1.NewTime(time.Now().Add(-time.Hour))
+	volumeCR.Status.Partitions[2].UpdatedAt = &stale
+	shortD1 := deviceByName["d1"]
+	shortD1.Size = testColumnSize - 512
+	deviceByName["d1"] = shortD1
+	recorder := recordReplaceMember(t, deviceByName)
+	patchJoinMedia(t, nil)
+
+	err := ProcessPartitionReplacement(context.Background(), &k8s.Client{}, volumeCR, mdDevice, testNodeA, nil)
+	if err != nil {
+		t.Fatalf("ProcessPartitionReplacement() err = %v", err)
+	}
+	if recorder.oldMember != "" || recorder.states[testJoinColumn1DUUID] != k8s.StateDeleting || recorder.states[testColumn1BUUID] != "" {
+		t.Fatalf("--replace %q --with %q, states %v; want no --replace, d1 retired to Deleting and b1 not marked", recorder.oldMember, recorder.newMember, recorder.states)
 	}
 }
