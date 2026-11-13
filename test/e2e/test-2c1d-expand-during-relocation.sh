@@ -39,7 +39,6 @@ EXPAND_TIMEOUT="${EXPAND_TIMEOUT:-900}"
 
 # ---------- cleanup on exit ----------
 cleanup_exprel() {
-	restore_rebuild_limit 2>/dev/null || true
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
 	delete_storageclass "${SC_NAME}" 2>/dev/null || true

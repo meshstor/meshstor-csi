@@ -31,17 +31,8 @@ md_name=$(find_volume_md_on_node "${owner}" "${vol_name}") || md_name=""
 [ -z "${md_name}" ] && die "No array for ${vol_name} on ${owner}"
 md_dir="/sys/block/${md_name}/$(md_sysfs_subdir "${md_name}")"
 
-original_label=$(kubectl get node "${owner}" \
-	-o jsonpath='{.metadata.labels.meshstor\.io/rebuild-speed-limit}')
-
-restore_label() {
-	if [ -n "${original_label}" ]; then
-		kubectl label node "${owner}" "${LABEL_KEY}=${original_label}" --overwrite >/dev/null 2>&1 || true
-	else
-		kubectl label node "${owner}" "${LABEL_KEY}-" >/dev/null 2>&1 || true
-	fi
-}
-_TEST_CLEANUP_FN=restore_label
+# The steps below change the owner's label; on_test_exit puts it back.
+save_rebuild_limit "${owner}" || die "cannot read the rebuild speed limit label of ${owner}"
 
 read_knob() {
 	exec_on_csi_pod "${owner}" cat "${md_dir}/$1" 2>/dev/null || true

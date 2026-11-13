@@ -55,7 +55,6 @@ FS_MIN_PCT=90
 
 # ---------- cleanup on exit ----------
 cleanup_exprel() {
-	restore_rebuild_limit 2>/dev/null || true
 	delete_blockers 2>/dev/null || true
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
