@@ -22,6 +22,23 @@ commonAnnotations: {}
 # overrides via the `meshstor.io/relocation-reserve-percent` label.
 defaultRelocationReservePercent: 10
 
+# @schema type: [integer, string]
+# -- Cluster-wide default for the rebuild speed limit: the average speed, as a
+# quantity in bytes per second (`400M`, `1Gi`), at which md may rebuild, resync
+# or scrub each MeshStor array of a node. md enforces it as an average over
+# about 30 seconds, not as a steady rate. A bare number is bytes per second,
+# not the KiB per second md's own speed limits use. Set to 0 to leave md's own
+# limit. Per-node overrides via the `meshstor.io/rebuild-speed-limit` label.
+defaultRebuildSpeedLimit: 400M
+
+# @schema minimum: 0
+# -- md `sync_io_depth` written on every MeshStor array: how much sync I/O md
+# keeps in flight while the array also serves application I/O. A low value
+# keeps a rebuild from taking application write throughput; an idle array
+# syncs at full speed either way. Set to 0 to leave md's own depth (32).
+# Ignored on kernels without `sync_io_depth`.
+rebuildSyncIODepth: 4
+
 # Manager binary image (CSI controller and node).
 image:
   # -- Container registry hosting the manager image.

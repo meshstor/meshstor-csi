@@ -65,6 +65,19 @@ spec:
             - --role=node
             - --nvmeof-auth-secret={{ include "meshstor.nvmeofAuthSecretName" . }}
             - --default-relocation-reserve-percent={{ .Values.defaultRelocationReservePercent }}
+            {{- /*
+              A value that is not set, as after `helm upgrade --reuse-values` from a
+              release that has no such key, leaves its argument out: the binary
+              exits on an empty one, and without it the binary's own default
+              applies. The check is on the kind because 0 is a set value and still
+              has to render.
+            */}}
+            {{- if not (kindIs "invalid" .Values.defaultRebuildSpeedLimit) }}
+            - --default-rebuild-speed-limit={{ .Values.defaultRebuildSpeedLimit }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.rebuildSyncIODepth) }}
+            - --rebuild-sync-io-depth={{ .Values.rebuildSyncIODepth }}
+            {{- end }}
           env:
             - name: CSI_ENDPOINT
               value: unix:///csi/csi.sock

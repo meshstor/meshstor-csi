@@ -259,6 +259,13 @@
         }
       }
     },
+    "defaultRebuildSpeedLimit": {
+      "description": "Cluster-wide default for the rebuild speed limit: the average speed, as a quantity in bytes per second (`400M`, `1Gi`), at which md may rebuild, resync or scrub each MeshStor array of a node. md enforces it as an average over about 30 seconds, not as a steady rate. A bare number is bytes per second, not the KiB per second md's own speed limits use. Set to 0 to leave md's own limit. Per-node overrides via the `meshstor.io/rebuild-speed-limit` label.",
+      "type": [
+        "integer",
+        "string"
+      ]
+    },
     "defaultRelocationReservePercent": {
       "description": "Cluster-wide default for the relocation reserve. Each node keeps roughly this percent of its raw capacity free so a failed node's RAID-10 replicas can be relocated to survivors. Set to 0 to disable the gate. Per-node overrides via the `meshstor.io/relocation-reserve-percent` label.",
       "type": "integer"
@@ -504,6 +511,11 @@
           "type": "boolean"
         }
       }
+    },
+    "rebuildSyncIODepth": {
+      "description": "md `sync_io_depth` written on every MeshStor array: how much sync I/O md keeps in flight while the array also serves application I/O. A low value keeps a rebuild from taking application write throughput; an idle array syncs at full speed either way. Set to 0 to leave md's own depth (32). Ignored on kernels without `sync_io_depth`.",
+      "type": "integer",
+      "minimum": 0
     },
     "serviceAccount": {
       "type": "object",

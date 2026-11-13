@@ -41,6 +41,56 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --nvmeof-auth-secret=meshstor-csi-nvmeof-auth
 
+  - it: csi-plugin receives the rebuild throttle defaults
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --default-rebuild-speed-limit=400M
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rebuild-sync-io-depth=4
+
+  - it: rebuild throttle values propagate
+    set:
+      defaultRebuildSpeedLimit: 1Gi
+      rebuildSyncIODepth: 8
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --default-rebuild-speed-limit=1Gi
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rebuild-sync-io-depth=8
+
+  - it: integer zero turns both settings off
+    set:
+      defaultRebuildSpeedLimit: 0
+      rebuildSyncIODepth: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --default-rebuild-speed-limit=0
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rebuild-sync-io-depth=0
+
+  # What `helm upgrade --reuse-values` renders from a release whose stored
+  # values predate both keys: the binary rejects an empty flag value, so the
+  # arguments are left out and its own defaults apply.
+  - it: unset rebuild throttle values leave both arguments out
+    set:
+      defaultRebuildSpeedLimit: null
+      rebuildSyncIODepth: null
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --endpoint=$(CSI_ENDPOINT)
+            - --nodeid=$(NODE_NAME)
+            - --role=node
+            - --nvmeof-auth-secret=meshstor-csi-nvmeof-auth
+            - --default-relocation-reserve-percent=10
+
   - it: host /dev volume is mounted
     asserts:
       - contains:

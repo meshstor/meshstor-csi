@@ -34,6 +34,8 @@ snapshot matches:
                 - --role=node
                 - --nvmeof-auth-secret=meshstor-csi-nvmeof-auth
                 - --default-relocation-reserve-percent=10
+                - --default-rebuild-speed-limit=400M
+                - --rebuild-sync-io-depth=4
               env:
                 - name: CSI_ENDPOINT
                   value: unix:///csi/csi.sock

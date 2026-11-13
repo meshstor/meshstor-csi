@@ -19,3 +19,21 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "image/pullPolicy"
+  - it: rejects non-integer rebuildSyncIODepth
+    set:
+      rebuildSyncIODepth: deep
+    asserts:
+      - failedTemplate:
+          errorPattern: "/rebuildSyncIODepth"
+  - it: rejects negative rebuildSyncIODepth
+    set:
+      rebuildSyncIODepth: -1
+    asserts:
+      - failedTemplate:
+          errorPattern: "/rebuildSyncIODepth"
+  - it: rejects list defaultRebuildSpeedLimit
+    set:
+      defaultRebuildSpeedLimit: [400M]
+    asserts:
+      - failedTemplate:
+          errorPattern: "/defaultRebuildSpeedLimit"
