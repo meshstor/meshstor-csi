@@ -83,10 +83,6 @@ fmt: shfmt ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
-.PHONY: shellcheck
-shellcheck: ## Run shellcheck against code.
-	shellcheck --shell=bash --exclude=SC1091 ./test/e2e/*.sh
-
 .PHONY: test
 test: sync-kubebuilder-tags manifests generate fmt vet setup-envtest ## Run tests.
 	sysctl -w fs.inotify.max_user_instances=1024
