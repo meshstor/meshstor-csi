@@ -385,7 +385,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		// that holds no local copy.
 		pendingCount := volume.PendingZeroingMembers(volumeCR, localPartitions, slices.Concat(emptyPartitions, nonEmptyPartitions), n.nodeID, nodes, time.Now())
 		if pendingCount > 0 {
-			return nil, status.Errorf(codes.Unavailable, "waiting for %d partitions to finish zeroing", pendingCount)
+			return nil, status.Errorf(codes.Unavailable, "waiting for %d partitions to finish zeroing or connect", pendingCount)
 		}
 
 		mdDeviceName, err = volume.CreateMDDevice(

@@ -147,15 +147,18 @@ func WaitForPartitionsConnected(
 	authenticationSecret types.NamespacedName,
 	localPartitions []blkid.DeviceInfo,
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
-	csilog.LogInfoS(ctx, "waiting for remote partitions to connect")
+	csilog.LogInfoS(ctx, "waiting for partitions to connect or finish zeroing")
 	deadline := time.Now().Add(partitionConnectionTimeout)
 	// The latest request among the copies waited for. It is kept across the
 	// polls: the node that carves a requested copy stamps the slot anew.
 	var requestedAt time.Time
+	// Whether the last poll found every remote partition connected and waited
+	// only for this node's partitions to be zeroed.
+	waitedForLocalZeroing := false
 
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
-			csilog.LogWarningS(ctx, "context cancelled while waiting for remote partitions")
+			csilog.LogWarningS(ctx, "context cancelled during partition connection wait")
 			return nil, nil, nil
 		}
 
@@ -204,6 +207,7 @@ func WaitForPartitionsConnected(
 		}
 		connectedCount := len(emptyPartitions) + len(nonEmptyPartitions)
 		if connectedCount < waitedRemoteCount {
+			waitedForLocalZeroing = false
 			// A new array gives a remote copy still requested or zeroing the
 			// timeout from the later of this node's copy being zeroed and its
 			// request, as the create gate does: past both the gate no longer
@@ -231,6 +235,8 @@ func WaitForPartitionsConnected(
 			return running
 		})
 		if awaitsZeroing && zeroingLocally {
+			waitedForLocalZeroing = true
+
 			continue
 		}
 
@@ -238,7 +244,11 @@ func WaitForPartitionsConnected(
 	}
 
 	// Timeout reached - attempt one final connection with whatever partitions are available
-	csilog.LogWarningS(ctx, "timed out waiting for remote partitions, proceeding with available partitions")
+	timeoutMessage := "timed out waiting for remote partitions, proceeding with available partitions"
+	if waitedForLocalZeroing {
+		timeoutMessage = "timed out waiting for local partitions to finish zeroing"
+	}
+	csilog.LogWarningS(ctx, timeoutMessage)
 	volumeCR, err := k8sClient.GetVolume(ctx, volumeID)
 	if err != nil {
 		csilog.LogWarningS(ctx, "failed to re-fetch volume CR after timeout", "error", err)

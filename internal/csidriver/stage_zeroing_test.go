@@ -243,7 +243,7 @@ func TestStageWaitsForZeroingBeforeCreatingTheArray(t *testing.T) {
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("want Unavailable while members are zeroing, got %v", err)
 	}
-	if status.Convert(err).Message() != "waiting for 2 partitions to finish zeroing" {
+	if status.Convert(err).Message() != "waiting for 2 partitions to finish zeroing or connect" {
 		t.Fatalf("error = %v, want the count of zeroing members: the local partition and the remote copy", err)
 	}
 	if calls.waited != 1 {
@@ -401,7 +401,7 @@ func TestStageWaitsForRemoteCopiesAfterTheLocalCopyIsZeroed(t *testing.T) {
 			if status.Code(err) != codes.Unavailable {
 				t.Fatalf("want Unavailable while the remote copy is on its way, got %v", err)
 			}
-			if status.Convert(err).Message() != "waiting for 1 partitions to finish zeroing" {
+			if status.Convert(err).Message() != "waiting for 1 partitions to finish zeroing or connect" {
 				t.Fatalf("error = %v, want the remote copy counted", err)
 			}
 			if calls.waited != 1 {

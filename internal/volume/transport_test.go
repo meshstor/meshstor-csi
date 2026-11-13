@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 var (
@@ -654,6 +656,90 @@ func TestWaitForPartitionsConnected_WaitsForALocalZeroingWorker(t *testing.T) {
 			}
 			if connectCalls != testCase.wantConnectCalls {
 				t.Errorf("ConnectRemotePartitions calls = %d, want %d", connectCalls, testCase.wantConnectCalls)
+			}
+		})
+	}
+}
+
+// The wait's log lines name remote partitions only when the wait ran out on
+// them. A wait that ran out on this node's own partitions still zeroing says
+// so: such a volume may have no remote partition at all.
+//
+//nolint:funlen,paralleltest // table-driven test; gomonkey patches global functions, and the timeout is package-level
+func TestWaitForPartitionsConnected_LogNamesWhatItWaitedFor(t *testing.T) {
+	const (
+		localZeroingTimeout = "timed out waiting for local partitions to finish zeroing"
+		remoteTimeout       = "timed out waiting for remote partitions, proceeding with available partitions"
+	)
+	cases := []struct {
+		name      string
+		cancelled bool
+		// hasRemote gives the volume a remote partition. It is connected in the
+		// first connectedPolls polls and gone in the later ones.
+		hasRemote       bool
+		connectedPolls  int
+		wantWarning     string
+		wantRemoteNamed bool
+	}{
+		{name: "no remote partition, local partition zeroing", wantWarning: localZeroingTimeout},
+		{name: "remote partition never connected", hasRemote: true, wantWarning: remoteTimeout, wantRemoteNamed: true},
+		{name: "remote partition lost during the local zero", hasRemote: true, connectedPolls: 1, wantWarning: remoteTimeout, wantRemoteNamed: true},
+		{name: "call cancelled", cancelled: true, wantWarning: "context cancelled during partition connection wait"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			shrinkTimeoutForTest(t)
+			volumeCR := newRemoteCR()
+			volumeCR.Status.Partitions[0].State = k8s.StateCreating
+			if !testCase.hasRemote {
+				volumeCR.Status.Partitions = volumeCR.Status.Partitions[:1]
+			}
+			local := blkid.DeviceInfo{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: "uuid-local", PartitionType: blkid.CreatingPartitionType}
+			zeroingJobsMutex.Lock()
+			zeroingJobs[local.PartitionUUID] = &zeroingJob{done: make(chan struct{})}
+			zeroingJobsMutex.Unlock()
+			t.Cleanup(func() {
+				zeroingJobsMutex.Lock()
+				delete(zeroingJobs, local.PartitionUUID)
+				zeroingJobsMutex.Unlock()
+			})
+			var logged []string
+			record := func(_ context.Context, message string, _ ...any) {
+				logged = append(logged, message)
+			}
+			patches := gomonkey.NewPatches()
+			patches.ApplyFunc(csilog.LogInfoS, record)
+			patches.ApplyFunc(csilog.LogWarningS, record)
+			patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+			connectCalls := 0
+			patches.ApplyFunc(ConnectRemotePartitions,
+				func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
+				) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+					connectCalls++
+					if connectCalls > testCase.connectedPolls {
+						return nil, nil, nil
+					}
+
+					return nil, []blkid.DeviceInfo{remoteDevice}, nil
+				})
+			t.Cleanup(patches.Reset)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if testCase.cancelled {
+				cancel()
+			}
+
+			WaitForPartitionsConnected(ctx, &fakeVolumeGetter{volume: volumeCR}, "vol", tNodeLocal,
+				map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret, []blkid.DeviceInfo{local})
+
+			if !slices.Contains(logged, testCase.wantWarning) {
+				t.Errorf("logged %q, want the line %q", logged, testCase.wantWarning)
+			}
+			remoteNamed := slices.ContainsFunc(logged, func(line string) bool {
+				return strings.Contains(line, "remote partitions")
+			})
+			if remoteNamed != testCase.wantRemoteNamed {
+				t.Errorf("logged %q: remote partitions named = %t, want %t", logged, remoteNamed, testCase.wantRemoteNamed)
 			}
 		})
 	}
