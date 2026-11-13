@@ -71,7 +71,19 @@ sudo udevadm trigger
 
 > Without this, udev auto-assembles MD arrays as soon as it sees `linux_raid_member` devices, racing MeshStor's reconciler. The rule matches only MeshStor devices, so the node's own MD arrays still assemble. See [Prerequisites](https://docs.meshstor.io/getting-started/prerequisites/) for the full node-side checklist.
 
-**2. Install the chart:**
+On Ubuntu, then rebuild the initramfs, which keeps its own copy of the rule:
+
+```bash
+sudo update-initramfs -u
+```
+
+**2. Check that no node boots with `rd.auto=1`** (on dracut systems, RHEL 10 family and Ubuntu 26.04, it makes the initramfs assemble every MD array, MeshStor's included, whatever the rule says). This must not show `rd.auto=1`:
+
+```bash
+grep -F 'rd.auto' /proc/cmdline
+```
+
+**3. Install the chart:**
 
 ```bash
 helm install meshstor-csi oci://ghcr.io/meshstor/charts/meshstor-csi \

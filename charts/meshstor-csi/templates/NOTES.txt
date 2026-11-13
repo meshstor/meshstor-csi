@@ -41,5 +41,16 @@ EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 
+On Ubuntu, then rebuild the initramfs, which keeps its own copy of the rule:
+
+sudo update-initramfs -u
+
 It is critical for self-healing capability.
+
+Separately, no node may boot with rd.auto=1 on the kernel command line: on dracut
+systems (RHEL 10 family, Ubuntu 26.04) it makes the initramfs assemble every MD
+array, MeshStor's included, whatever the rule says. On each node, this must not
+show rd.auto=1:
+
+grep -F 'rd.auto' /proc/cmdline
 
