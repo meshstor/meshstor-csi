@@ -3233,6 +3233,40 @@ restore_selected_block_devices_label() {
 	log "WARNING: timed out waiting for ${node} MSNDs to repopulate after label restore (count=${count})"
 }
 
+# The node hold_rebuild_limit holds, and its meshstor.io/rebuild-speed-limit
+# label from before the hold (empty: the node had none).
+_REBUILD_HOLD_NODE=""
+_REBUILD_HOLD_LABEL=""
+
+# hold_rebuild_limit labels node with the smallest rebuild speed limit, 1Ki,
+# which the node driver raises to each array's sync_speed_min and writes on
+# every reconcile tick, so a rebuild on that node crawls at md's floor until
+# restore_rebuild_limit. A sync_speed_max written by hand lasts only until the
+# next tick. Call it before the array reaches the node, so a tick that read the
+# old limit has ended by then. One node at a time; rc 1 when the label cannot
+# be read or set.
+hold_rebuild_limit() {
+	local node="$1"
+	_REBUILD_HOLD_LABEL=$(kubectl get node "${node}" \
+		-o jsonpath='{.metadata.labels.meshstor\.io/rebuild-speed-limit}') || return 1
+	_REBUILD_HOLD_NODE="${node}"
+	kubectl label node "${node}" meshstor.io/rebuild-speed-limit=1Ki --overwrite >/dev/null || return 1
+}
+
+# restore_rebuild_limit puts the held node's rebuild speed limit label back to
+# what it was before hold_rebuild_limit. A no-op when no node is held, so a
+# test can call it on release and again from its exit cleanup.
+restore_rebuild_limit() {
+	[ -z "${_REBUILD_HOLD_NODE}" ] && return 0
+	if [ -n "${_REBUILD_HOLD_LABEL}" ]; then
+		kubectl label node "${_REBUILD_HOLD_NODE}" \
+			"meshstor.io/rebuild-speed-limit=${_REBUILD_HOLD_LABEL}" --overwrite >/dev/null || return 1
+	else
+		kubectl label node "${_REBUILD_HOLD_NODE}" meshstor.io/rebuild-speed-limit- >/dev/null || return 1
+	fi
+	_REBUILD_HOLD_NODE=""
+}
+
 # drain_node evicts pods from a node (standard Kubernetes maintenance).
 # Uses --ignore-daemonsets so CSI node pods stay running for unstage.
 # Arguments: $1 = node

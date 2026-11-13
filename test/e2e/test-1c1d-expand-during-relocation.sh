@@ -55,6 +55,7 @@ FS_MIN_PCT=90
 
 # ---------- cleanup on exit ----------
 cleanup_exprel() {
+	restore_rebuild_limit 2>/dev/null || true
 	delete_blockers 2>/dev/null || true
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
@@ -349,6 +350,9 @@ log "--- Scenario B: resize during the relocation rebuild (2Gi -> 3Gi) ---"
 old_node="${new_node}"
 write_checksum_data "$(get_workload_pod "${wl_name}")" "during" 1
 new_node=$(node_without_copy) || die "no node without a copy of ${vol_name}"
+# Before the pod moves, so the node driver's ticks keep the crawl the direct
+# write below starts.
+hold_rebuild_limit "${new_node}" || die "cannot hold the rebuild speed limit of ${new_node}"
 log "Moving the pod from ${old_node} to ${new_node}"
 move_pod_to "${new_node}" || die "no pod scheduled on ${new_node}"
 md=$(wait_md_on_node "${new_node}" 300) || die "array never appeared on ${new_node}"
@@ -380,6 +384,7 @@ if seen=$(wait_resize_in_array "${new_node}" "${md}" "${relocated_uuid}" "$(pars
 else
 	log "No sign of the resize in the array on ${new_node} after 240s"
 fi
+restore_rebuild_limit || die "cannot put the rebuild speed limit label back on ${new_node}"
 exec_on_csi_pod "${new_node}" sh -c "echo system > /sys/block/${md}/${sub}/sync_speed_max" || true
 log "Released the rebuild throttle on ${new_node}"
 verify_resize "during" "3Gi" "${old_node}" "${new_node}" "${state_before}" "before during" "${relocated_uuid}" "${want_path}"

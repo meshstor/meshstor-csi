@@ -39,6 +39,7 @@ EXPAND_TIMEOUT="${EXPAND_TIMEOUT:-900}"
 
 # ---------- cleanup on exit ----------
 cleanup_exprel() {
+	restore_rebuild_limit 2>/dev/null || true
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
 	delete_storageclass "${SC_NAME}" 2>/dev/null || true
@@ -185,6 +186,9 @@ log "--- Scenario B: resize during the relocation rebuild ---"
 pod=$(get_workload_pod "${wl_name}")
 write_checksum_data "${pod}" "during" 1
 target=$(node_without_copy) || die "no node without a copy of ${vol_name}"
+# Before the pod moves, so the node driver's ticks keep the crawl the direct
+# write below starts.
+hold_rebuild_limit "${target}" || die "cannot hold the rebuild speed limit of ${target}"
 log "Moving the pod from $(get_workload_node "${wl_name}") to ${target}"
 move_pod_to "${target}" || die "no pod scheduled on ${target}"
 md=$(wait_md_on_node "${target}" 300) || die "array never appeared on ${target}"
@@ -195,8 +199,23 @@ exec_on_csi_pod "${target}" sh -c "echo 1000 > /sys/block/${md}/${sub}/sync_spee
 log "Holding the ${md} rebuild on ${target} at 1000 KiB/s"
 wait_replacement_initiated "${vol_name}" "${target}" 300 || die "relocation --replace never initiated"
 sleep 20
+# md reports recover while it rebuilds a member, and can show another state
+# for a moment around a manage operation, so one other reading is not taken
+# as the answer. Anything else for ten seconds means the resize below would
+# not land mid --replace.
+action=""
+elapsed=0
+while [ "${elapsed}" -lt 10 ]; do
+	action=$(exec_on_csi_pod "${target}" cat "/sys/block/${md}/${sub}/sync_action" 2>/dev/null) || action=""
+	[ "${action}" = "recover" ] && break
+	sleep 2
+	elapsed=$((elapsed + 2))
+done
+[ "${action}" = "recover" ] \
+	|| die "the hold did not keep the ${md} rebuild running on ${target} (sync_action=${action:-unreadable}), so the resize would not land mid-rebuild"
 resize_pvc "${pvc}" "3Gi"
 sleep 90
+restore_rebuild_limit || die "cannot put the rebuild speed limit label back on ${target}"
 exec_on_csi_pod "${target}" sh -c "echo system > /sys/block/${md}/${sub}/sync_speed_max" || true
 log "Released the rebuild throttle on ${target}"
 verify_resize "during" "3Gi"
