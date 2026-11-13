@@ -1606,17 +1606,41 @@ func TestStopZeroing_ReturnsAtDeadline(t *testing.T) {
 	}
 }
 
-//nolint:funlen // table-driven test
+//nolint:funlen,maintidx // table-driven test
 func TestPendingZeroingMembers(t *testing.T) {
 	t.Parallel()
 
-	const remoteNodeID = "node-remote"
+	const (
+		remoteNodeID        = "node-remote"
+		remotePartitionUUID = "77777701-ffff-437d-a954-8235423f6c49"
+		justNow             = 10 * time.Second
+		pastTheWait         = 61 * time.Second
+		longAgo             = 2 * time.Minute
+	)
 	now := time.Now()
 	ready := newZeroingPartition()
 	ready.PartitionType = zeroingLinuxRAIDType
+	secondReady := newZeroingPartition()
+	secondReady.PartitionType = zeroingLinuxRAIDType
 	creating := newZeroingPartition()
+	connectedRemote := []blkid.DeviceInfo{{Name: "nvme9n1", PartitionUUID: remotePartitionUUID}}
+	// localSlot is this node's slot of partition, last written age ago; an
+	// age of 0 leaves it without a stamp.
+	localSlot := func(partition blkid.DeviceInfo, state string, age time.Duration) meshstorv1.MeshStorVolumePartition {
+		slot := zeroingSlot(partition, state)
+		if age > 0 {
+			slot.UpdatedAt = &metav1.Time{Time: now.Add(-age)}
+		}
+
+		return slot
+	}
+	// remoteSlot is the remote node's slot, last written age ago. A Requested
+	// slot has no partition yet.
 	remoteSlot := func(state string, age time.Duration) meshstorv1.MeshStorVolumePartition {
 		slot := meshstorv1.MeshStorVolumePartition{NodeID: remoteNodeID, NVMEoFNamespaceID: 2, State: state}
+		if state != k8s.StateRequested {
+			slot.PartitionUUID = remotePartitionUUID
+		}
 		if age > 0 {
 			slot.UpdatedAt = &metav1.Time{Time: now.Add(-age)}
 		}
@@ -1635,6 +1659,7 @@ func TestPendingZeroingMembers(t *testing.T) {
 		name            string
 		localPartitions []blkid.DeviceInfo
 		slots           []meshstorv1.MeshStorVolumePartition
+		connected       []blkid.DeviceInfo
 		nodes           map[string]nodeinfo.NodeInfo
 		formatted       bool
 		want            int
@@ -1642,80 +1667,201 @@ func TestPendingZeroingMembers(t *testing.T) {
 		{
 			name:            "local partition CREATING",
 			localPartitions: []blkid.DeviceInfo{creating},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(creating, k8s.StateCreating), remoteSlot(k8s.StateCreated, time.Minute)},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(creating, k8s.StateCreating, justNow), remoteSlot(k8s.StateCreated, time.Minute)},
+			connected:       connectedRemote,
 			nodes:           readyNodes,
 			want:            1,
 		},
 		{
-			name:            "remote slot Creating gets only the connection wait's time",
+			name:            "local partition CREATING and a remote copy still zeroing",
+			localPartitions: []blkid.DeviceInfo{creating},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(creating, k8s.StateCreating, justNow), remoteSlot(k8s.StateCreating, justNow)},
+			nodes:           readyNodes,
+			want:            2,
+		},
+		{
+			name:            "remote copy still zeroing, local copy zeroed 10 s ago",
 			localPartitions: []blkid.DeviceInfo{ready},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateCreating, time.Minute)},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, justNow), remoteSlot(k8s.StateCreating, justNow)},
+			nodes:           readyNodes,
+			want:            1,
+		},
+		{
+			name:            "remote copy still zeroing, local copy zeroed 61 s ago",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, pastTheWait), remoteSlot(k8s.StateCreating, justNow)},
+			nodes:           readyNodes,
+			want:            0,
+		},
+		{
+			name:            "remote copy still zeroing that its node stopped stamping",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots: []meshstorv1.MeshStorVolumePartition{
+				localSlot(ready, k8s.StateCreated, justNow),
+				remoteSlot(k8s.StateCreating, k8s.MemberRequestedTimeoutDefaultValue*time.Second+time.Minute),
+			},
+			nodes: readyNodes,
+			want:  0,
+		},
+		{
+			name:            "remote copy still zeroing on a NotReady node",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, justNow), remoteSlot(k8s.StateCreating, justNow)},
+			nodes:           notReadyNodes,
+			want:            0,
+		},
+		{
+			name:            "remote copy zeroed but not connected, local copy zeroed 10 s ago",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, justNow), remoteSlot(k8s.StateCreated, justNow)},
+			nodes:           readyNodes,
+			want:            1,
+		},
+		{
+			name:            "remote copy zeroed and connected, local copy zeroed 10 s ago",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, justNow), remoteSlot(k8s.StateCreated, justNow)},
+			connected:       connectedRemote,
+			nodes:           readyNodes,
+			want:            0,
+		},
+		{
+			name:            "remote copy zeroed but not connected, local copy zeroed 61 s ago",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, pastTheWait), remoteSlot(k8s.StateCreated, justNow)},
+			nodes:           readyNodes,
+			want:            0,
+		},
+		{
+			name:            "remote slot Requested 10 s ago, local copy zeroed two minutes ago",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, longAgo), remoteSlot(k8s.StateRequested, justNow)},
+			nodes:           readyNodes,
+			want:            1,
+		},
+		{
+			name:            "a connected partition whose UUID could not be read stands for no Requested slot",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, longAgo), remoteSlot(k8s.StateRequested, justNow)},
+			connected:       []blkid.DeviceInfo{{Name: "nvme9n1"}},
+			nodes:           readyNodes,
+			want:            1,
+		},
+		{
+			name:            "remote slot Requested 61 s ago, local copy zeroed 10 s ago",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, justNow), remoteSlot(k8s.StateRequested, pastTheWait)},
+			nodes:           readyNodes,
+			want:            1,
+		},
+		{
+			name:            "remote slot Requested 61 s ago, local copy zeroed two minutes ago",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, longAgo), remoteSlot(k8s.StateRequested, pastTheWait)},
 			nodes:           readyNodes,
 			want:            0,
 		},
 		{
 			name:            "remote slot Requested 10 s ago on a NotReady node",
 			localPartitions: []blkid.DeviceInfo{ready},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateRequested, 10*time.Second)},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, longAgo), remoteSlot(k8s.StateRequested, justNow)},
 			nodes:           notReadyNodes,
-			want:            0,
-		},
-		{
-			name:            "remote slot Requested 10 s ago",
-			localPartitions: []blkid.DeviceInfo{ready},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateRequested, 10*time.Second)},
-			nodes:           readyNodes,
-			want:            1,
-		},
-		{
-			name:            "remote slot Requested 61 s ago keeps today's fallback",
-			localPartitions: []blkid.DeviceInfo{ready},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateRequested, 61*time.Second)},
-			nodes:           readyNodes,
 			want:            0,
 		},
 		{
 			name:            "remote slot Requested with no UpdatedAt",
 			localPartitions: []blkid.DeviceInfo{ready},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateRequested, 0)},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, longAgo), remoteSlot(k8s.StateRequested, 0)},
 			nodes:           readyNodes,
 			want:            0,
 		},
 		{
 			name:            "remote slot Replacing",
 			localPartitions: []blkid.DeviceInfo{ready},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateReplacing, time.Minute)},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, justNow), remoteSlot(k8s.StateReplacing, time.Minute)},
 			nodes:           readyNodes,
 			want:            0,
 		},
 		{
 			name:            "this node's Creating slot is judged by its media",
 			localPartitions: []blkid.DeviceInfo{ready},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreating), remoteSlot(k8s.StateCreated, time.Minute)},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreating, justNow), remoteSlot(k8s.StateCreated, time.Minute)},
+			connected:       connectedRemote,
 			nodes:           readyNodes,
 			want:            0,
 		},
 		{
+			name:            "this node's slot still Creating over zeroed media: the copy was zeroed just now",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreating, longAgo), remoteSlot(k8s.StateCreating, justNow)},
+			nodes:           readyNodes,
+			want:            1,
+		},
+		{
+			name:            "this node's Created slot without a stamp gives no time to count from",
+			localPartitions: []blkid.DeviceInfo{ready},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, 0), remoteSlot(k8s.StateCreating, justNow)},
+			nodes:           readyNodes,
+			want:            0,
+		},
+		{
+			name:            "two columns: the local copy is zeroed when its last partition is",
+			localPartitions: []blkid.DeviceInfo{ready, secondReady},
+			slots: []meshstorv1.MeshStorVolumePartition{
+				localSlot(ready, k8s.StateCreated, pastTheWait),
+				localSlot(secondReady, k8s.StateCreated, justNow),
+				remoteSlot(k8s.StateCreating, justNow),
+			},
+			nodes: readyNodes,
+			want:  1,
+		},
+		{
+			name:            "two columns: the partition zeroed last counts wherever its slot is listed",
+			localPartitions: []blkid.DeviceInfo{ready, secondReady},
+			slots: []meshstorv1.MeshStorVolumePartition{
+				localSlot(ready, k8s.StateCreated, justNow),
+				localSlot(secondReady, k8s.StateCreated, pastTheWait),
+				remoteSlot(k8s.StateCreating, justNow),
+			},
+			nodes: readyNodes,
+			want:  1,
+		},
+		{
+			name:  "node without a local copy: a remote copy still zeroing does not hold the create",
+			slots: []meshstorv1.MeshStorVolumePartition{remoteSlot(k8s.StateCreating, justNow)},
+			nodes: readyNodes,
+			want:  0,
+		},
+		{
 			name:            "every pending member counts",
 			localPartitions: []blkid.DeviceInfo{creating, ready},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(creating, k8s.StateCreating), zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateRequested, 10*time.Second)},
-			nodes:           readyNodes,
-			want:            2,
+			slots: []meshstorv1.MeshStorVolumePartition{
+				localSlot(creating, k8s.StateCreating, justNow),
+				localSlot(ready, k8s.StateCreated, longAgo),
+				remoteSlot(k8s.StateRequested, justNow),
+			},
+			nodes: readyNodes,
+			want:  2,
 		},
 		{
 			name:            "everything ready",
 			localPartitions: []blkid.DeviceInfo{ready},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(ready, k8s.StateCreated), remoteSlot(k8s.StateCreated, time.Minute)},
+			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, justNow), remoteSlot(k8s.StateCreated, time.Minute)},
+			connected:       connectedRemote,
 			nodes:           readyNodes,
 			want:            0,
 		},
 		{
 			name:            "nothing is pending on a formatted volume",
 			localPartitions: []blkid.DeviceInfo{creating},
-			slots:           []meshstorv1.MeshStorVolumePartition{zeroingSlot(creating, k8s.StateCreating), remoteSlot(k8s.StateCreating, time.Minute), remoteSlot(k8s.StateRequested, 10*time.Second)},
-			nodes:           readyNodes,
-			formatted:       true,
-			want:            0,
+			slots: []meshstorv1.MeshStorVolumePartition{
+				localSlot(creating, k8s.StateCreating, justNow),
+				remoteSlot(k8s.StateCreating, time.Minute),
+				remoteSlot(k8s.StateRequested, justNow),
+			},
+			nodes:     readyNodes,
+			formatted: true,
+			want:      0,
 		},
 	}
 	for _, tt := range tests {
@@ -1726,7 +1872,7 @@ func TestPendingZeroingMembers(t *testing.T) {
 			if tt.formatted {
 				volumeCR.Spec.FormattedAt = &metav1.Time{Time: now.Add(-time.Hour)}
 			}
-			got := PendingZeroingMembers(volumeCR, tt.localPartitions, zeroingNodeID, tt.nodes, now)
+			got := PendingZeroingMembers(volumeCR, tt.localPartitions, tt.connected, zeroingNodeID, tt.nodes, now)
 			if got != tt.want {
 				t.Fatalf("PendingZeroingMembers() = %d, want %d", got, tt.want)
 			}

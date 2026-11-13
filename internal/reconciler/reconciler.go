@@ -727,7 +727,7 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 // another node owns once that owner no longer counts them (k8s.IsExpiredRequest:
 // still Requested, no PartitionUUID, stamped at least memberRequestedTimeout ago).
 // Left in the CR, such an entry keeps this node out of the owner's selection
-// for good, and every NodeStage of the volume waits out its full connection
+// for good, and a NodeStage of the volume can wait out its full connection
 // timeout for it.
 //
 // The node that holds the entries removes them, right after its own carve

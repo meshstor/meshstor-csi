@@ -347,11 +347,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// Wait for newly requested remote partitions to be created and connected,
 	// and, when the wait above did not run, for what the create waits for: a
-	// local partition still zeroing or a remote slot Requested less than the
-	// wait's timeout ago. Neither is mountable, so a retry would otherwise skip
+	// local partition still zeroing or a remote copy on its way, Requested or
+	// still zeroing. Neither is mountable, so a retry would otherwise skip
 	// both waits and refuse at once instead of waiting. When the wait above
-	// ran, it waited for them too.
-	if requestedPartitionCount > 0 || (len(remoteCRPartitions) == 0 && volume.PendingZeroingMembers(volumeCR, localPartitions, n.nodeID, nodes, time.Now()) > 0) {
+	// ran, it waited for them too. Nothing is connected when it did not run.
+	if requestedPartitionCount > 0 || (len(remoteCRPartitions) == 0 && volume.PendingZeroingMembers(volumeCR, localPartitions, nil, n.nodeID, nodes, time.Now()) > 0) {
 		//nolint:ineffassign,staticcheck,wastedassign // even though emptyPartitions is not used, we need to assign it to avoid losing nonEmptyPartitions during future refactoring
 		emptyPartitions, nonEmptyPartitions, volumeCR = volume.WaitForPartitionsConnected(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, nodes, n.authenticationSecret, localPartitions)
 		if volumeCR == nil {
@@ -375,12 +375,15 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 
 		// A new array starts on this node's copy, so a local partition still
-		// zeroing holds the create, as does a remote slot Requested less than
-		// the wait's timeout ago. A remote copy still zeroing after the wait is
-		// left out: the array starts degraded, and the copy joins it once it is
-		// zeroed and exported. The create still refuses while a column has no
-		// member at all, as on a node that holds no local copy.
-		pendingCount := volume.PendingZeroingMembers(volumeCR, localPartitions, n.nodeID, nodes, time.Now())
+		// zeroing holds the create. A remote copy on its way holds it until
+		// the wait's timeout after this node's copy was zeroed, or after its
+		// request when that came later, so equal drives start with every
+		// copy and none is rebuilt over the network.
+		// One not connected by then is left out: the array starts degraded,
+		// and the copy joins it once it is zeroed and exported. The create
+		// still refuses while a column has no member at all, as on a node
+		// that holds no local copy.
+		pendingCount := volume.PendingZeroingMembers(volumeCR, localPartitions, slices.Concat(emptyPartitions, nonEmptyPartitions), n.nodeID, nodes, time.Now())
 		if pendingCount > 0 {
 			return nil, status.Errorf(codes.Unavailable, "waiting for %d partitions to finish zeroing", pendingCount)
 		}

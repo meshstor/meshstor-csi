@@ -362,10 +362,12 @@ func TestWaitForPartitionsConnected_WaitsForACreatingMemberItsNodeStamps(t *test
 	cases := []struct {
 		name             string
 		stampedAgo       time.Duration
+		localZeroedAgo   time.Duration
 		formatted        bool
 		wantConnectCalls int
 	}{
 		{name: "stamped a minute ago", stampedAgo: time.Minute, wantConnectCalls: 3},
+		{name: "stamped a minute ago, local copy zeroed 10 s ago", stampedAgo: time.Minute, localZeroedAgo: 10 * time.Second, wantConnectCalls: 3},
 		{name: "not stamped for the member timeout", stampedAgo: k8s.MemberRequestedTimeoutDefaultValue*time.Second + time.Minute, wantConnectCalls: 1},
 		{name: "stamped a minute ago, formatted volume", stampedAgo: time.Minute, formatted: true, wantConnectCalls: 1},
 	}
@@ -374,6 +376,10 @@ func TestWaitForPartitionsConnected_WaitsForACreatingMemberItsNodeStamps(t *test
 			volumeCR := newRemoteCR()
 			volumeCR.Status.Partitions[1].State = k8s.StateCreating
 			volumeCR.Status.Partitions[1].UpdatedAt = &metav1.Time{Time: time.Now().Add(-testCase.stampedAgo)}
+			if testCase.localZeroedAgo > 0 {
+				volumeCR.Status.Partitions[0].State = k8s.StateCreated
+				volumeCR.Status.Partitions[0].UpdatedAt = &metav1.Time{Time: time.Now().Add(-testCase.localZeroedAgo)}
+			}
 			if testCase.formatted {
 				volumeCR.Spec.FormattedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
 			}
@@ -402,6 +408,194 @@ func TestWaitForPartitionsConnected_WaitsForACreatingMemberItsNodeStamps(t *test
 				t.Errorf("ConnectRemotePartitions calls = %d, want %d", connectCalls, testCase.wantConnectCalls)
 			}
 		})
+	}
+}
+
+// A new array gives a remote copy that is still requested or zeroing the
+// connection timeout counted from the moment this node's copy was zeroed. Once
+// that has passed, the wait returns what is connected after one more attempt,
+// so a late copy never holds the create for longer; the stamps its node keeps
+// writing do not buy it more. A copy that is zeroed only has to be exported
+// and connected, so it keeps the whole timeout, as do a formatted volume, a
+// node that holds no copy, and a node whose copy still has a partition zeroing.
+//
+//nolint:funlen,paralleltest // table-driven test; gomonkey patches global functions
+func TestWaitForPartitionsConnected_StopsOnceTheLocalCopyWasZeroedATimeoutAgo(t *testing.T) {
+	const thirdNodeID = "node-third"
+	zeroingRemote := meshstorv1.MeshStorVolumePartition{NodeID: tNodeRemote, PartitionUUID: "uuid-remote", State: k8s.StateCreating}
+	zeroedRemote := meshstorv1.MeshStorVolumePartition{NodeID: tNodeRemote, PartitionUUID: "uuid-remote", State: k8s.StateCreated}
+	syncedRemote := meshstorv1.MeshStorVolumePartition{NodeID: tNodeRemote, PartitionUUID: "uuid-remote", State: k8s.StateSynced}
+	requestedLongAgo := meshstorv1.MeshStorVolumePartition{NodeID: tNodeRemote, State: k8s.StateRequested, UpdatedAt: &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}}
+	zeroedThird := meshstorv1.MeshStorVolumePartition{NodeID: thirdNodeID, PartitionUUID: "uuid-third", State: k8s.StateCreated}
+	thirdDevice := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: "uuid-third"}
+	zeroedLocal := blkid.DeviceInfo{Name: "nvme0n1p1", PartitionUUID: "uuid-local", PartitionType: zeroingLinuxRAIDType}
+	zeroingLocal := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "uuid-local-2", PartitionType: blkid.CreatingPartitionType}
+	zeroingLocalSlot := meshstorv1.MeshStorVolumePartition{NodeID: tNodeLocal, PartitionUUID: zeroingLocal.PartitionUUID, State: k8s.StateCreating}
+	cases := []struct {
+		name             string
+		remotes          []meshstorv1.MeshStorVolumePartition
+		connected        []blkid.DeviceInfo
+		withoutLocalCopy bool
+		// moreLocalSlots follow this node's slot zeroed two minutes ago.
+		moreLocalSlots   []meshstorv1.MeshStorVolumePartition
+		localPartitions  []blkid.DeviceInfo
+		formatted        bool
+		wantWholeTimeout bool
+	}{
+		{name: "remote copy still zeroing", remotes: []meshstorv1.MeshStorVolumePartition{zeroingRemote}},
+		{name: "remote copy requested long ago", remotes: []meshstorv1.MeshStorVolumePartition{requestedLongAgo}},
+		{
+			name:      "one remote copy connected, the other still zeroing",
+			remotes:   []meshstorv1.MeshStorVolumePartition{zeroingRemote, zeroedThird},
+			connected: []blkid.DeviceInfo{thirdDevice},
+		},
+		{name: "remote copy zeroed but not connected", remotes: []meshstorv1.MeshStorVolumePartition{zeroedRemote}, wantWholeTimeout: true},
+		{name: "formatted volume", remotes: []meshstorv1.MeshStorVolumePartition{syncedRemote}, formatted: true, wantWholeTimeout: true},
+		{name: "formatted volume, remote copy requested long ago", remotes: []meshstorv1.MeshStorVolumePartition{requestedLongAgo}, formatted: true, wantWholeTimeout: true},
+		{name: "node without a local copy", remotes: []meshstorv1.MeshStorVolumePartition{zeroingRemote}, withoutLocalCopy: true, wantWholeTimeout: true},
+		{
+			name:             "second local column still zeroing",
+			remotes:          []meshstorv1.MeshStorVolumePartition{zeroingRemote},
+			moreLocalSlots:   []meshstorv1.MeshStorVolumePartition{zeroingLocalSlot},
+			localPartitions:  []blkid.DeviceInfo{zeroedLocal, zeroingLocal},
+			wantWholeTimeout: true,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			shrinkTimeoutForTest(t)
+			volumeCR := newRemoteCR()
+			volumeCR.Status.Partitions[0].State = k8s.StateCreated
+			volumeCR.Status.Partitions[0].UpdatedAt = &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
+			volumeCR.Status.Partitions = volumeCR.Status.Partitions[:1]
+			if testCase.withoutLocalCopy {
+				volumeCR.Status.Partitions = nil
+			}
+			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, testCase.moreLocalSlots...)
+			for _, remote := range testCase.remotes {
+				if remote.UpdatedAt == nil {
+					// Stamped within the timeout: a node zeroing its copy stamps it all the time.
+					remote.UpdatedAt = &metav1.Time{Time: time.Now()}
+				}
+				volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, remote)
+			}
+			if testCase.formatted {
+				volumeCR.Spec.FormattedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			}
+			patches := gomonkey.NewPatches()
+			patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+			patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
+			connectCalls := 0
+			patches.ApplyFunc(ConnectRemotePartitions,
+				func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
+				) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+					connectCalls++
+
+					return testCase.connected, nil, nil
+				})
+			t.Cleanup(patches.Reset)
+
+			started := time.Now()
+			empty, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, "vol", tNodeLocal,
+				map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}, thirdNodeID: {Ready: true}}, testAuthenticationSecret, testCase.localPartitions)
+			waited := time.Since(started)
+			if gotCR == nil {
+				t.Fatal("expected non-nil CR")
+			}
+			if len(empty) != len(testCase.connected) {
+				t.Errorf("the wait returned %d connected copies, want %d", len(empty), len(testCase.connected))
+			}
+			if testCase.wantWholeTimeout && waited < partitionConnectionTimeout {
+				t.Errorf("the wait returned after %v, want the whole timeout (%v)", waited, partitionConnectionTimeout)
+			}
+			if !testCase.wantWholeTimeout && connectCalls != 1 {
+				t.Errorf("ConnectRemotePartitions calls = %d, want 1: the copy's time ran out before the wait began", connectCalls)
+			}
+		})
+	}
+}
+
+// A zeroed remote copy connects once its node has exported it to this node,
+// which takes that node's next reconcile pass after this node claimed the
+// volume. The wait polls for it however long ago this node's copy was zeroed.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestWaitForPartitionsConnected_WaitsForAZeroedCopyToConnect(t *testing.T) {
+	volumeCR := newRemoteCR()
+	volumeCR.Status.Partitions[0].State = k8s.StateCreated
+	volumeCR.Status.Partitions[0].UpdatedAt = &metav1.Time{Time: time.Now().Add(-20 * time.Minute)}
+	volumeCR.Status.Partitions[1].State = k8s.StateCreated
+	volumeCR.Status.Partitions[1].UpdatedAt = &metav1.Time{Time: time.Now().Add(-20 * time.Minute)}
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
+	connectCalls := 0
+	patches.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
+		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			connectCalls++
+			if connectCalls < 3 {
+				return nil, nil, nil
+			}
+
+			return []blkid.DeviceInfo{remoteDevice}, nil, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	empty, _, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, "vol", tNodeLocal,
+		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret, nil)
+	if gotCR == nil {
+		t.Fatal("expected non-nil CR")
+	}
+	if connectCalls != 3 || len(empty) != 1 {
+		t.Errorf("ConnectRemotePartitions calls = %d with %d copies connected, want 3 calls and the copy", connectCalls, len(empty))
+	}
+}
+
+// A copy requested after this node's copy was zeroed gets the timeout from
+// its request, and keeps it once its node has carved the partition and the
+// slot reads Creating, stamped by that node.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestWaitForPartitionsConnected_GivesACopyRequestedAfterTheLocalZeroItsTimeout(t *testing.T) {
+	shrinkTimeoutForTest(t)
+	volumeCR := newRemoteCR()
+	volumeCR.Status.Partitions[0].State = k8s.StateCreated
+	volumeCR.Status.Partitions[0].UpdatedAt = &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
+	volumeCR.Status.Partitions[1] = meshstorv1.MeshStorVolumePartition{NodeID: tNodeRemote, State: k8s.StateRequested}
+	getter := &fakeVolumeGetter{volume: volumeCR}
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
+	connectCalls := 0
+	patches.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
+		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			connectCalls++
+			if connectCalls == 1 {
+				// The remote node carved the partition and started its zero:
+				// every later poll reads the slot Creating.
+				carvedCR := volumeCR.DeepCopy()
+				carvedCR.Status.Partitions[1].State = k8s.StateCreating
+				carvedCR.Status.Partitions[1].PartitionUUID = "uuid-remote"
+				carvedCR.Status.Partitions[1].UpdatedAt = &metav1.Time{Time: time.Now()}
+				getter.volume = carvedCR
+			}
+
+			return nil, nil, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	volumeCR.Status.Partitions[1].UpdatedAt = &metav1.Time{Time: time.Now()}
+	_, _, gotCR := WaitForPartitionsConnected(context.Background(), getter, "vol", tNodeLocal,
+		map[string]nodeinfo.NodeInfo{tNodeRemote: {Ready: true}}, testAuthenticationSecret, nil)
+	if gotCR == nil {
+		t.Fatal("expected non-nil CR")
+	}
+	// The second poll is the first to read the slot Creating: a wait that
+	// forgot the request would return there.
+	if connectCalls <= 2 {
+		t.Errorf("the wait returned after %d connect attempts, want it to poll on for the copy's timeout (%v) from its request", connectCalls, partitionConnectionTimeout)
 	}
 }
 

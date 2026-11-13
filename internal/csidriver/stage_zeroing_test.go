@@ -53,6 +53,14 @@ func stageLocalSlot(partitionUUID string, namespaceID uint32, state string) mesh
 	return meshstorv1.MeshStorVolumePartition{NodeID: stageNodeID, NVMEoFNamespaceID: namespaceID, State: state, PartitionUUID: partitionUUID}
 }
 
+// stageZeroedLocalSlot is this node's slot of a partition zeroed age ago.
+func stageZeroedLocalSlot(partitionUUID string, namespaceID uint32, age time.Duration) meshstorv1.MeshStorVolumePartition {
+	slot := stageLocalSlot(partitionUUID, namespaceID, k8s.StateCreated)
+	slot.UpdatedAt = &metav1.Time{Time: time.Now().Add(-age)}
+
+	return slot
+}
+
 // stageRemoteSlot is the remote node's slot in state, last written age ago.
 func stageRemoteSlot(namespaceID uint32, state string, age time.Duration) meshstorv1.MeshStorVolumePartition {
 	return meshstorv1.MeshStorVolumePartition{
@@ -214,10 +222,10 @@ func partitionUUIDs(partitions []blkid.DeviceInfo) []string {
 	return lo.Map(partitions, func(partition blkid.DeviceInfo, _ int) string { return partition.PartitionUUID })
 }
 
-// A new array waits for its local partition to be zeroed, not for a remote
-// copy still zeroing, which joins it later. The refusal comes after the
-// remote slots are requested, so every member zeroes at the same time, and it
-// tells kubelet's FailedMount event how many members are left.
+// A new array waits for its local partition to be zeroed, and with it for a
+// remote copy still zeroing. The refusal comes after the remote slots are
+// requested, so every member zeroes at the same time, and it tells kubelet's
+// FailedMount event how many members are left.
 //
 //nolint:paralleltest // gomonkey patches process-global state
 func TestStageWaitsForZeroingBeforeCreatingTheArray(t *testing.T) {
@@ -235,8 +243,8 @@ func TestStageWaitsForZeroingBeforeCreatingTheArray(t *testing.T) {
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("want Unavailable while members are zeroing, got %v", err)
 	}
-	if status.Convert(err).Message() != "waiting for 1 partitions to finish zeroing" {
-		t.Fatalf("error = %v, want the count of zeroing members", err)
+	if status.Convert(err).Message() != "waiting for 2 partitions to finish zeroing" {
+		t.Fatalf("error = %v, want the count of zeroing members: the local partition and the remote copy", err)
 	}
 	if calls.waited != 1 {
 		t.Fatalf("the Stage waited %d times, want once, before the assemble, for every member at a time", calls.waited)
@@ -366,16 +374,56 @@ func TestStageNeverPassesCreatingToAssemble(t *testing.T) {
 	}
 }
 
-// A remote copy gets the connection wait's time and no more, as before
-// zeroing existed: one still Creating in the CR the wait returns is left out,
-// and the new array is created on the copies that are ready.
+// A remote copy on its way holds the create while this node's copy was zeroed
+// less than the connection timeout ago, whether it is still zeroing or zeroed
+// and not connected yet: the Stage polls for it in the connection wait and
+// then refuses, so the array is not created without a copy that is seconds
+// away.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestStageWaitsForRemoteCopiesAfterTheLocalCopyIsZeroed(t *testing.T) {
+	cases := []struct {
+		name        string
+		remoteState string
+	}{
+		{name: "remote copy still zeroing", remoteState: k8s.StateCreating},
+		{name: "remote copy zeroed but not connected", remoteState: k8s.StateCreated},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			ready := stageLocalPartition("nvme0n1p1", stagePartUUID, stageLinuxRAIDType)
+			volumeCR := stageZeroingCR(stageZeroedLocalSlot(stagePartUUID, 1, 10*time.Second), stageRemoteSlot(2, testCase.remoteState, 5*time.Second))
+			order, calls := patchStageZeroing(t, []*meshstorv1.MeshStorVolume{volumeCR}, []blkid.DeviceInfo{ready})
+			patchStageConnectionWait(t, calls, nil)
+
+			server := &nodeServer{k8sClient: &k8s.Client{}, nodeID: stageNodeID}
+			_, err := server.NodeStageVolume(context.Background(), stageZeroingRequest(t, "1"))
+			if status.Code(err) != codes.Unavailable {
+				t.Fatalf("want Unavailable while the remote copy is on its way, got %v", err)
+			}
+			if status.Convert(err).Message() != "waiting for 1 partitions to finish zeroing" {
+				t.Fatalf("error = %v, want the remote copy counted", err)
+			}
+			if calls.waited != 1 {
+				t.Fatalf("the Stage waited %d times, want once: it polls for the copy before it refuses", calls.waited)
+			}
+			if slices.Contains(*order, "create") {
+				t.Fatalf("the array was created without the remote copy on its way; order = %v", *order)
+			}
+		})
+	}
+}
+
+// A remote copy gets the connection timeout from this node's copy being
+// zeroed and no more: one still Creating after it is left out, and the new
+// array is created on the copies that are ready.
 //
 //nolint:paralleltest // gomonkey patches process-global state
 func TestStageCreatesWithoutARemoteStillZeroingAfterTheWait(t *testing.T) {
 	ready := stageLocalPartition("nvme0n1p1", stagePartUUID, stageLinuxRAIDType)
 	// A third copy, ready on another node, is mountable, so the wait runs.
 	readyCopy := meshstorv1.MeshStorVolumePartition{NodeID: "node-third", NVMEoFNamespaceID: 3, State: k8s.StateCreated, PartitionUUID: "33333333-0000-437d-a954-8235423f6c49"}
-	volumeCR := stageZeroingCR(stageLocalSlot(stagePartUUID, 1, k8s.StateCreated), stageRemoteSlot(2, k8s.StateCreating, time.Minute), readyCopy)
+	volumeCR := stageZeroingCR(stageZeroedLocalSlot(stagePartUUID, 1, 61*time.Second), stageRemoteSlot(2, k8s.StateCreating, time.Minute), readyCopy)
 	volumeCR.Spec.ReplicaCount = 3
 	order, calls := patchStageZeroing(t, []*meshstorv1.MeshStorVolume{volumeCR}, []blkid.DeviceInfo{ready})
 	patchStageConnectionWait(t, calls, []blkid.DeviceInfo{{Name: "nvme6n1", PartitionUUID: readyCopy.PartitionUUID}})

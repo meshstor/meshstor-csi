@@ -660,31 +660,86 @@ func WithoutCreating(partitions []blkid.DeviceInfo) []blkid.DeviceInfo {
 
 // PendingZeroingMembers counts the members a new array waits for before it
 // is created: local partitions whose media reads CREATING, as the array
-// starts on this node's copy, and remote slots on Ready nodes Requested less
-// than partitionConnectionTimeout ago. A remote copy gets the connection
-// wait's time and no more, as before zeroing existed: one still Requested
-// after that, or still Creating when the wait returns, is left out, and it
-// joins the running array once it is zeroed and exported. Like that wait, it
-// skips Replacing slots and nodes that are not Ready. On a formatted volume
-// nothing is pending: it starts on the copies it has, and a member still
-// zeroing joins its running array once it is zeroed.
-func PendingZeroingMembers(volumeCR *meshstorv1.MeshStorVolume, localPartitions []blkid.DeviceInfo, localNodeID string, nodes map[string]nodeinfo.NodeInfo, now time.Time) int {
+// starts on this node's copy, and the remote copies on their way
+// (isComingRemotePartition) that are not among connectedPartitions, matched
+// by partition UUID. A remote copy holds the create until
+// partitionConnectionTimeout after this node's copy was zeroed
+// (localCopyZeroedAt), and a Requested one until that long after its request
+// when that came later. Past that the array is created without it, and it
+// joins the running array once it is zeroed and exported. On a node that
+// holds no zeroed copy only a Requested slot counts, by its request alone.
+// On a formatted volume nothing is pending: it starts on the copies it has,
+// and a member still zeroing joins its running array once it is zeroed.
+func PendingZeroingMembers(
+	volumeCR *meshstorv1.MeshStorVolume,
+	localPartitions []blkid.DeviceInfo,
+	connectedPartitions []blkid.DeviceInfo,
+	localNodeID string,
+	nodes map[string]nodeinfo.NodeInfo,
+	now time.Time,
+) int {
 	if !volumeCR.Spec.FormattedAt.IsZero() {
 		return 0
 	}
 	pendingCount := lo.CountBy(localPartitions, func(partition blkid.DeviceInfo) bool {
 		return partition.IsCreating()
 	})
+	zeroedAt := localCopyZeroedAt(volumeCR, localPartitions, localNodeID, now)
 	for _, slot := range volumeCR.Status.Partitions {
-		if !isAwaitedRemotePartition(slot, localNodeID, nodes) {
+		if !isComingRemotePartition(slot, volumeCR, localNodeID, nodes, now) {
 			continue
 		}
-		if slot.State == k8s.StateRequested && slot.UpdatedAt != nil && now.Sub(slot.UpdatedAt.Time) < partitionConnectionTimeout {
+		connected := slot.PartitionUUID != "" && slices.ContainsFunc(connectedPartitions, func(partition blkid.DeviceInfo) bool {
+			return partition.PartitionUUID == slot.PartitionUUID
+		})
+		if connected {
+			continue
+		}
+		waitedSince := zeroedAt
+		if isPartitionRequestedAfter(slot, waitedSince) {
+			waitedSince = slot.UpdatedAt.Time
+		}
+		if now.Sub(waitedSince) < partitionConnectionTimeout {
 			pendingCount++
 		}
 	}
 
 	return pendingCount
+}
+
+// localCopyZeroedAt returns when this node's copy of a new array was zeroed:
+// the latest promotion of its Created slots, as the copy is whole when its
+// last partition is. It is now while a partition of localPartitions still
+// reads CREATING, as the copy is zeroed no earlier than now, and while a slot
+// still reads Creating over media that reads zeroed, as its promotion is
+// still to be recorded and will carry no earlier stamp. It is the zero time
+// when the node holds no zeroed copy to count from: no slot of its own, or
+// none Created with a stamp.
+func localCopyZeroedAt(volumeCR *meshstorv1.MeshStorVolume, localPartitions []blkid.DeviceInfo, localNodeID string, now time.Time) time.Time {
+	stillZeroing := slices.ContainsFunc(localPartitions, func(partition blkid.DeviceInfo) bool {
+		return partition.IsCreating()
+	})
+	if stillZeroing {
+		return now
+	}
+
+	var zeroedAt time.Time
+	for _, slot := range volumeCR.Status.Partitions {
+		if slot.NodeID != localNodeID {
+			continue
+		}
+		zeroedJustNow := slot.State == k8s.StateCreating && slices.ContainsFunc(localPartitions, func(partition blkid.DeviceInfo) bool {
+			return partition.PartitionUUID == slot.PartitionUUID && partition.IsZeroed()
+		})
+		if zeroedJustNow {
+			return now
+		}
+		if slot.State == k8s.StateCreated && slot.UpdatedAt != nil && slot.UpdatedAt.After(zeroedAt) {
+			zeroedAt = slot.UpdatedAt.Time
+		}
+	}
+
+	return zeroedAt
 }
 
 // ZeroingProgress reports how far the registered worker of partitionUUID has

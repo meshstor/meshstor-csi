@@ -123,18 +123,21 @@ func ConnectRemotePartitions(
 // that is still zeroing: a remote Creating slot its node still stamps, like
 // a Requested one, and a local partition of localPartitions whose zeroing
 // worker is still registered; a slot the node stopped stamping
-// (k8s.IsStaleCreating) is not coming and is left out. The wait is advisory:
+// (k8s.IsStaleCreating) is not coming and is left out. On a new array whose
+// local copy is zeroed it also returns once the only members missing are
+// remote copies still requested or zeroing that have had the timeout from the
+// later of that moment and their request, the time the create gate
+// (PendingZeroingMembers) holds the create for them. The wait is advisory:
 // AssembleMDDevice's gate judges freshness, and the create gate refuses on a
-// local partition still CREATING when read again after the wait, not on a
-// remote member still zeroing at the timeout: a new array is built without
-// that one, as without one still Requested.
+// local partition still CREATING when read again after the wait, and on a
+// remote copy on its way that the wait's own deadline cut short of that time.
 // Returns whatever was last observed at timeout; only initial CR fetch /
 // Connect errors propagate. Every poll reads the authentication keys afresh,
 // so a Secret rotated mid-wait is never connected with a stale key; a poll
 // without readable keys connects nothing, and so does the final attempt,
 // which then returns no CR.
 //
-//nolint:funlen // it is long, but still readable
+//nolint:funlen,gocognit // one poll loop whose stop rules read in order; long, but still readable
 func WaitForPartitionsConnected(
 	ctx context.Context,
 	k8sClient K8sVolumeGetter,
@@ -146,6 +149,9 @@ func WaitForPartitionsConnected(
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
 	csilog.LogInfoS(ctx, "waiting for remote partitions to connect")
 	deadline := time.Now().Add(partitionConnectionTimeout)
+	// The latest request among the copies waited for. It is kept across the
+	// polls: the node that carves a requested copy stamps the slot anew.
+	var requestedAt time.Time
 
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
@@ -181,18 +187,38 @@ func WaitForPartitionsConnected(
 		// zeroed and exported it, so a zero that ends within the wait joins
 		// this Stage; one its node stopped stamping is not arriving.
 		awaitsZeroing := volumeCR.Spec.FormattedAt.IsZero()
-		staleBefore := time.Now().Add(-k8s.GetMemberRequestedTimeout(volumeCR))
+		now := time.Now()
 		waitedRemoteCount := 0
+		mountableRemoteCount := 0
 		for _, partition := range volumeCR.Status.Partitions {
-			if !isAwaitedRemotePartition(partition, localNodeID, nodes) {
+			if !isComingRemotePartition(partition, volumeCR, localNodeID, nodes, now) {
 				continue
 			}
-			stillZeroing := awaitsZeroing && partition.State == k8s.StateCreating && !k8s.IsStaleCreating(partition, staleBefore)
-			if partition.State == k8s.StateRequested || stillZeroing || slices.Contains(k8s.MountablePartitionStates, partition.State) {
-				waitedRemoteCount++
+			waitedRemoteCount++
+			if slices.Contains(k8s.MountablePartitionStates, partition.State) {
+				mountableRemoteCount++
+			}
+			if isPartitionRequestedAfter(partition, requestedAt) {
+				requestedAt = partition.UpdatedAt.Time
 			}
 		}
-		if len(emptyPartitions)+len(nonEmptyPartitions) < waitedRemoteCount {
+		connectedCount := len(emptyPartitions) + len(nonEmptyPartitions)
+		if connectedCount < waitedRemoteCount {
+			// A new array gives a remote copy still requested or zeroing the
+			// timeout from the later of this node's copy being zeroed and its
+			// request, as the create gate does: past both the gate no longer
+			// holds the create for it, so this poll was the last attempt. A
+			// mountable copy still to connect keeps the wait going to its
+			// deadline: its node exports it within a reconcile pass. So does a
+			// node without a zeroed copy to count from.
+			zeroedAt := localCopyZeroedAt(volumeCR, localPartitions, localNodeID, now)
+			remoteTimeIsUp := !zeroedAt.IsZero() && now.Sub(zeroedAt) >= partitionConnectionTimeout && now.Sub(requestedAt) >= partitionConnectionTimeout
+			if awaitsZeroing && connectedCount >= mountableRemoteCount && remoteTimeIsUp {
+				csilog.LogWarningS(ctx, "remote partitions still not zeroed a timeout after the local ones, proceeding with available partitions")
+
+				return emptyPartitions, nonEmptyPartitions, volumeCR
+			}
+
 			continue
 		}
 		// A local partition of a new array is a member to come while its
@@ -233,16 +259,43 @@ func WaitForPartitionsConnected(
 	return emptyPartitions, nonEmptyPartitions, volumeCR
 }
 
+// isComingRemotePartition reports whether NodeStage waits for partition to
+// connect before it builds the array: an awaited remote partition
+// (isAwaitedRemotePartition) that is Requested, mountable or, on a new array,
+// still zeroing on a node that stamps it; one its node stopped stamping
+// (k8s.IsStaleCreating) is not arriving. The connection wait and the create
+// gate share it, so the gate never refuses for a member the wait passes over.
+func isComingRemotePartition(
+	partition meshstorv1.MeshStorVolumePartition,
+	volumeCR *meshstorv1.MeshStorVolume,
+	localNodeID string,
+	nodes map[string]nodeinfo.NodeInfo,
+	now time.Time,
+) bool {
+	if !isAwaitedRemotePartition(partition, localNodeID, nodes) {
+		return false
+	}
+	staleBefore := now.Add(-k8s.GetMemberRequestedTimeout(volumeCR))
+	stillZeroing := volumeCR.Spec.FormattedAt.IsZero() && partition.State == k8s.StateCreating && !k8s.IsStaleCreating(partition, staleBefore)
+
+	return partition.State == k8s.StateRequested || stillZeroing || slices.Contains(k8s.MountablePartitionStates, partition.State)
+}
+
 // isAwaitedRemotePartition reports whether NodeStage waits on partition
 // before it builds the array: a partition of another node that is Ready,
 // unless it is a Replacing leftover, which must not stall every stage, or a
-// Deleting or Unknown partition, which is not a member to come. The
-// connection wait and the zeroing gate share it, so the gate never refuses
-// for a member the wait passes over.
+// Deleting or Unknown partition, which is not a member to come.
 func isAwaitedRemotePartition(partition meshstorv1.MeshStorVolumePartition, localNodeID string, nodes map[string]nodeinfo.NodeInfo) bool {
 	skippedStates := []string{k8s.StateReplacing, k8s.StateDeleting, k8s.StateUnknown}
 
 	return partition.NodeID != localNodeID && nodes[partition.NodeID].Ready && !slices.Contains(skippedStates, partition.State)
+}
+
+// isPartitionRequestedAfter reports whether partition was requested after
+// moment. Its request time is the stamp of the slot while it reads Requested:
+// the node that carves the partition stamps the slot anew.
+func isPartitionRequestedAfter(partition meshstorv1.MeshStorVolumePartition, moment time.Time) bool {
+	return partition.State == k8s.StateRequested && partition.UpdatedAt != nil && partition.UpdatedAt.After(moment)
 }
 
 // LogConnectedPartitions emits the empty/non-empty partition log lines for
