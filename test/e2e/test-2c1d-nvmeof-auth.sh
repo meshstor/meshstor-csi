@@ -189,10 +189,9 @@ md_degraded_path() {
 
 # wait_array_whole waits up to $1 seconds until the kernel reports no missing
 # member of the shared volume's array on the importer node in three reads in
-# a row, 2 s apart. The CR cannot answer this: only NodeGetVolumeStats on the
-# array's node writes phase and activeDevices, and force_ngv reaches only
-# member nodes, so with no member on the importer the CR lags by a kubelet
-# poll. The stable zero rules out a stale read: a dead member still listed as
+# a row, 2 s apart. The CR cannot answer this: it holds one
+# NodeGetVolumeStats read of the array's node, the only writer of phase and
+# activeDevices. The stable zero rules out a stale read: a dead member still listed as
 # active fails on the writer's next write, once a second. On success it
 # triggers NodeGetVolumeStats on the importer, so CR checks that follow read
 # live state.

@@ -203,9 +203,8 @@ run_scenario() {
 
 	# NodeGetVolumeStats on the owner is what moves the CR's phase and device
 	# counters, and md resyncs the grown region for a few seconds after the
-	# resize. The shared waits ask the nodes that hold a partition entry, which
-	# in scenario local no longer include the owner, so the owner is asked by
-	# name until the phase settles; assert_msvol_healthy gives the verdict.
+	# resize, so the owner is asked until the phase settles;
+	# assert_msvol_healthy gives the verdict.
 	elapsed=0
 	while [ "${elapsed}" -lt 300 ]; do
 		trigger_ngv "${vol_name}" "${owner}"

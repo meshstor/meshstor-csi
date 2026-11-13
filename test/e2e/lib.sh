@@ -1693,13 +1693,15 @@ trigger_ngv() {
 }
 
 # force_ngv is the bulk form of trigger_ngv for the steady-state CR-wait
-# helpers. It triggers NodeGetVolumeStats on every node that holds a member of
-# the volume so a wait loop no longer has to sit through the kubelet stats-poll
-# cadence (~60s, jittered) before the CR's phase/activeDevices/syncPercentage/
-# partition states catch up to the live kernel MD state. The node set is derived
-# from status.partitions[*].nodeID (deduplicated) — the array owner, the only
-# node where the call does real work, is always among them; on every other node
-# the volume is not mounted and the call is a swallowed no-op.
+# helpers. It triggers NodeGetVolumeStats on the array owner and on every node
+# that holds a member of the volume so a wait loop no longer has to sit through
+# the kubelet stats-poll cadence (~60s, jittered) before the CR's
+# phase/activeDevices/syncPercentage/partition states catch up to the live
+# kernel MD state. The node set is status.nodeName plus
+# status.partitions[*].nodeID, deduplicated. Only the owner's call does real
+# work, and the owner can hold no member at all (every copy remote), so it is
+# named on its own; on every other node the volume is not mounted and the call
+# is a swallowed no-op.
 # Same data-safety as trigger_ngv: this is the exact RPC kubelet already issues
 # autonomously, just sooner. A pure read of /proc/mdstat+sysfs patched into the
 # CR status — no GPT/partition edit, no MD member add/remove, no NVMe-oF
@@ -1707,7 +1709,7 @@ trigger_ngv() {
 # active<N, or Syncing only appear when the kernel genuinely reports them.
 force_ngv() {
 	local vol_name="$1" node
-	for node in $(get_msvol_partition_nodes "${vol_name}" | tr ' ' '\n' | sort -u); do
+	for node in $(get_msvol_field "${vol_name}" '{.status.nodeName} {.status.partitions[*].nodeID}' | tr ' ' '\n' | sort -u); do
 		[ -z "${node}" ] && continue
 		trigger_ngv "${vol_name}" "${node}"
 	done
