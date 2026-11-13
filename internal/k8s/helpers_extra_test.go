@@ -497,7 +497,7 @@ func TestParseVolumeContextString_Bitmap(t *testing.T) {
 		t.Fatalf("absent key: got %q, want %q", val, "internal")
 	}
 
-	for _, value := range []string{"auto", "internal", "lockless"} {
+	for _, value := range []string{"internal", "lockless"} {
 		got, err := k8s.ParseVolumeContextString(map[string]string{k8s.BitmapContextKey: value}, k8s.BitmapContextKey)
 		if err != nil {
 			t.Fatalf("value %q: unexpected error: %v", value, err)
@@ -507,7 +507,7 @@ func TestParseVolumeContextString_Bitmap(t *testing.T) {
 		}
 	}
 
-	for _, bad := range []string{"none", "clustered", "garbage", ""} {
+	for _, bad := range []string{"auto", "none", "clustered", "garbage", ""} {
 		_, err = k8s.ParseVolumeContextString(map[string]string{k8s.BitmapContextKey: bad}, k8s.BitmapContextKey)
 		if err == nil {
 			t.Fatalf("value %q: expected error, got nil", bad)
@@ -552,7 +552,6 @@ func TestEffectiveBitmap(t *testing.T) {
 		want string
 	}{
 		{"", "internal"},
-		{"auto", "auto"},
 		{"internal", "internal"},
 		{"lockless", "lockless"},
 	}

@@ -20,7 +20,6 @@ const (
 // Bitmap mode tokens emitted to `mdadm --bitmap=`. Matches the strings
 // accepted by the fork's set_bitmap_value (~mdadm/mdadm.c:60-105).
 const (
-	BitmapAuto     = "auto"
 	BitmapInternal = "internal"
 	BitmapLockless = "lockless"
 )
@@ -44,16 +43,13 @@ var ErrUnknownSubsystem = errors.New("unknown subsystem value (expected auto, md
 //
 //	specSubsystem=="ms"  && local ms present                    -> "ms"
 //	specSubsystem=="ms"  && local ms missing && bitmap=internal -> "md"  (safe fallback)
-//	specSubsystem=="ms"  && local ms missing && bitmap=auto     -> error (on-disk may be lockless)
 //	specSubsystem=="ms"  && local ms missing && bitmap=lockless -> error (lockless requires llbitmap)
 //	specSubsystem=="md"                                         -> "md"  (always honored)
 //	specSubsystem=="auto"                                       -> "auto" (CalculateNextDeviceName auto-detects)
 //
 // Bitmap portability rationale: internal v5 bitmaps load under any md/ms
 // kernel; lockless v6 (llbitmap) requires kernel support that stock md
-// kernels typically lack (see ~/mdadm Assemble.c:1832). auto might write
-// either at create time and we cannot tell without `mdadm --examine`, so
-// we treat it as potentially lockless.
+// kernels typically lack (see ~/mdadm Assemble.c:1832).
 func ResolveSubsystem(specSubsystem, specBitmap string) (string, error) {
 	switch specSubsystem {
 	case SubsystemMS:
@@ -95,8 +91,8 @@ func hasLocalMSSubsystem() bool {
 // ReplaceMember) can recover it without an extra parameter.
 //
 // Symmetry with the Create path is load-bearing: when Create runs
-// `mdadm --subsys=ms ... --bitmap=auto`, the meshstor-md fork may
-// write a v6 (llbitmap) on-disk bitmap that the default-subsystem
+// `mdadm --subsys=ms ... --bitmap=lockless`, the meshstor-md fork
+// writes a v6 (llbitmap) on-disk bitmap that the default-subsystem
 // mdadm cannot run. Without `--subsys` on assemble the kernel rejects
 // RUN_ARRAY with EINVAL, so every mutator must echo the same flag.
 func subsysFromDeviceName(deviceName string) string {

@@ -25,9 +25,8 @@ type MeshStorVolumeSpec struct {
 	// Legacy CRs may be empty; read via k8s.EffectiveSubsystem which
 	// coerces to "auto". Immutable after creation.
 	Subsystem string `json:"subsystem,omitempty"`
-	// Bitmap selects the mdadm write-intent bitmap mode ("auto",
-	// "internal", or "lockless"). Legacy CRs may be empty; read via
-	// k8s.EffectiveBitmap which coerces to "internal". Immutable after creation.
+	// Bitmap selects the mdadm write-intent bitmap mode ("internal" or
+	// "lockless").
 	Bitmap string `json:"bitmap,omitempty"`
 	// SectorSize is the logical block size (bytes) every member of this
 	// volume must report. Decided at create from StorageClass `sectorSize`

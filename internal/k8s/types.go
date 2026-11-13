@@ -114,7 +114,7 @@ var (
 	//nolint:gochecknoglobals // per-field allow-lists for string StorageClass params
 	allowedSubsystemValues = []string{"auto", "md", "ms"}
 	//nolint:gochecknoglobals // per-field allow-lists for string StorageClass params
-	allowedBitmapValues = []string{"auto", "internal", "lockless"}
+	allowedBitmapValues = []string{"internal", "lockless"}
 	//nolint:gochecknoglobals // per-field allow-list for the sectorSize StorageClass param
 	allowedSectorSizeValues = []int{512, 4096}
 )

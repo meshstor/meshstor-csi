@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -108,6 +109,9 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to parse bitmap")
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse bitmap: %v", err)
+	}
+	if bitmap == mdraid.BitmapLockless {
+		csilog.LogWarningS(ctx, "bitmap=lockless is not recommended: the stability of the lockless bitmap (llbitmap) is not yet proven in real production environments; use bitmap=internal")
 	}
 
 	sectorSize, err := k8s.ParseSectorSize(req.GetParameters())

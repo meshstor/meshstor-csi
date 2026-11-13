@@ -34,15 +34,14 @@ func TestResolveSubsystem(t *testing.T) {
 		wantChosen string
 		wantErr    string // substring; empty = expect nil
 	}{
-		{"ms_pinned_ms_present", "ms", "auto", true, "ms", ""},
+		{"ms_pinned_ms_present", "ms", "lockless", true, "ms", ""},
 		{"ms_pinned_ms_present_internal", "ms", "internal", true, "ms", ""},
 		{"ms_pinned_no_ms_internal_fallback", "ms", "internal", false, "md", ""},
-		{"ms_pinned_no_ms_auto_fails", "ms", "auto", false, "", "is not loaded on this node"},
 		{"ms_pinned_no_ms_lockless_fails", "ms", "lockless", false, "", "is not loaded on this node"},
-		{"md_pinned_always_md", "md", "auto", true, "md", ""},
+		{"md_pinned_always_md", "md", "internal", true, "md", ""},
 		{"md_pinned_no_ms_md", "md", "lockless", false, "md", ""},
-		{"auto_no_ms", "auto", "auto", false, "md", ""},
-		{"auto_with_ms", "auto", "auto", true, "ms", ""},
+		{"auto_no_ms", "auto", "internal", false, "md", ""},
+		{"auto_with_ms", "auto", "internal", true, "ms", ""},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

@@ -28,17 +28,17 @@ func TestBuildCreateArgs(t *testing.T) {
 		wantTail        []string
 	}{
 		{
-			name:         "raid1_auto_auto",
+			name:         "raid1_auto_internal",
 			deviceName:   "md101",
 			uuid:         "11111111-1111-1111-1111-111111111111",
 			replicaCount: 2,
 			stripeWidth:  1,
 			subsystem:    "auto",
-			bitmap:       "auto",
+			bitmap:       "internal",
 			partitions:   []string{"/dev/nvme0n1p1", "/dev/nvme1n1p1"},
 			wantPrefix:   []string{"mdadm", "--subsys=auto", "--verbose", "--create", "--level=1"},
 			wantContains: []string{
-				"--bitmap=auto", "--bitmap-chunk=128M", "--consistency-policy=bitmap",
+				"--bitmap=internal", "--bitmap-chunk=128M", "--consistency-policy=bitmap",
 				"--failfast", "--metadata=1.2", "--homehost=any", "--assume-clean",
 				"--uuid", "11111111-1111-1111-1111-111111111111",
 			},
@@ -78,7 +78,7 @@ func TestBuildCreateArgs(t *testing.T) {
 			replicaCount: 1,
 			stripeWidth:  2,
 			subsystem:    "auto",
-			bitmap:       "auto",
+			bitmap:       "internal",
 			partitions:   []string{"/dev/a", "/dev/b"},
 			wantPrefix:   []string{"mdadm", "--subsys=auto", "--verbose", "--create", "--level=10"},
 			wantContains: []string{"--raid-devices=4"},

@@ -434,13 +434,11 @@ storageClasses:
       # `md` otherwise; `"md"` always pins stock MD RAID; `"ms"` requires the
       # meshstor-md module loaded on every node hosting a member.
       subsystem: "auto"
-      # -- mdadm write-intent bitmap mode: `"auto"`, `"internal"`, or
-      # `"lockless"` (default `"internal"`, immutable after creation).
-      # `"internal"` writes a portable v5 bitmap that assembles under any
-      # md/ms kernel; `"lockless"` writes a v6 llbitmap that requires
-      # meshstor-md kernel support and is NOT portable to stock md kernels;
-      # `"auto"` lets mdadm choose and may write a lockless bitmap under the
-      # `ms` subsystem.
+      # -- mdadm write-intent bitmap mode: `"internal"` or `"lockless"`
+      # (default `"internal"`, immutable after creation). `"internal"`
+      # writes a portable v5 bitmap that assembles under any md/ms kernel.
+      # `"lockless"` is not recommended: the stability of the lockless bitmap (llbitmap) is not
+      # yet proven in real production environments.
       bitmap: "internal"
   - name: meshstor-local-storage
     isDefault: false

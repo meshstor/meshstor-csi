@@ -5,6 +5,7 @@ package csidriver_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -19,6 +20,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/csidriver"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 func newTestK8sClient(t *testing.T, objects ...runtime.Object) *k8s.Client {
@@ -215,5 +217,96 @@ func TestCreateVolume_LegacyZeroSectorSizeIsCompatible(t *testing.T) {
 	}
 	if resp.GetVolume().GetVolumeId() != "pvc-legacy" {
 		t.Fatalf("unexpected volume id %q", resp.GetVolume().GetVolumeId())
+	}
+}
+
+// bitmap=auto is not a bitmap mode: CreateVolume must refuse it instead of
+// handing mdadm a choice it would make on its own.
+func TestCreateVolume_RefusesAutoBitmap(t *testing.T) {
+	t.Parallel()
+
+	cli := newTestK8sClient(t)
+	driver := csidriver.NewDriverForTest(cli)
+	_, err := driver.Controller().CreateVolume(context.Background(), &csi.CreateVolumeRequest{
+		Name: "pvc-auto-bitmap",
+		VolumeCapabilities: []*csi.VolumeCapability{{
+			AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}},
+			AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+		}},
+		CapacityRange: &csi.CapacityRange{RequiredBytes: 1 << 30},
+		Parameters:    map[string]string{"replicaCount": "2", "stripeWidth": "1", "bitmap": "auto"},
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("CreateVolume with bitmap=auto: got %v, want InvalidArgument", err)
+	}
+	_, err = cli.GetVolume(context.Background(), "pvc-auto-bitmap")
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("CreateVolume with bitmap=auto left a volume CR behind: %v", err)
+	}
+}
+
+// bitmap=lockless runs on the kernel's lockless bitmap (llbitmap), whose
+// stability is not yet proven in production. CreateVolume must say so in the
+// controller log for lockless and stay quiet for internal.
+//
+//nolint:paralleltest // gomonkey patches process-global state; must not run in parallel
+func TestCreateVolume_WarnsOnLocklessBitmap(t *testing.T) {
+	for _, test := range []struct {
+		bitmap      string
+		wantWarning bool
+	}{
+		{"lockless", true},
+		{"internal", false},
+	} {
+		t.Run(test.bitmap, func(t *testing.T) {
+			var warnings []string
+			patches := gomonkey.NewPatches()
+			patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, message string, _ ...any) {
+				warnings = append(warnings, message)
+			})
+			t.Cleanup(patches.Reset)
+
+			existing := &meshstorv1.MeshStorVolume{
+				ObjectMeta: metav1.ObjectMeta{Name: "pvc-bitmap"},
+				Spec: meshstorv1.MeshStorVolumeSpec{
+					Capacity: *resource.NewQuantity(1<<30, resource.BinarySI), ReplicaCount: 2, StripeWidth: 1, SectorSize: 4096, Bitmap: test.bitmap,
+				},
+			}
+			driver := csidriver.NewDriverForTest(newTestK8sClient(t, existing))
+			_, err := driver.Controller().CreateVolume(context.Background(), &csi.CreateVolumeRequest{
+				Name: "pvc-bitmap",
+				VolumeCapabilities: []*csi.VolumeCapability{{
+					AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}},
+					AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+				}},
+				CapacityRange: &csi.CapacityRange{RequiredBytes: 1 << 30},
+				Parameters:    map[string]string{"replicaCount": "2", "stripeWidth": "1", "bitmap": test.bitmap},
+			})
+			if err != nil {
+				t.Fatalf("CreateVolume with bitmap=%s: %v", test.bitmap, err)
+			}
+
+			var locklessWarnings []string
+			for _, warning := range warnings {
+				if strings.Contains(warning, "lockless") {
+					locklessWarnings = append(locklessWarnings, warning)
+				}
+			}
+			if !test.wantWarning {
+				if len(locklessWarnings) != 0 {
+					t.Fatalf("bitmap=%s logged a lockless warning: %q", test.bitmap, locklessWarnings)
+				}
+
+				return
+			}
+			if len(locklessWarnings) != 1 {
+				t.Fatalf("bitmap=lockless logged %d lockless warnings, want 1: %q", len(locklessWarnings), warnings)
+			}
+			for phrase, wantPresent := range map[string]bool{"not recommended": true, "not yet proven": true, "real production environments": true, "bitmap=internal": true, "data loss": false} {
+				if strings.Contains(locklessWarnings[0], phrase) != wantPresent {
+					t.Errorf("lockless warning %q: contains %q = %v, want %v", locklessWarnings[0], phrase, !wantPresent, wantPresent)
+				}
+			}
+		})
 	}
 }
