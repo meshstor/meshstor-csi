@@ -41,7 +41,7 @@ const (
 	StateIdleSpare       = "Spare"           // partition is an idle spare (slot=none), available for replacement
 	StateFaulty          = "Faulty"          // partition is mounted and faulty
 	StateMissing         = "Missing"         // partition exsists, was mounted but is not mounted anymore
-	StateWantReplacement = "WantReplacement" // partition is healthy but operator wants it evicted next
+	StateWantReplacement = "WantReplacement" // partition still serves data but the reconciler marked it for eviction
 	StateReplacing       = "Replacing"       // partition is being replaced
 	StateDeleting        = "Deleting"        // partition is going to be deleted
 	StateUnknown         = "Unknown"         // partition state is unknown

@@ -37,10 +37,13 @@ const keepAliveTimeout = 1 * time.Second
 //  1. Faulty kernel member (any node).
 //  2. With a spare named: the member of a node holding a partial copy
 //     (partialNodeMember), so a move ends with a whole copy on every node.
-//  3. Remote member whose CR partition is in StateWantReplacement (operator
-//     intent). Deterministic tiebreak: NodeID asc, PartitionUUID asc.
-//  4. Partition on a preferred-drain-source node (cordoned or unhealthy).
-//  5. Highest measured controller latency.
+//  3. Member, local or remote, whose CR partition is in StateWantReplacement
+//     (the reconciler's mark: a doomed copy's survivor, or an owner member
+//     whose identity no longer reads). Deterministic tiebreak: NodeID asc,
+//     PartitionUUID asc.
+//  4. Remote partition on a preferred-drain-source node (cordoned or
+//     unhealthy).
+//  5. Remote partition with the highest measured controller latency.
 //
 // With a spare named, only a member holding a slot in an allowed column is
 // ranked, since the spare takes that slot: an idle spare, a member md has
@@ -116,8 +119,8 @@ func FindFaultyOrSlowestPartition(
 		return partialNode, nil
 	}
 
-	// Priority 3: WantReplacement pre-pass — match by partition UUID against
-	// MD members. Skip local partitions (move target is always remote).
+	// Priority 3: WantReplacement pre-pass — pair MD members with their CR
+	// entries (entryForMember); local and remote members alike.
 	wantCandidate := findWantReplacementCandidate(devices, mdDevice, volumeCR, allowedYY)
 	if wantCandidate != nil {
 		return wantCandidate, nil
