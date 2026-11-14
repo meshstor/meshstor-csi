@@ -191,27 +191,31 @@ func (c *Client) ListVolumesByNodeID(ctx context.Context, nodeID string) ([]mesh
 }
 
 // UpdateVolumeFormattedAt re-fetches the volume CR and sets the FormattedAt timestamp on the volume spec.
-// It fetches the latest CR to avoid conflicts from concurrent updates.
+// The update carries the read's resourceVersion, and any status write (a
+// remote copy's zeroing stamp, the stats path) bumps it, so a conflict reads
+// again and retries, five tries in all; the fifth conflict is returned.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 func (c *Client) UpdateVolumeFormattedAt(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
 ) error {
-	freshCR, err := c.GetVolume(ctx, volumeCR.Name)
-	if err != nil {
-		return fmt.Errorf("failed to get fresh volume CR: %w", err)
-	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		freshCR, err := c.GetVolume(ctx, volumeCR.Name)
+		if err != nil {
+			return fmt.Errorf("failed to get fresh volume CR: %w", err)
+		}
 
-	freshCR.Spec.FormattedAt = &metav1.Time{Time: time.Now()}
+		freshCR.Spec.FormattedAt = &metav1.Time{Time: time.Now()}
 
-	err = c.inner.Update(ctx, freshCR)
-	if err != nil {
-		return err
-	}
+		err = c.inner.Update(ctx, freshCR)
+		if err != nil {
+			return err
+		}
 
-	*volumeCR = *freshCR
+		*volumeCR = *freshCR
 
-	return nil
+		return nil
+	})
 }
 
 // UpdateVolumeMDStats updates MD RAID statistics in the volume status.
@@ -442,28 +446,37 @@ func FilterObservedPartitions(partitions []meshstorv1.MeshStorVolumePartition) [
 // field manager. Entries whose current state is in ReplacedPartitionStates
 // are filtered out of the full-entry body so intent stays authoritative for
 // replacement flows, then re-enter as generation-only carry-forward entries.
+// The apply is conditioned on the read's resourceVersion, so a status write
+// in between (a remote copy's zeroing stamp) conflicts; it then reads and
+// builds the snapshot again, three tries in all, and the third conflict is
+// returned.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNodeID string, mdDeviceName string) error {
-	latest, err := c.GetVolume(ctx, volumeCR.Name)
-	if err != nil {
-		return fmt.Errorf("failed to get fresh volume CR: %w", err)
-	}
-	if latest.Status.NodeName != localNodeID {
-		return ErrNotVolumeOwner
-	}
-	devices, err := devicecache.GetDevices(ctx)
-	if err != nil {
-		return err
-	}
+	backoff := retry.DefaultRetry
+	backoff.Steps = 3
 
-	observed, _ := buildObservedSnapshot(ctx, latest, devices, mdDeviceName, false)
+	return retry.RetryOnConflict(backoff, func() error {
+		latest, err := c.GetVolume(ctx, volumeCR.Name)
+		if err != nil {
+			return fmt.Errorf("failed to get fresh volume CR: %w", err)
+		}
+		if latest.Status.NodeName != localNodeID {
+			return ErrNotVolumeOwner
+		}
+		devices, err := devicecache.GetDevices(ctx)
+		if err != nil {
+			return err
+		}
 
-	for _, device := range collectMirrorDivergences(devices, mdDeviceName, &c.divergenceWarned) {
-		csilog.LogWarningS(ctx, "mirror-column divergence: physical MD slot disagrees with GPT UUID-YY (GPT corruption or misassembly)",
-			"device", device.Name, "column", device.Column, "partitionUUID", device.PartitionUUID)
-	}
+		observed, _ := buildObservedSnapshot(ctx, latest, devices, mdDeviceName, false)
 
-	return c.applyObservedSnapshot(ctx, volumeCR.Name, latest.ResourceVersion, observed)
+		for _, device := range collectMirrorDivergences(devices, mdDeviceName, &c.divergenceWarned) {
+			csilog.LogWarningS(ctx, "mirror-column divergence: physical MD slot disagrees with GPT UUID-YY (GPT corruption or misassembly)",
+				"device", device.Name, "column", device.Column, "partitionUUID", device.PartitionUUID)
+		}
+
+		return c.applyObservedSnapshot(ctx, volumeCR.Name, latest.ResourceVersion, observed)
+	})
 }
 
 // applyObservedSnapshot applies a full observed snapshot under the observed
