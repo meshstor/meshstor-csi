@@ -358,52 +358,64 @@ func (c *Client) RemoveVolumeExpiredRequests(ctx context.Context, name string, n
 // zeroing worker's sign of life: it keeps the volume owner counting the copy
 // (IsStaleCreating). It is written only over what a fresh read shows as
 // Creating on a volume that is not being deleted, and the apply carries that
-// read's resourceVersion, so a delete or a promotion that lands in between
-// turns it into a conflict, which is dropped, instead of an entry written
-// back to Creating. The body is the entry's intent body, as
-// ApplyVolumeIntentPartition builds it.
+// read's resourceVersion, so any write that lands in between turns it into a
+// conflict instead of an entry written back to Creating. On a conflict it
+// reads and checks again, three tries in all: a delete or a promotion then
+// leaves the entry alone, and another node's worker stamping its own copy in
+// the same second (two workers that started together stamp in lock-step)
+// does not cost this copy a whole interval. The third conflict is returned.
+// The body is the entry's intent body, as ApplyVolumeIntentPartition builds
+// it.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) StampVolumeCreatingPartition(ctx context.Context, name string, nodeID string, partitionUUID string) (bool, error) {
-	latest, err := c.GetVolume(ctx, name)
-	if err != nil {
-		return false, err
-	}
-	if latest.Status.Phase == PhaseDeleting {
-		return false, nil
-	}
-	index := slices.IndexFunc(latest.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
-		return partition.NodeID == nodeID && partition.PartitionUUID == partitionUUID && partition.State == StateCreating
+	stamped := false
+	backoff := retry.DefaultRetry
+	backoff.Steps = 3
+	err := retry.RetryOnConflict(backoff, func() error {
+		latest, err := c.GetVolume(ctx, name)
+		if err != nil {
+			return err
+		}
+		if latest.Status.Phase == PhaseDeleting {
+			return nil
+		}
+		index := slices.IndexFunc(latest.Status.Partitions, func(partition meshstorv1.MeshStorVolumePartition) bool {
+			return partition.NodeID == nodeID && partition.PartitionUUID == partitionUUID && partition.State == StateCreating
+		})
+		if index < 0 {
+			return nil
+		}
+
+		entry := latest.Status.Partitions[index]
+		entry.Generation = nil
+		if needsGenerationZero(latest.Status.Partitions, entry) {
+			zero := int64(0)
+			entry.Generation = &zero
+		}
+		entry.Slot = nil
+		entry.Column = nil
+		entry.UpdatedAt = &metav1.Time{Time: time.Now()}
+
+		applyObj := NewVolumeStatusApplyObj(name, []meshstorv1.MeshStorVolumePartition{entry})
+		applyObj.SetResourceVersion(latest.ResourceVersion)
+		err = c.inner.Status().Apply(
+			ctx,
+			client.ApplyConfigurationFromUnstructured(applyObj),
+			client.FieldOwner(intentManagerForPartition(entry)),
+			client.ForceOwnership,
+		)
+		if err != nil {
+			return err
+		}
+		stamped = true
+
+		return nil
 	})
-	if index < 0 {
-		return false, nil
-	}
-
-	entry := latest.Status.Partitions[index]
-	entry.Generation = nil
-	if needsGenerationZero(latest.Status.Partitions, entry) {
-		zero := int64(0)
-		entry.Generation = &zero
-	}
-	entry.Slot = nil
-	entry.Column = nil
-	entry.UpdatedAt = &metav1.Time{Time: time.Now()}
-
-	applyObj := NewVolumeStatusApplyObj(name, []meshstorv1.MeshStorVolumePartition{entry})
-	applyObj.SetResourceVersion(latest.ResourceVersion)
-	err = c.inner.Status().Apply(
-		ctx,
-		client.ApplyConfigurationFromUnstructured(applyObj),
-		client.FieldOwner(intentManagerForPartition(entry)),
-		client.ForceOwnership,
-	)
-	if apierrors.IsConflict(err) {
-		return false, nil
-	}
 	if err != nil {
 		return false, err
 	}
 
-	return true, nil
+	return stamped, nil
 }
 
 // FilterObservedPartitions drops entries whose current state is in

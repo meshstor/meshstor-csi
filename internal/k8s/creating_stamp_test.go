@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -196,4 +197,88 @@ func TestEnvtest_StampVolumeCreatingPartitionLosesToADeleteInBetween(t *testing.
 	require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: "pvc-stamp-race"}, &got))
 	require.Len(t, got.Status.Partitions, 1)
 	assert.Equal(t, k8s.StateDeleting, got.Status.Partitions[0].State, "the stamp wrote a deleted entry back to Creating")
+}
+
+// stampOtherCopyAfterGet moves testNodeD's stamp right after each of the
+// first `remaining` reads through it, the way another node's zeroing worker
+// stamps its own copy between a caller's read and its write.
+type stampOtherCopyAfterGet struct {
+	client.Client
+
+	t         *testing.T
+	remaining int
+	gets      int
+}
+
+func (c *stampOtherCopyAfterGet) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := c.Client.Get(ctx, key, obj, opts...)
+	if err != nil {
+		return err
+	}
+	c.gets++
+	if c.remaining == 0 {
+		return nil
+	}
+	c.remaining--
+	stamping := &meshstorv1.MeshStorVolume{}
+	require.NoError(c.t, c.Client.Get(ctx, key, stamping))
+	for index := range stamping.Status.Partitions {
+		entry := &stamping.Status.Partitions[index]
+		if entry.NodeID == testNodeD {
+			entry.UpdatedAt = &metav1.Time{Time: entry.UpdatedAt.Add(time.Second)}
+		}
+	}
+	require.NoError(c.t, c.Client.Status().Update(ctx, stamping))
+
+	return nil
+}
+
+// Two nodes' zeroing workers that start in the same second stamp in
+// lock-step, so one of them writes against a read the other's stamp has
+// already moved on. The loser reads again and stamps, instead of skipping
+// a whole interval.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestEnvtest_StampVolumeCreatingPartitionRetriesAfterAnotherCopysStamp(t *testing.T) {
+	ctx := context.Background()
+	cli := testenv.Start(t)
+	old := &metav1.Time{Time: time.Now().Add(-10 * time.Minute).Truncate(time.Second)}
+	seedNSIDVolume(t, cli, "pvc-stamp-retry", makeZeroingVolume(old, k8s.StateCreating).Status.Partitions)
+	racing := &stampOtherCopyAfterGet{Client: cli, t: t, remaining: 1}
+
+	stamped, err := k8s.NewClient(racing).StampVolumeCreatingPartition(ctx, "pvc-stamp-retry", testNodeC, zeroingUUIDOnC)
+	require.NoError(t, err)
+	assert.True(t, stamped, "a stamp that lost to another copy's stamp must read again and stamp")
+	assert.Equal(t, 2, racing.gets)
+
+	var got meshstorv1.MeshStorVolume
+	require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: "pvc-stamp-retry"}, &got))
+	onC := findPartitionOfNode(t, got.Status.Partitions, testNodeC)
+	assert.Equal(t, k8s.StateCreating, onC.State)
+	require.NotNil(t, onC.UpdatedAt)
+	assert.WithinDuration(t, time.Now(), onC.UpdatedAt.Time, time.Minute, "the stamp must be the current time")
+}
+
+// A stamp tries three times in all and then reports the conflict, so the
+// worker logs it; it writes nothing.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestEnvtest_StampVolumeCreatingPartitionGivesUpAfterThreeConflicts(t *testing.T) {
+	ctx := context.Background()
+	cli := testenv.Start(t)
+	old := &metav1.Time{Time: time.Now().Add(-10 * time.Minute).Truncate(time.Second)}
+	seedNSIDVolume(t, cli, "pvc-stamp-give-up", makeZeroingVolume(old, k8s.StateCreating).Status.Partitions)
+	racing := &stampOtherCopyAfterGet{Client: cli, t: t, remaining: 10}
+
+	stamped, err := k8s.NewClient(racing).StampVolumeCreatingPartition(ctx, "pvc-stamp-give-up", testNodeC, zeroingUUIDOnC)
+	require.Error(t, err)
+	assert.True(t, apierrors.IsConflict(err), "the last conflict must reach the caller, got %v", err)
+	assert.False(t, stamped)
+	assert.Equal(t, 3, racing.gets)
+
+	var got meshstorv1.MeshStorVolume
+	require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: "pvc-stamp-give-up"}, &got))
+	onC := findPartitionOfNode(t, got.Status.Partitions, testNodeC)
+	require.NotNil(t, onC.UpdatedAt)
+	assert.True(t, onC.UpdatedAt.Time.Equal(old.Time), "the entry must keep its stamp, got %s", onC.UpdatedAt)
 }
