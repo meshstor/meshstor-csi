@@ -64,9 +64,12 @@ else
 	before=$(capture_state "${wl_name}")
 	pre_snap_s1=$(snapshot_msvol_partitions "${vol_name}")
 
-	# Find and remove a meshstor NVMe-oF target subsystem on the remote node.
+	# Find and remove the remote node's meshstor NVMe-oF target subsystem
+	# that serves the workload node. The target exports to each host
+	# through its own subsystem, named <prefix>:<transport>:<target>:<host>,
+	# so only the one ending in the workload node's name feeds its md array.
 	target_subsys=$(exec_on_csi_pod "${remote_node}" \
-		sh -c 'ls /sys/kernel/config/nvmet/subsystems/ 2>/dev/null | grep meshstor | head -1' \
+		sh -c "ls /sys/kernel/config/nvmet/subsystems/ 2>/dev/null | grep meshstor | grep -- ':${node}\$' | head -1" \
 		2>/dev/null) || target_subsys=""
 
 	if [ -n "${target_subsys}" ]; then
@@ -78,14 +81,11 @@ else
 				[ -L \"\${link}\" ] && rm -f \"\${link}\"; \
 			done 2>/dev/null" 2>/dev/null || true
 
-		# Best-effort wait for MD to observe the missing member. On this
-		# kernel removing only the configfs port-subsystem symlink does NOT
-		# kick existing controllers (the subsystem object survives), so MD
-		# may never see the export gone. That is acceptable here — the
-		# test's real proof is "driver still serves I/O and the reconciler
-		# restores the export"; degradation is a happens-if-it-happens
-		# signal, not a hard precondition. Do NOT die here.
-		wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 60 || true
+		# Removing the port link drops the workload node's controller, so its
+		# md array must lose this member. Without the drop nothing was cut
+		# and the recovery below proves nothing.
+		wait_msvol_active_devices_below "${vol_name}" "${EXPECTED_DEVICES}" 60 \
+			|| die "${TEST_NAME}: md array kept all members within 60s after export removal"
 		log "Active devices after export removal: $(get_msvol_field "${vol_name}" '{.status.activeDevices}')"
 
 		# Wait for reconciler to re-export and rebuild. die (not log) so a
@@ -104,7 +104,7 @@ else
 
 		assert_msvol_partitions_unchanged "${TEST_NAME}-scenario1" "${vol_name}" "${pre_snap_s1}"
 	else
-		log "SKIP: no meshstor NVMe-oF target found on ${remote_node}"
+		die "${TEST_NAME}: no meshstor NVMe-oF target for ${node} found on ${remote_node}"
 	fi
 fi
 
