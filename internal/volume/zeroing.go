@@ -18,6 +18,7 @@ import (
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -53,7 +54,7 @@ type ZeroingClient interface {
 	GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error)
 	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error)
 	StampVolumeCreatingPartition(ctx context.Context, name string, nodeID string, partitionUUID string) (bool, error)
-	RecordVolumeClaimEvent(ctx context.Context, volumeID string, nodeID string, reason string, message string)
+	RecordVolumeClaimEvent(ctx context.Context, volumeID string, nodeID string, eventType string, reason string, message string)
 }
 
 // The reasons of the events a zeroing worker posts on the volume's PVC: one
@@ -311,7 +312,7 @@ func runZeroingJob(ctx context.Context, k8sClient ZeroingClient, volumeID string
 	if zeroingMethod != "" {
 		message += " (" + zeroingMethod + ")"
 	}
-	k8sClient.RecordVolumeClaimEvent(ctx, volumeID, nodeID, zeroingEventReason, message)
+	k8sClient.RecordVolumeClaimEvent(ctx, volumeID, nodeID, corev1.EventTypeNormal, zeroingEventReason, message)
 	startTime := time.Now()
 	lastStopCheck := time.Time{}
 	lastStamp := startTime
@@ -383,7 +384,7 @@ func runZeroingJob(ctx context.Context, k8sClient ZeroingClient, volumeID string
 	// hold a caller waiting for this worker to its wait budget and the
 	// drive's next zero for as long as one event may take, but the
 	// partition is ready.
-	k8sClient.RecordVolumeClaimEvent(ctx, volumeID, nodeID, zeroedEventReason,
+	k8sClient.RecordVolumeClaimEvent(ctx, volumeID, nodeID, corev1.EventTypeNormal, zeroedEventReason,
 		fmt.Sprintf("Zeroed %s on %s %s in %s (%.1f MiB/s)", sizeText, nodeID, partition.ParentName, elapsed.Round(zeroedEventElapsedRounding), throughput))
 }
 

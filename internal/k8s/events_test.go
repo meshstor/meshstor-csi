@@ -52,7 +52,7 @@ func TestRecordVolumeClaimEvent_PostsOnTheBoundClaim(t *testing.T) {
 	t.Parallel()
 	cli, inner := newEventTestClient(t, interceptor.Funcs{}, newBoundPersistentVolume())
 
-	cli.RecordVolumeClaimEvent(t.Context(), testEventVolumeID, testNodeA, "Zeroed", "Zeroed 5Gi on node-a nvme0n1 in 36s")
+	cli.RecordVolumeClaimEvent(t.Context(), testEventVolumeID, testNodeA, corev1.EventTypeWarning, "Zeroed", "Zeroed 5Gi on node-a nvme0n1 in 36s")
 
 	events := &corev1.EventList{}
 	require.NoError(t, inner.List(t.Context(), events, client.InNamespace(testEventClaimNamespace)))
@@ -64,7 +64,7 @@ func TestRecordVolumeClaimEvent_PostsOnTheBoundClaim(t *testing.T) {
 	}, event.InvolvedObject)
 	assert.Equal(t, "Zeroed", event.Reason)
 	assert.Equal(t, "Zeroed 5Gi on node-a nvme0n1 in 36s", event.Message)
-	assert.Equal(t, corev1.EventTypeNormal, event.Type)
+	assert.Equal(t, corev1.EventTypeWarning, event.Type)
 	assert.Equal(t, testNodeA, event.Source.Host)
 	assert.Equal(t, int32(1), event.Count)
 }
@@ -97,7 +97,7 @@ func TestRecordVolumeClaimEvent_AFailedPostIsNotTheCallersProblem(t *testing.T) 
 			t.Parallel()
 			cli, inner := newEventTestClient(t, tc.funcs, tc.objects...)
 
-			cli.RecordVolumeClaimEvent(t.Context(), testEventVolumeID, testNodeA, "Zeroing", "message")
+			cli.RecordVolumeClaimEvent(t.Context(), testEventVolumeID, testNodeA, corev1.EventTypeNormal, "Zeroing", "message")
 
 			events := &corev1.EventList{}
 			require.NoError(t, inner.List(t.Context(), events))
@@ -134,7 +134,7 @@ func TestRecordVolumeClaimEvent_BoundsItsRequests(t *testing.T) {
 	_, callerBounded := t.Context().Deadline()
 	require.False(t, callerBounded, "the test needs a caller without a deadline")
 
-	cli.RecordVolumeClaimEvent(t.Context(), testEventVolumeID, testNodeA, "Zeroing", "message")
+	cli.RecordVolumeClaimEvent(t.Context(), testEventVolumeID, testNodeA, corev1.EventTypeNormal, "Zeroing", "message")
 
 	require.Len(t, remaining, 2, "the read of the persistent volume and the create of the event each carry a deadline")
 	for _, left := range remaining {

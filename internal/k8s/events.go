@@ -24,18 +24,19 @@ const eventComponent = "meshstor-csi"
 // a caller without a deadline of its own by at most this much.
 const eventTimeout = 10 * time.Second
 
-// RecordVolumeClaimEvent posts a Normal event on the PersistentVolumeClaim
-// bound to the volume, where kubectl describe pvc shows it. The claim is
-// found through the PersistentVolume named volumeID: the CO names the volume
-// after its PV. nodeID is reported as the event's host.
+// RecordVolumeClaimEvent posts an event of eventType (corev1.EventTypeNormal
+// or corev1.EventTypeWarning) on the PersistentVolumeClaim bound to the
+// volume, where kubectl describe pvc shows it. The claim is found through the
+// PersistentVolume named volumeID: the CO names the volume after its PV.
+// nodeID is reported as the event's host.
 //
 // An event is best effort, so there is nothing for the caller to handle: the
 // post takes eventTimeout at most, and a failure, such as a statically
 // provisioned volume whose PV is not named after it, is logged as a warning.
 // +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=create
-func (c *Client) RecordVolumeClaimEvent(ctx context.Context, volumeID string, nodeID string, reason string, message string) {
-	logFields := []any{"volume", volumeID, "node", nodeID, "reason", reason, "message", message}
+func (c *Client) RecordVolumeClaimEvent(ctx context.Context, volumeID string, nodeID string, eventType string, reason string, message string) {
+	logFields := []any{"volume", volumeID, "node", nodeID, "type", eventType, "reason", reason, "message", message}
 	eventCtx, cancel := context.WithTimeout(ctx, eventTimeout)
 	defer cancel()
 
@@ -65,7 +66,7 @@ func (c *Client) RecordVolumeClaimEvent(ctx context.Context, volumeID string, no
 		},
 		Reason:              reason,
 		Message:             message,
-		Type:                corev1.EventTypeNormal,
+		Type:                eventType,
 		Source:              corev1.EventSource{Component: eventComponent, Host: nodeID},
 		FirstTimestamp:      now,
 		LastTimestamp:       now,

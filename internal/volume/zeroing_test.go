@@ -101,7 +101,7 @@ type fakeZeroingClient struct {
 	events   []string
 }
 
-func (f *fakeZeroingClient) RecordVolumeClaimEvent(_ context.Context, volumeID string, nodeID string, reason string, message string) {
+func (f *fakeZeroingClient) RecordVolumeClaimEvent(_ context.Context, volumeID string, nodeID string, _ string, reason string, message string) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.events = append(f.events, fmt.Sprintf("%s %s %s: %s", volumeID, nodeID, reason, message))
