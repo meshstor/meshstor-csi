@@ -5,6 +5,7 @@ package volume //nolint:testpackage // tests unexported addFreshSpareSerialized 
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -624,6 +625,115 @@ func TestAddFreshSpareSerialized_FillsAnotherColumnWhileOneRecovers(t *testing.T
 			}
 			if !slices.Equal(addedSlots, testCase.wantSlots) {
 				t.Fatalf("pinned slots %v, want %v (column 1 still syncs a member; a recovery holds only its own column)", addedSlots, testCase.wantSlots)
+			}
+		})
+	}
+}
+
+// errNotLargeEnough is mdadm's refusal of a partition smaller than the array's
+// members.
+var errNotLargeEnough = errors.New("not large enough to join array")
+
+// TestAddFreshSpareSerialized_SkipsSpareTooSmallForTheArray: a heal carved F
+// before the array grew, and the resize carved F' of the same column at the
+// new size. mdadm refuses F, so offering it first and returning its error
+// left the column degraded with F' ready. F is left out; F' is pinned.
+//
+//nolint:paralleltest // gomonkey patches package-level funcs
+func TestAddFreshSpareSerialized_SkipsSpareTooSmallForTheArray(t *testing.T) {
+	mdDevice := blkid.DeviceInfo{
+		Name:          "md0",
+		MDAction:      mdraid.MDActionIdle,
+		MDRaidDisks:   2,
+		MDCopies:      2,
+		Size:          2145386496,
+		MDMembers:     map[string]string{testMember0: mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{testMember0: 0},
+	}
+	freshSpares := []blkid.DeviceInfo{
+		{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN, Size: 1073741824},
+		{Name: "nvme3n1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", NVMEoFQualifiedName: testSpareNQN, Size: 2147483648},
+	}
+	patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return []blkid.DeviceInfo{{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)}}, nil
+	})
+	t.Cleanup(patches.Reset)
+	var adds []string
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, _ bool, slot int) error {
+		adds = append(adds, fmt.Sprintf("%s@%d", partitionPath, slot))
+		if partitionPath == "/dev/nvme2n1" {
+			return errNotLargeEnough
+		}
+
+		return nil
+	})
+
+	err := addFreshSpareSerialized(context.Background(), "local-node", mdDevice, freshSpares, 2, 1)
+	if err != nil {
+		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+	}
+	want := []string{"/dev/nvme3n1@1"}
+	if !slices.Equal(adds, want) {
+		t.Fatalf("adds = %v, want %v (the partition too small for the array left out, the right-sized one pinned)", adds, want)
+	}
+}
+
+// TestAddFreshSpareSerialized_SizeSkipLeavesUnreadSizesToMdadm: a size that did
+// not read (0) skips nothing, and the rule compares the array's size with
+// the partition's size times stripeWidth.
+//
+//nolint:paralleltest // gomonkey patches package-level funcs
+func TestAddFreshSpareSerialized_SizeSkipLeavesUnreadSizesToMdadm(t *testing.T) {
+	oneColumn := []blkid.DeviceInfo{{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)}}
+	twoColumns := []blkid.DeviceInfo{
+		{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)},
+		{Name: "nvme0n1p4", Slot: 2, Column: 2, PartitionUUID: yyUUID(2)},
+	}
+	cases := []struct {
+		name          string
+		raidDisks     int
+		stripeWidth   int
+		mdDeviceSize  uint64
+		partitionSize uint64
+		devices       []blkid.DeviceInfo
+	}{
+		{name: "partition size unread", raidDisks: 2, stripeWidth: 1, mdDeviceSize: 2145386496, partitionSize: 0, devices: oneColumn},
+		{name: "array size unread", raidDisks: 2, stripeWidth: 1, mdDeviceSize: 0, partitionSize: 1073741824, devices: oneColumn},
+		{name: "two columns, partition at half the array", raidDisks: 4, stripeWidth: 2, mdDeviceSize: 4290772992, partitionSize: 2145386496, devices: twoColumns},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			members := map[string]string{}
+			slots := map[string]int{}
+			for _, device := range testCase.devices {
+				members[device.Name] = mdraid.MemberStateInSync
+				slots[device.Name] = device.Slot
+			}
+			mdDevice := blkid.DeviceInfo{
+				Name: "md0", MDAction: mdraid.MDActionIdle, MDRaidDisks: testCase.raidDisks, MDCopies: 2,
+				Size: testCase.mdDeviceSize, MDMembers: members, MDMemberSlots: slots,
+			}
+			freshSpares := []blkid.DeviceInfo{
+				{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN, Size: testCase.partitionSize},
+			}
+			patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+				return testCase.devices, nil
+			})
+			t.Cleanup(patches.Reset)
+			var adds []string
+			patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, _ bool, slot int) error {
+				adds = append(adds, fmt.Sprintf("%s@%d", partitionPath, slot))
+
+				return nil
+			})
+
+			err := addFreshSpareSerialized(context.Background(), "local-node", mdDevice, freshSpares, 2, testCase.stripeWidth)
+			if err != nil {
+				t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+			}
+			want := []string{"/dev/nvme2n1@1"}
+			if !slices.Equal(adds, want) {
+				t.Fatalf("adds = %v, want %v (the size rule must not skip this partition)", adds, want)
 			}
 		})
 	}

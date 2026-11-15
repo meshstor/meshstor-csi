@@ -604,6 +604,8 @@ func syncingColumns(mdDevice blkid.DeviceInfo) map[int]bool {
 // column is skipped (nodeHoldsMemberInColumn): a resize stages such a spare
 // beside the member it will replace, and the slot another node's loss freed is
 // for a node without a copy. At replicaCount 1 the resize adds it there on purpose.
+//
+//nolint:funlen // one pass over the free slots and the fresh spares of each slot's column
 func addFreshSpareSerialized(
 	ctx context.Context,
 	localNodeID string,
@@ -667,6 +669,17 @@ func addFreshSpareSerialized(
 				nodeHoldsMemberInColumn(mdDevice, deviceByName, localNodeID, memberOwnerNode(spare, localNodeID), wantYY, "", "") {
 				csilog.LogInfoS(ctx, "fresh spare's node already holds a copy of its mirror column; not adding it",
 					"partition", nvmeof.NicePartitionName(spare, localNodeID), "slot", freeSlot, "yy", wantYY)
+
+				continue
+			}
+			// mdadm refuses a partition smaller than the array's members on
+			// any slot, so one carved before the array grew is left out and
+			// the next fresh spare of the column is offered. A size that did
+			// not read (0) leaves the judgment to mdadm.
+			if spare.Size > 0 && spare.Size*uint64(stripeWidth) < mdDevice.Size { //nolint:gosec // stripeWidth >= wantYY >= 1 here
+				csilog.LogWarningS(ctx, "not joining: the fresh copy is smaller than the array's members",
+					"partition", nvmeof.NicePartitionName(spare, localNodeID), "column", wantYY, "partitionSize", spare.Size,
+					"mdDevice", mdDevice.Name, "mdDeviceSize", mdDevice.Size, "stripeWidth", stripeWidth)
 
 				continue
 			}
