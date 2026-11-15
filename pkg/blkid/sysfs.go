@@ -731,7 +731,10 @@ func getSysfsColumn(deviceName string, holders []string) int {
 	return columnForSlot(slot, raidDisks, copies, ok)
 }
 
-func getMDDeviceAction(mdDeviceName string) string {
+// GetMDDeviceAction reads the md array's sync_action straight from sysfs
+// (idle, recover, resync, check, repair, reshape or frozen); "" when it cannot
+// be read.
+func GetMDDeviceAction(mdDeviceName string) string {
 	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), MDSysfsSubdir(mdDeviceName), "sync_action"))
 }
 
@@ -847,7 +850,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		// fsUUID = fsUUID
 		mdDir := filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName))
 		mdMembers, mdMemberSlots = mdDeviceMembersFromDir(mdDir)
-		mdAction = getMDDeviceAction(deviceName)
+		mdAction = GetMDDeviceAction(deviceName)
 		mdRaidDisks, mdCopies, _ = mdArrayGeometryFromDir(mdDir)
 	} else {
 		// regular partition

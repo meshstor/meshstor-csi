@@ -110,7 +110,7 @@ func mdArrayGeometryFromDir(mdDir string) (int, int, bool) {
 	return 0, 0, false
 }
 
-func getMDDeviceAction(mdDeviceName string) string {
+func GetMDDeviceAction(mdDeviceName string) string {
 	return ""
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -53,6 +54,8 @@ var (
 	ownerReleaseTimeout      = 30 * time.Second
 	ownerReleasePollInterval = 1 * time.Second
 )
+
+const mdArrayFrozenEventReason = "MDArrayFrozen"
 
 // lastLoggedVolumeCondition deduplicates the "volume condition" log line emitted by NodeGetVolumeStats:
 // a new line is printed only when the condition message changes for a given volume.
@@ -812,6 +815,15 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	// "missing" placeholder slots that exist when replicaCount=1.
 	// Internal checks (IsSyncInProgress, AreExpectedMembersSynced) use raw values.
 	correctedMDStat := mdraid.CorrectedMDStat(rawMDStat, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth)
+
+	wasFrozen := volumeCR.Status.MDState == mdraid.MDActionFrozen
+	frozen := correctedMDStat != nil && mdDevice.MDAction == mdraid.MDActionFrozen
+	if frozen && !wasFrozen {
+		frozen = blkid.GetMDDeviceAction(mdDevice.Name) == mdraid.MDActionFrozen && !n.volumeLock.IsLocked(volumeCR.Name)
+	}
+	if frozen {
+		correctedMDStat.ActivityState = mdraid.MDActionFrozen
+	}
 	volumeCondition := volume.GetVolumeConditionFromMDStat(ctx, correctedMDStat, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth, mdDevice.MDMembers)
 
 	prev, loaded := lastLoggedVolumeCondition.Load(req.GetVolumeId())
@@ -848,8 +860,19 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	}
 
 	err = n.k8sClient.UpdateVolumeMDStats(ctx, volumeCR.Name, correctedMDStat, phase)
-	if err != nil {
+	// A change of frozen is reported once the msvol holds it, so each freeze is reported once.
+	switch {
+	case err != nil:
 		csilog.LogWarningS(ctx, fmt.Sprintf("failed to update volume CR with volume stats: %v", err))
+	case frozen && !wasFrozen:
+		syncActionPath := filepath.Join("/sys/block", mdDevice.Name, blkid.MDSysfsSubdir(mdDevice.Name), "sync_action")
+		csilog.LogWarningS(ctx, "md array is frozen: md starts no rebuild and fresh partitions do not join until it is unfrozen", "mdDevice", mdDevice.Name, "syncAction", syncActionPath)
+		n.k8sClient.RecordVolumeClaimEvent(ctx, volumeCR.Name, n.nodeID, corev1.EventTypeWarning, mdArrayFrozenEventReason,
+			fmt.Sprintf("md array %s on node %s is frozen (%s reads frozen): md starts no rebuild and fresh partitions do not join until it is unfrozen", mdDevice.Name, n.nodeID, syncActionPath))
+	case !frozen && wasFrozen:
+		csilog.LogInfoS(ctx, "md array is no longer frozen", "mdDevice", mdDevice.Name)
+	default:
+		// Frozen did not change: nothing to report.
 	}
 
 	err = n.k8sClient.UpdateVolumeNodeLabels(ctx, volumeCR)

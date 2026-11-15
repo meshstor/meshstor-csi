@@ -48,12 +48,15 @@ const (
 
 // Sync actions (sync_action sysfs, DeviceInfo.MDAction) the driver tells
 // apart, from https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c
-// (action_name[]): idle, and a recovery, which rebuilds the members that are
-// not in_sync and is the one action mdadm pauses around a pin. The others
-// (resync, check, repair, reshape, frozen) are only ever read as "not idle".
+// (action_name[]): idle; a recovery, which rebuilds the members that are not
+// in_sync and is the one action mdadm pauses around a pin; and frozen, which
+// NodeGetVolumeStats shows in the msvol's mdState. The others (resync, check,
+// repair, reshape) are only ever read as "not idle", and so is frozen
+// everywhere else.
 const (
 	MDActionIdle    = "idle"
 	MDActionRecover = "recover"
+	MDActionFrozen  = "frozen"
 )
 
 // HasMemberStateFlag checks if a comma-separated member state string contains
