@@ -220,6 +220,8 @@ func Stop(ctx context.Context, deviceName string) error {
 // The new member may be a non-member: the fork mdadm adds it, marks the old
 // member want_replacement and pins the new one into the old member's slot
 // inside one freeze, so it never sits in the array as an idle spare.
+// The caller holds the volume lock: NodeGetVolumeStats reads a freeze
+// without it as one a killed mdadm left behind.
 func ReplaceMember(ctx context.Context, deviceName string, oldMemberName string, newMemberName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
 	oldMemberPath := filepath.Join("/dev", oldMemberName)
@@ -280,6 +282,8 @@ var ErrGrowResyncInProgress = errors.New("mdadm grow failed: array is resyncing"
 // Returns ErrGrowResyncInProgress if the array is currently performing
 // resync/recovery (EBUSY from kernel). The caller should retry after the
 // sync completes.
+// The caller holds the volume lock: NodeGetVolumeStats reads a freeze
+// without it as one a killed mdadm left behind.
 func Grow(ctx context.Context, deviceName string) error {
 	mdDevicePath := filepath.Join("/dev", deviceName)
 	commandArgs := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", "--grow", mdDevicePath, "--size=max"}
@@ -303,6 +307,8 @@ func Grow(ctx context.Context, deviceName string) error {
 // into that raid role via `--add --slot N`; mdadm fails closed if the slot is
 // occupied or out of range. slot == -1 lets the kernel pick the lowest free
 // slot (the legacy behavior, byte-for-byte unchanged argv).
+// The caller holds the volume lock: NodeGetVolumeStats reads a freeze
+// without it as one a killed mdadm left behind.
 //
 //nolint:revive // yes, reAdd is control flag
 func AddMember(ctx context.Context, deviceName string, partitionPath string, reAdd bool, slot int) error {
