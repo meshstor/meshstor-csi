@@ -40,10 +40,7 @@ LABEL="md_no_udev_end"
 EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger
-
-On Ubuntu, then rebuild the initramfs, which keeps its own copy of the rule:
-
-sudo update-initramfs -u
+grep -q Ubuntu /etc/os-release && sudo update-initramfs -u
 
 It is critical for self-healing capability.
 
