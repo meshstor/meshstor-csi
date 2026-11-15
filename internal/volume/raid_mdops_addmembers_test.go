@@ -932,3 +932,42 @@ func TestAddPartitionsToMDDevice_ReAddCountsForTheFreshPinsAfterIt(t *testing.T)
 		t.Fatalf("adds = %+v, want %+v (the re-add is the column's one sync this call)", fixture.adds, want)
 	}
 }
+
+// TestAddPartitionsToMDDevice_LeavesAPartitionTooSmallForTheArrayOut: after
+// NodeStageVolume assembles a degraded md array, a fresh partition carved
+// before the array grew is refused by mdadm, and returning that refusal
+// failed NodeStageVolume on every retry. Such a partition is left out; a
+// right-sized one is pinned, and its refusal still fails the call.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_LeavesAPartitionTooSmallForTheArrayOut(t *testing.T) {
+	pinned := []addCall{{path: "/dev/nvme1n1p1", reAdd: false, slot: 1}}
+	cases := []struct {
+		name          string
+		partitionSize uint64
+		addErr        error
+		want          []addCall
+		wantErr       bool
+	}{
+		{name: "too small", partitionSize: 1073741824, addErr: errors.New("not large enough to join array"), want: nil}, //nolint:err113 // test-only sentinel
+		{name: "right-sized", partitionSize: 2147483648, want: pinned},
+		{name: "right-sized but refused", partitionSize: 2147483648, addErr: errors.New("busy"), want: pinned, wantErr: true}, //nolint:err113 // test-only sentinel
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fresh := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1SpareUUID, NVMEoFQualifiedName: addTestOtherRemoteNQN, Size: testCase.partitionSize}
+			view := holedColumnView(addTestRemoteNQN, fresh)
+			view[0].Size = 2145386496
+			fixture := patchSeat(t, view, nil, nil)
+			fixture.addErr = testCase.addErr
+
+			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 2, nil, []blkid.DeviceInfo{fresh})
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("AddPartitionsToMDDevice() error = %v, wantErr %v", err, testCase.wantErr)
+			}
+			if !slices.Equal(fixture.adds, testCase.want) {
+				t.Fatalf("adds = %+v, want %+v (a partition too small for the array is left out)", fixture.adds, testCase.want)
+			}
+		})
+	}
+}

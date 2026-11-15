@@ -346,6 +346,16 @@ func AddPartitionsToMDDevice(
 
 			continue
 		}
+		// mdadm refuses a partition smaller than the array's members, and
+		// NodeStage fails when this call does: such a partition, carved
+		// before the array grew, is left out, so NodeStage goes on with the
+		// array degraded. A size that did not read (0) leaves it to mdadm.
+		if live.Size > 0 && live.Size*uint64(stripeWidth) < mdDevice.Size { //nolint:gosec // stripeWidth >= yy >= 1 here
+			csilog.LogWarningS(ctx, "not joining: the fresh copy is smaller than the array's members",
+				"partition", niceName, "column", yy, "partitionSize", live.Size, "mdDevice", mdDeviceName, "mdDeviceSize", mdDevice.Size, "stripeWidth", stripeWidth)
+
+			continue
+		}
 		busy[slot] = true
 		err = mdraid.AddMember(ctx, mdDeviceName, partitionPath, false, slot)
 		if err != nil && stale {
