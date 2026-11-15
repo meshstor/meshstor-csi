@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -1707,7 +1708,9 @@ func TestInitiateRetireOrphan_NeverRetiresHostOrphanToDeleting(t *testing.T) {
 	// The host orphan has no on-disk partition, so revival cannot proceed. It
 	// must still never be retired to Deleting (the data-safety invariant): the
 	// host's entry is reused, not deleted. Such an orphan is left to the
-	// member-missing timeout, not retired here.
+	// member-missing timeout, not retired here. The one host orphan that is
+	// retired is a fresh partition on disk that is smaller than the array and
+	// so can never join.
 	retiredToDeleting := false
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)
@@ -3059,6 +3062,98 @@ func TestReviveHostLocalOrphan_LeavesAFreshOrphanToTheJoin(t *testing.T) {
 	}
 	if calls.zeroed != 0 || calls.added != 0 || len(calls.updates) != 0 {
 		t.Fatalf("expected no zeroing, add or write, got zeroed=%d added=%d updates=%v", calls.zeroed, calls.added, calls.updates)
+	}
+}
+
+// patchOrphanPartitionSize makes the host orphan's on-disk partition report
+// size bytes. Called after patchReviveCalls, whose partition list it replaces;
+// the cleanups unwind in reverse order.
+func patchOrphanPartitionSize(t *testing.T, size uint64) {
+	t.Helper()
+	patches := gomonkey.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{
+				{Name: "nvme2n1p3", ParentName: testDevice2n1, PartitionUUID: testHostOrphanUUID, Size: size},
+			}, nil
+		})
+	t.Cleanup(patches.Reset)
+}
+
+// A resize during a relocation grows the array while the new owner's local
+// partition still zeroes at the old size. Once zeroed it can never join: the
+// kernel refuses a member smaller than the array. A fresh orphan too small for
+// the array is retired so the next NodeStage carves one at the current size;
+// one that fits, one whose size did not read, one still holding data and one
+// at replicaCount 1 keep their paths, and a young Created entry is not reached.
+//
+//nolint:paralleltest,funlen // gomonkey patches global functions; one table of the orphan's paths
+func TestReviveHostLocalOrphan_RetiresAFreshOrphanTooSmallForTheArray(t *testing.T) {
+	retired := []string{testHostOrphanUUID + "=" + k8s.StateDeleting}
+	revived := []string{testHostOrphanUUID + "=" + k8s.StateCreated}
+	cases := []struct {
+		name          string
+		adjust        func(volumeCR *meshstorv1.MeshStorVolume)
+		partitionSize uint64
+		reading       blkid.MDSuperblock
+		wantActed     bool
+		wantUpdates   []string
+		wantZeroed    int
+		wantAdded     int
+	}{
+		{name: "missing, too small", partitionSize: 1073741824, wantActed: true, wantUpdates: retired},
+		{
+			name: "stale created, too small",
+			adjust: func(volumeCR *meshstorv1.MeshStorVolume) {
+				volumeCR.Spec.MemberMissingTimeout = 60
+				volumeCR.Status.Partitions[2].State = k8s.StateCreated
+				volumeCR.Status.Partitions[2].UpdatedAt = &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
+			},
+			partitionSize: 1073741824, wantActed: true, wantUpdates: retired,
+		},
+		{name: "fits", partitionSize: 2145386496},
+		{name: "size unread", partitionSize: 0},
+		{
+			name: "unripe created",
+			adjust: func(volumeCR *meshstorv1.MeshStorVolume) {
+				volumeCR.Spec.MemberMissingTimeout = 900
+				volumeCR.Status.Partitions[2].State = k8s.StateCreated
+				volumeCR.Status.Partitions[2].UpdatedAt = &metav1.Time{Time: time.Now()}
+			},
+			partitionSize: 1073741824,
+		},
+		{name: "data-bearing", partitionSize: 1073741824, reading: dataBearingOrphan, wantActed: true, wantUpdates: revived, wantZeroed: 1, wantAdded: 1},
+		{
+			name:          "replicaCount 1",
+			adjust:        func(volumeCR *meshstorv1.MeshStorVolume) { volumeCR.Spec.ReplicaCount = 1 },
+			partitionSize: 1073741824, wantActed: true, wantUpdates: revived, wantZeroed: 1, wantAdded: 1,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			k8sClient := &k8s.Client{}
+			volumeCR, mdDevice, deviceByName := reviveScenario(1)
+			mdDevice.Size = 2145386496
+			if testCase.adjust != nil {
+				testCase.adjust(volumeCR)
+			}
+			calls := patchReviveCalls(t, k8sClient, nil, nil)
+			patchOrphanPartitionSize(t, testCase.partitionSize)
+			patchOrphanReading(t, testCase.reading)
+
+			acted, err := reviveHostLocalOrphan(context.Background(), k8sClient, volumeCR, mdDevice, deviceByName, volumeCR.Status.NodeName)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if acted != testCase.wantActed {
+				t.Fatalf("acted = %v, want %v", acted, testCase.wantActed)
+			}
+			if !slices.Equal(calls.updates, testCase.wantUpdates) {
+				t.Fatalf("updates = %v, want %v", calls.updates, testCase.wantUpdates)
+			}
+			if calls.zeroed != testCase.wantZeroed || calls.added != testCase.wantAdded {
+				t.Fatalf("zeroed=%d added=%d, want zeroed=%d added=%d", calls.zeroed, calls.added, testCase.wantZeroed, testCase.wantAdded)
+			}
+		})
 	}
 }
 

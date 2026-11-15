@@ -1280,8 +1280,10 @@ func findRevivableHostOrphan(
 // pinned once the column has room or, from replicaCount 2, by a slot-targeted
 // --replace --with, which keeps the old member until the new copy is in_sync.
 // From replicaCount 2 an orphan that is already fresh belongs to the join, so
-// it is neither zeroed nor written here; at replicaCount 1 the join pins such
-// a copy earlier in the Probe, and the revive takes the one it did not seat.
+// it is neither zeroed nor written here, unless it is smaller than the array:
+// it can never join, so it is retired (StateDeleting) instead. At
+// replicaCount 1 the join pins such a copy earlier in the Probe, and the
+// revive takes the one it did not seat.
 //
 // Data safety: the array holds its full in-sync complement (caller's gate), so the
 // orphan is surplus and zeroing it cannot lose data; redundancy never drops below
@@ -1295,6 +1297,8 @@ func findRevivableHostOrphan(
 // zeroing every Probe and block orphan retirement and fail-remove. In that case
 // (false, nil) lets the dispatcher go on, and a refused rc=1 pin is retried on
 // later Probes without blocking fail-remove.
+//
+//nolint:funlen // one guarded decision per orphan: find, hold, retire, leave to the join, or zero and pin
 func reviveHostLocalOrphan(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -1338,6 +1342,21 @@ func reviveHostLocalOrphan(
 
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.Name)
 	if volumeCR.Spec.ReplicaCount >= 2 && isJoinableFreshPartition(ctx, localNodeID, mdDeviceUUID, mdDevice, *device) {
+		// The kernel and mdadm refuse a member smaller than the array, so a
+		// fresh partition carved before the array grew can never join: the
+		// join skips it on every Probe and nothing grows it. It holds no data
+		// (no array membership, no holder, a blank or spare-role superblock)
+		// and the array holds its full in-sync complement, so it is retired;
+		// the next NodeStage on this node carves one at the current size. A
+		// size that did not read (0) leaves it to the join.
+		stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
+		if device.Size > 0 && device.Size*uint64(stripeWidth) < mdDevice.Size {
+			csilog.LogWarningS(ctx, "retiring the local partition: it is smaller than the array's members and can never join",
+				"partition", nvmeof.NicePartitionName(*device, localNodeID), "partitionSize", device.Size,
+				"mdDevice", mdDevice.Name, "mdDeviceSize", mdDevice.Size, "stripeWidth", stripeWidth)
+
+			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, orphan.PartitionUUID, k8s.StateDeleting)
+		}
 		csilog.LogInfoS(ctx, "leaving the orphan to the join step: it is already a fresh partition",
 			"partition", nvmeof.NicePartitionName(*device, localNodeID))
 
@@ -1393,7 +1412,8 @@ func zeroAndPinPartition(ctx context.Context, localNodeID, mdDeviceName, mdDevic
 // volumeCR.Status.Partitions with no kernel member — once the array is fully
 // synced. It branches by node: a remote orphan is retired (StateDeleting), while
 // an orphan on the workload host is revived in place (reviveHostLocalOrphan) to
-// re-establish locality after a round-trip migration. Such orphans arise when a
+// re-establish locality after a round-trip migration; only a fresh host orphan
+// smaller than the array, which can never join, is retired. Such orphans arise when a
 // workload migrates between nodes and the new local partition auto-fills the slot
 // of the disconnected previous host, leaving the old CR entry with no kernel
 // representation.
