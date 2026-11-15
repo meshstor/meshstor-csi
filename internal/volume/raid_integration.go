@@ -42,8 +42,8 @@ func AddImportedPartitions(
 	}
 
 	healthyMDDevices, unhealthyMDDevices := ClassifyMDDevices(ctx, devices)
-	assembleMDDevices := IntegrateNonEmptyPartitions(ctx, nonEmptyPartitions, localNodeID, volumeCRs, healthyMDDevices, unhealthyMDDevices)
-	IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
+	assembleMDDevices := IntegrateNonEmptyPartitions(ctx, volumeLock, nonEmptyPartitions, localNodeID, volumeCRs, healthyMDDevices, unhealthyMDDevices)
+	IntegrateEmptyPartitions(ctx, volumeLock, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
 
 	for volumeID, partitions := range assembleMDDevices {
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeID)
@@ -132,6 +132,7 @@ func ClassifyMDDevices(ctx context.Context, devices []blkid.DeviceInfo) (map[str
 //nolint:funlen // one routing decision per partition: no array, full array, stale start, re-add
 func IntegrateNonEmptyPartitions(
 	ctx context.Context,
+	volumeLock *volumelock.Map,
 	nonEmptyPartitions []blkid.DeviceInfo,
 	localNodeID string,
 	volumeCRs []meshstorv1.MeshStorVolume,
@@ -190,7 +191,13 @@ func IntegrateNonEmptyPartitions(
 
 			continue
 		}
+		err = volumeLock.Lock(volumeCR.GetName())
+		if err != nil {
+			csilog.LogInfoS(volCtx, "volume is locked by a lifecycle call, skipping re-add this tick", "partition", nvmeof.NicePartitionName(partition, localNodeID))
+			continue
+		}
 		err = ReAddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, []blkid.DeviceInfo{partition})
+		volumeLock.Unlock(volumeCR.GetName())
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
@@ -255,6 +262,7 @@ func runningArrayIsBehind(ctx context.Context, candidate *blkid.DeviceInfo, mdDe
 //nolint:funlen // cohesive routing: classify each partition then serialize the per-MD heal
 func IntegrateEmptyPartitions(
 	ctx context.Context,
+	volumeLock *volumelock.Map,
 	emptyPartitions []blkid.DeviceInfo,
 	localNodeID string,
 	volumeCRs []meshstorv1.MeshStorVolume,
@@ -298,9 +306,15 @@ func IntegrateEmptyPartitions(
 		volumeCR := group.volumeCR
 		mdDevice := group.mdDevice
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.GetName())
+		err := volumeLock.Lock(volumeCR.GetName())
+		if err != nil {
+			csilog.LogInfoS(volCtx, "volume is locked by a lifecycle call, skipping fresh partitions this tick", "mdDevice", mdDevice.Name)
+			continue
+		}
 		if mdraid.HasAllMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 			// Pinned adds only: a full column leaves the partition to a `--replace OLD --with NEW`.
-			err := AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, volumeCR.Spec.ReplicaCount, nil, group.spares)
+			err = AddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, volumeCR.Spec.ReplicaCount, nil, group.spares)
+			volumeLock.Unlock(volumeCR.GetName())
 			if err != nil {
 				csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "mdDevice", mdDevice.Name)
 			}
@@ -308,7 +322,8 @@ func IntegrateEmptyPartitions(
 			continue
 		}
 
-		err := addFreshSpareSerialized(volCtx, localNodeID, mdDevice, group.spares, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth)
+		err = addFreshSpareSerialized(volCtx, localNodeID, mdDevice, group.spares, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth)
+		volumeLock.Unlock(volumeCR.GetName())
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to add fresh spare to MD device", "mdDevice", mdDevice.Name)
 			continue

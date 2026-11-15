@@ -115,3 +115,88 @@ func TestAddImportedPartitionsReleasesTheLockAfterAssembly(t *testing.T) {
 		})
 	}
 }
+
+// The reconcile pass re-adds a reconnected remote partition only under the
+// volume lock: its mdadm freezes the md array, and NodeGetVolumeStats reads a
+// freeze under the volume lock as the lock holder's own. A volume locked by a
+// lifecycle call is skipped this tick.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestIntegrateNonEmptyPartitionsReAddsOnlyUnderTheVolumeLock(t *testing.T) {
+	volumeCR := mirrorVolumeCR()
+	added := patchIntegration(t)
+	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: memberWithEvents(100), uuidB: memberWithEvents(100)})
+	volumeLock := &volumelock.Map{}
+
+	if volumeLock.Lock(volumeCR.Name) != nil {
+		t.Fatal("cannot lock the volume")
+	}
+	assemble := integrateReconnectedRemote(volumeLock, volumeCR)
+	if len(*added) != 0 || len(assemble) != 0 {
+		t.Fatalf("locked volume: added = %+v, assemble = %v, want both untouched", *added, assemble)
+	}
+
+	volumeLock.Unlock(volumeCR.Name)
+	integrateReconnectedRemote(volumeLock, volumeCR)
+	if len(*added) != 1 {
+		t.Fatalf("unlocked volume: added = %+v, want the reconnected remote", *added)
+	}
+	if volumeLock.IsLocked(volumeCR.Name) {
+		t.Fatal("the volume lock is still held after the re-add")
+	}
+}
+
+// Fresh remote partitions join under the volume lock on both routes, the
+// pinned add into a full md array and the serialized heal of a missing
+// member, and a volume locked by a lifecycle call is skipped this tick.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestIntegrateEmptyPartitionsAddsOnlyUnderTheVolumeLock(t *testing.T) {
+	routes := map[string]map[string]string{
+		"full md array":        {"nvme0n1p1": "in_sync", "nvme2n1p1": "in_sync"},
+		"md array missing one": {"nvme0n1p1": "in_sync"},
+	}
+	for route, members := range routes {
+		t.Run(route, func(t *testing.T) {
+			volumeCR := mirrorVolumeCR()
+			mdDevice := healthyMDDevice()
+			mdDevice.MDMembers = members
+			adds := 0
+			patches := gomonkey.ApplyFunc(AddPartitionsToMDDevice,
+				func(context.Context, string, string, string, int, []blkid.DeviceInfo, []blkid.DeviceInfo) error {
+					adds++
+
+					return nil
+				})
+			patches.ApplyFunc(addFreshSpareSerialized,
+				func(context.Context, string, blkid.DeviceInfo, []blkid.DeviceInfo, int, int) error {
+					adds++
+
+					return nil
+				})
+			t.Cleanup(patches.Reset)
+			volumeLock := &volumelock.Map{}
+			integrate := func() {
+				IntegrateEmptyPartitions(context.Background(), volumeLock, []blkid.DeviceInfo{reconnectedRemote()}, "node-this",
+					[]meshstorv1.MeshStorVolume{*volumeCR}, map[string]blkid.DeviceInfo{mdDevice.MDUUID: mdDevice})
+			}
+
+			if volumeLock.Lock(volumeCR.Name) != nil {
+				t.Fatal("cannot lock the volume")
+			}
+			integrate()
+			if adds != 0 {
+				t.Fatalf("locked volume: %d adds, want none", adds)
+			}
+
+			volumeLock.Unlock(volumeCR.Name)
+			integrate()
+			if adds != 1 {
+				t.Fatalf("unlocked volume: %d adds, want one", adds)
+			}
+			if volumeLock.IsLocked(volumeCR.Name) {
+				t.Fatal("the volume lock is still held after the add")
+			}
+		})
+	}
+}

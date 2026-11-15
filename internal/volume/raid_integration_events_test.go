@@ -12,6 +12,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -47,10 +48,10 @@ func patchIntegration(t *testing.T) *[]blkid.DeviceInfo {
 	return added
 }
 
-func integrateReconnectedRemote(volumeCR *meshstorv1.MeshStorVolume) map[string][]blkid.DeviceInfo {
+func integrateReconnectedRemote(volumeLock *volumelock.Map, volumeCR *meshstorv1.MeshStorVolume) map[string][]blkid.DeviceInfo {
 	healthy := map[string]blkid.DeviceInfo{healthyMDDevice().MDUUID: healthyMDDevice()}
 
-	return IntegrateNonEmptyPartitions(context.Background(), []blkid.DeviceInfo{reconnectedRemote()}, "node-this",
+	return IntegrateNonEmptyPartitions(context.Background(), volumeLock, []blkid.DeviceInfo{reconnectedRemote()}, "node-this",
 		[]meshstorv1.MeshStorVolume{*volumeCR}, healthy, nil)
 }
 
@@ -65,7 +66,7 @@ func TestIntegrateNonEmptyPartitionsReAddsAMemberAtOrBehindTheArray(t *testing.T
 			added := patchIntegration(t)
 			patchExamine(t, map[string]blkid.MDSuperblock{uuidA: memberWithEvents(100), uuidB: memberWithEvents(events)})
 
-			assemble := integrateReconnectedRemote(volumeCR)
+			assemble := integrateReconnectedRemote(&volumelock.Map{}, volumeCR)
 			if len(*added) != 1 || (*added)[0].PartitionUUID != uuidB {
 				t.Fatalf("added = %+v, want the reconnected remote", *added)
 			}
@@ -87,7 +88,7 @@ func TestIntegrateNonEmptyPartitionsQueuesAFresherMemberForGatedReassembly(t *te
 	added := patchIntegration(t)
 	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: memberWithEvents(100), uuidB: memberWithEvents(105)})
 
-	assemble := integrateReconnectedRemote(volumeCR)
+	assemble := integrateReconnectedRemote(&volumelock.Map{}, volumeCR)
 	if len(*added) != 0 {
 		t.Fatalf("added = %+v, want no re-add into the stale array", *added)
 	}
@@ -107,7 +108,7 @@ func TestIntegrateNonEmptyPartitionsLeavesAMountedArrayBehindAFresherMember(t *t
 	stageHealthyMDDevice(t)
 	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: memberWithEvents(100), uuidB: memberWithEvents(105)})
 
-	assemble := integrateReconnectedRemote(volumeCR)
+	assemble := integrateReconnectedRemote(&volumelock.Map{}, volumeCR)
 	if len(*added) != 0 || len(assemble) != 0 {
 		t.Fatalf("added = %+v, assemble = %v, want both untouched", *added, assemble)
 	}
@@ -130,7 +131,7 @@ func TestIntegrateNonEmptyPartitionsSkipsWhenEventsAreUnreadable(t *testing.T) {
 			added := patchIntegration(t)
 			patchExamine(t, readings)
 
-			assemble := integrateReconnectedRemote(volumeCR)
+			assemble := integrateReconnectedRemote(&volumelock.Map{}, volumeCR)
 			if len(*added) != 0 || len(assemble) != 0 {
 				t.Fatalf("added = %+v, assemble = %v, want both untouched", *added, assemble)
 			}

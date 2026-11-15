@@ -150,7 +150,7 @@ func TestIntegrateEmptyPartitions_BatchesFreshPartitionsForFullArray(t *testing.
 		})
 	t.Cleanup(patches.Reset)
 
-	volume.IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
+	volume.IntegrateEmptyPartitions(ctx, &volumelock.Map{}, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
 
 	// Both fresh partitions for the same MD device collapse into one add call.
 	if addCalls != 1 {
@@ -228,7 +228,7 @@ func TestIntegrateEmptyPartitions_SkipsPartitionNotInVolumeCR(t *testing.T) { //
 		})
 	t.Cleanup(patches.Reset)
 
-	volume.IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
+	volume.IntegrateEmptyPartitions(ctx, &volumelock.Map{}, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
 
 	if addCalled {
 		t.Fatal("expected AddPartitionsToMDDevice to NOT be called for a partition absent from the volume CR")
@@ -295,7 +295,7 @@ func TestIntegrateEmptyPartitions_SelfHealsAfterPhaseFlip(t *testing.T) { //noli
 		})
 	t.Cleanup(patches.Reset)
 
-	volume.IntegrateEmptyPartitions(ctx, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
+	volume.IntegrateEmptyPartitions(ctx, &volumelock.Map{}, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
 
 	if len(addedPartitions) != 1 {
 		t.Fatalf("expected 1 partition added (self-heal), got %d", len(addedPartitions))
