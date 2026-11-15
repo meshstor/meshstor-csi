@@ -450,19 +450,34 @@ func ProcessMDDevice(
 		// (it also transitions the CR state to StateDeleting). A member whose
 		// identity is unreadable is named through its entry (entryUUIDForMember).
 		replacedPartitionUUIDs := getReplacedPartitionUUIDs(volumeCR, crAssociated)
-		for memberName := range membersToRemove {
+		// The owner ranks the survivors above a faulty member before removing it,
+		// so a second fault cannot leave the CR ranking both equally. A failed
+		// rank write keeps the member, so the next pass retries.
+		rankPending := crAssociated
+		var rankErr error
+		for memberName, memberState := range membersToRemove {
 			partition, _ := volumeid.FindPartitionByDeviceName(ctx, memberName)
 			if partition != nil && replacedPartitionUUIDs[entryUUIDForMember(&volumeCR, device, deviceByName, *partition)] {
+				continue
+			}
+			niceName := memberName
+			if partition != nil {
+				niceName = nvmeof.NicePartitionName(*partition, nodeID)
+			}
+			if rankPending && mdraid.IsMemberFaulty(memberState) {
+				rankErr = k8sClient.BumpObservedGenerations(ctx, volumeCR.Name, nodeID, device.Name, true)
+				rankPending = false
+			}
+			if rankErr != nil && mdraid.IsMemberFaulty(memberState) {
+				csilog.LogWarningS(ctx, "deferring the faulty member's removal: generation bump failed",
+					"mdDeviceName", device.Name, "member", niceName, "error", rankErr.Error())
+
 				continue
 			}
 			if mountPath != "" {
 				WriteFakeFile(ctx, mountPath)
 			}
 			err = mdraid.RemoveMember(ctx, device.Name, memberName)
-			niceName := memberName
-			if partition != nil {
-				niceName = nvmeof.NicePartitionName(*partition, nodeID)
-			}
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to remove faulty MD device member", "mdDeviceName", device.Name, "member", niceName)
 			} else {

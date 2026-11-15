@@ -50,6 +50,8 @@ func TestProcessMDDevice_LeavesAFaultyUnidentifiedReplacedMemberForCompletion(t 
 	patches.ApplyFunc(volume.PodMountPaths, func(_ string) ([]string, error) { return nil, nil })
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{unidentified}, nil })
 	var removed []string
+	// The plain faulty member of the control is ranked before its --remove.
+	patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations", func(_ context.Context, _ string, _ string, _ string, _ bool) error { return nil })
 	patches.ApplyFunc(mdraid.RemoveMember, func(_ context.Context, _ string, member string) error {
 		removed = append(removed, member)
 
@@ -111,6 +113,8 @@ func TestProcessMDDevice_LeavesAnUnpositionedFaultyUnidentifiedReplacedMemberFor
 	patches.ApplyFunc(volume.PodMountPaths, func(_ string) ([]string, error) { return nil, nil })
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{unidentified}, nil })
 	var removed []string
+	// The plain faulty member of the control is ranked before its --remove.
+	patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations", func(_ context.Context, _ string, _ string, _ string, _ bool) error { return nil })
 	patches.ApplyFunc(mdraid.RemoveMember, func(_ context.Context, _ string, member string) error {
 		removed = append(removed, member)
 
