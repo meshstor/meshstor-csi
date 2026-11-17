@@ -366,6 +366,12 @@ func (d *controllerServer) ListSnapshots(ctx context.Context, req *csi.ListSnaps
 	return nil, status.Error(codes.Unimplemented, "ListSnapshots not supported")
 }
 
+// minPartitionGrowthBytes is the smallest step a resize grows each partition
+// by. mdadm reserves up to 129 MiB at the start of each member (its data
+// offset), and an older partition within that of the new size passes the size
+// check yet is refused by mdadm.
+const minPartitionGrowthBytes int64 = 256 << 20
+
 // ControllerExpandVolume expand a volume.
 func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.ControllerExpandVolumeRequest) (*csi.ControllerExpandVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
@@ -398,18 +404,18 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	alignedPartitionSize := k8s.AlignToMiB(requiredBytes / int64(stripeWidth))
 	alignedCapacityBytes := alignedPartitionSize * int64(stripeWidth)
 
-	if alignedCapacityBytes < volumeCR.Spec.Capacity.Value() {
-		csilog.LogErrorS(ctx, nil, "volume shrinking is not supported")
-		return nil, status.Error(codes.InvalidArgument, "Volume shrinking is not supported")
-	}
-
-	// idempotent: already at or above requested size
+	// idempotent: already at or above requested size, which also answers a
+	// smaller request: nothing ever shrinks
 	if alignedCapacityBytes <= volumeCR.Spec.Capacity.Value() {
 		return &csi.ControllerExpandVolumeResponse{
 			CapacityBytes:         volumeCR.Spec.Capacity.Value(),
 			NodeExpansionRequired: true,
 		}, nil
 	}
+	// A small request grows by the minimum step instead; a retry of it finds
+	// the volume already grown and returns above.
+	alignedPartitionSize = max(alignedPartitionSize, k8s.PartitionSizeBytes(volumeCR.Spec.Capacity.Value(), stripeWidth)+minPartitionGrowthBytes)
+	alignedCapacityBytes = alignedPartitionSize * int64(stripeWidth)
 
 	// Pre-flight: verify enough nodes can host a full new-size partition per the
 	// recreation worst case. In-place tail-grow is not guaranteed (no contiguous
@@ -435,6 +441,7 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	}
 	csilog.LogInfoS(ctx, "updated volume capacity for expansion",
 		"volumeID", req.GetVolumeId(),
+		"requiredBytes", requiredBytes,
 		"newCapacityBytes", alignedCapacityBytes,
 	)
 

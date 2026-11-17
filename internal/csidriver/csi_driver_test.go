@@ -889,15 +889,15 @@ func deviceCR(name, node, freeSpace string) *meshstorv1.MeshStorNodeDevice {
 	}
 }
 
-// expandableVolume builds a Synced volume CR owned by ownerNode.
-func expandableVolume(name, ownerNode string, capacityBytes int64, replicaCount, stripeWidth int, sectorSize uint16) *meshstorv1.MeshStorVolume {
+// expandableVolume builds a Synced replicaCount-2 volume CR owned by ownerNode.
+func expandableVolume(name, ownerNode string, capacityBytes int64, stripeWidth int) *meshstorv1.MeshStorVolume {
 	return &meshstorv1.MeshStorVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: meshstorv1.MeshStorVolumeSpec{
 			Capacity:     *resource.NewQuantity(capacityBytes, resource.BinarySI),
-			ReplicaCount: replicaCount,
+			ReplicaCount: 2,
 			StripeWidth:  stripeWidth,
-			SectorSize:   sectorSize,
+			SectorSize:   testSectorSize,
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			NodeName: ownerNode,
@@ -923,7 +923,7 @@ func expandStripeWidthUnsupported(err error) bool {
 func TestControllerExpandVolume_RequiresFullPerPartitionSize(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	vol := expandableVolume("vol-tight", "ms-01-01", 1<<30, 2, 2, testSectorSize)
+	vol := expandableVolume("vol-tight", "ms-01-01", 1<<30, 2)
 	controller := newControllerWithObjects(t,
 		vol,
 		deviceCR("ms-01-01-a", "ms-01-01", "768Mi"),
@@ -952,7 +952,7 @@ func TestControllerExpandVolume_RequiresFullPerPartitionSize(t *testing.T) {
 func TestControllerExpandVolume_AllRemoteOwnerExpands(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	vol := expandableVolume("vol-allremote", "ms-01-02", 1<<30, 2, 2, testSectorSize)
+	vol := expandableVolume("vol-allremote", "ms-01-02", 1<<30, 2)
 	controller := newControllerWithObjects(t,
 		vol,
 		deviceCR("ms-01-02-a", "ms-01-02", "100Gi"), // owner: only one drive
@@ -974,6 +974,80 @@ func TestControllerExpandVolume_AllRemoteOwnerExpands(t *testing.T) {
 	}
 	if resp.GetCapacityBytes() != 2<<30 {
 		t.Fatalf("CapacityBytes=%d, want %d", resp.GetCapacityBytes(), int64(2<<30))
+	}
+}
+
+// expandRequest asks ControllerExpandVolume to grow volumeID to requiredBytes.
+func expandRequest(volumeID string, requiredBytes int64) *csi.ControllerExpandVolumeRequest {
+	return &csi.ControllerExpandVolumeRequest{VolumeId: volumeID, CapacityRange: &csi.CapacityRange{RequiredBytes: requiredBytes}}
+}
+
+// A partition carved at the old size is inside mdadm's data offset (up to
+// 129 MiB) of a member grown by less than that: it passes the size check and
+// mdadm refuses it. A resize therefore grows each partition by at least
+// 256 MiB, and a larger request is left as it is.
+func TestControllerExpandVolume_GrowsEachPartitionByAtLeast256MiB(t *testing.T) {
+	t.Parallel()
+	const mebibyte = int64(1) << 20
+	testCases := []struct {
+		name          string
+		requiredBytes int64
+		wantBytes     int64
+	}{
+		{name: "1Mi step", requiredBytes: 2049 * mebibyte, wantBytes: 2304 * mebibyte},
+		{name: "255Mi step", requiredBytes: 2303 * mebibyte, wantBytes: 2304 * mebibyte},
+		{name: "256Mi step", requiredBytes: 2304 * mebibyte, wantBytes: 2304 * mebibyte},
+		{name: "1Gi step", requiredBytes: 3072 * mebibyte, wantBytes: 3072 * mebibyte},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			controller := newControllerWithObjects(t,
+				expandableVolume("vol-step", "ms-01-01", 2048*mebibyte, 1),
+				deviceCR("ms-01-01-a", "ms-01-01", "100Gi"),
+				deviceCR("ms-01-02-a", "ms-01-02", "100Gi"),
+			)
+
+			resp, err := controller.ControllerExpandVolume(ctx, expandRequest("vol-step", testCase.requiredBytes))
+			if err != nil {
+				t.Fatalf("ControllerExpandVolume: %v", err)
+			}
+			if resp.GetCapacityBytes() != testCase.wantBytes {
+				t.Fatalf("CapacityBytes = %d, want %d", resp.GetCapacityBytes(), testCase.wantBytes)
+			}
+			volumeCR, err := controller.k8sClient.GetVolume(ctx, "vol-step")
+			if err != nil {
+				t.Fatalf("GetVolume: %v", err)
+			}
+			if volumeCR.Spec.Capacity.Value() != testCase.wantBytes {
+				t.Fatalf("msvol capacity = %d, want %d", volumeCR.Spec.Capacity.Value(), testCase.wantBytes)
+			}
+		})
+	}
+}
+
+// The external resizer retries a call whose answer it lost. A retry of a
+// small request finds the volume already grown past it and must not grow it
+// by another step.
+func TestControllerExpandVolume_RetriedSmallRequestDoesNotGrowAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const mebibyte = int64(1) << 20
+	controller := newControllerWithObjects(t,
+		expandableVolume("vol-retry", "ms-01-01", 2048*mebibyte, 1),
+		deviceCR("ms-01-01-a", "ms-01-01", "100Gi"),
+		deviceCR("ms-01-02-a", "ms-01-02", "100Gi"),
+	)
+
+	for range 2 {
+		resp, err := controller.ControllerExpandVolume(ctx, expandRequest("vol-retry", 2049*mebibyte))
+		if err != nil {
+			t.Fatalf("ControllerExpandVolume: %v", err)
+		}
+		if resp.GetCapacityBytes() != 2304*mebibyte {
+			t.Fatalf("CapacityBytes = %d, want %d", resp.GetCapacityBytes(), 2304*mebibyte)
+		}
 	}
 }
 
