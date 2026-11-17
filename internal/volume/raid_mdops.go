@@ -639,6 +639,9 @@ func addFreshSpareSerialized(
 		return nil
 	}
 
+	// The spares were picked from an earlier scan: read a fresh one, so each
+	// name mdadm writes onto is checked against what it resolves to now.
+	devicecache.Invalidate(ctx)
 	deviceByName, err := deviceInfoByName(ctx)
 	if err != nil {
 		return err
@@ -698,6 +701,14 @@ func addFreshSpareSerialized(
 				csilog.LogWarningS(ctx, "not joining: the fresh copy is smaller than the array's members",
 					"partition", nvmeof.NicePartitionName(spare, localNodeID), "column", wantYY, "partitionSize", spare.Size,
 					"mdDevice", mdDevice.Name, "mdDeviceSize", mdDevice.Size, "stripeWidth", stripeWidth)
+
+				continue
+			}
+			// mdadm's add writes a superblock onto whatever the name resolves to now.
+			live, seen := deviceByName[spare.Name]
+			if !seen || live.PartitionUUID == "" || live.PartitionUUID != spare.PartitionUUID {
+				csilog.LogWarningS(ctx, "partition identity is unreadable or changed since it was selected; not adding",
+					"partition", nvmeof.NicePartitionName(spare, localNodeID), "slot", freeSlot)
 
 				continue
 			}

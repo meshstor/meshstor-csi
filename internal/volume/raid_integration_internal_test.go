@@ -59,9 +59,9 @@ func TestAddFreshSpareSerialized_HappyPath(t *testing.T) { //nolint:paralleltest
 	// Member occupies slot 0 (column 1) — a surviving rebuild source for the
 	// missing slot 1 in the same column.
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-		return []blkid.DeviceInfo{
+		return append([]blkid.DeviceInfo{
 			{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)},
-		}, nil
+		}, freshSpares...), nil
 	})
 	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
 		return false
@@ -123,11 +123,11 @@ func TestAddFreshSpareSerialized_FillsALaterColumnWhenTheLowestHasNoSpare(t *tes
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-		return []blkid.DeviceInfo{
+		return append([]blkid.DeviceInfo{
 			{Name: column1Member, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)},
 			{Name: column1Replacement, Slot: 1, Column: 1, PartitionUUID: yyUUID(1)},
 			{Name: column2Member, Slot: 3, Column: 2, PartitionUUID: yyUUID(2)},
-		}, nil
+		}, freshSpares...), nil
 	})
 	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
 		return false
@@ -180,9 +180,9 @@ func TestAddFreshSpareSerialized_SkipsColumnWithoutSurvivor(t *testing.T) { //no
 
 	// Member occupies slot 2 (column 2); column 1 (slots 0,1) is fully missing.
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-		return []blkid.DeviceInfo{
+		return append([]blkid.DeviceInfo{
 			{Name: testMember0, Slot: 2, Column: 2, PartitionUUID: yyUUID(2)},
-		}, nil
+		}, freshSpares...), nil
 	})
 	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
 		return false
@@ -287,10 +287,10 @@ func TestAddFreshSpareSerialized_UnenumerableMemberKeepsSlotBusy(t *testing.T) {
 
 	// The vanished member is NOT enumerable: absent from the device cache.
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-		return []blkid.DeviceInfo{
+		return append([]blkid.DeviceInfo{
 			{Name: testMember0, Slot: 1, Column: 1, PartitionUUID: yyUUID(1)},
 			{Name: column2Member, Slot: 3, Column: 2, PartitionUUID: yyUUID(2)},
-		}, nil
+		}, freshSpares...), nil
 	})
 	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
 		return false
@@ -347,9 +347,9 @@ func TestAddFreshSpareSerialized_UnenumerableMemberFillsArray(t *testing.T) { //
 	t.Cleanup(patches.Reset)
 
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-		return []blkid.DeviceInfo{
+		return append([]blkid.DeviceInfo{
 			{Name: testMember0, Slot: 1, Column: 1, PartitionUUID: yyUUID(1)},
-		}, nil
+		}, freshSpares...), nil
 	})
 	patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
 		return false
@@ -545,9 +545,9 @@ func TestAddFreshSpareSerialized_RefusesSpareBesideItsNodesCopy(t *testing.T) {
 			patches := gomonkey.NewPatches()
 			t.Cleanup(patches.Reset)
 			patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-				return []blkid.DeviceInfo{
+				return append([]blkid.DeviceInfo{
 					{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN},
-				}, nil
+				}, freshSpares...), nil
 			})
 			patches.ApplyFunc(mdraid.IsDeviceSyncInProgress, func(_ blkid.DeviceInfo) bool {
 				return false
@@ -605,11 +605,11 @@ func TestAddFreshSpareSerialized_FillsAnotherColumnWhileOneRecovers(t *testing.T
 				{Name: "nvme3n1", PartitionUUID: yyUUID(2), NVMEoFQualifiedName: testSpareNQN},
 			}
 			patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-				return []blkid.DeviceInfo{
+				return append([]blkid.DeviceInfo{
 					{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)},
 					{Name: "nvme0n1p4", Slot: 1, Column: 1, PartitionUUID: yyUUID(1)},
 					{Name: "nvme0n1p5", Slot: 3, Column: 2, PartitionUUID: yyUUID(2)},
-				}, nil
+				}, freshSpares...), nil
 			})
 			t.Cleanup(patches.Reset)
 			var addedSlots []int
@@ -655,7 +655,7 @@ func TestAddFreshSpareSerialized_SkipsSpareTooSmallForTheArray(t *testing.T) {
 		{Name: "nvme3n1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", NVMEoFQualifiedName: testSpareNQN, Size: 2147483648},
 	}
 	patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-		return []blkid.DeviceInfo{{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)}}, nil
+		return append([]blkid.DeviceInfo{{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)}}, freshSpares...), nil
 	})
 	t.Cleanup(patches.Reset)
 	var adds []string
@@ -717,7 +717,7 @@ func TestAddFreshSpareSerialized_SizeSkipLeavesUnreadSizesToMdadm(t *testing.T) 
 				{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN, Size: testCase.partitionSize},
 			}
 			patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-				return testCase.devices, nil
+				return slices.Concat(testCase.devices, freshSpares), nil
 			})
 			t.Cleanup(patches.Reset)
 			var adds []string
@@ -836,5 +836,61 @@ func TestAddFreshSpareSerialized_StopsAtTheRefusedSlot(t *testing.T) {
 	want := []string{testRefusedSparePath + "@1", "/dev/nvme3n1@1"}
 	if !slices.Equal(adds, want) {
 		t.Fatalf("adds = %v, want %v (never a later slot after a refusal)", adds, want)
+	}
+}
+
+// TestAddFreshSpareSerialized_ReadsAFreshDeviceScan: the spares were picked
+// from an earlier scan, so the call drops the cache before its one read and
+// checks each spare against what the names resolve to now.
+//
+//nolint:paralleltest // gomonkey patches package-level funcs
+func TestAddFreshSpareSerialized_ReadsAFreshDeviceScan(t *testing.T) {
+	invalidated := false
+	patches := gomonkey.ApplyFunc(devicecache.Invalidate, func(_ context.Context) { invalidated = true })
+	t.Cleanup(patches.Reset)
+	member := blkid.DeviceInfo{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)}
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		if !invalidated {
+			t.Error("device scan read before the cache was invalidated")
+		}
+
+		return slices.Concat([]blkid.DeviceInfo{member}, retrySpares()), nil
+	})
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, _ string, _ bool, _ int) error { return nil })
+
+	err := addFreshSpareSerialized(context.Background(), "local-node", retryArray(2), retrySpares(), 2, 1)
+	if err != nil {
+		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+	}
+}
+
+// TestAddFreshSpareSerialized_SkipsASpareWhoseNameNowHoldsAnotherPartition:
+// mdadm writes a superblock onto whatever the name resolves to now. A name
+// that an NVMe-oF reconnect gave to another partition since the spares were
+// picked is left out, on the first add as on a retry.
+//
+//nolint:paralleltest // gomonkey patches package-level funcs
+func TestAddFreshSpareSerialized_SkipsASpareWhoseNameNowHoldsAnotherPartition(t *testing.T) {
+	renamed := retrySpares()
+	renamed[0].PartitionUUID = "77777701-cccc-44a4-9b2a-07d927c803a7"
+	member := blkid.DeviceInfo{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)}
+	patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return slices.Concat([]blkid.DeviceInfo{member}, renamed), nil
+	})
+	t.Cleanup(patches.Reset)
+	var adds []string
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, _ bool, slot int) error {
+		adds = append(adds, fmt.Sprintf("%s@%d", partitionPath, slot))
+
+		return nil
+	})
+
+	err := addFreshSpareSerialized(context.Background(), "local-node", retryArray(2), retrySpares(), 2, 1)
+	if err != nil {
+		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+	}
+	want := []string{"/dev/nvme3n1@1"}
+	if !slices.Equal(adds, want) {
+		t.Fatalf("adds = %v, want %v (a renamed device is never added)", adds, want)
 	}
 }
