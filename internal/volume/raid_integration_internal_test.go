@@ -738,3 +738,103 @@ func TestAddFreshSpareSerialized_SizeSkipLeavesUnreadSizesToMdadm(t *testing.T) 
 		})
 	}
 }
+
+// testRefusedSparePath is the fresh spare mdadm refuses in the retry tests.
+const testRefusedSparePath = "/dev/nvme2n1"
+
+// slotRefusedError is an mdadm refusal that names the refused partition.
+type slotRefusedError struct{ path string }
+
+func (e slotRefusedError) Error() string { return "mdadm refused " + e.path }
+
+// retryArray is a one-column array with its in_sync member at slot 0 and
+// raidDisks-1 free slots.
+func retryArray(raidDisks int) blkid.DeviceInfo {
+	return blkid.DeviceInfo{
+		Name: "md0", MDAction: mdraid.MDActionIdle, MDRaidDisks: raidDisks, MDCopies: raidDisks,
+		MDMembers:     map[string]string{testMember0: mdraid.MemberStateInSync},
+		MDMemberSlots: map[string]int{testMember0: 0},
+	}
+}
+
+// retrySpares are two fresh remote partitions of column 1: F, then F'.
+func retrySpares() []blkid.DeviceInfo {
+	return []blkid.DeviceInfo{
+		{Name: "nvme2n1", PartitionUUID: yyUUID(1), NVMEoFQualifiedName: testSpareNQN},
+		{Name: "nvme3n1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", NVMEoFQualifiedName: testSpareNQN},
+	}
+}
+
+// patchRetryScan stubs the device scan with the member and retrySpares. A
+// retry uses the scan the call started from, so a second read fails the test.
+func patchRetryScan(t *testing.T) *gomonkey.Patches {
+	t.Helper()
+	member := blkid.DeviceInfo{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)}
+	reads := 0
+	patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		reads++
+		if reads > 1 {
+			t.Errorf("device scan read %d times, want once per call", reads)
+		}
+
+		return slices.Concat([]blkid.DeviceInfo{member}, retrySpares()), nil
+	})
+	t.Cleanup(patches.Reset)
+
+	return patches
+}
+
+// TestAddFreshSpareSerialized_RetriesTheNextSpareForTheSameSlotAfterARefusal:
+// mdadm can refuse a partition the size rule lets through (one within mdadm's
+// data offset of the member size). The refusal must not end the call while
+// another fresh spare of the column is ready: it is tried for the same slot.
+//
+//nolint:paralleltest // gomonkey patches package-level funcs
+func TestAddFreshSpareSerialized_RetriesTheNextSpareForTheSameSlotAfterARefusal(t *testing.T) {
+	patches := patchRetryScan(t)
+	var adds []string
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, _ bool, slot int) error {
+		adds = append(adds, fmt.Sprintf("%s@%d", partitionPath, slot))
+		if partitionPath == testRefusedSparePath {
+			return slotRefusedError{path: partitionPath}
+		}
+
+		return nil
+	})
+
+	err := addFreshSpareSerialized(context.Background(), "local-node", retryArray(2), retrySpares(), 2, 1)
+	if err != nil {
+		t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+	}
+	want := []string{testRefusedSparePath + "@1", "/dev/nvme3n1@1"}
+	if !slices.Equal(adds, want) {
+		t.Fatalf("adds = %v, want %v (the next fresh spare tried for the refused slot)", adds, want)
+	}
+}
+
+// TestAddFreshSpareSerialized_StopsAtTheRefusedSlot: the array view is read
+// before this tick's re-adds, so a refused slot may now hold a returning
+// member. Moving on to the column's next free slot would seat a fresh spare
+// beside that member's recovery: two members syncing in one column. After a
+// refusal only the refused slot is retried, and the first error returned.
+//
+//nolint:paralleltest // gomonkey patches package-level funcs
+func TestAddFreshSpareSerialized_StopsAtTheRefusedSlot(t *testing.T) {
+	patches := patchRetryScan(t)
+	var adds []string
+	patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, _ bool, slot int) error {
+		adds = append(adds, fmt.Sprintf("%s@%d", partitionPath, slot))
+
+		return slotRefusedError{path: partitionPath}
+	})
+
+	err := addFreshSpareSerialized(context.Background(), "local-node", retryArray(3), retrySpares(), 3, 1)
+	wantErr := slotRefusedError{path: testRefusedSparePath}
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("err = %v, want the first refusal %v", err, wantErr)
+	}
+	want := []string{testRefusedSparePath + "@1", "/dev/nvme3n1@1"}
+	if !slices.Equal(adds, want) {
+		t.Fatalf("adds = %v, want %v (never a later slot after a refusal)", adds, want)
+	}
+}

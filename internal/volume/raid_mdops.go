@@ -615,7 +615,14 @@ func syncingColumns(mdDevice blkid.DeviceInfo) map[int]bool {
 // beside the member it will replace, and the slot another node's loss freed is
 // for a node without a copy. At replicaCount 1 the resize adds it there on purpose.
 //
-//nolint:funlen // one pass over the free slots and the fresh spares of each slot's column
+// A refusal does not end the call while another fresh spare of the column is
+// ready: mdadm can refuse a partition the size check lets through. The other
+// fresh spares are tried for the same slot only, and the first error is
+// returned if none was added. The array view was read before this tick's
+// re-adds, so a later slot of the column may now sit beside a recovering
+// member.
+//
+//nolint:funlen,gocognit // one pass over the free slots and the fresh spares of each slot's column
 func addFreshSpareSerialized(
 	ctx context.Context,
 	localNodeID string,
@@ -656,6 +663,7 @@ func addFreshSpareSerialized(
 	// spare or no survivor: with two copies away at once the one replacement
 	// copy holds a single spare per column, and stopping at such a slot would
 	// leave every later column without its copy.
+	var firstErr error
 	for freeSlot := range mdDevice.MDRaidDisks {
 		if busy[freeSlot] {
 			continue
@@ -695,12 +703,21 @@ func addFreshSpareSerialized(
 			}
 			err = mdraid.AddMember(ctx, mdDevice.Name, filepath.Join("/dev", spare.Name), false, freeSlot)
 			if err != nil {
-				return err
+				csilog.LogWarningS(ctx, "fresh spare refused; trying the next fresh spare for this slot",
+					"partition", nvmeof.NicePartitionName(spare, localNodeID), "slot", freeSlot, "yy", wantYY, "err", err.Error())
+				if firstErr == nil {
+					firstErr = err
+				}
+
+				continue
 			}
 			csilog.LogInfoS(ctx, "added fresh spare to MD device for missing role",
 				"partition", nvmeof.NicePartitionName(spare, localNodeID), "slot", freeSlot, "yy", wantYY, "mdDevice", mdDevice.Name)
 
 			return nil
+		}
+		if firstErr != nil {
+			return firstErr
 		}
 	}
 
