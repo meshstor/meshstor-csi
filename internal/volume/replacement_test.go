@@ -3128,6 +3128,11 @@ func TestReviveHostLocalOrphan_RetiresAFreshOrphanTooSmallForTheArray(t *testing
 			partitionSize: 1073741824, wantActed: true, wantUpdates: retired,
 		},
 		{
+			name:          "replicaCount 1, fits",
+			adjust:        func(volumeCR *meshstorv1.MeshStorVolume) { volumeCR.Spec.ReplicaCount = 1 },
+			partitionSize: 2145386496, wantActed: true, wantUpdates: revived, wantZeroed: 1, wantAdded: 1,
+		},
+		{
 			name:          "replicaCount 1, data-bearing",
 			adjust:        func(volumeCR *meshstorv1.MeshStorVolume) { volumeCR.Spec.ReplicaCount = 1 },
 			partitionSize: 1073741824, reading: dataBearingOrphan, wantActed: true, wantUpdates: revived, wantZeroed: 1, wantAdded: 1,
