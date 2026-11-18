@@ -3082,9 +3082,9 @@ func patchOrphanPartitionSize(t *testing.T, size uint64) {
 // A resize during a relocation grows the array while the new owner's local
 // partition still zeroes at the old size. Once zeroed it can never join: the
 // kernel refuses a member smaller than the array. A fresh orphan too small for
-// the array is retired so the next NodeStage carves one at the current size;
-// one that fits, one whose size did not read, one still holding data and one
-// at replicaCount 1 keep their paths, and a young Created entry is not reached.
+// the array is retired at every replicaCount so the next NodeStage carves one
+// at the current size; one that fits, one whose size did not read and one
+// still holding data keep their paths, and a young Created entry is not reached.
 //
 //nolint:paralleltest,funlen // gomonkey patches global functions; one table of the orphan's paths
 func TestReviveHostLocalOrphan_RetiresAFreshOrphanTooSmallForTheArray(t *testing.T) {
@@ -3123,9 +3123,14 @@ func TestReviveHostLocalOrphan_RetiresAFreshOrphanTooSmallForTheArray(t *testing
 		},
 		{name: "data-bearing", partitionSize: 1073741824, reading: dataBearingOrphan, wantActed: true, wantUpdates: revived, wantZeroed: 1, wantAdded: 1},
 		{
-			name:          "replicaCount 1",
+			name:          "replicaCount 1, too small",
 			adjust:        func(volumeCR *meshstorv1.MeshStorVolume) { volumeCR.Spec.ReplicaCount = 1 },
-			partitionSize: 1073741824, wantActed: true, wantUpdates: revived, wantZeroed: 1, wantAdded: 1,
+			partitionSize: 1073741824, wantActed: true, wantUpdates: retired,
+		},
+		{
+			name:          "replicaCount 1, data-bearing",
+			adjust:        func(volumeCR *meshstorv1.MeshStorVolume) { volumeCR.Spec.ReplicaCount = 1 },
+			partitionSize: 1073741824, reading: dataBearingOrphan, wantActed: true, wantUpdates: revived, wantZeroed: 1, wantAdded: 1,
 		},
 	}
 	for _, testCase := range cases {

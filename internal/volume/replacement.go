@@ -1280,10 +1280,10 @@ func findRevivableHostOrphan(
 // pinned once the column has room or, from replicaCount 2, by a slot-targeted
 // --replace --with, which keeps the old member until the new copy is in_sync.
 // From replicaCount 2 an orphan that is already fresh belongs to the join, so
-// it is neither zeroed nor written here, unless it is smaller than the array:
-// it can never join, so it is retired (StateDeleting) instead. At
-// replicaCount 1 the join pins such a copy earlier in the Probe, and the
-// revive takes the one it did not seat.
+// it is neither zeroed nor written here. At replicaCount 1 the join pins such
+// a copy earlier in the Probe, and the revive takes the one it did not seat.
+// At any replicaCount a fresh orphan smaller than the array can never join,
+// so it is retired (StateDeleting) instead.
 //
 // Data safety: the array holds its full in-sync complement (caller's gate), so the
 // orphan is surplus and zeroing it cannot lose data; redundancy never drops below
@@ -1341,22 +1341,23 @@ func reviveHostLocalOrphan(
 	}
 
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.Name)
-	if volumeCR.Spec.ReplicaCount >= 2 && isJoinableFreshPartition(ctx, localNodeID, mdDeviceUUID, mdDevice, *device) {
-		// The kernel and mdadm refuse a member smaller than the array, so a
-		// fresh partition carved before the array grew can never join: the
-		// join skips it on every Probe and nothing grows it. It holds no data
-		// (no array membership, no holder, a blank or spare-role superblock)
-		// and the array holds its full in-sync complement, so it is retired;
-		// the next NodeStage on this node carves one at the current size. A
-		// size that did not read (0) leaves it to the join.
-		stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
-		if device.Size > 0 && device.Size*uint64(stripeWidth) < mdDevice.Size {
-			csilog.LogWarningS(ctx, "retiring the local partition: it is smaller than the array's members and can never join",
-				"partition", nvmeof.NicePartitionName(*device, localNodeID), "partitionSize", device.Size,
-				"mdDevice", mdDevice.Name, "mdDeviceSize", mdDevice.Size, "stripeWidth", stripeWidth)
+	fresh := isJoinableFreshPartition(ctx, localNodeID, mdDeviceUUID, mdDevice, *device)
+	// The kernel and mdadm refuse a member smaller than the array, so a fresh
+	// partition carved before the array grew can never join, at any
+	// replicaCount: the join and the pin skip it on every Probe and nothing
+	// grows it. It holds no data (no array membership, no holder, a blank or
+	// spare-role superblock) and the array holds its full in-sync complement,
+	// so it is retired; the next NodeStage on this node carves one at the
+	// current size. A size that did not read (0) keeps its path.
+	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
+	if fresh && device.Size > 0 && device.Size*uint64(stripeWidth) < mdDevice.Size {
+		csilog.LogWarningS(ctx, "retiring the local partition: it is smaller than the array's members and can never join",
+			"partition", nvmeof.NicePartitionName(*device, localNodeID), "partitionSize", device.Size,
+			"mdDevice", mdDevice.Name, "mdDeviceSize", mdDevice.Size, "stripeWidth", stripeWidth)
 
-			return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, orphan.PartitionUUID, k8s.StateDeleting)
-		}
+		return true, k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, orphan.PartitionUUID, k8s.StateDeleting)
+	}
+	if fresh && volumeCR.Spec.ReplicaCount >= 2 {
 		csilog.LogInfoS(ctx, "leaving the orphan to the join step: it is already a fresh partition",
 			"partition", nvmeof.NicePartitionName(*device, localNodeID))
 
