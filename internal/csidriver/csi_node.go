@@ -1002,7 +1002,7 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	wrappedErr = volume.WaitForReplacements(ctx, n.k8sClient, req.GetVolumeId(), targetSize)
 	if wrappedErr != nil {
 		if ctx.Err() != nil {
-			csilog.LogInfoS(ctx, "partition replacement still syncing, will retry on next call")
+			csilog.LogInfoS(ctx, "not every md array member has reached the target size yet; the CO retries the expand", "targetSize", targetSize)
 		} else {
 			csilog.LogErrorS(ctx, wrappedErr, "failed waiting for partition replacements")
 		}
