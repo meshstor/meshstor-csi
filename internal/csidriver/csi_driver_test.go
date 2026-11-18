@@ -985,7 +985,8 @@ func expandRequest(volumeID string, requiredBytes int64) *csi.ControllerExpandVo
 // A partition carved at the old size is inside mdadm's data offset (up to
 // 129 MiB) of a member grown by less than that: it passes the size check and
 // mdadm refuses it. A resize therefore grows each partition by at least
-// 256 MiB, and a larger request is left as it is.
+// 256 MiB, and a larger request is left as it is. The answer is the size asked
+// for, not the size the volume grew to.
 func TestControllerExpandVolume_GrowsEachPartitionByAtLeast256MiB(t *testing.T) {
 	t.Parallel()
 	const mebibyte = int64(1) << 20
@@ -1013,8 +1014,8 @@ func TestControllerExpandVolume_GrowsEachPartitionByAtLeast256MiB(t *testing.T) 
 			if err != nil {
 				t.Fatalf("ControllerExpandVolume: %v", err)
 			}
-			if resp.GetCapacityBytes() != testCase.wantBytes {
-				t.Fatalf("CapacityBytes = %d, want %d", resp.GetCapacityBytes(), testCase.wantBytes)
+			if resp.GetCapacityBytes() != testCase.requiredBytes {
+				t.Fatalf("CapacityBytes = %d, want the requested %d", resp.GetCapacityBytes(), testCase.requiredBytes)
 			}
 			volumeCR, err := controller.k8sClient.GetVolume(ctx, "vol-step")
 			if err != nil {
@@ -1045,8 +1046,52 @@ func TestControllerExpandVolume_RetriedSmallRequestDoesNotGrowAgain(t *testing.T
 		if err != nil {
 			t.Fatalf("ControllerExpandVolume: %v", err)
 		}
-		if resp.GetCapacityBytes() != 2304*mebibyte {
-			t.Fatalf("CapacityBytes = %d, want %d", resp.GetCapacityBytes(), 2304*mebibyte)
+		if resp.GetCapacityBytes() != 2049*mebibyte {
+			t.Fatalf("CapacityBytes = %d, want the requested %d", resp.GetCapacityBytes(), 2049*mebibyte)
+		}
+	}
+	volumeCR, err := controller.k8sClient.GetVolume(ctx, "vol-retry")
+	if err != nil {
+		t.Fatalf("GetVolume: %v", err)
+	}
+	if volumeCR.Spec.Capacity.Value() != 2304*mebibyte {
+		t.Fatalf("msvol capacity = %d, want %d", volumeCR.Spec.Capacity.Value(), 2304*mebibyte)
+	}
+}
+
+// The external resizer writes the answered size to the PV, and when a later
+// request is at or below the PV it resumes the last request instead of the new
+// one, forever. A request the minimum step already covers is therefore
+// answered with itself, and the volume does not grow; one above the volume
+// grows it by another step.
+func TestControllerExpandVolume_RequestInsideTheStepIsAnsweredWithItself(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const mebibyte = int64(1) << 20
+	controller := newControllerWithObjects(t,
+		expandableVolume("vol-inside", "ms-01-01", 2048*mebibyte, 1),
+		deviceCR("ms-01-01-a", "ms-01-01", "100Gi"),
+		deviceCR("ms-01-02-a", "ms-01-02", "100Gi"),
+	)
+
+	for _, step := range []struct{ requiredBytes, wantVolumeBytes int64 }{
+		{requiredBytes: 2049 * mebibyte, wantVolumeBytes: 2304 * mebibyte},
+		{requiredBytes: 2054 * mebibyte, wantVolumeBytes: 2304 * mebibyte},
+		{requiredBytes: 2310 * mebibyte, wantVolumeBytes: 2560 * mebibyte},
+	} {
+		resp, err := controller.ControllerExpandVolume(ctx, expandRequest("vol-inside", step.requiredBytes))
+		if err != nil {
+			t.Fatalf("ControllerExpandVolume(%d): %v", step.requiredBytes, err)
+		}
+		if resp.GetCapacityBytes() != step.requiredBytes {
+			t.Fatalf("CapacityBytes = %d, want the requested %d", resp.GetCapacityBytes(), step.requiredBytes)
+		}
+		volumeCR, err := controller.k8sClient.GetVolume(ctx, "vol-inside")
+		if err != nil {
+			t.Fatalf("GetVolume: %v", err)
+		}
+		if volumeCR.Spec.Capacity.Value() != step.wantVolumeBytes {
+			t.Fatalf("after %d: msvol capacity = %d, want %d", step.requiredBytes, volumeCR.Spec.Capacity.Value(), step.wantVolumeBytes)
 		}
 	}
 }

@@ -404,11 +404,14 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	alignedPartitionSize := k8s.AlignToMiB(requiredBytes / int64(stripeWidth))
 	alignedCapacityBytes := alignedPartitionSize * int64(stripeWidth)
 
+	// Every answer is the size asked for, not the size the volume grew to: the
+	// external resizer writes the answer to the PV, and a later request at or
+	// below the PV makes it resume the earlier request, forever.
 	// idempotent: already at or above requested size, which also answers a
 	// smaller request: nothing ever shrinks
 	if alignedCapacityBytes <= volumeCR.Spec.Capacity.Value() {
 		return &csi.ControllerExpandVolumeResponse{
-			CapacityBytes:         volumeCR.Spec.Capacity.Value(),
+			CapacityBytes:         requiredBytes,
 			NodeExpansionRequired: true,
 		}, nil
 	}
@@ -446,7 +449,7 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	)
 
 	return &csi.ControllerExpandVolumeResponse{
-		CapacityBytes:         alignedCapacityBytes,
+		CapacityBytes:         requiredBytes,
 		NodeExpansionRequired: true,
 	}, nil
 }
