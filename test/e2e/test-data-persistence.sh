@@ -12,7 +12,7 @@
 # and an emptyDir. If this test fails, the driver is not providing persistent
 # storage at all; it is just providing scratch space. This test catches:
 # - Volumes not actually backed by persistent media (e.g., tmpfs by mistake)
-# - MD RAID not assembled correctly on re-stage after pod deletion
+# - MD RAID not assembled correctly on re-stage after the pod stops
 # - XFS filesystem corruption after unmount/remount cycle
 # - NodeUnstageVolume accidentally wiping data
 # - NodeStageVolume failing to re-mount an existing formatted volume
@@ -58,17 +58,14 @@ verify_persistence() {
 	local pre_writes
 	pre_writes=$(kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- \
 		sh -c 'wc -l < /volume/writes.log 2>/dev/null || echo 0' 2>/dev/null) || pre_writes=0
-	log "Writes before pod kill: ${pre_writes}"
+	log "Writes before the restage: ${pre_writes}"
 
 	# Write checksum data for corruption detection.
 	write_checksum_data "${pod}" "persist-${label}" 1
 
-	# Kill the pod (not the deployment).
-	log "Deleting pod ${pod} (deployment will recreate it)"
-	kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
-
-	# Wait for replacement pod to be running and writing.
-	wait_workload_ready "${wl}" 300
+	# Stop the pod and start a new one on the same node: a real
+	# NodeUnstageVolume → NodeStageVolume, not just an unpublish and publish.
+	restage_workload "${wl}" 300
 
 	local new_pod
 	new_pod=$(get_workload_pod "${wl}")

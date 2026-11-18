@@ -207,11 +207,11 @@ else
 	ok=false
 fi
 
-# Verify data survives pod restart (RAID10 reassembly path).
+# Verify data survives a real NodeUnstageVolume → NodeStageVolume (RAID10
+# reassembly path).
 write_checksum_data "${pod}" "raid10-persist" 1
-log "Killing pod to test RAID10 reassembly..."
-kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
-wait_workload_replaced "${wl_name}" "${pod}" 300
+log "Restaging the volume to test RAID10 reassembly..."
+restage_workload "${wl_name}" 300
 new_pod=$(get_workload_pod "${wl_name}")
 verify_checksum_data "${new_pod}" "raid10-persist" \
 	|| {

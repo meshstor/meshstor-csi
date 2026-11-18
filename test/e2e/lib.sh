@@ -1204,6 +1204,56 @@ wait_workload_replaced() {
 	die "Workload ${name} pod was not replaced within ${timeout}s (pre_pod=${pre_pod}); eviction path did not fire"
 }
 
+# restage_workload runs one real NodeUnstageVolume → NodeStageVolume of the
+# workload's volume on the node its pod runs on. A pod delete is not one: the
+# Deployment starts the replacement before the old pod is gone, and on the same
+# node kubelet keeps the volume staged. This scales the Deployment to 0, waits
+# until NodeUnstageVolume stopped the MD device on the node, and scales it back
+# to 1 with every other node tainted until the new pod is bound there. The taint
+# leaves the driver's placement alone (see taint_node) and the Deployment
+# unchanged, so the shared workload can be restaged too.
+restage_workload() {
+	local name="$1" timeout="${2:-300}"
+	local deploy="e2e-workload-${name}" node vol_name others other waited scaled=0 bound=""
+	node=$(get_workload_node "${name}")
+	[ -n "${node}" ] || die "restage ${name}: no running pod"
+	vol_name=$(get_pv_from_pvc "e2e-pvc-${name}")
+	[ -n "${vol_name}" ] || die "restage ${name}: no PV"
+
+	log "Restaging ${name} on ${node}: scaling ${deploy} to 0"
+	kubectl -n "${TEST_NAMESPACE}" scale deployment "${deploy}" --replicas=0 >/dev/null \
+		|| die "restage ${name}: scale to 0 failed"
+	waited=0
+	while [ -n "$(kubectl get pods -n "${TEST_NAMESPACE}" -l "app=${deploy}" -o name 2>/dev/null)" ]; do
+		[ "${waited}" -lt 180 ] || die "restage ${name}: pod still present 180s after the scale to 0"
+		sleep 2
+		waited=$((waited + 2))
+	done
+	# NodeUnstageVolume stops the MD device: one still on the node means the
+	# volume never unstaged.
+	waited=0
+	while [ -n "$(find_volume_md_on_node "${node}" "${vol_name}" 2>/dev/null)" ]; do
+		[ "${waited}" -lt 120 ] || die "restage ${name}: MD device still on ${node} 120s after the pod left: not unstaged"
+		sleep 2
+		waited=$((waited + 2))
+	done
+	log "Restaging ${name}: unstaged on ${node}; scaling ${deploy} to 1"
+
+	others=$(get_cluster_nodes | tr ' ' '\n' | grep -vxF "${node}" || true)
+	for other in ${others}; do taint_node "${other}" >/dev/null; done
+	kubectl -n "${TEST_NAMESPACE}" scale deployment "${deploy}" --replicas=1 >/dev/null && scaled=1
+	waited=0
+	while [ "${scaled}" = 1 ] && [ -z "${bound}" ] && [ "${waited}" -lt 60 ]; do
+		sleep 1
+		waited=$((waited + 1))
+		bound=$(kubectl get pods -n "${TEST_NAMESPACE}" -l "app=${deploy}" -o jsonpath='{.items[0].spec.nodeName}' 2>/dev/null || true)
+	done
+	for other in ${others}; do untaint_node "${other}"; done
+	[ "${scaled}" = 1 ] || die "restage ${name}: scale to 1 failed"
+	[ "${bound}" = "${node}" ] || die "restage ${name}: new pod bound to '${bound}', not ${node}"
+	wait_workload_ready "${name}" "${timeout}"
+}
+
 # ---------- write progress ----------
 
 # wait_writes_resume polls until the write count exceeds prev_count + SETTLE_WRITES,

@@ -93,10 +93,9 @@ done
 
 log "Full options: ${mount_opts}"
 
-# Verify mount options survive pod restart (restage path).
-log "Killing pod to verify mount options after restage"
-kubectl delete pod -n "${TEST_NAMESPACE}" "${pod}" --grace-period=0
-wait_workload_ready "${wl}"
+# Verify mount options survive a real NodeUnstageVolume → NodeStageVolume.
+log "Restaging the volume to verify mount options after restage"
+restage_workload "${wl}"
 new_pod=$(get_workload_pod "${wl}")
 
 new_mount_line=$(kubectl exec -n "${TEST_NAMESPACE}" "${new_pod}" -c writer -- \
