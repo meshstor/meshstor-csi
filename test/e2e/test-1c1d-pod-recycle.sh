@@ -13,16 +13,18 @@
 #
 # The csi-sanity unit suite already covers single-binary retries. This
 # e2e exercises real Unstage→Stage cycles by recycling the workload pod
-# multiple times against the same PVC: every pod replacement is one full
-# NodeUnpublishVolume → NodeUnstageVolume → NodeStageVolume → NodePublishVolume
-# round-trip. If Unstage retry destruction was reachable in production
-# under any race window, repeated recycle would break it (CR transitions,
-# orphan partition removal, MD churn).
+# multiple times against the same PVC: every cycle scales the Deployment to
+# 0 and back to 1 on the same node, one full NodeUnpublishVolume →
+# NodeUnstageVolume → NodeStageVolume → NodePublishVolume round-trip. A pod
+# delete is not enough: the Deployment starts the replacement on the same
+# node before the old pod is gone, so kubelet keeps the volume staged and
+# only unpublishes and publishes. If Unstage retry destruction was reachable
+# in production under any race window, repeated recycle would break it (CR
+# transitions, orphan partition removal, MD churn).
 #
 # Also exercises:
-# - Stage idempotency early-exit when the MD device is still assembled
-#   between cycles (kernel state outlives the unmount, so re-Stage finds
-#   it pre-assembled).
+# - NodeStageVolume assembling the MD device again after each
+#   NodeUnstageVolume stopped it.
 # - Status.NodeName clear-and-set sequencing across retries: clear must
 #   happen LAST, otherwise the next Stage's pre-checks see stale state.
 
@@ -49,6 +51,16 @@ create_workload "${wl_name}" "${SC_NAME}"
 wait_pvc_bound "${pvc}"
 wait_workload_ready "${wl_name}"
 
+# Pin the pod to its node and start a replacement only once the old pod is
+# gone, so every cycle below restages on the same node instead of relocating.
+deploy="e2e-workload-${wl_name}"
+node=$(get_workload_node "${wl_name}")
+[ -z "${node}" ] && die "no node for the initial pod"
+kubectl -n "${TEST_NAMESPACE}" patch deployment "${deploy}" --type merge \
+	-p "{\"spec\":{\"strategy\":{\"type\":\"Recreate\",\"rollingUpdate\":null},\"template\":{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"${node}\"}}}}}" >/dev/null \
+	|| die "${TEST_NAME}: cannot pin the workload to ${node}"
+wait_workload_ready "${wl_name}" 180 || die "${TEST_NAME}: workload not Ready after pinning it to ${node}"
+
 initial_pod=$(get_workload_pod "${wl_name}")
 [ -z "${initial_pod}" ] && die "no initial pod"
 log "Initial pod ${initial_pod}"
@@ -63,15 +75,28 @@ vol_name=$(get_pv_from_pvc "${pvc}")
 log "MeshStorVolume: ${vol_name}"
 
 # Recycle the pod RECYCLE_COUNT times. Each cycle is:
-#   delete pod → kubelet calls NodeUnpublishVolume → NodeUnstageVolume
-#   → deployment recreates pod → NodeStageVolume → NodePublishVolume.
+#   scale to 0 → kubelet calls NodeUnpublishVolume → NodeUnstageVolume
+#   → scale to 1 → NodeStageVolume → NodePublishVolume.
 prev_pod="${initial_pod}"
 for i in $(seq 1 "${RECYCLE_COUNT}"); do
-	log "Recycle ${i}/${RECYCLE_COUNT}: deleting pod ${prev_pod}"
-	kubectl -n "${TEST_NAMESPACE}" delete pod "${prev_pod}" --wait=true --timeout=120s \
-		|| die "${TEST_NAME}: delete pod ${prev_pod} timed out"
+	log "Recycle ${i}/${RECYCLE_COUNT}: scaling ${deploy} to 0 (pod ${prev_pod})"
+	kubectl -n "${TEST_NAMESPACE}" scale deployment "${deploy}" --replicas=0 >/dev/null \
+		|| die "${TEST_NAME}: scale to 0 failed on cycle ${i}"
+	kubectl -n "${TEST_NAMESPACE}" wait --for=delete pod "${prev_pod}" --timeout=120s >/dev/null 2>&1 \
+		|| die "${TEST_NAME}: pod ${prev_pod} not gone 120s after the scale to 0 (cycle ${i})"
+	# NodeUnstageVolume stops the MD device: one still on the node means this
+	# cycle never unstaged.
+	waited=0
+	while [ -n "$(find_volume_md_on_node "${node}" "${vol_name}" 2>/dev/null)" ]; do
+		[ "${waited}" -lt 120 ] || die "${TEST_NAME}: MD device still on ${node} 120s after the pod left (cycle ${i}): not unstaged"
+		sleep 2
+		waited=$((waited + 2))
+	done
+	log "Recycle ${i}: unstaged on ${node}; scaling ${deploy} to 1"
+	kubectl -n "${TEST_NAMESPACE}" scale deployment "${deploy}" --replicas=1 >/dev/null \
+		|| die "${TEST_NAME}: scale to 1 failed on cycle ${i}"
 
-	# Wait for the deployment to roll a fresh pod and become Ready.
+	# Wait for the deployment to start a fresh pod and become Ready.
 	log "Recycle ${i}: waiting for replacement pod"
 	wait_workload_ready "${wl_name}" 180 \
 		|| die "${TEST_NAME}: workload did not become Ready on cycle ${i}"
