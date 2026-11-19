@@ -460,6 +460,11 @@ func ProcessMDDevice(
 		csilog.LogErrorS(ctx, err, "failed to read the MD device again", "mdDeviceName", device.Name)
 		return
 	}
+	// The name may belong to another md array by now: a stopped md array's
+	// name is free at once, and the next one assembled on the node takes it.
+	if freshByName[device.Name].MDUUID != device.MDUUID {
+		return
+	}
 	operational = mdraid.IsMDDeviceOperational(freshByName[device.Name])
 	//nolint:nestif // it is readable code
 	if operational {
