@@ -472,6 +472,13 @@ func ProcessAllDevices(ctx context.Context) ([]DeviceInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("device scan interrupted: %w", err)
 	}
+	// A stat file that gave the scan nothing leaves broken unseen for every md
+	// array of its kind, and array_state alone may show a broken one as live.
+	for statPath, data := range scan.mdStatByPath {
+		if len(data) == 0 {
+			return nil, fmt.Errorf("%w: %s", ErrMDStatUnreadable, statPath)
+		}
+	}
 
 	return devices, nil
 }
@@ -680,9 +687,21 @@ func mdArrayGeometryFromDir(mdDir string) (int, int, bool) {
 	return raidDisks, copies, true
 }
 
-func getMDDeviceState(deviceName string, holders []string) string {
+// mdArrayStateFromDir returns broken when the stat file prints the md array
+// so, else the array_state of its sysfs md directory. array_state shows broken
+// only where it would read clean: late after a write, never while read-only.
+// A scan that got nothing from the stat file fails: see ProcessAllDevices.
+func (scan *scanState) mdArrayStateFromDir(mdDir string, mdDeviceName string) string {
+	if isBrokenInMDStat(scan.mdStat(mdDeviceName), mdDeviceName) {
+		return MDArrayStateBroken
+	}
+
+	return readSysfsFile(filepath.Join(mdDir, "array_state"))
+}
+
+func getMDDeviceState(scan *scanState, deviceName string, holders []string) string {
 	if IsMDArrayName(deviceName) {
-		return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName), "array_state"))
+		return scan.mdArrayStateFromDir(filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName)), filepath.Base(deviceName))
 	}
 
 	memberDir := memberSysfsDir(deviceName, holders)
@@ -811,7 +830,8 @@ func getDeviceDependencies(deviceName string, includeHidden bool) []string {
 
 // getDeviceInfo collects one device's DeviceInfo: identity from a bounded
 // `blkid -o export -p <device>` (see scanState.probeIdentity for what "no
-// identity" means per device class), everything else from sysfs.
+// identity" means per device class), an md array's broken state from the stat
+// file, everything else from sysfs.
 //
 //nolint:funlen // it is just long, not complex
 func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, parentName string) DeviceInfo {
@@ -887,7 +907,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		MultiQueue:             getDeviceMultiQueue(deviceName),
 		NVMEoFNamespaceID:      getNVMEoFNamespaceID(deviceName),
 		NVMEoFQualifiedName:    getNVMEoFQualifiedName(deviceName),
-		MDState:                getMDDeviceState(deviceName, holders),
+		MDState:                getMDDeviceState(scan, deviceName, holders),
 		MDAction:               mdAction,
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
 		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),

@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -39,6 +40,7 @@ const (
 	gptProbeSize          = 32 * 1024
 	mediaProbeAlignment   = 4096
 	mediaProbeTimeout     = 10 * time.Second
+	statReadTimeout       = time.Second
 	blkidProbeTimeout     = 5 * time.Second
 	blkidExitNotFound     = 2
 )
@@ -94,6 +96,7 @@ const (
 	NVMEoFSubsystemPrefix  = "nqn.2025-12.io.meshstor"
 	MDMemberStateMissing   = "missing"
 	MDMemberStateIdleSpare = "idle-spare"
+	MDArrayStateBroken     = "broken" // md's word for an array that lost the last copy of a mirror
 )
 
 // MDStatPath is the path to the kernel's /proc/mdstat file. Exported so
@@ -115,6 +118,57 @@ func ProcStatPath(mdDeviceName string) string {
 	}
 
 	return MDStatPath
+}
+
+// ErrMDStatTimeout marks a read of the md stat file given up after statReadTimeout.
+var ErrMDStatTimeout = errors.New("md stat file did not answer in time")
+
+// ErrMDStatUnreadable marks a device scan that got nothing from an md stat file.
+var ErrMDStatUnreadable = errors.New("md stat file gave the device scan nothing")
+
+// ReadMDStat returns the content of the stat file at statPath, nil when the
+// file is absent. md holds every reader of the file while a member's bitmap
+// write hangs, and such a read cannot be interrupted, only abandoned: it runs
+// in its own goroutine and the caller gets ErrMDStatTimeout after statReadTimeout.
+func ReadMDStat(statPath string) ([]byte, error) {
+	type statResult struct {
+		data []byte
+		err  error
+	}
+	results := make(chan statResult, 1)
+	go func() {
+		data, err := os.ReadFile(statPath) //nolint:gosec // path is a constant or test override
+		results <- statResult{data: data, err: err}
+	}()
+
+	select {
+	case result := <-results:
+		if os.IsNotExist(result.err) {
+			return nil, nil
+		}
+		if result.err != nil {
+			return nil, fmt.Errorf("read %s: %w", statPath, result.err)
+		}
+
+		return result.data, nil
+	case <-time.After(statReadTimeout):
+		return nil, fmt.Errorf("read %s: %w", statPath, ErrMDStatTimeout)
+	}
+}
+
+// isBrokenInMDStat reports whether the stat file content prints "broken" on
+// the md array's own line.
+func isBrokenInMDStat(data []byte, mdDeviceName string) bool {
+	for line := range strings.SplitSeq(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != mdDeviceName || fields[1] != ":" { //nolint:mnd // name, colon, state
+			continue
+		}
+
+		return fields[2] == MDArrayStateBroken
+	}
+
+	return false
 }
 
 // blkidVerdict classifies one bounded `blkid -o export -p` run.
@@ -181,17 +235,33 @@ func probeBlockIdentity(ctx context.Context, devicePath string) blockIdentity {
 // disks' primary GPT was found readable. The GPT sentinel is probed once per
 // parent per scan, so a hung disk costs one probe timeout for all of its
 // partitions instead of one each, and never carries over to the next scan —
-// the disk may be back.
+// the disk may be back. Each md stat file is read once per scan the same way.
 type scanState struct {
 	processed           map[string]struct{}
 	gptReadableByParent map[string]bool
+	mdStatByPath        map[string][]byte
 }
 
 func newScanState() *scanState {
 	return &scanState{
 		processed:           make(map[string]struct{}),
 		gptReadableByParent: make(map[string]bool),
+		mdStatByPath:        make(map[string][]byte),
 	}
+}
+
+// mdStat returns the content of the md array's stat file as this scan read it
+// (memoized per scan and stat file). It is empty when the file did not answer,
+// could not be read or is absent.
+func (scan *scanState) mdStat(mdDeviceName string) []byte {
+	statPath := ProcStatPath(mdDeviceName)
+	data, read := scan.mdStatByPath[statPath]
+	if !read {
+		data, _ = ReadMDStat(statPath)
+		scan.mdStatByPath[statPath] = data
+	}
+
+	return data
 }
 
 // parentGPTReadable reports whether parentName's primary GPT region could be
