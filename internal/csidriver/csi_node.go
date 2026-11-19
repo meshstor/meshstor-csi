@@ -481,7 +481,8 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 // NodeName would find no volume and fall into the missing-CR branch.
 //
 // Order of operations regardless of CR presence: unmount staging → bump the
-// generation ranks (best-effort) → stop MD.
+// generation ranks (best-effort) → stop MD. A non-operational MD is demoted
+// before its stop; a failed demotion answers Unavailable and keeps the owner.
 // Then:
 //   - CR present: clear Status.NodeName LAST. Cleared first, a retry that
 //     looked the volume up by NodeName would take the missing-CR branch,
@@ -560,12 +561,17 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		if bumpErr != nil {
 			csilog.LogWarningS(ctx, "skipping the unstage generation bump", "mdDeviceName", mdDevice.Name, "error", bumpErr.Error())
 		}
-		stopErr := mdraid.Stop(ctx, mdDevice.Name)
-		if stopErr != nil {
-			csilog.LogErrorS(ctx, stopErr, "failed to stop MD device", "mdDeviceName", mdDevice.Name)
-			return nil, status.Errorf(codes.Internal, "Failed to stop MD device: %v", stopErr)
-		}
-		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", mdDevice.Name)
+	}
+	// StopMDDevicesForVolume also finds the broken md arrays the lookup skips.
+	// A failed demotion keeps the md array running and the owner set.
+	stopErr := volume.StopMDDevicesForVolume(ctx, n.k8sClient, n.nodeID, req.GetVolumeId())
+	if errors.Is(stopErr, volume.ErrDemotionFailed) {
+		csilog.LogErrorS(ctx, stopErr, "failed to demote before stopping the MD device")
+		return nil, status.Errorf(codes.Unavailable, "Failed to demote before stopping the MD device: %v", stopErr)
+	}
+	if stopErr != nil {
+		csilog.LogErrorS(ctx, stopErr, "failed to stop MD device")
+		return nil, status.Errorf(codes.Internal, "Failed to stop MD device: %v", stopErr)
 	}
 
 	// Step 3a (CR missing): salvage local partitions. With no CR and no
