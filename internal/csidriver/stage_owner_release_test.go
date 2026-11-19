@@ -222,3 +222,30 @@ func TestStageClaimsAtOnceWhenNoLiveOwnerHoldsTheVolume(t *testing.T) {
 		})
 	}
 }
+
+// A volume already staged here whose owner is empty is claimed before the
+// stage answers: with no owner on record no node exports to this one and the
+// heal paths skip the volume.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestStageClaimsAnAlreadyStagedVolumeThatHasNoOwner(t *testing.T) {
+	fixture := &ownerWaitFixture{owners: []string{""}}
+	patchOwnerWait(t, fixture)
+	request := stageRequest(t)
+	array := blkid.DeviceInfo{
+		Name: stageMDDevice, MDRaidDisks: 2, MDCopies: 2,
+		MDMembers: map[string]string{"nvme3n1": "in_sync"}, MDMemberSlots: map[string]int{"nvme3n1": 0},
+	}
+	patches := gomonkey.ApplyFunc(volume.FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) { return &array, nil })
+	patches.ApplyFunc(volume.MountPathsForDevice, func(_ string) ([]string, error) { return []string{request.GetStagingTargetPath()}, nil })
+	t.Cleanup(patches.Reset)
+
+	_, err := fixture.server.NodeStageVolume(context.Background(), request)
+	if err != nil {
+		t.Fatalf("stage of an already staged volume failed: %v", err)
+	}
+	if !fixture.claimed {
+		t.Fatal("the already staged volume was answered without a claim")
+	}
+}

@@ -109,6 +109,18 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
+	// Eagerly claim ownership so remote-node reconcilers re-export to this node's NQN on their next Probe tick.
+	// The claim precedes the early exit, so an already staged volume whose
+	// owner is empty or gone gets this node on record too.
+	if volumeCR.Status.NodeName != n.nodeID {
+		err := n.k8sClient.UpdateVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to claim volume node name")
+			return nil, status.Errorf(codes.Unavailable, "Failed to claim volume node name: %v", err)
+		}
+		volumeCR.Status.NodeName = n.nodeID
+	}
+
 	// Idempotent early-exit (CSI v1.x §5.1.6): if the MD device for this
 	// volume is already assembled, has an in_sync member in every mirror
 	// column, and is mounted at staging_target_path, return OK without
@@ -137,16 +149,6 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			csilog.LogInfoS(ctx, "volume already staged at staging target path", "mdDeviceName", mdDevice.Name)
 			return &csi.NodeStageVolumeResponse{}, nil
 		}
-	}
-
-	// Eagerly claim ownership so remote-node reconcilers re-export to this node's NQN on their next Probe tick.
-	if volumeCR.Status.NodeName != n.nodeID {
-		err := n.k8sClient.UpdateVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
-		if err != nil {
-			csilog.LogErrorS(ctx, err, "failed to claim volume node name")
-			return nil, status.Errorf(codes.Unavailable, "Failed to claim volume node name: %v", err)
-		}
-		volumeCR.Status.NodeName = n.nodeID
 	}
 
 	// The connection wait skips a remote partition an md array holds, so a
