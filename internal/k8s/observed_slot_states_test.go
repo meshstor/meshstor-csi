@@ -56,6 +56,7 @@ func TestEnvtest_UpdatePartitionStates_RecordsSlot(t *testing.T) {
 	// A matches a member device reporting slot 1; B has no matching device.
 	devicecache.Preload(ctx, []blkid.DeviceInfo{
 		{Name: "nvme0n1p1", PartitionUUID: uuidA, Holders: []string{"md0"}, MDState: "in_sync", Slot: 1},
+		operationalAnchor("md0"),
 	})
 
 	latest, err := meshstor.GetVolume(ctx, "pvc-slotrec")
@@ -114,6 +115,7 @@ func TestEnvtest_UpdatePartitionStates_PreservesSlotOnDrop(t *testing.T) {
 	observeSlot := func(deviceSlot int) *int {
 		devicecache.Preload(ctx, []blkid.DeviceInfo{
 			{Name: "nvme0n1p1", PartitionUUID: uuidA, Holders: []string{"md0"}, MDState: "in_sync", Slot: deviceSlot},
+			operationalAnchor("md0"),
 		})
 		latest, err := meshstor.GetVolume(ctx, "pvc-slotdrop")
 		if err != nil {

@@ -76,6 +76,7 @@ type Volumes interface {
 	ClearVolumeNodeName(ctx context.Context, name, nodeID string) error
 	ApplyVolumeIntentPartition(ctx context.Context, name string, partition meshstorv1.MeshStorVolumePartition) error
 	BumpObservedGenerations(ctx context.Context, volumeName string, localNodeID string, mdDeviceName string, retryOnConflict bool) error
+	DemoteNotInSyncPartitions(ctx context.Context, volumeName string, localNodeID string, mdDeviceName string) error
 }
 
 // CreateVolume creates a new MeshStorVolume CR with the given parameters.
@@ -468,6 +469,13 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 			return err
 		}
 
+		// The states are not written from an md array md calls broken or that
+		// has a column with no in-sync member. The scan is the caller's own.
+		mdDeviceIndex := slices.IndexFunc(devices, func(device blkid.DeviceInfo) bool { return device.Name == mdDeviceName })
+		if mdDeviceIndex < 0 || !mdraid.IsMDDeviceOperational(devices[mdDeviceIndex]) {
+			return fmt.Errorf("%w: %s", errMDArrayNotOperational, mdDeviceName)
+		}
+
 		observed, _ := buildObservedSnapshot(ctx, latest, devices, mdDeviceName, false)
 
 		for _, device := range collectMirrorDivergences(devices, mdDeviceName, &c.divergenceWarned) {
@@ -632,7 +640,7 @@ func buildObservedSnapshot(
 	liftable := 0
 	colMax := ColMaxByColumn(latest.Status.Partitions)
 	for idx, member := range members {
-		if !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) || member.Slot < 0 || member.Column < 1 {
+		if !mdraid.IsPositionedInSyncMember(member) {
 			continue
 		}
 		liftable++

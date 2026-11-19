@@ -74,6 +74,12 @@ func HasMemberStateFlag(memberState, flag string) bool {
 	return false
 }
 
+// IsPositionedInSyncMember reports whether the member reads in_sync and holds
+// a raid slot in a mirror column, so it can serve its column's data.
+func IsPositionedInSyncMember(member blkid.DeviceInfo) bool {
+	return HasMemberStateFlag(member.MDState, MemberStateInSync) && member.Slot >= 0 && member.Column >= 1
+}
+
 // IsMemberFaulty checks if a member state indicates a faulty or missing device.
 func IsMemberFaulty(memberState string) bool {
 	return HasMemberStateFlag(memberState, MemberStateFaulty) || memberState == MemberStateMissing

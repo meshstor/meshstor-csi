@@ -83,6 +83,26 @@ func TestBuildObservedSnapshotForcedLiftRanksInSyncMembers(t *testing.T) {
 	}
 }
 
+// The rank write records md's verdict too: a held faulty member becomes Faulty
+// beside the lift of its column's in-sync member, and keeps its rank.
+func TestBuildObservedSnapshotForcedLiftMarksAFaultyMemberFaulty(t *testing.T) {
+	t.Parallel()
+
+	latest := volumeWith(ranked("n1", 1, columnOneA, 1, 2), ranked("n2", 1, columnOneB, 1, 2))
+	devices := []blkid.DeviceInfo{
+		inSync("good", columnOneA, 0, 1),
+		{Name: "failed", PartitionUUID: columnOneB, Holders: []string{"ms0"}, MDState: "faulty", Slot: -1, Column: -1},
+	}
+
+	observed, _ := buildObservedSnapshot(context.Background(), latest, devices, "ms0", true)
+	if observed[1].State != StateFaulty || GenerationValue(observed[1]) != 2 {
+		t.Fatalf("faulty member = state %q generation %d, want Faulty and 2", observed[1].State, GenerationValue(observed[1]))
+	}
+	if observed[0].State != StateSynced || GenerationValue(observed[0]) != 3 {
+		t.Fatalf("in-sync member = state %q generation %d, want Synced and 3", observed[0].State, GenerationValue(observed[0]))
+	}
+}
+
 // A stats tick with no transition must not lift: an unconditional lift would
 // advance every in_sync member's rank on every tick and write the CR each
 // time. The members are still reported liftable — that count is the bump's

@@ -81,6 +81,7 @@ func TestEnvtest_UpdatePartitionStates_PreservesSiblingState(t *testing.T) {
 			Holders:       []string{"md0"},
 			MDState:       "in_sync",
 		},
+		operationalAnchor("md0"),
 	})
 
 	// Run the production path: translate kernel flags to partition
@@ -165,6 +166,7 @@ func TestEnvtest_UpdatePartitionStates_MissingMemberMapsToMissing(t *testing.T) 
 			Holders:       []string{"md0"},
 			MDState:       "missing",
 		},
+		operationalAnchor("md0"),
 	})
 
 	latest, err := meshstor.GetVolume(ctx, "pvc-missing")

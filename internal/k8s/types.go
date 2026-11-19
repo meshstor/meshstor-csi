@@ -39,7 +39,7 @@ const (
 	StateSyncing         = "Syncing"         // partition is mounted and syncing
 	StateSynced          = "Synced"          // partition is mounted and synced
 	StateIdleSpare       = "Spare"           // partition is an idle spare (slot=none), available for replacement
-	StateFaulty          = "Faulty"          // partition is mounted and faulty
+	StateFaulty          = "Faulty"          // md failed the partition in the md array that holds or last held it
 	StateMissing         = "Missing"         // partition exsists, was mounted but is not mounted anymore
 	StateWantReplacement = "WantReplacement" // partition still serves data but the reconciler marked it for eviction
 	StateReplacing       = "Replacing"       // partition is being replaced

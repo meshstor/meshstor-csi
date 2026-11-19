@@ -72,6 +72,7 @@ func TestEnvtest_UpdatePartitionStates_RecordsColumn(t *testing.T) {
 	// A matches a member device reporting column 2; B has no matching device.
 	devicecache.Preload(ctx, []blkid.DeviceInfo{
 		{Name: "nvme0n1p1", PartitionUUID: uuidA, Holders: []string{"md0"}, MDState: "in_sync", Slot: 3, Column: 2},
+		operationalAnchor("md0"),
 	})
 
 	latest, err := meshstor.GetVolume(ctx, "pvc-columnrec")
@@ -130,6 +131,7 @@ func TestEnvtest_UpdatePartitionStates_PreservesColumnOnDrop(t *testing.T) {
 	observeColumn := func(deviceColumn int) *int {
 		devicecache.Preload(ctx, []blkid.DeviceInfo{
 			{Name: "nvme0n1p1", PartitionUUID: uuidA, Holders: []string{"md0"}, MDState: "in_sync", Column: deviceColumn},
+			operationalAnchor("md0"),
 		})
 		latest, err := meshstor.GetVolume(ctx, "pvc-columndrop")
 		if err != nil {

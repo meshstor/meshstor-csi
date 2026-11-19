@@ -6,7 +6,6 @@ package k8s_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -161,7 +160,7 @@ func seedLiftConflictScenario(t *testing.T, cli client.Client, meshstor *k8s.Cli
 	// Column 1 are not decoration: a bump ranks a member only from a reading
 	// that carries its whole tuple, and refuses one that does not.
 	devicecache.Preload(ctx, []blkid.DeviceInfo{
-		{Name: "ms0", MDMembers: map[string]string{"nvme0n1p1": "in_sync"}},
+		{Name: "ms0", MDRaidDisks: 2, MDCopies: 2, MDMembers: map[string]string{"nvme0n1p1": "in_sync"}, MDMemberSlots: map[string]int{"nvme0n1p1": 0}},
 		{Name: "nvme0n1p1", PartitionUUID: liftConflictUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 0, Column: 1},
 	})
 
@@ -240,7 +239,10 @@ func TestEnvtest_BumpLeavesADepartedMemberBehind(t *testing.T) {
 	// The array's map (an earlier read) still calls both members in_sync; B's own
 	// reading shows it holds nothing — it left the array mid-scan.
 	devicecache.Preload(ctx, []blkid.DeviceInfo{
-		{Name: "ms0", MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"}},
+		{
+			Name: "ms0", MDRaidDisks: 2, MDCopies: 2,
+			MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"}, MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
+		},
 		{Name: "nvme0n1p1", PartitionUUID: mirrorAUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 0, Column: 1},
 		{Name: "nvme1n1p1", PartitionUUID: mirrorBUUID, Holders: nil, MDState: "", Slot: -1, Column: -1},
 	})
@@ -290,8 +292,8 @@ func TestEnvtest_BumpRefusesToRankUnreadableGeometry(t *testing.T) {
 	}
 
 	err = meshstor.BumpObservedGenerations(ctx, "pvc-nogeometry", "node-a", "ms0", true)
-	if err == nil || !strings.Contains(err.Error(), "no liftable") {
-		t.Fatalf("bump over an in_sync member with unreadable geometry: err = %v, want the no-liftable-members refusal", err)
+	if !errors.Is(err, k8s.ErrMDArrayNotOperational) {
+		t.Fatalf("bump over an in_sync member with unreadable geometry: err = %v, want ErrMDArrayNotOperational", err)
 	}
 
 	var got meshstorv1.MeshStorVolume

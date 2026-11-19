@@ -83,7 +83,7 @@ func seedOwnedZeroingVolume(t *testing.T, cli client.Client, name string) contex
 		PartitionUUID: "uuid-1",
 		Holders:       []string{"md0"},
 		MDState:       "spare",
-	}})
+	}, operationalAnchor("md0")})
 
 	return ctx
 }

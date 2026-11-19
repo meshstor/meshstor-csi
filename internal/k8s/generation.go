@@ -3,13 +3,24 @@
 
 package k8s
 
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
+
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -22,6 +33,10 @@ var ErrNotVolumeOwner = errors.New("volume is not owned by this node")
 var errBumpConflict = errors.New("generation bump lost a resourceVersion race")
 
 var errNoLiftableMembers = errors.New("generation bump: no liftable in_sync member with a CR entry")
+
+// errMDArrayNotOperational marks a rank or stats write refused because the md
+// array is broken or a mirror column has no in-sync member.
+var errMDArrayNotOperational = errors.New("md array is not operational")
 
 const BumpRetry = 3
 
@@ -81,10 +96,139 @@ func (c *Client) bumpObservedGenerationsOnce(ctx context.Context, volumeName str
 	if err != nil {
 		return err
 	}
+	// No rank is written from an md array md calls broken or that has a column
+	// with no in-sync member: its leftover copy is not trusted to be lifted.
+	// The verdict and the members to lift come from the one scan the caller holds.
+	mdDeviceIndex := slices.IndexFunc(devices, func(device blkid.DeviceInfo) bool { return device.Name == mdDeviceName })
+	if mdDeviceIndex < 0 || !mdraid.IsMDDeviceOperational(devices[mdDeviceIndex]) {
+		return fmt.Errorf("%w: %s", errMDArrayNotOperational, mdDeviceName)
+	}
 	observed, liftable := buildObservedSnapshot(ctx, latest, devices, mdDeviceName, true)
 	if liftable == 0 {
 		return fmt.Errorf("%w on %s", errNoLiftableMembers, mdDeviceName)
 	}
 
 	return c.applyObservedSnapshot(ctx, volumeName, latest.ResourceVersion, observed)
+}
+
+// DemoteNotInSyncPartitions lowers every held, not-in-sync partition's rank
+// below its column's in-sync partitions, so a stale copy cannot outrank the
+// survivors, and records md's verdicts as states. Owner only; no CR, no error.
+// +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
+func (c *Client) DemoteNotInSyncPartitions(ctx context.Context, volumeName string, localNodeID string, mdDeviceName string) error {
+	var err error
+	for attempt := 1; attempt <= BumpRetry; attempt++ {
+		err = c.demoteNotInSyncPartitionsOnce(ctx, volumeName, localNodeID, mdDeviceName)
+		if err == nil || !errors.Is(err, errBumpConflict) || attempt == BumpRetry {
+			return err
+		}
+		csilog.LogWarningS(ctx, "generation demotion conflicted; retrying with a fresh read",
+			"volume", volumeName, "attempt", attempt, "maxAttempts", BumpRetry, "error", err.Error())
+	}
+
+	return err
+}
+
+func (c *Client) demoteNotInSyncPartitionsOnce(ctx context.Context, volumeName string, localNodeID string, mdDeviceName string) error {
+	latest, err := c.GetVolume(ctx, volumeName)
+	if status.Code(err) == codes.NotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if latest.Status.NodeName != localNodeID {
+		return fmt.Errorf("%w: owner is %q, this node is %q", ErrNotVolumeOwner, latest.Status.NodeName, localNodeID)
+	}
+
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return err
+	}
+	observed, changed := buildDemotionSnapshot(ctx, latest, devices, mdDeviceName)
+	if !changed {
+		return nil
+	}
+
+	return c.applyObservedSnapshot(ctx, volumeName, latest.ResourceVersion, observed)
+}
+
+// buildDemotionSnapshot returns the full observed body and whether it changed.
+// In a column with a named in-sync partition, a not-in-sync one goes below it
+// (never raised, never below 0) and md's faulty and in-sync verdicts become states.
+//
+//nolint:funlen // it is just long, not complex
+func buildDemotionSnapshot(
+	ctx context.Context,
+	latest *meshstorv1.MeshStorVolume,
+	devices []blkid.DeviceInfo,
+	mdDeviceName string,
+) ([]meshstorv1.MeshStorVolumePartition, bool) {
+	lowestInSync := make(map[int]int64)
+	for _, entry := range latest.Status.Partitions {
+		member, held := matchLiveMember(devices, mdDeviceName, entry.PartitionUUID)
+		if !held || !mdraid.IsPositionedInSyncMember(member) {
+			continue
+		}
+		generation := GenerationValue(entry)
+		lowest, seen := lowestInSync[member.Column]
+		if !seen || generation < lowest {
+			lowestInSync[member.Column] = generation
+		}
+	}
+
+	now := metav1.Time{Time: time.Now()}
+	changed := false
+	observed := make([]meshstorv1.MeshStorVolumePartition, 0, len(latest.Status.Partitions))
+	for _, entry := range latest.Status.Partitions {
+		replaced := slices.Contains(ReplacedPartitionStates, entry.State)
+		if !replaced && entry.State == "" {
+			continue
+		}
+		generation := entry.Generation
+		member, held := matchLiveMember(devices, mdDeviceName, entry.PartitionUUID)
+		// The column is the live reading's, else the one the CR records.
+		column := member.Column
+		if column < 1 && entry.Column != nil {
+			column = *entry.Column
+		}
+		lowest, found := lowestInSync[column]
+		target := max(lowest-1, 0)
+		if held && !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) && column >= 1 && found && target < GenerationValue(entry) {
+			csilog.LogWarningS(ctx, "lowering the generation of a partition that is not in sync",
+				"partition", nvmeof.NiceMeshstorPartitionName(entry),
+				"generation", GenerationValue(entry), "loweredTo", target)
+			generation = &target
+			changed = true
+		}
+		if replaced {
+			observed = append(observed, meshstorv1.MeshStorVolumePartition{
+				NodeID: entry.NodeID, NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
+				Slot: entry.Slot, Column: entry.Column, Generation: generation,
+			})
+
+			continue
+		}
+		// A column without a named in-sync partition gets no state either.
+		state, updatedAt := entry.State, entry.UpdatedAt
+		verdict := state
+		switch {
+		case held && found && mdraid.IsPositionedInSyncMember(member):
+			verdict = StateSynced
+		case held && found && mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateFaulty):
+			verdict = StateFaulty
+		default: // spare and rebuilding states belong to the stats write
+		}
+		if verdict != state {
+			csilog.LogInfoS(ctx, "updated partition state", "partition", nvmeof.NiceMeshstorPartitionName(entry), "state", verdict)
+			state, updatedAt = verdict, &now
+			changed = true
+		}
+		observed = append(observed, meshstorv1.MeshStorVolumePartition{
+			NodeID: entry.NodeID, NVMEoFNamespaceID: entry.NVMEoFNamespaceID, State: state,
+			Slot: entry.Slot, Column: entry.Column, Generation: generation, UpdatedAt: updatedAt,
+		})
+	}
+
+	return observed, changed
 }

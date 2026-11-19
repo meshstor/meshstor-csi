@@ -35,3 +35,7 @@ func (c *Client) ApplyVolumeObservedPartitions(
 		client.ForceOwnership,
 	)
 }
+
+// ErrMDArrayNotOperational exposes the refusal of a rank or stats write from
+// an md array that is not operational.
+var ErrMDArrayNotOperational = errMDArrayNotOperational

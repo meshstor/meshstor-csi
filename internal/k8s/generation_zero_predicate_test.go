@@ -240,7 +240,7 @@ func TestEnvtest_ZombieWithRecordedColumnCannotBlockItsColumn(t *testing.T) {
 		t.Fatalf("seed zombie: %v", err)
 	}
 
-	devicecache.Preload(ctx, []blkid.DeviceInfo{})
+	devicecache.Preload(ctx, []blkid.DeviceInfo{operationalAnchor("ms0")})
 	latest, err := meshstor.GetVolume(ctx, "pvc-zombie-column")
 	if err != nil {
 		t.Fatalf("get volume: %v", err)

@@ -223,6 +223,7 @@ func TestEnvtest_ObserveDropsMountedZombie(t *testing.T) {
 			Holders:       []string{"ms0"},
 			MDState:       "in_sync",
 		},
+		operationalAnchor("ms0"),
 	})
 
 	latest, err := meshstor.GetVolume(ctx, "pvc-heal")

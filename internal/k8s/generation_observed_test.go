@@ -117,7 +117,11 @@ func TestEnvtest_ObservedTransitionBumpFencesTheDroppedMember(t *testing.T) {
 	// C is rebuilding now. The array's member map — read earlier in the scan —
 	// still calls it in_sync; only C's own reading shows the spare state.
 	devicecache.Preload(ctx, []blkid.DeviceInfo{
-		{Name: "md0", MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync", "nvme2n1p1": "in_sync"}},
+		{
+			Name: "md0", MDRaidDisks: 3, MDCopies: 3,
+			MDMembers:     map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync", "nvme2n1p1": "in_sync"},
+			MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1, "nvme2n1p1": 2},
+		},
 		{Name: "nvme0n1p1", PartitionUUID: statsAUUID, Holders: []string{"md0"}, MDState: "in_sync", Slot: 0, Column: 1},
 		{Name: "nvme1n1p1", PartitionUUID: statsBUUID, Holders: []string{"md0"}, MDState: "in_sync", Slot: 1, Column: 1},
 		{Name: "nvme2n1p1", PartitionUUID: statsCUUID, Holders: []string{"md0"}, MDState: "spare", Slot: 2, Column: 1},
@@ -184,7 +188,7 @@ func TestEnvtest_ReplacedStateEntryRetainsPosition(t *testing.T) {
 		t.Fatalf("seed observed position: %v", err)
 	}
 
-	devicecache.Preload(ctx, []blkid.DeviceInfo{})
+	devicecache.Preload(ctx, []blkid.DeviceInfo{operationalAnchor("ms0")})
 	latest, err := meshstor.GetVolume(ctx, "pvc-replaced-pos")
 	if err != nil {
 		t.Fatalf("get volume: %v", err)
@@ -262,7 +266,10 @@ func TestEnvtest_VoidAndLiftLandInOneApply(t *testing.T) {
 	// The member now sits in column 2 (Slot 2, Column 2), still in_sync — no
 	// state change raises transitioned; only the void does.
 	devicecache.Preload(ctx, []blkid.DeviceInfo{
-		{Name: "ms0", MDMembers: map[string]string{"nvme0n1p1": "in_sync"}},
+		{
+			Name: "ms0", MDRaidDisks: 4, MDCopies: 2,
+			MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme9n1p1": "in_sync"}, MDMemberSlots: map[string]int{"nvme0n1p1": 2, "nvme9n1p1": 0},
+		},
 		{Name: "nvme0n1p1", PartitionUUID: movedMemberUUID, Holders: []string{"ms0"}, MDState: "in_sync", Slot: 2, Column: 2},
 	})
 

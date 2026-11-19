@@ -1167,3 +1167,29 @@ func TestGetMDStat_MissingFileReturnsNil(t *testing.T) {
 		t.Fatalf("got %+v, want nil", stat)
 	}
 }
+
+func TestIsPositionedInSyncMember(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		member blkid.DeviceInfo
+		want   bool
+	}{
+		{"in-sync in column 1", blkid.DeviceInfo{MDState: "in_sync,write_error", Slot: 0, Column: 1}, true},
+		{"in-sync without a slot", blkid.DeviceInfo{MDState: "in_sync", Slot: -1, Column: 1}, false},
+		{"in-sync without a column", blkid.DeviceInfo{MDState: "in_sync", Slot: 0, Column: 0}, false},
+		{"faulty in column 1", blkid.DeviceInfo{MDState: "faulty", Slot: 0, Column: 1}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := mdraid.IsPositionedInSyncMember(tt.member)
+			if got != tt.want {
+				t.Fatalf("IsPositionedInSyncMember() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
