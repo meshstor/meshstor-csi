@@ -31,8 +31,8 @@ func IsUnidentifiedLocalPartition(device blkid.DeviceInfo) bool {
 // evaluated on the owner node. A Missing entry is one no live holder matched
 // by UUID; once memberMissingTimeout has elapsed it is deleted (Deleting) —
 // unless its member is in the array after all. Without a serving array on the
-// owner — none assembled, or one with no in_sync member or broken
-// (ClassifyMDDevices, the rule the re-add path uses) — nothing can be shown
+// owner — none assembled, or one broken or with a column that has no in_sync
+// member (ClassifyMDDevices, the rule the re-add path uses) — nothing can be shown
 // absent or redundant, so every entry of the volume is held (Missing,
 // unchanged): the reconciler evicts and stops such an array, the owner is
 // cleared only at the unstage that follows, and reassembly, not deletion, is

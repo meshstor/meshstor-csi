@@ -36,7 +36,8 @@ func TestProcessMDDevice_LeavesAFaultyUnidentifiedReplacedMemberForCompletion(t 
 
 	device := blkid.DeviceInfo{
 		Name: testMDDeviceName, MDUUID: mdUUID, MDState: mdraid.MDArrayStateClean, MDAction: "idle",
-		MDMembers: map[string]string{"nvme0n1p1": "faulty", "nvme1n1": "in_sync"},
+		MDMembers:   map[string]string{"nvme0n1p1": "faulty", "nvme1n1": "in_sync"},
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1": 1},
 	}
 	unidentified := blkid.DeviceInfo{
 		Name: "nvme0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME, PartitionUUID: "", MediaUnreadable: true,
@@ -99,7 +100,8 @@ func TestProcessMDDevice_LeavesAnUnpositionedFaultyUnidentifiedReplacedMemberFor
 
 	device := blkid.DeviceInfo{
 		Name: testMDDeviceName, MDUUID: mdUUID, MDState: mdraid.MDArrayStateClean, MDAction: "idle",
-		MDMembers: map[string]string{"nvme0n1p1": "faulty", "nvme1n1": "in_sync"},
+		MDMembers:   map[string]string{"nvme0n1p1": "faulty", "nvme1n1": "in_sync"},
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme1n1": 1},
 	}
 	unidentified := blkid.DeviceInfo{
 		Name: "nvme0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME, PartitionUUID: "", MediaUnreadable: true,

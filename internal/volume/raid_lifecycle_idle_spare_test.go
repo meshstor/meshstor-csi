@@ -31,6 +31,7 @@ func runProcessMDDeviceRecordingRemovals(t *testing.T, mdAction string, members 
 
 	device := blkid.DeviceInfo{
 		Name: testMDDeviceName, MDUUID: mdUUID, MDState: mdraid.MDArrayStateClean, MDAction: mdAction, MDMembers: members,
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme1n1": 0},
 	}
 
 	patches := gomonkey.NewPatches()

@@ -119,6 +119,8 @@ func TestProcessMDDevice_BrokenArrayIsTornDownForReassembly(t *testing.T) {
 		MDState:   mdraid.MDArrayStateBroken,
 		MDAction:  "idle",
 		MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
+		// Every column has an in_sync member: only the broken state calls it dead.
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
 	}
 	cr := meshstorv1.MeshStorVolume{}
 	cr.Name = volumeID

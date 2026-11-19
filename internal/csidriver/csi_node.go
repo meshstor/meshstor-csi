@@ -110,9 +110,9 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
 	// Idempotent early-exit (CSI v1.x §5.1.6): if the MD device for this
-	// volume is already assembled, has at least one active member, and is
-	// mounted at staging_target_path, return OK without re-running the
-	// pipeline.
+	// volume is already assembled, has an in_sync member in every mirror
+	// column, and is mounted at staging_target_path, return OK without
+	// re-running the pipeline.
 	//
 	// The lookup returns only such an md array, which is load-bearing: under
 	// all-remotes-disconnect scenarios the MD can still be assembled and mounted

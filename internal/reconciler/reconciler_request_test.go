@@ -191,6 +191,7 @@ func TestRequestMissingPartitions_ExpireTimedOutMissing(t *testing.T) {
 		func(_ context.Context) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{{
 				Name: expiryMDName, DeviceType: blkid.TypeMD, MDUUID: volumeid.GetMDDeviceUUID(testRequestVolumeName), MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+				MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme0n1p1": 0},
 			}}, nil
 		})
 	t.Cleanup(patches.Reset)

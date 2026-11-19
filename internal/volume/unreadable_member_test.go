@@ -247,10 +247,17 @@ func TestExpiredMissingState(t *testing.T) {
 			// The array is faked from the holders among the devices: an in_sync
 			// holder makes it healthy, holders in any other state leave it
 			// assembled but not serving.
-			mdDevice := blkid.DeviceInfo{Name: testMDName, DeviceType: blkid.TypeMD, MDUUID: volumeid.GetMDDeviceUUID(testUnreadableVolume), MDMembers: map[string]string{}}
+			mdDevice := blkid.DeviceInfo{
+				Name: testMDName, DeviceType: blkid.TypeMD, MDUUID: volumeid.GetMDDeviceUUID(testUnreadableVolume),
+				MDRaidDisks: 2, MDCopies: 2, MDMembers: map[string]string{}, MDMemberSlots: map[string]int{},
+			}
 			for _, device := range testCase.devices {
-				if len(device.Holders) > 0 {
-					mdDevice.MDMembers[device.Name] = device.MDState
+				if len(device.Holders) == 0 {
+					continue
+				}
+				mdDevice.MDMembers[device.Name] = device.MDState
+				if device.Slot >= 0 {
+					mdDevice.MDMemberSlots[device.Name] = device.Slot
 				}
 			}
 			devices := testCase.devices

@@ -126,8 +126,8 @@ func IsUnsyncedReplacementMember(memberState string) bool {
 }
 
 // IsMDDeviceOperational checks if an MD device is alive: it is not broken and has
-// at least one member carrying the in_sync flag — i.e. a member that holds
-// usable data and can serve I/O.
+// a member carrying the in_sync flag in every mirror column — i.e. each column
+// has a member that holds usable data and can serve I/O.
 //
 // "Non-faulty" is not enough: a spare member is not faulty but has no data,
 // and the kernel cannot promote it to in_sync without an existing in_sync
@@ -144,17 +144,34 @@ func IsUnsyncedReplacementMember(memberState string) bool {
 // NodeStageVolume's already-staged early exit hand it to new pods, so it is
 // reported inactive and ProcessMDDevice takes the evict + stop + reassemble
 // path, the same one an all-faulty array takes.
+//
+// One in_sync member is not enough for a raid10 either: a column whose only
+// in_sync member lost its block device reads missing and serves nothing,
+// while the other columns keep their in_sync members. A member counts for the
+// column its slot and the md array's geometry give it; a geometry or a slot
+// that does not read, as inside a stop, counts for none.
 func IsMDDeviceOperational(mdDevice blkid.DeviceInfo) bool {
 	if mdDevice.MDState == MDArrayStateBroken {
 		return false
 	}
-	for _, memberState := range mdDevice.MDMembers {
-		if HasMemberStateFlag(memberState, MemberStateInSync) {
-			return true
+	if mdDevice.MDCopies == 0 {
+		return false
+	}
+	stripeWidth := mdDevice.MDRaidDisks / mdDevice.MDCopies
+	inSyncColumns := make(map[int]bool, stripeWidth)
+	for memberName, memberState := range mdDevice.MDMembers {
+		slot, positioned := mdDevice.MDMemberSlots[memberName]
+		if positioned && HasMemberStateFlag(memberState, MemberStateInSync) {
+			inSyncColumns[slot/mdDevice.MDCopies+1] = true
+		}
+	}
+	for column := 1; column <= stripeWidth; column++ {
+		if !inSyncColumns[column] {
+			return false
 		}
 	}
 
-	return false
+	return stripeWidth > 0
 }
 
 // ExpectedMissingMembers returns the number of "missing" placeholder slots

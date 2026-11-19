@@ -86,7 +86,10 @@ func stubExpiryEnvironment(t *testing.T, k8sClient *k8s.Client, mdDevice blkid.D
 //nolint:paralleltest // gomonkey patches global functions
 func TestRequestMissingPartitions_ExpiredUnreadableHolderIsReplacedNotDeleted(t *testing.T) {
 	volumeCR := expiredVolume(expiredEntry(testNodeA, 1, expiryLocalUUID, 0))
-	mdDevice := blkid.DeviceInfo{Name: expiryMDName, MDMembers: map[string]string{"nvme0n1p1": "in_sync"}}
+	mdDevice := blkid.DeviceInfo{
+		Name: expiryMDName, MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme0n1p1": 0},
+	}
 	devices := []blkid.DeviceInfo{{
 		Name: "nvme0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
 		PartitionUUID: "", MediaUnreadable: true, Holders: []string{expiryMDName}, MDState: "in_sync", Slot: 0, Column: 1,
@@ -110,7 +113,10 @@ func TestRequestMissingPartitions_ExpiredUnreadableHolderIsReplacedNotDeleted(t 
 //nolint:paralleltest // gomonkey patches global functions
 func TestRequestMissingPartitions_AmbiguousUnreadableHoldersHoldTheEntry(t *testing.T) {
 	volumeCR := expiredVolume(expiredEntry(testNodeA, 1, expiryLocalUUID, 0))
-	mdDevice := blkid.DeviceInfo{Name: expiryMDName, MDMembers: map[string]string{"nvme0n1p1": "in_sync,want_replacement", "nvme1n1p1": "spare,replacement"}}
+	mdDevice := blkid.DeviceInfo{
+		Name: expiryMDName, MDMembers: map[string]string{"nvme0n1p1": "in_sync,want_replacement", "nvme1n1p1": "spare,replacement"},
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 0},
+	}
 	unreadable := func(name, mdState string) blkid.DeviceInfo {
 		return blkid.DeviceInfo{
 			Name: name, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
@@ -139,7 +145,10 @@ func TestRequestMissingPartitions_RemoteEntryStillExpiresBesideUnreadableLocalHo
 	local := meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: expiryLocalUUID, State: k8s.StateSynced, UpdatedAt: &fresh}
 	volumeCR := expiredVolume(local, expiredEntry("node-b", 2, expiryRemoteUUID, 0))
 	volumeCR.Spec.ReplicaCount = 2
-	mdDevice := blkid.DeviceInfo{Name: expiryMDName, MDMembers: map[string]string{"nvme0n1p1": "in_sync"}}
+	mdDevice := blkid.DeviceInfo{
+		Name: expiryMDName, MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme0n1p1": 0},
+	}
 	devices := []blkid.DeviceInfo{{
 		Name: "nvme0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
 		PartitionUUID: "", MediaUnreadable: true, Holders: []string{expiryMDName}, MDState: "in_sync", Slot: 0, Column: 1,

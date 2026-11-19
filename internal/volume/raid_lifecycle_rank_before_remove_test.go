@@ -35,7 +35,8 @@ func runProcessMDDeviceRecordingRankAndRemovals(t *testing.T, ownerNodeID string
 
 	device := blkid.DeviceInfo{
 		Name: testMDDeviceName, MDUUID: mdUUID, MDState: mdraid.MDArrayStateClean, MDAction: "idle",
-		MDMembers: map[string]string{"nvme1n1": "faulty", "nvme2n1": "in_sync"},
+		MDMembers:   map[string]string{"nvme1n1": "faulty", "nvme2n1": "in_sync"},
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme1n1": 0, "nvme2n1": 1},
 	}
 
 	patches := gomonkey.NewPatches()

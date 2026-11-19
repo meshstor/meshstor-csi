@@ -84,8 +84,9 @@ func patchChokepoint(t *testing.T, volumeCR *meshstorv1.MeshStorVolume, liveDevi
 func healthyMDDevice() blkid.DeviceInfo {
 	return blkid.DeviceInfo{
 		Name: "ms200", DeviceType: blkid.TypeMD10,
-		MDUUID:    "77777801-6223-44a4-9b2a-07d927c803a7",
-		MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+		MDUUID:      "77777801-6223-44a4-9b2a-07d927c803a7",
+		MDMembers:   map[string]string{"nvme0n1p1": "in_sync"},
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme0n1p1": 0},
 	}
 }
 

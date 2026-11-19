@@ -234,15 +234,11 @@ func AddPartitionsToMDDevice(
 	if !found || !volumeid.IsMDUUIDMatch(mdDevice.MDUUID, mdDeviceUUID) {
 		return fmt.Errorf("%w: %s is not the running array of MD UUID %s", ErrMDDeviceNotFound, mdDeviceName, mdDeviceUUID)
 	}
-	// An unreadable geometry maps no column to its slots: never pick a slot from it.
-	if mdDevice.MDCopies == 0 || mdDevice.MDRaidDisks == 0 {
-		csilog.LogWarningS(ctx, "array geometry unreadable; not adding partitions this call", "mdDevice", mdDeviceName)
-
-		return nil
-	}
-	// A broken array keeps its in_sync flags while serving no writes: a rebuild into it copies nothing.
+	// A broken array keeps its in_sync flags while serving no writes, and a
+	// column with no in_sync member has no source: a rebuild into either
+	// copies nothing. An unreadable geometry maps no column to its slots.
 	if !mdraid.IsMDDeviceOperational(mdDevice) {
-		csilog.LogErrorS(ctx, nil, "array has no active member or is broken; not adding partitions", "mdDevice", mdDeviceName)
+		csilog.LogErrorS(ctx, nil, "array is not operational; not adding partitions", "mdDevice", mdDeviceName)
 
 		return nil
 	}
@@ -407,17 +403,12 @@ func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDevice
 	if !found || !volumeid.IsMDUUIDMatch(mdDevice.MDUUID, mdDeviceUUID) {
 		return fmt.Errorf("%w: %s is not the running array of MD UUID %s", ErrMDDeviceNotFound, mdDeviceName, mdDeviceUUID)
 	}
-	// An unreadable geometry must never read as "no column" and turn into a column-blind re-add.
-	if mdDevice.MDCopies == 0 || mdDevice.MDRaidDisks == 0 {
-		csilog.LogWarningS(ctx, "array geometry unreadable; not re-adding partitions this call", "mdDevice", mdDeviceName)
-
-		return nil
-	}
-	// A broken array keeps its in_sync flags while serving no writes: a pin
-	// would replace the member's superblock with a spare's for a rebuild that
-	// copies nothing.
+	// A broken array keeps its in_sync flags while serving no writes, and a
+	// column with no in_sync member has no source: a pin or a re-add would
+	// rewrite the member's superblock for a rebuild that copies nothing. An
+	// unreadable geometry maps no column to its slots.
 	if !mdraid.IsMDDeviceOperational(mdDevice) {
-		csilog.LogErrorS(ctx, nil, "array has no active member or is broken; not re-adding partitions", "mdDevice", mdDeviceName)
+		csilog.LogErrorS(ctx, nil, "array is not operational; not re-adding partitions", "mdDevice", mdDeviceName)
 
 		return nil
 	}

@@ -59,8 +59,8 @@ func stagedArrayView(candidates ...blkid.DeviceInfo) []blkid.DeviceInfo {
 		MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme0n1p2": 2},
 	}
 	members := []blkid.DeviceInfo{
-		{Name: "nvme0n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID, Column: 1, Slot: 0, Holders: []string{addTestMDName}},
-		{Name: "nvme0n1p2", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, Column: 2, Slot: 2, Holders: []string{addTestMDName}},
+		{Name: "nvme0n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID, MDState: mdraid.MemberStateInSync, Column: 1, Slot: 0, Holders: []string{addTestMDName}},
+		{Name: "nvme0n1p2", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, MDState: mdraid.MemberStateInSync, Column: 2, Slot: 2, Holders: []string{addTestMDName}},
 	}
 
 	return slices.Concat([]blkid.DeviceInfo{array}, members, candidates)
@@ -767,7 +767,7 @@ func holedColumnView(memberNQN string, candidates ...blkid.DeviceInfo) []blkid.D
 		MDMemberSlots: map[string]int{"nvme0n1p1": 0},
 	}
 	member := blkid.DeviceInfo{
-		Name: "nvme0n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID, Column: 1, Slot: 0,
+		Name: "nvme0n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID, MDState: mdraid.MemberStateInSync, Column: 1, Slot: 0,
 		Holders: []string{addTestMDName}, NVMEoFQualifiedName: memberNQN,
 	}
 
@@ -830,8 +830,14 @@ func tripleCopyView(memberNQN string, candidates ...blkid.DeviceInfo) []blkid.De
 		MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme0n1p2": 3},
 	}
 	members := []blkid.DeviceInfo{
-		{Name: "nvme0n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID, Column: 1, Slot: 0, Holders: []string{addTestMDName}, NVMEoFQualifiedName: memberNQN},
-		{Name: "nvme0n1p2", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, Column: 2, Slot: 3, Holders: []string{addTestMDName}, NVMEoFQualifiedName: memberNQN},
+		{
+			Name: "nvme0n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID, MDState: mdraid.MemberStateInSync, Column: 1, Slot: 0,
+			Holders: []string{addTestMDName}, NVMEoFQualifiedName: memberNQN,
+		},
+		{
+			Name: "nvme0n1p2", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, MDState: mdraid.MemberStateInSync, Column: 2, Slot: 3,
+			Holders: []string{addTestMDName}, NVMEoFQualifiedName: memberNQN,
+		},
 	}
 
 	return slices.Concat([]blkid.DeviceInfo{array}, members, candidates)
@@ -967,6 +973,91 @@ func TestAddPartitionsToMDDevice_LeavesAPartitionTooSmallForTheArrayOut(t *testi
 			}
 			if !slices.Equal(fixture.adds, testCase.want) {
 				t.Fatalf("adds = %+v, want %+v (a partition too small for the array is left out)", fixture.adds, testCase.want)
+			}
+		})
+	}
+}
+
+// column1StaleUUID names a returning stale copy of column 1.
+const column1StaleUUID = "77777701-cccc-44a4-9b2a-07d927c803a7"
+
+// lostLastCopyCase is one view of the md array as the seat's own scan reads
+// it. Column 1's only member is nvme0n1p1 at slot 0, and the stale copy's
+// saved slot 1 is free, so only the md array's state can keep it out.
+type lostLastCopyCase struct {
+	name     string
+	view     func(candidate blkid.DeviceInfo) []blkid.DeviceInfo
+	wantAdds int
+}
+
+// lostLastCopyCases: md accepts a member into a column that has just lost its
+// last copy, the recovery copies nothing, and the member's superblock is
+// rewritten so that it no longer starts the md array. Member states alone do
+// not show either state.
+func lostLastCopyCases() []lostLastCopyCase {
+	return []lostLastCopyCase{
+		{
+			// md calls the md array broken at once, and the member keeps its
+			// in_sync flag and its device.
+			name: "md array broke, its member still in_sync", wantAdds: 0,
+			view: func(candidate blkid.DeviceInfo) []blkid.DeviceInfo {
+				view := stagedArrayView(candidate)
+				view[0].MDState = mdraid.MDArrayStateBroken
+
+				return view
+			},
+		},
+		{
+			// The member's device is gone before md failed it: it reads
+			// missing and is not in the scan, and column 2 stays in_sync.
+			name: "member's device gone, md array unaware", wantAdds: 0,
+			view: func(candidate blkid.DeviceInfo) []blkid.DeviceInfo {
+				view := stagedArrayView(candidate)
+				view[0].MDMembers["nvme0n1p1"] = mdraid.MemberStateMissing
+
+				return slices.Delete(view, 1, 2)
+			},
+		},
+		{
+			name: "operational md array takes the stale copy", wantAdds: 1,
+			view: func(candidate blkid.DeviceInfo) []blkid.DeviceInfo { return stagedArrayView(candidate) },
+		},
+	}
+}
+
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_StaysOutOfAColumnThatLostItsLastCopy(t *testing.T) {
+	for _, testCase := range lostLastCopyCases() {
+		t.Run(testCase.name, func(t *testing.T) {
+			returning := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column1StaleUUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+			readings := map[string]blkid.MDSuperblock{"nvme2n1": {Events: 42, Role: "Active device 1", RaidDisks: 4, Copies: 2}}
+			fixture := patchSeat(t, testCase.view(returning), nil, readings)
+
+			err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{returning})
+			if err != nil {
+				t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+			}
+			if len(fixture.adds) != testCase.wantAdds {
+				t.Fatalf("adds = %+v, want %d", fixture.adds, testCase.wantAdds)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_StaysOutOfAColumnThatLostItsLastCopy(t *testing.T) {
+	for _, testCase := range lostLastCopyCases() {
+		t.Run(testCase.name, func(t *testing.T) {
+			stale := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1StaleUUID, MDUUID: addTestMDUUID}
+			readings := map[string]blkid.MDSuperblock{"nvme1n1p1": {Events: 42, Role: "Active device 1", RaidDisks: 4, Copies: 2}}
+			fixture := patchSeat(t, testCase.view(stale), nil, readings)
+
+			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 2, []blkid.DeviceInfo{stale}, nil)
+			if err != nil {
+				t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+			}
+			if len(fixture.adds) != testCase.wantAdds {
+				t.Fatalf("adds = %+v, want %d", fixture.adds, testCase.wantAdds)
 			}
 		})
 	}

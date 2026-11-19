@@ -68,7 +68,7 @@ func patchStageRemoteOnlyRetry(t *testing.T, formattedAt *metav1.Time, mountPath
 		MDUUID:      mdDeviceUUID,
 		MDState:     mdraid.MDArrayStateClean,
 		MDMembers:   map[string]string{"nvme3n1": mdraid.MemberStateInSync, "nvme4n1": mdraid.MemberStateInSync},
-		MDRaidDisks: 2,
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme3n1": 0, "nvme4n1": 1},
 	}
 	arrayRuns := true
 	order := &[]string{}

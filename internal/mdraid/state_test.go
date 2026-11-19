@@ -142,40 +142,52 @@ func TestIsMDDeviceOperational(t *testing.T) {
 		{
 			name: "all_in_sync",
 			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2,
+				MDCopies:    2,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "in_sync",
 					"nvme1n1p1": "in_sync",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
 			},
 			want: true,
 		},
 		{
 			name: "one_faulty_one_in_sync",
 			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2,
+				MDCopies:    2,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "in_sync",
 					"nvme1n1p1": "faulty",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
 			},
 			want: true,
 		},
 		{
 			name: "one_missing_one_in_sync",
 			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2,
+				MDCopies:    2,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "in_sync",
 					"nvme1n1p1": "missing",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
 			},
 			want: true,
 		},
 		{
 			name: "in_sync_with_replacement_flags",
 			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2,
+				MDCopies:    2,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "in_sync,want_replacement",
 					"nvme1n1p1": "spare,replacement",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 0},
 			},
 			want: true,
 		},
@@ -187,54 +199,71 @@ func TestIsMDDeviceOperational(t *testing.T) {
 			// down and reassembles instead of stranding consumers.
 			name: "spare_plus_missing_stuck_state",
 			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2,
+				MDCopies:    2,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "spare",
 					"nvme1n1p1": "missing",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
 			},
 			want: false,
 		},
 		{
 			name: "all_faulty",
 			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2,
+				MDCopies:    2,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "faulty",
 					"nvme1n1p1": "missing",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
 			},
 			want: false,
 		},
 		{
 			name: "single_in_sync_member",
 			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2,
+				MDCopies:    2,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "in_sync",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0},
 			},
 			want: true,
 		},
 		{
 			name: "single_faulty_member",
 			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2,
+				MDCopies:    2,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "faulty",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0},
 			},
 			want: false,
 		},
 		{
 			name: "single_spare_member",
 			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2,
+				MDCopies:    2,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "spare",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0},
 			},
 			want: false,
 		},
 		{
 			name: "no_members",
 			mdDevice: blkid.DeviceInfo{
-				MDMembers: map[string]string{},
+				MDRaidDisks: 2,
+				MDCopies:    2,
+				MDMembers:   map[string]string{},
 			},
 			want: false,
 		},
@@ -246,23 +275,113 @@ func TestIsMDDeviceOperational(t *testing.T) {
 			// reassemble, so it must read as inactive.
 			name: "broken_array_with_in_sync_members",
 			mdDevice: blkid.DeviceInfo{
-				MDState: mdraid.MDArrayStateBroken,
+				MDRaidDisks: 2,
+				MDCopies:    2,
+				MDState:     mdraid.MDArrayStateBroken,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "in_sync",
 					"nvme1n1p1": "in_sync",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
 			},
 			want: false,
 		},
 		{
 			name: "clean_array_with_in_sync_members",
 			mdDevice: blkid.DeviceInfo{
-				MDState: mdraid.MDArrayStateClean,
+				MDRaidDisks: 2,
+				MDCopies:    2,
+				MDState:     mdraid.MDArrayStateClean,
 				MDMembers: map[string]string{
 					"nvme0n1p1": "in_sync",
 				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0},
 			},
 			want: true,
+		},
+		{
+			// A raid10 serves only while every mirror column has an in_sync
+			// member. A member whose block device is gone reads missing, and
+			// the in_sync member of another column must not hide it.
+			name: "raid10_column_lost_its_only_in_sync_member",
+			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 4,
+				MDCopies:    2,
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "missing",
+				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 2},
+			},
+			want: false,
+		},
+		{
+			name: "raid10_column_holds_only_a_rebuilding_member",
+			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 4,
+				MDCopies:    2,
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
+					"nvme2n1p1": "spare",
+				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1, "nvme2n1p1": 3},
+			},
+			want: false,
+		},
+		{
+			name: "raid10_every_column_has_an_in_sync_member",
+			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 4,
+				MDCopies:    2,
+				MDMembers: map[string]string{
+					"nvme0n1p1": "faulty",
+					"nvme1n1p1": "in_sync",
+					"nvme2n1p1": "in_sync",
+				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1, "nvme2n1p1": 2},
+			},
+			want: true,
+		},
+		{
+			name: "raid1_one_in_sync_member_of_two",
+			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2,
+				MDCopies:    2,
+				MDMembers: map[string]string{
+					"nvme0n1p1": "faulty",
+					"nvme1n1p1": "in_sync",
+				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
+			},
+			want: true,
+		},
+		{
+			// Only an md array that is being stopped reads no geometry: no column
+			// can be shown to hold an in_sync member.
+			name: "unreadable_geometry_is_not_alive",
+			mdDevice: blkid.DeviceInfo{
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
+				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 1},
+			},
+			want: false,
+		},
+		{
+			// An in_sync member whose slot does not read serves no column.
+			name: "in_sync_member_without_a_slot_serves_no_column",
+			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 4,
+				MDCopies:    2,
+				MDMembers: map[string]string{
+					"nvme0n1p1": "in_sync",
+					"nvme1n1p1": "in_sync",
+				},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0},
+			},
+			want: false,
 		},
 	}
 
