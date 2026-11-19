@@ -357,7 +357,7 @@ func StopMDDevices(ctx context.Context, nodeID string, k8sClient *k8s.Client, vo
 // or evicts pods as needed. Extracted from the loop in StopMDDevices so that
 // defer correctly scopes the volume lock to one device iteration.
 //
-//nolint:funlen,gocognit // it is just long, not complex
+//nolint:funlen,gocognit,gocyclo,maintidx // it is just long, not complex
 func ProcessMDDevice(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -491,6 +491,18 @@ func ProcessMDDevice(
 	// - Volume CR is not associated with this node anymore
 	if operational && crAssociated {
 		return
+	}
+
+	// The owner records md's failure record in the CR before the stop destroys
+	// it. A failed write keeps the md array so the next pass retries.
+	if crAssociated {
+		demoteErr := k8sClient.DemoteNotInSyncPartitions(ctx, volumeCR.Name, nodeID, device.Name)
+		if demoteErr != nil {
+			csilog.LogWarningS(ctx, "keeping the md array: lowering its failed partitions failed",
+				"mdDeviceName", device.Name, "error", demoteErr.Error())
+
+			return
+		}
 	}
 
 	// Per-pod bind-mounts are the real "consumers" of the volume after the
