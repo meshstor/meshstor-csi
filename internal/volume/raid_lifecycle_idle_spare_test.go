@@ -38,7 +38,7 @@ func runProcessMDDeviceRecordingRemovals(t *testing.T, mdAction string, members 
 	t.Cleanup(patches.Reset)
 	patches.ApplyFunc(volume.IsMountedDevice, func(_ string) (string, error) { return "", nil })
 	patches.ApplyFunc(volume.PodMountPaths, func(_ string) ([]string, error) { return nil, nil })
-	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return nil, nil })
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{device}, nil })
 	var removed []string
 	patches.ApplyFunc(mdraid.RemoveMember, func(_ context.Context, _ string, member string) error {
 		removed = append(removed, member)

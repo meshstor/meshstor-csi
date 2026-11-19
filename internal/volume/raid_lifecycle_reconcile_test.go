@@ -10,6 +10,7 @@ import (
 	"github.com/agiledragon/gomonkey/v2"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volume"
@@ -27,7 +28,7 @@ const testMDDeviceName = "ms101"
 // non-blocking try-lock guard fires: skip when NodeStage holds the lock,
 // otherwise clean up the genuine orphan.
 //
-//nolint:paralleltest // gomonkey patches process-global symbols
+//nolint:paralleltest,funlen // gomonkey patches process-global symbols; one fixture, three passes
 func TestProcessMDDevice_MemberResolvedLockGuard(t *testing.T) {
 	ctx := context.Background()
 	const nodeID = "ms-01-03"
@@ -57,6 +58,7 @@ func TestProcessMDDevice_MemberResolvedLockGuard(t *testing.T) {
 	patches.ApplyFunc(volume.IsMountedDevice, func(_ string) (string, error) { return "", nil })
 	patches.ApplyFunc(volume.PodMountPaths, func(_ string) ([]string, error) { return nil, nil })
 	patches.ApplyFunc(mdraid.IsMDDeviceOperational, func(_ blkid.DeviceInfo) bool { return false })
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{device}, nil })
 	patches.ApplyMethodFunc(&k8s.Client{}, "DemoteNotInSyncPartitions", func(_ context.Context, _ string, _ string, _ string) error { return nil })
 	var stopCalls []string
 	patches.ApplyFunc(mdraid.Stop, func(_ context.Context, name string) error {
@@ -133,6 +135,8 @@ func TestProcessMDDevice_BrokenArrayIsTornDownForReassembly(t *testing.T) {
 	patches.ApplyFunc(volume.IsMountedDevice, func(_ string) (string, error) { return "/var/lib/kubelet/staging/ms101", nil })
 	patches.ApplyFunc(volume.PodMountPaths, func(_ string) ([]string, error) { return nil, nil })
 	patches.ApplyMethodFunc(&k8s.Client{}, "DemoteNotInSyncPartitions", func(_ context.Context, _ string, _ string, _ string) error { return nil })
+	// The pass reads the md array again under the volume lock: the scan follows the device.
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{device}, nil })
 	var unmounted, stopped, removed []string
 	patches.ApplyFunc(volume.UnmountMDDevice, func(_ context.Context, name string) error {
 		unmounted = append(unmounted, name)

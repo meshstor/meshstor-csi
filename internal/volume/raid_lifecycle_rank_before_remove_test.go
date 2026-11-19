@@ -43,7 +43,7 @@ func runProcessMDDeviceRecordingRankAndRemovals(t *testing.T, ownerNodeID string
 	t.Cleanup(patches.Reset)
 	patches.ApplyFunc(volume.IsMountedDevice, func(_ string) (string, error) { return "", nil })
 	patches.ApplyFunc(volume.PodMountPaths, func(_ string) ([]string, error) { return nil, nil })
-	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return nil, nil })
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{device}, nil })
 	patches.ApplyFunc(mdraid.Stop, func(_ context.Context, _ string) error { return nil })
 	var calls []string
 	patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations", func(_ context.Context, volumeName string, localNodeID string, mdDeviceName string, _ bool) error {
