@@ -12,7 +12,6 @@ var (
 	ErrVolumeCRNotFound          = errors.New("volume CR not found")
 	ErrNoPartitionsFound         = errors.New("no partitions found")
 	ErrExamineMDSuperblockFailed = errors.New("failed to examine partition MD superblock")
-	ErrMDDeviceMounted           = errors.New("broken MD device is still mounted")
 	ErrForceUnmountNotSupported  = errors.New("force unmount is not supported")
 	ErrUnmountMDDeviceFailed     = errors.New("failed to unmount MD device")
 	ErrGeometryUnreadable        = errors.New("array geometry unreadable: no slot maps to a column")

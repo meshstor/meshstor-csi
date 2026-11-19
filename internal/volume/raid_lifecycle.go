@@ -559,54 +559,6 @@ func WriteFakeFile(ctx context.Context, mountPath string) {
 	}
 }
 
-func StopBrokenUnmountedMDDeviceByVolumeID(ctx context.Context, volumeLock *volumelock.Map, volumeID string) error {
-	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
-	if mdDeviceUUID == "" {
-		return ErrGetMDUUIDFailed
-	}
-
-	devices, err := devicecache.GetDevices(ctx)
-	if err != nil {
-		return err
-	}
-
-	for _, device := range devices {
-		if !device.IsMDDevice() {
-			continue
-		}
-		if !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) {
-			continue
-		}
-		if mdraid.HasActiveMembers(device) {
-			continue
-		}
-
-		mountPath, err := IsMountedDevice(device.Name)
-		if err != nil {
-			return err
-		}
-		if mountPath != "" {
-			return ErrMDDeviceMounted
-		}
-
-		err = volumeLock.Lock(volumeID)
-		if err != nil {
-			return err
-		}
-
-		err = mdraid.Stop(ctx, device.Name)
-		if err == nil {
-			csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
-		}
-		volumeLock.Unlock(volumeID)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
 func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeID string, authenticationSecret types.NamespacedName) (string, error) {
 	// Step 1: read the authentication keys
 	// Fail closed before the stop below: a Secret that is malformed,
