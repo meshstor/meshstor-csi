@@ -964,7 +964,7 @@ func TestHasExcessMembers(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest,funlen // tests modify mdraid.MDStatPath/MSStatPath globals; covers md and ms cases
+//nolint:paralleltest,funlen // tests modify blkid.MDStatPath/MSStatPath globals; covers md and ms cases
 func TestGetMDStat_DispatchesByPrefix(t *testing.T) {
 	mdContent := `Personalities : [raid1]
 md101 : active raid1 nvme0n1p1[0] nvme1n1p1[1]
@@ -993,13 +993,13 @@ unused devices: <none>
 		t.Fatalf("write msstat: %v", err)
 	}
 
-	origMD := mdraid.MDStatPath
-	origMS := mdraid.MSStatPath
-	mdraid.MDStatPath = mdPath
-	mdraid.MSStatPath = msPath
+	origMD := blkid.MDStatPath
+	origMS := blkid.MSStatPath
+	blkid.MDStatPath = mdPath
+	blkid.MSStatPath = msPath
 	t.Cleanup(func() {
-		mdraid.MDStatPath = origMD
-		mdraid.MSStatPath = origMS
+		blkid.MDStatPath = origMD
+		blkid.MSStatPath = origMS
 	})
 
 	mdStat, err := mdraid.GetMDStat("md101")
@@ -1033,12 +1033,12 @@ unused devices: <none>
 	}
 }
 
-//nolint:paralleltest // tests modify mdraid.MSStatPath global
+//nolint:paralleltest // tests modify blkid.MSStatPath global
 func TestGetMDStat_MissingFileReturnsNil(t *testing.T) {
 	tmp := t.TempDir()
-	origMS := mdraid.MSStatPath
-	mdraid.MSStatPath = filepath.Join(tmp, "does-not-exist")
-	t.Cleanup(func() { mdraid.MSStatPath = origMS })
+	origMS := blkid.MSStatPath
+	blkid.MSStatPath = filepath.Join(tmp, "does-not-exist")
+	t.Cleanup(func() { blkid.MSStatPath = origMS })
 
 	stat, err := mdraid.GetMDStat("ms5")
 	if err != nil {

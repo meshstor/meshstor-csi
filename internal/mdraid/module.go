@@ -11,7 +11,7 @@ import (
 
 // MSModulePath is the sysfs directory for the ms kernel module. It is a var
 // (not a const) so tests can point it at a temp directory, mirroring
-// MSStatPath and nvmeof.SysModulePath.
+// blkid.MSStatPath and nvmeof.SysModulePath.
 //
 //nolint:gochecknoglobals // make path configurable for testing
 var MSModulePath = "/sys/module/ms_mod"

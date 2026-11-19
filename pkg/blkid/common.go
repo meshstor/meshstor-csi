@@ -96,6 +96,27 @@ const (
 	MDMemberStateIdleSpare = "idle-spare"
 )
 
+// MDStatPath is the path to the kernel's /proc/mdstat file. Exported so
+// tests can override it with a t.TempDir-staged file.
+//
+//nolint:gochecknoglobals // overridable for tests
+var MDStatPath = "/proc/mdstat"
+
+// MSStatPath is the path to the meshstor-md kernel module's /proc/msstat
+// file. Exported so tests can override it.
+//
+//nolint:gochecknoglobals // overridable for tests
+var MSStatPath = "/proc/msstat"
+
+// ProcStatPath returns /proc/msstat for an "ms" device name, else /proc/mdstat.
+func ProcStatPath(mdDeviceName string) string {
+	if strings.HasPrefix(mdDeviceName, "ms") {
+		return MSStatPath
+	}
+
+	return MDStatPath
+}
+
 // blkidVerdict classifies one bounded `blkid -o export -p` run.
 type blkidVerdict int
 

@@ -188,18 +188,6 @@ func HasExcessMembers(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth i
 	return len(mdDevice.MDMembers) > expectedMembers
 }
 
-// MDStatPath is the path to the kernel's /proc/mdstat file. Exported so
-// tests can override it with a t.TempDir-staged file.
-//
-//nolint:gochecknoglobals // overridable for tests
-var MDStatPath = "/proc/mdstat"
-
-// MSStatPath is the path to the meshstor-md kernel module's /proc/msstat
-// file. Exported so tests can override it.
-//
-//nolint:gochecknoglobals // overridable for tests
-var MSStatPath = "/proc/msstat"
-
 // GetMDStat reads /proc/{md,ms}stat (chosen by the device-name prefix)
 // and returns the stats for a specific MD/MS device. Returns nil, nil
 // when the proc file is absent or the device isn't listed.
@@ -209,10 +197,7 @@ var MSStatPath = "/proc/msstat"
 // chosen file's contents are staged into a per-call os.MkdirTemp directory
 // as "mdstat" and procfs.NewFS(tmpDir).MDStat() is invoked there.
 func GetMDStat(mdDeviceName string) (*procfs.MDStat, error) {
-	procStatPath := MDStatPath
-	if strings.HasPrefix(mdDeviceName, "ms") {
-		procStatPath = MSStatPath
-	}
+	procStatPath := blkid.ProcStatPath(mdDeviceName)
 
 	data, err := os.ReadFile(procStatPath) //nolint:gosec // path is a constant or test override
 	if err != nil {
