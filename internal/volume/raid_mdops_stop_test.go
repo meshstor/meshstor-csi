@@ -137,3 +137,89 @@ func TestStopMDDevicesForVolume_StopsNothingWhenTheScanFails(t *testing.T) {
 		t.Fatalf("err = %v, stopped = %v; want the scan error and no stop", err, stopped)
 	}
 }
+
+var errStopTestMountTable = errors.New("mount table unreadable")
+
+// runStopUnservedMDDevicesForVolume runs StopUnservedMDDevicesForVolume on a
+// volume with one md array and returns the demote, unmount and stop calls in
+// order. The scan reads the md array in state mdState; mountPaths and mountErr
+// are what the mount table says about it.
+func runStopUnservedMDDevicesForVolume(t *testing.T, mdState string, mountPaths []string, mountErr error) ([]string, error) {
+	t.Helper()
+	device := blkid.DeviceInfo{
+		Name: testMDDeviceName, DeviceType: blkid.TypeMD1, MDUUID: volumeid.GetMDDeviceUUID(stopTestVolumeID), MDRaidDisks: 2, MDCopies: 2,
+		MDState: mdState, MDMembers: map[string]string{"nvme2n1": "in_sync"}, MDMemberSlots: map[string]int{"nvme2n1": 1},
+	}
+
+	var order []string
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return []blkid.DeviceInfo{device}, nil
+	})
+	patches.ApplyFunc(volume.MountPathsForDevice, func(_ string) ([]string, error) { return mountPaths, mountErr })
+	patches.ApplyMethodFunc(&k8s.Client{}, "DemoteNotInSyncPartitions", func(_ context.Context, _ string, _ string, _ string) error {
+		order = append(order, "demote")
+
+		return nil
+	})
+	patches.ApplyFunc(volume.UnmountMDDevice, func(_ context.Context, _ string) error {
+		order = append(order, "unmount")
+
+		return nil
+	})
+	patches.ApplyFunc(mdraid.Stop, func(_ context.Context, _ string) error {
+		order = append(order, "stop")
+
+		return nil
+	})
+
+	err := volume.StopUnservedMDDevicesForVolume(context.Background(), &k8s.Client{}, stopTestNodeID, stopTestVolumeID)
+
+	return order, err
+}
+
+// An md array serves no pod when it is not operational, whatever is mounted
+// from it, or when it is operational and has no mount. An operational md
+// array with a mount may serve a pod and is left running.
+//
+//nolint:paralleltest // gomonkey patches process-global symbols
+func TestStopUnservedMDDevicesForVolume(t *testing.T) {
+	podMount := []string{"/var/lib/kubelet/pods/pod-a/volumes/kubernetes.io~csi/pvc/mount"}
+	cases := []struct {
+		name       string
+		mdState    string
+		mountPaths []string
+		want       []string
+	}{
+		{name: "not operational, mounted", mdState: mdraid.MDArrayStateBroken, mountPaths: podMount, want: []string{"demote", "unmount", "stop"}},
+		{name: "not operational, no mount", mdState: mdraid.MDArrayStateBroken, want: []string{"demote", "unmount", "stop"}},
+		{name: "operational, no mount", mdState: mdraid.MDArrayStateClean, want: []string{"stop"}},
+		{name: "operational, mounted", mdState: mdraid.MDArrayStateClean, mountPaths: podMount, want: nil},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			order, err := runStopUnservedMDDevicesForVolume(t, testCase.mdState, testCase.mountPaths, nil)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !slices.Equal(order, testCase.want) {
+				t.Fatalf("order = %v, want %v", order, testCase.want)
+			}
+		})
+	}
+}
+
+// An operational md array whose mounts cannot be read may serve a pod: it is
+// not stopped and the error is returned.
+//
+//nolint:paralleltest // gomonkey patches process-global symbols
+func TestStopUnservedMDDevicesForVolume_ReturnsTheMountTableError(t *testing.T) {
+	order, err := runStopUnservedMDDevicesForVolume(t, mdraid.MDArrayStateClean, nil, errStopTestMountTable)
+	if !errors.Is(err, errStopTestMountTable) {
+		t.Fatalf("err = %v, want the mount table error", err)
+	}
+	if len(order) != 0 {
+		t.Fatalf("order = %v, want no call", order)
+	}
+}

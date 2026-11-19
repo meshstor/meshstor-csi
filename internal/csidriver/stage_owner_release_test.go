@@ -85,6 +85,8 @@ func patchOwnerWait(t *testing.T, fixture *ownerWaitFixture) {
 		})
 	patches.ApplyFunc(volume.FindMDDeviceByVolumeID,
 		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) { return nil, errNotAssembled })
+	patches.ApplyFunc(volume.StopUnservedMDDevicesForVolume,
+		func(_ context.Context, _ *k8s.Client, _ string, _ string) error { return nil })
 	patches.ApplyFunc(nodeinfo.ListNodes,
 		func(_ context.Context, _ *k8s.Client, _ string) (map[string]nodeinfo.NodeInfo, error) {
 			return nil, errClaimed

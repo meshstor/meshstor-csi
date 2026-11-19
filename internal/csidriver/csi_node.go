@@ -126,7 +126,6 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// assembled — treat them as a signal to fall through, not as a hard
 	// failure.
 	mdDevice, findErr := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
-	//nolint:nestif // one lookup of the array decides both the early exit and the stop
 	if findErr == nil && mdDevice != nil {
 		mountPaths, mountErr := volume.MountPathsForDevice(mdDevice.Name)
 		if mountErr != nil {
@@ -138,14 +137,6 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			csilog.LogInfoS(ctx, "volume already staged at staging target path", "mdDeviceName", mdDevice.Name)
 			return &csi.NodeStageVolumeResponse{}, nil
 		}
-		if len(mountPaths) == 0 {
-			err := mdraid.Stop(ctx, mdDevice.Name)
-			if err != nil {
-				csilog.LogErrorS(ctx, err, "failed to stop unmounted MD device", "mdDeviceName", mdDevice.Name)
-				return nil, status.Errorf(codes.Unavailable, "Failed to stop unmounted MD device: %v", err)
-			}
-			csilog.LogInfoS(ctx, "stopped MD device nobody serves from", "mdDeviceName", mdDevice.Name)
-		}
 	}
 
 	// Eagerly claim ownership so remote-node reconcilers re-export to this node's NQN on their next Probe tick.
@@ -156,6 +147,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return nil, status.Errorf(codes.Unavailable, "Failed to claim volume node name: %v", err)
 		}
 		volumeCR.Status.NodeName = n.nodeID
+	}
+
+	// The connection wait skips a remote partition an md array holds, so a
+	// leftover md array that serves no pod is stopped first.
+	err := volume.StopUnservedMDDevicesForVolume(ctx, n.k8sClient, n.nodeID, req.GetVolumeId())
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to stop an MD device that serves no pod")
+		return nil, status.Errorf(codes.Unavailable, "Failed to stop an MD device that serves no pod: %v", err)
 	}
 
 	nodes, err := nodeinfo.ListNodes(ctx, n.k8sClient, n.nodeID)

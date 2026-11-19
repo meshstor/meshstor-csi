@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
@@ -36,16 +37,12 @@ const (
 // errMountTableUnreadable stands in for a failed read of the mount table.
 var errMountTableUnreadable = errors.New("mount table unreadable")
 
-// patchStageRemoteOnlyRetry stubs the retry of an rc=2 stage on a node with
-// no copy of its own, after an earlier attempt built the array from the copies
-// on node-a and node-b and failed before the mount. formattedAt is nil for a
-// volume never formatted. The array still runs; mountPaths and mountErr are
-// what the mount table says about it. The connection wait sees a remote copy
-// only while no array holds it, as ConnectRemotePartitions skips a held one.
-// Returns the order of the steps.
+// patchStageRemoteOnlyRetry stubs an rc=2 stage retry on a node with no copy of
+// its own, whose array of the node-a and node-b copies still runs; arrayState is
+// "clean" or "broken" (md marked broken).
 //
 //nolint:funlen // one linear fixture: every stub of the stage pipeline, in call order
-func patchStageRemoteOnlyRetry(t *testing.T, formattedAt *metav1.Time, mountPaths []string, mountErr error) *[]string {
+func patchStageRemoteOnlyRetry(t *testing.T, formattedAt *metav1.Time, mountPaths []string, mountErr error, arrayState string) *[]string {
 	t.Helper()
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Name = stageVolumeID
@@ -70,6 +67,9 @@ func patchStageRemoteOnlyRetry(t *testing.T, formattedAt *metav1.Time, mountPath
 		MDMembers:   map[string]string{"nvme3n1": mdraid.MemberStateInSync, "nvme4n1": mdraid.MemberStateInSync},
 		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme3n1": 0, "nvme4n1": 1},
 	}
+	if arrayState == "broken" {
+		array.MDState = mdraid.MDArrayStateBroken
+	}
 	arrayRuns := true
 	order := &[]string{}
 
@@ -77,12 +77,30 @@ func patchStageRemoteOnlyRetry(t *testing.T, formattedAt *metav1.Time, mountPath
 		func(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) { return volumeCR, nil })
 	patches.ApplyFunc(volume.FindMDDeviceByVolumeID,
 		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
-			if !arrayRuns {
+			if !arrayRuns || arrayState == "broken" {
 				return nil, errNotAssembled
 			}
 
 			return &array, nil
 		})
+	patches.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) {
+			if !arrayRuns {
+				return nil, nil
+			}
+
+			return []blkid.DeviceInfo{array}, nil
+		})
+	patches.ApplyMethodFunc(&k8s.Client{}, "DemoteNotInSyncPartitions",
+		func(_ context.Context, _ string, _ string, mdDeviceName string) error {
+			if mdDeviceName != stageMDDevice {
+				t.Errorf("demoted the partitions of %q, want the volume's array (%q)", mdDeviceName, stageMDDevice)
+			}
+			*order = append(*order, "demote")
+
+			return nil
+		})
+	patches.ApplyFunc(volume.UnmountMDDevice, func(_ context.Context, _ string) error { return nil })
 	patches.ApplyFunc(volume.MountPathsForDevice,
 		func(mdDeviceName string) ([]string, error) {
 			if mdDeviceName != stageMDDevice {
@@ -210,7 +228,7 @@ func TestStageFromRemoteCopiesStopsAnArrayNobodyServesFrom(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			order := patchStageRemoteOnlyRetry(t, testCase.formattedAt, nil, nil)
+			order := patchStageRemoteOnlyRetry(t, testCase.formattedAt, nil, nil, "clean")
 
 			server := &nodeServer{k8sClient: &k8s.Client{}, nodeID: stageNodeID}
 			_, err := server.NodeStageVolume(context.Background(), remoteOnlyRetryRequest(t))
@@ -240,7 +258,7 @@ func TestStageNeverStopsAnArrayThatMayServeAPod(t *testing.T) {
 	formattedAt := metav1.Now()
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			order := patchStageRemoteOnlyRetry(t, &formattedAt, testCase.mountPaths, testCase.mountErr)
+			order := patchStageRemoteOnlyRetry(t, &formattedAt, testCase.mountPaths, testCase.mountErr, "clean")
 
 			server := &nodeServer{k8sClient: &k8s.Client{}, nodeID: stageNodeID}
 			_, err := server.NodeStageVolume(context.Background(), remoteOnlyRetryRequest(t))
@@ -262,7 +280,7 @@ func TestStageNeverStopsAnArrayThatMayServeAPod(t *testing.T) {
 func TestStageReturnsAtOnceWhenTheArrayIsMountedAtTheStagingPath(t *testing.T) {
 	request := remoteOnlyRetryRequest(t)
 	formattedAt := metav1.Now()
-	order := patchStageRemoteOnlyRetry(t, &formattedAt, []string{unservedPodMountPath, request.GetStagingTargetPath()}, nil)
+	order := patchStageRemoteOnlyRetry(t, &formattedAt, []string{unservedPodMountPath, request.GetStagingTargetPath()}, nil, "clean")
 
 	server := &nodeServer{k8sClient: &k8s.Client{}, nodeID: stageNodeID}
 	_, err := server.NodeStageVolume(context.Background(), request)
@@ -271,5 +289,25 @@ func TestStageReturnsAtOnceWhenTheArrayIsMountedAtTheStagingPath(t *testing.T) {
 	}
 	if len(*order) != 0 {
 		t.Fatalf("order = %v, want no step on a staged volume", *order)
+	}
+}
+
+// A broken array the lookup skips still holds both remote copies, and the
+// connection wait skips a held copy. The stage demotes the array's failed
+// partitions and stops it before the wait, so the copies are listed.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestStageStopsABrokenArrayBeforeTheConnectionWait(t *testing.T) {
+	formattedAt := metav1.Now()
+	order := patchStageRemoteOnlyRetry(t, &formattedAt, nil, nil, "broken")
+
+	server := &nodeServer{k8sClient: &k8s.Client{}, nodeID: stageNodeID}
+	_, err := server.NodeStageVolume(context.Background(), remoteOnlyRetryRequest(t))
+	if err != nil {
+		t.Fatalf("stage failed: %v (order %v)", err, *order)
+	}
+	want := []string{"demote", "stop", "wait", "assemble", "add", "record", "mount"}
+	if !slices.Equal(*order, want) {
+		t.Fatalf("order = %v, want %v", *order, want)
 	}
 }

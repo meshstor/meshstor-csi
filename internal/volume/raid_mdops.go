@@ -859,6 +859,60 @@ func StopMDDevicesForVolume(ctx context.Context, k8sClient *k8s.Client, localNod
 	return nil
 }
 
+// StopUnservedMDDevicesForVolume stops every md array of the volume that
+// serves no pod. One that is not operational is unmounted and stopped after
+// the owner node wrote its demotion; a node that is not the owner stops it
+// without a write. An operational one is stopped when it has no mount, and
+// left running when it has one: it may serve a pod.
+func StopUnservedMDDevicesForVolume(ctx context.Context, k8sClient *k8s.Client, localNodeID string, volumeID string) error {
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
+	if mdDeviceUUID == "" {
+		return ErrGetMDUUIDFailed
+	}
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return err
+	}
+	for _, device := range devices {
+		if !device.IsMDDevice() {
+			continue
+		}
+		if !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) {
+			continue
+		}
+		// The verdict and the demotion read the one scan the caller holds.
+		//nolint:nestif // one branch per verdict
+		if mdraid.IsMDDeviceOperational(device) {
+			var mountPaths []string
+			mountPaths, err = MountPathsForDevice(device.Name)
+			if err != nil {
+				return err
+			}
+			if len(mountPaths) > 0 {
+				continue
+			}
+		} else {
+			err = k8sClient.DemoteNotInSyncPartitions(ctx, volumeID, localNodeID, device.Name)
+			if err != nil && !errors.Is(err, k8s.ErrNotVolumeOwner) {
+				return fmt.Errorf("%w: %w", ErrDemotionFailed, err)
+			}
+			err = UnmountMDDevice(ctx, device.Name)
+			if err != nil {
+				csilog.LogErrorS(ctx, err, "failed to unmount MD device", "mdDeviceName", device.Name)
+				return err
+			}
+		}
+		err = mdraid.Stop(ctx, device.Name)
+		if err != nil {
+			return err
+		}
+		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name)
+	}
+	devicecache.Invalidate(ctx)
+
+	return nil
+}
+
 //nolint:funlen,gocognit // one fail-closed sequence: owner, re-verify, gate, assemble, bump
 func AssembleMDDevice(
 	ctx context.Context,
