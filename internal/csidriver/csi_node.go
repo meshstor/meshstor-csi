@@ -692,7 +692,12 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		csilog.LogErrorS(ctx, err, "failed to inspect staging target path")
 		return nil, status.Errorf(codes.Internal, "Failed to inspect staging target path: %v", err)
 	}
-	mdDevice, _ := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
+	mdDevice, err := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
+	// A lookup that failed is not a dead md array: only "not found" self-heals.
+	if err != nil && !errors.Is(err, volume.ErrMDDeviceNotFound) {
+		csilog.LogErrorS(ctx, err, "failed to look up the MD device")
+		return nil, status.Errorf(codes.Unavailable, "Failed to look up the MD device: %v", err)
+	}
 	mdHealthy := mdDevice != nil
 	if stagingDevice == "" || !mdHealthy {
 		csilog.LogInfoS(ctx, "self-healing volume staging", "stagingMounted", stagingDevice != "", "mdHealthy", mdHealthy)
