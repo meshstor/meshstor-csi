@@ -124,7 +124,7 @@ func IsUnsyncedReplacementMember(memberState string) bool {
 		!HasMemberStateFlag(memberState, MemberStateInSync)
 }
 
-// HasActiveMembers checks if an MD device is alive: it is not broken and has
+// IsMDDeviceOperational checks if an MD device is alive: it is not broken and has
 // at least one member carrying the in_sync flag — i.e. a member that holds
 // usable data and can serve I/O.
 //
@@ -143,7 +143,7 @@ func IsUnsyncedReplacementMember(memberState string) bool {
 // NodeStageVolume's already-staged early exit hand it to new pods, so it is
 // reported inactive and ProcessMDDevice takes the evict + stop + reassemble
 // path, the same one an all-faulty array takes.
-func HasActiveMembers(mdDevice blkid.DeviceInfo) bool {
+func IsMDDeviceOperational(mdDevice blkid.DeviceInfo) bool {
 	if mdDevice.MDState == MDArrayStateBroken {
 		return false
 	}

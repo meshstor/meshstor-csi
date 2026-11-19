@@ -56,7 +56,7 @@ func TestProcessMDDevice_MemberResolvedLockGuard(t *testing.T) {
 	t.Cleanup(patches.Reset)
 	patches.ApplyFunc(volume.IsMountedDevice, func(_ string) (string, error) { return "", nil })
 	patches.ApplyFunc(volume.PodMountPaths, func(_ string) ([]string, error) { return nil, nil })
-	patches.ApplyFunc(mdraid.HasActiveMembers, func(_ blkid.DeviceInfo) bool { return false })
+	patches.ApplyFunc(mdraid.IsMDDeviceOperational, func(_ blkid.DeviceInfo) bool { return false })
 	var stopCalls []string
 	patches.ApplyFunc(mdraid.Stop, func(_ context.Context, name string) error {
 		stopCalls = append(stopCalls, name)

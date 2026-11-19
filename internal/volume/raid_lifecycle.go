@@ -420,15 +420,15 @@ func ProcessMDDevice(
 	}
 	crAssociated := volumeFound && volumeCR.Status.NodeName == nodeID
 
-	// HasActiveMembers requires an in_sync member, so a spare-only or
+	// IsMDDeviceOperational requires an in_sync member, so a spare-only or
 	// all-faulty array (e.g. {spare, missing} after a partial NVMe-oF
 	// reconnect) returns false here and falls through to the evict + stop
 	// + reassemble path. Skipping the --remove loop in that state is also
 	// intentional: mdadm refuses to drop the last "in_sync" slot even after
 	// its backing device disappears, so issuing --remove is a slow no-op.
-	hasActiveMembers := mdraid.HasActiveMembers(device)
+	operational := mdraid.IsMDDeviceOperational(device)
 	//nolint:nestif // it is readable code
-	if hasActiveMembers {
+	if operational {
 		// Faulty members are removed. An idle hot spare is removed too, but
 		// only while no sync is in progress: every fresh add is pinned (a full
 		// column is joined only by --replace --with) except a single-copy
@@ -489,7 +489,7 @@ func ProcessMDDevice(
 	// stop MD device only if any of the following conditions is true:
 	// - MD device has no in_sync member (all-faulty or spare-only stuck state)
 	// - Volume CR is not associated with this node anymore
-	if hasActiveMembers && crAssociated {
+	if operational && crAssociated {
 		return
 	}
 

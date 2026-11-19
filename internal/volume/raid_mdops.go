@@ -241,7 +241,7 @@ func AddPartitionsToMDDevice(
 		return nil
 	}
 	// A broken array keeps its in_sync flags while serving no writes: a rebuild into it copies nothing.
-	if !mdraid.HasActiveMembers(mdDevice) {
+	if !mdraid.IsMDDeviceOperational(mdDevice) {
 		csilog.LogErrorS(ctx, nil, "array has no active member or is broken; not adding partitions", "mdDevice", mdDeviceName)
 
 		return nil
@@ -416,7 +416,7 @@ func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDevice
 	// A broken array keeps its in_sync flags while serving no writes: a pin
 	// would replace the member's superblock with a spare's for a rebuild that
 	// copies nothing.
-	if !mdraid.HasActiveMembers(mdDevice) {
+	if !mdraid.IsMDDeviceOperational(mdDevice) {
 		csilog.LogErrorS(ctx, nil, "array has no active member or is broken; not re-adding partitions", "mdDevice", mdDeviceName)
 
 		return nil
@@ -890,7 +890,7 @@ func AssembleMDDevice(
 		return "", err
 	}
 	for _, device := range devices {
-		if !device.IsMDDevice() || !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) || !mdraid.HasActiveMembers(device) {
+		if !device.IsMDDevice() || !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) || !mdraid.IsMDDeviceOperational(device) {
 			continue
 		}
 		mountPath, mountErr := IsMountedDevice(device.Name)

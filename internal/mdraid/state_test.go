@@ -131,7 +131,7 @@ func TestIsUnsyncedReplacementMember(t *testing.T) {
 }
 
 //nolint:funlen // it is just many test cases here
-func TestHasActiveMembers(t *testing.T) {
+func TestIsMDDeviceOperational(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -269,9 +269,9 @@ func TestHasActiveMembers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := mdraid.HasActiveMembers(tt.mdDevice)
+			got := mdraid.IsMDDeviceOperational(tt.mdDevice)
 			if got != tt.want {
-				t.Fatalf("HasActiveMembers() = %v, want %v", got, tt.want)
+				t.Fatalf("IsMDDeviceOperational() = %v, want %v", got, tt.want)
 			}
 		})
 	}

@@ -100,7 +100,7 @@ func ClassifyMDDevices(ctx context.Context, devices []blkid.DeviceInfo) (map[str
 		if !device.IsMDDevice() {
 			continue
 		}
-		if mdraid.HasActiveMembers(device) {
+		if mdraid.IsMDDeviceOperational(device) {
 			duplicateMD, duplicateFound := healthyMDDevices[device.MDUUID]
 			if duplicateFound {
 				csilog.LogErrorS(
