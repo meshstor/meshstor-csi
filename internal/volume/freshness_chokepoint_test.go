@@ -343,7 +343,7 @@ func TestReassembleMDDeviceFailsClosedWithoutKeys(t *testing.T) {
 		func(_ context.Context, _ types.NamespacedName) (nvmeof.AuthenticationKeys, error) {
 			return nvmeof.AuthenticationKeys{}, errSecretForbidden
 		})
-	patches.ApplyFunc(StopMDDevicesForVolume, func(_ context.Context, _ string) error {
+	patches.ApplyFunc(StopMDDevicesForVolume, func(_ context.Context, _ *k8s.Client, _ string, _ string) error {
 		t.Fatal("stopped the array although the keys were unreadable")
 
 		return nil

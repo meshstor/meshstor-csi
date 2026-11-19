@@ -129,7 +129,7 @@ func TestAssembleMDDevice_ConcurrentCallsGetUniqueNames(t *testing.T) {
 	patches.ApplyFunc(mdraid.ResolveSubsystem, func(_ string, _ string) (string, error) {
 		return "md", nil
 	})
-	patches.ApplyFunc(volume.StopMDDevicesForVolume, func(_ context.Context, _ string) error {
+	patches.ApplyFunc(volume.StopMDDevicesForVolume, func(_ context.Context, _ *k8s.Client, _ string, _ string) error {
 		return nil
 	})
 	patches.ApplyFunc(volumeid.GetMDDeviceUUID, func(_ string) string {

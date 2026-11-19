@@ -5,6 +5,7 @@ package volume
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -815,7 +816,11 @@ func LowestMissingSlot(mdDevice blkid.DeviceInfo, raidDisks int) int {
 // `mdadm --assemble` at a fresh /dev/{md,ms}M would fail with "Found some drive
 // for an array that is already active" unless we stop the unhealthy MD
 // first.
-func StopMDDevicesForVolume(ctx context.Context, volumeID string) error {
+//
+// A non-operational md array is stopped only after the owner node wrote the
+// demotion of its failed partitions (the stop destroys the evidence); a node
+// that is not the owner stops it without a write.
+func StopMDDevicesForVolume(ctx context.Context, k8sClient *k8s.Client, localNodeID string, volumeID string) error {
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
 	if mdDeviceUUID == "" {
 		return ErrGetMDUUIDFailed
@@ -830,6 +835,13 @@ func StopMDDevicesForVolume(ctx context.Context, volumeID string) error {
 		}
 		if !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) {
 			continue
+		}
+		// The verdict and the demotion read the one scan the caller holds.
+		if !mdraid.IsMDDeviceOperational(device) {
+			err = k8sClient.DemoteNotInSyncPartitions(ctx, volumeID, localNodeID, device.Name)
+			if err != nil && !errors.Is(err, k8s.ErrNotVolumeOwner) {
+				return fmt.Errorf("%w: %w", ErrDemotionFailed, err)
+			}
 		}
 		err = UnmountMDDevice(ctx, device.Name)
 		if err != nil {
@@ -905,7 +917,7 @@ func AssembleMDDevice(
 	}
 	// `mdadm --assemble` to a fresh /dev/{md,ms}N fails with "Found some drive
 	// for an array that is already active" while a dead array claims a member.
-	err = StopMDDevicesForVolume(ctx, volumeID)
+	err = StopMDDevicesForVolume(ctx, k8sClient, localNodeID, volumeID)
 	if err != nil {
 		return "", err
 	}

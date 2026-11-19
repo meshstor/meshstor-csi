@@ -16,5 +16,6 @@ var (
 	ErrUnmountMDDeviceFailed     = errors.New("failed to unmount MD device")
 	ErrGeometryUnreadable        = errors.New("array geometry unreadable: no slot maps to a column")
 	ErrMemberUnplaceable         = errors.New("array member cannot be placed on a node")
+	ErrDemotionFailed            = errors.New("lowering the failed partitions' ranks failed; the md array is kept running")
 	ErrExpansionSpareCreating    = errors.New("expansion spare is still being zeroed")
 )

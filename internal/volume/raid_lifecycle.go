@@ -577,7 +577,7 @@ func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID strin
 	// Without this, a partition mid-recovery on the old MD would be
 	// silently dropped by the holders filter in ConnectRemotePartitions
 	// and the freshly assembled array would come up one member short.
-	err = StopMDDevicesForVolume(ctx, volumeID)
+	err = StopMDDevicesForVolume(ctx, k8sClient, nodeID, volumeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to stop existing MD devices")
 		return "", status.Errorf(codes.Unavailable, "Failed to stop existing MD devices: %v", err)

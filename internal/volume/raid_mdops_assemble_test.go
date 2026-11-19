@@ -37,7 +37,7 @@ func assembleSuperblocks(t *testing.T, readings map[string]blkid.MDSuperblock) *
 	patches.ApplyFunc(volumeid.GetMDDeviceUUID, func(_ string) string { return testAssembleMDUUID })
 	patches.ApplyFunc(volumeid.IsMeshstorMDUUID, func(_ string) bool { return false })
 	patches.ApplyFunc(nvmeof.NicePartitionName, func(d blkid.DeviceInfo, _ string) string { return d.Name })
-	patches.ApplyFunc(volume.StopMDDevicesForVolume, func(_ context.Context, _ string) error { return nil })
+	patches.ApplyFunc(volume.StopMDDevicesForVolume, func(_ context.Context, _ *k8s.Client, _ string, _ string) error { return nil })
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return nil, nil })
 	patches.ApplyFunc(mdraid.CalculateNextDeviceName, func(_ string) string { return "md101" })
 	patches.ApplyMethodFunc(&k8s.Client{}, "GetVolume", func(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) {
