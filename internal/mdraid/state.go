@@ -215,6 +215,8 @@ func HasExcessMembers(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth i
 // GetMDStat reads /proc/{md,ms}stat (chosen by the device-name prefix)
 // and returns the stats for a specific MD/MS device. Returns nil, nil
 // when the proc file is absent or the device isn't listed.
+// A file that does not answer in time is an error: md holds its readers
+// while a member's bitmap write hangs.
 //
 // The upstream prometheus/procfs.MDStat() helper hardcodes the file name
 // "mdstat" under the FS root. To reuse that parser without copying it, the
@@ -223,13 +225,12 @@ func HasExcessMembers(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth i
 func GetMDStat(mdDeviceName string) (*procfs.MDStat, error) {
 	procStatPath := blkid.ProcStatPath(mdDeviceName)
 
-	data, err := os.ReadFile(procStatPath) //nolint:gosec // path is a constant or test override
+	data, err := blkid.ReadMDStat(procStatPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil //nolint:nilnil // matches "device not found" return
-		}
-
-		return nil, fmt.Errorf("read %s: %w", procStatPath, err)
+		return nil, err
+	}
+	if data == nil {
+		return nil, nil //nolint:nilnil // matches "device not found" return
 	}
 
 	tmpDir, err := os.MkdirTemp("", "meshstor-mdstat-")
