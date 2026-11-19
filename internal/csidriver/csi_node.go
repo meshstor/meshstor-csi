@@ -114,9 +114,9 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// mounted at staging_target_path, return OK without re-running the
 	// pipeline.
 	//
-	// The HasActiveMembers check is load-bearing: under all-remotes-disconnect
-	// scenarios the MD can still be assembled and mounted at staging while
-	// every member is faulty. Without this check, a kubelet-driven Stage retry
+	// The lookup returns only such an md array, which is load-bearing: under
+	// all-remotes-disconnect scenarios the MD can still be assembled and mounted
+	// at staging while every member is faulty. Without it, a kubelet-driven Stage retry
 	// (or a probe-eviction-induced pod cycle) would short-circuit here and
 	// hand the new pod a fundamentally-broken FS. Falling through to the
 	// pipeline lets AssembleMDDevice teardown+rebuild the array via the
@@ -127,7 +127,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// failure.
 	mdDevice, findErr := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
 	//nolint:nestif // one lookup of the array decides both the early exit and the stop
-	if findErr == nil && mdDevice != nil && mdraid.HasActiveMembers(*mdDevice) {
+	if findErr == nil && mdDevice != nil {
 		mountPaths, mountErr := volume.MountPathsForDevice(mdDevice.Name)
 		if mountErr != nil {
 			csilog.LogErrorS(ctx, mountErr, "failed to check MD device mount state", "mdDeviceName", mdDevice.Name)
@@ -693,7 +693,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, status.Errorf(codes.Internal, "Failed to inspect staging target path: %v", err)
 	}
 	mdDevice, _ := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
-	mdHealthy := mdDevice != nil && mdraid.HasActiveMembers(*mdDevice)
+	mdHealthy := mdDevice != nil
 	if stagingDevice == "" || !mdHealthy {
 		csilog.LogInfoS(ctx, "self-healing volume staging", "stagingMounted", stagingDevice != "", "mdHealthy", mdHealthy)
 		mdDeviceName, healErr := volume.ReassembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), n.authenticationSecret)

@@ -13,7 +13,6 @@ import (
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/container-storage-interface/spec/lib/go/csi"
 
-	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -30,7 +29,6 @@ func patchPublishedTarget(t *testing.T, targetReadonly bool) *[]string {
 	patches.ApplyFunc(volume.FindMDDeviceByVolumeID, func(context.Context, string) (*blkid.DeviceInfo, error) {
 		return &blkid.DeviceInfo{Name: "md101"}, nil
 	})
-	patches.ApplyFunc(mdraid.HasActiveMembers, func(blkid.DeviceInfo) bool { return true })
 	patches.ApplyFunc(volume.UnmountPath, func(context.Context, string) error {
 		*steps = append(*steps, "unmount")
 
