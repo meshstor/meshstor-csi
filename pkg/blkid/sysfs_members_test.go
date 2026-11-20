@@ -131,6 +131,8 @@ func TestGetDeviceInfo_MDMemberSlots(t *testing.T) { //nolint:paralleltest // go
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
 	patchIdentity(patches, blockIdentity{verdict: blkidNothingFound})
+	// md101 is the md array here; sysfs has no such device.
+	patches.ApplyFunc(IsMDArrayName, func(name string) bool { return name == "md101" })
 	patches.ApplyFunc(GetDeviceType, func(deviceName string) string {
 		if IsMDArrayName(deviceName) {
 			return TypeMD10

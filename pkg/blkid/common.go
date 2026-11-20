@@ -436,13 +436,6 @@ func (di *DeviceInfo) IsZeroed() bool {
 	return di.PartitionType != "" && !di.IsCreating()
 }
 
-// IsMDArrayName reports whether the device name belongs to an MD or MS
-// RAID array, by name prefix only. Use this at every callsite that
-// previously branched on strings.HasPrefix(name, "md").
-func IsMDArrayName(name string) bool {
-	return strings.HasPrefix(name, "md") || strings.HasPrefix(name, "ms")
-}
-
 // SectorSizeMatches reports whether a device's actual logical_block_size
 // satisfies a volume's wanted one. want == 0 (the volume is unconstrained — a
 // legacy/manual CR with no declared size) matches any device. Otherwise the

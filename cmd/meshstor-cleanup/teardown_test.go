@@ -17,6 +17,10 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
+// teardownMDArray is the md array holding the partition in these tests; sysfs
+// has no such device.
+const teardownMDArray = "md0"
+
 var (
 	errFakeNvmet  = errors.New("nvmet rm failed")
 	errFakeMDStop = errors.New("mdstop boom")
@@ -26,6 +30,7 @@ var (
 func TestTeardownAndRetire_CleanSequence(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
+	patches.ApplyFunc(blkid.IsMDArrayName, func(name string) bool { return name == teardownMDArray })
 
 	var calls []string
 
@@ -104,6 +109,7 @@ func TestTeardownAndRetire_AbortsOnLingeringHolder(t *testing.T) {
 func TestTeardownAndRetire_NvmetFailureAborts(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
+	patches.ApplyFunc(blkid.IsMDArrayName, func(name string) bool { return name == teardownMDArray })
 
 	patches.ApplyFunc(nvmeof.RemoveNamespaceByPartitionUUID, func(string) (bool, error) {
 		return false, errFakeNvmet
@@ -130,6 +136,7 @@ func TestTeardownAndRetire_NvmetFailureAborts(t *testing.T) {
 func TestTeardownAndRetire_MDStopFailureAborts(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
+	patches.ApplyFunc(blkid.IsMDArrayName, func(name string) bool { return name == teardownMDArray })
 
 	patches.ApplyFunc(nvmeof.RemoveNamespaceByPartitionUUID, func(string) (bool, error) { return false, nil })
 	patches.ApplyFunc(mdraid.Stop, func(context.Context, string) error {

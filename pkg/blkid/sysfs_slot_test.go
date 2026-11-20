@@ -5,13 +5,19 @@ package blkid //nolint:testpackage // tests unexported memberSysfsDir/readMember
 
 import (
 	"testing"
+
+	"github.com/agiledragon/gomonkey/v2"
 )
 
 // TestMemberSysfsDir locks the exact sysfs path that both getMDDeviceState and
 // getMDMemberSlot build, so the getMDDeviceState refactor is provably
 // behavior-preserving on the member-state classification path.
+//
+//nolint:paralleltest // gomonkey patches IsMDArrayName
 func TestMemberSysfsDir(t *testing.T) {
-	t.Parallel()
+	// md127 is the md array here; sysfs has no such device.
+	patches := gomonkey.ApplyFunc(IsMDArrayName, func(name string) bool { return name == "md127" })
+	defer patches.Reset()
 
 	tests := []struct {
 		name       string
@@ -41,7 +47,6 @@ func TestMemberSysfsDir(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
 			got := memberSysfsDir(tt.deviceName, tt.holders)
 			if got != tt.want {
 				t.Fatalf("memberSysfsDir(%q, %v) = %q, want %q", tt.deviceName, tt.holders, got, tt.want)

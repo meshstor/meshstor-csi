@@ -282,6 +282,8 @@ func (h *zeroingHarness) applyPatches(patches *gomonkey.Patches) {
 
 		return h.exported, h.exportErr
 	})
+	// The harness names its md arrays md126 and md127; sysfs has no such devices.
+	patches.ApplyFunc(blkid.IsMDArrayName, func(name string) bool { return strings.HasPrefix(name, "md") })
 	patches.ApplyFunc(blkid.GetDeviceHolders, func(deviceName string, includeHidden bool) []string {
 		if !includeHidden {
 			h.t.Errorf("holders of %s read without hidden holders", deviceName)

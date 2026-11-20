@@ -197,3 +197,42 @@ func TestProcessAllDevicesFailsWithoutTheStatFile(t *testing.T) {
 		})
 	}
 }
+
+// TestProcessAllDevicesTakesNoMDArrayFromANamePrefix checks that a block
+// device whose name only starts like an md array's (a memory stick's mspblk0)
+// is not taken for an md array, so the scan reads no stat file for it: without
+// the ms module the stat file is absent and the scan would fail.
+//
+//nolint:paralleltest // gomonkey patches package-level funcs; modifies the MDStatPath/MSStatPath globals
+func TestProcessAllDevicesTakesNoMDArrayFromANamePrefix(t *testing.T) {
+	stageArrayState(t, "", "", "")
+	staged := t.TempDir()
+	err := os.Mkdir(filepath.Join(staged, "mspblk0"), 0o750)
+	if err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	blockEntries, err := os.ReadDir(staged)
+	if err != nil {
+		t.Fatalf("read %s: %v", staged, err)
+	}
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patchIdentity(patches, blockIdentity{verdict: blkidNothingFound})
+	patches.ApplyFunc(isHidden, func(string) bool { return false })
+	// The host's sysfs holds only the memory stick.
+	patches.ApplyFunc(os.ReadDir, func(name string) ([]os.DirEntry, error) {
+		if name == SysfsBlockPath {
+			return blockEntries, nil
+		}
+
+		return nil, os.ErrNotExist
+	})
+
+	devices, err := ProcessAllDevices(context.Background())
+	if err != nil {
+		t.Fatalf("ProcessAllDevices() error = %v, want none", err)
+	}
+	if len(devices) != 1 || devices[0].Name != "mspblk0" || devices[0].IsMDDevice() {
+		t.Fatalf("ProcessAllDevices() = %+v, want only mspblk0, not an md array", devices)
+	}
+}

@@ -26,6 +26,10 @@ func getDMDeviceType(deviceName string) string {
 	return ""
 }
 
+func IsMDArrayName(name string) bool {
+	return false
+}
+
 func getMDDeviceType(deviceName string) string {
 	return ""
 }

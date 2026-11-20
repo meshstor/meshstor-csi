@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -218,36 +219,50 @@ func TestDeviceInfo_IsZeroed(t *testing.T) {
 	}
 }
 
+// TestIsMDArrayName checks that a block device is an md array when sysfs
+// gives it the md (ms for the ms module) directory, whatever its name.
+//
+//nolint:paralleltest // gomonkey patches os.Stat
 func TestIsMDArrayName(t *testing.T) {
-	t.Parallel()
-
 	testCases := []struct {
 		name     string
 		input    string
+		subdir   string // "" stages no directory, "file" a file in its place
 		expected bool
 	}{
-		{name: "md_zero", input: "md0", expected: true},
-		{name: "md_three_digit", input: "md101", expected: true},
-		{name: "md_partitionable", input: "md_d0", expected: true},
-		{name: "ms_zero", input: "ms0", expected: true},
-		{name: "ms_three_digit", input: "ms127", expected: true},
+		{name: "md_array", input: "md127", subdir: "md", expected: true},
+		{name: "ms_array", input: "ms101", subdir: "ms", expected: true},
+		{name: "named_md_array", input: "md_home", subdir: "md", expected: true},
+		{name: "named_ms_array", input: "ms_home", subdir: "ms", expected: true},
+		{name: "memory_stick", input: "mspblk0", expected: false},
+		{name: "array_name_without_its_directory", input: "md127", expected: false},
+		{name: "md_entry_is_a_file", input: "md127", subdir: "file", expected: false},
 		{name: "non_raid_disk", input: "sda", expected: false},
 		{name: "empty", input: "", expected: false},
-		// "ms" / "msf*" / "mds" all *match* by simple prefix on purpose:
-		// callers that follow RAID-specific code paths first inspect
-		// sysfs metadata (md/level or ms/level) and reject names with
-		// no such directory. Keeping the predicate prefix-only matches
-		// the behaviour of the previous strings.HasPrefix(name, "md")
-		// checks at the same callsites.
-		{name: "ms_alone", input: "ms", expected: true},
-		{name: "msftp", input: "msftp", expected: true},
-		{name: "mds", input: "mds", expected: true},
-		{name: "mdadm_extra", input: "mdadm-extra", expected: true},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
+			staged := t.TempDir()
+			deviceDir := filepath.Join(staged, testCase.input)
+			err := os.MkdirAll(deviceDir, 0o750)
+			if err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			switch testCase.subdir {
+			case "":
+			case "file":
+				err = os.WriteFile(filepath.Join(deviceDir, MDSysfsSubdir(testCase.input)), nil, 0o600)
+			default:
+				err = os.Mkdir(filepath.Join(deviceDir, testCase.subdir), 0o750)
+			}
+			if err != nil {
+				t.Fatalf("stage %s: %v", testCase.subdir, err)
+			}
+			patches := gomonkey.ApplyFunc(os.Stat, func(name string) (os.FileInfo, error) {
+				return os.Lstat(filepath.Join(staged, strings.TrimPrefix(name, SysfsClassPath)))
+			})
+			defer patches.Reset()
 
 			result := IsMDArrayName(testCase.input)
 			if result != testCase.expected {

@@ -635,10 +635,20 @@ func readMemberStateAndSlot(memberDir string) (string, int) {
 	return state, slot
 }
 
+// IsMDArrayName reports whether the named block device is an MD or MS RAID
+// array: the kernel gives every array an md (ms for the ms module) directory
+// in sysfs. The name does not tell: a memory stick's is mspblk0, and an array
+// assembled with CREATE names=yes is md_home.
+func IsMDArrayName(name string) bool {
+	info, err := os.Stat(filepath.Join(SysfsClassPath, filepath.Base(name), MDSysfsSubdir(name)))
+
+	return err == nil && info.IsDir()
+}
+
 // memberSysfsDir returns the sysfs dev-<member> directory for deviceName as a
 // member of its MD holder array, or "" if deviceName is an array itself or has
-// no MD holder. Pure string construction shared by getMDDeviceState and
-// getMDMemberSlot; locked by an exact-path unit test.
+// no MD holder. Shared by getMDDeviceState and getMDMemberSlot; locked by an
+// exact-path unit test.
 func memberSysfsDir(deviceName string, holders []string) string {
 	if IsMDArrayName(deviceName) {
 		return ""
