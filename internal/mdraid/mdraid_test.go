@@ -4,9 +4,15 @@
 package mdraid //nolint:testpackage // tests buildCreateArgs which is unexported
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/agiledragon/gomonkey/v2"
+
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 //nolint:funlen // table-driven test with verbose fixtures
@@ -168,5 +174,32 @@ func TestBuildAddArgs(t *testing.T) {
 				t.Fatalf("buildAddArgs = %v, want %v", got, testCase.want)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // gomonkey patches a package-level func
+func TestAddMemberAndReplaceMemberRefuseAnMDArrayThatIsNotProven(t *testing.T) {
+	asked := []string{}
+	patches := gomonkey.ApplyFunc(blkid.IsMDDeviceProvenNotBroken, func(_ context.Context, mdDeviceName string) bool {
+		asked = append(asked, mdDeviceName)
+
+		return false
+	})
+	defer patches.Reset()
+
+	ctx := context.Background()
+	errs := []error{
+		AddMember(ctx, "md901", "/dev/absent-partition", false, 0),
+		AddMember(ctx, "md901", "/dev/absent-partition", true, -1),
+		ReplaceMember(ctx, "ms902", "absent-old", "absent-new"),
+	}
+	for i, err := range errs {
+		if !errors.Is(err, ErrMDArrayNotProven) {
+			t.Errorf("call %d: got %v, want ErrMDArrayNotProven", i, err)
+		}
+	}
+	want := []string{"md901", "md901", "ms902"}
+	if !slices.Equal(asked, want) {
+		t.Errorf("asked %v, want %v", asked, want)
 	}
 }

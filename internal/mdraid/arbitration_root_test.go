@@ -5,15 +5,18 @@ package mdraid_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 // requireRoot skips unless running as root (sudo make test). Loop devices and
@@ -395,5 +398,111 @@ func TestArbitrateExamineReplacementRoleForm(t *testing.T) { //nolint:parallelte
 	}
 	if !strings.Contains(examineTarget, "Recovery Offset") {
 		t.Fatalf("replacement completed before the stop — window missed, re-run:\n%s", examineTarget)
+	}
+}
+
+// TestRootLook_ProvesALiveMDArrayAndRefusesABrokenOne runs the sysfs look on a
+// real md array: idle and under writes it proves, a broken one it refuses.
+//
+//nolint:paralleltest,funlen // manipulates global md state; one scenario in three steps
+func TestRootLook_ProvesALiveMDArrayAndRefusesABrokenOne(t *testing.T) {
+	requireRoot(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	partitionA := claimPartition(t, 256)
+	partitionB := claimPartition(t, 256)
+
+	err := mdraid.Create(ctx, "md231", "77777801-dead-beef-0009-000000000009", 2, 1, "md", "internal", []string{partitionA, partitionB})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	t.Cleanup(func() { stopArray("md231") })
+
+	if !blkid.IsMDDeviceProvenNotBroken(ctx, "md231") {
+		t.Fatal("idle md array: look is false, want true")
+	}
+
+	mdFile, err := os.OpenFile("/dev/md231", os.O_WRONLY|syscall.O_DSYNC, 0)
+	if err != nil {
+		t.Fatalf("open md: %v", err)
+	}
+	defer func() { _ = mdFile.Close() }()
+	stopWriting := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		block := make([]byte, 4096)
+		for {
+			select {
+			case <-stopWriting:
+				return
+			default:
+			}
+			_, writeErr := mdFile.WriteAt(block, 0)
+			if writeErr != nil {
+				return
+			}
+		}
+	}()
+	// The look must find the md array unclean, else it answers by clean without sampling.
+	unclean := false
+	stateDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(stateDeadline) {
+		state, readErr := os.ReadFile("/sys/block/md231/md/array_state")
+		if readErr == nil && strings.TrimSpace(string(state)) != "clean" {
+			unclean = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !unclean {
+		close(stopWriting)
+		<-writerDone
+		t.Fatal("array_state still reads clean 5 s after the writes began")
+	}
+	writtenProof := blkid.IsMDDeviceProvenNotBroken(ctx, "md231")
+	close(stopWriting)
+	<-writerDone
+	if !writtenProof {
+		t.Fatal("md array under writes: look is false, want true")
+	}
+
+	err = mdraid.FailMember(ctx, "md231", filepath.Base(partitionB))
+	if err != nil {
+		t.Fatalf("fail B: %v", err)
+	}
+	err = mdraid.RemoveMember(ctx, "md231", filepath.Base(partitionB))
+	if err != nil {
+		t.Fatalf("remove B: %v", err)
+	}
+	// The write answers EBUSY for the last member and sets md's broken flag.
+	_ = os.WriteFile("/sys/block/md231/md/dev-"+filepath.Base(partitionA)+"/state", []byte("faulty"), 0o600) //nolint:gosec // existing sysfs attribute, mode ignored
+	lastState := ""
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		state, readErr := os.ReadFile("/sys/block/md231/md/array_state")
+		if readErr == nil {
+			lastState = strings.TrimSpace(string(state))
+		}
+		if lastState == "broken" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if lastState != "broken" {
+		t.Fatalf("array_state reads %q 5 s after the last member failed, want broken", lastState)
+	}
+
+	if blkid.IsMDDeviceProvenNotBroken(ctx, "md231") {
+		t.Error("broken md array: look is true, want false")
+	}
+	err = mdraid.AddMember(ctx, "md231", partitionB, false, -1)
+	if !errors.Is(err, mdraid.ErrMDArrayNotProven) {
+		t.Errorf("add into a broken md array: got %v, want ErrMDArrayNotProven", err)
+	}
+	holders := blkid.GetDeviceHolders(filepath.Base(partitionB), true)
+	if len(holders) != 0 {
+		t.Errorf("second partition holders: got %v, want none", holders)
 	}
 }

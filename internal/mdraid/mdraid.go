@@ -216,13 +216,21 @@ func Stop(ctx context.Context, deviceName string) error {
 	return nil
 }
 
+// ErrMDArrayNotProven is returned when sysfs gave no proof that the md array is not broken.
+var ErrMDArrayNotProven = errors.New("md array is not proven alive")
+
 // ReplaceMember runs `mdadm --replace` to replace a member in an MD device.
 // The new member may be a non-member: the fork mdadm adds it, marks the old
 // member want_replacement and pins the new one into the old member's slot
 // inside one freeze, so it never sits in the array as an idle spare.
 // The caller holds the volume lock: NodeGetVolumeStats reads a freeze
 // without it as one a killed mdadm left behind.
+// array_state can hide a break, and a replace into a broken md array makes it
+// serve the new member's content, so the call first asks for proof.
 func ReplaceMember(ctx context.Context, deviceName string, oldMemberName string, newMemberName string) error {
+	if !blkid.IsMDDeviceProvenNotBroken(ctx, deviceName) {
+		return fmt.Errorf("%w: %s", ErrMDArrayNotProven, deviceName)
+	}
 	mdDevicePath := filepath.Join("/dev", deviceName)
 	oldMemberPath := filepath.Join("/dev", oldMemberName)
 	newMemberPath := filepath.Join("/dev", newMemberName)
@@ -309,9 +317,14 @@ func Grow(ctx context.Context, deviceName string) error {
 // slot (the legacy behavior, byte-for-byte unchanged argv).
 // The caller holds the volume lock: NodeGetVolumeStats reads a freeze
 // without it as one a killed mdadm left behind.
+// array_state can hide a break, and an add into a broken md array makes it
+// serve the new member's content, so the call first asks for proof.
 //
 //nolint:revive // yes, reAdd is control flag
 func AddMember(ctx context.Context, deviceName string, partitionPath string, reAdd bool, slot int) error {
+	if !blkid.IsMDDeviceProvenNotBroken(ctx, deviceName) {
+		return fmt.Errorf("%w: %s", ErrMDArrayNotProven, deviceName)
+	}
 	commandArgs := buildAddArgs(deviceName, partitionPath, reAdd, slot)
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
