@@ -142,3 +142,5 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 func readMediaRegion(context.Context, string, int64, int) ([]byte, error) {
 	return nil, ErrUnsupported
 }
+
+func IsMDDeviceProvenNotBroken(_ context.Context, _ string) bool { return false }

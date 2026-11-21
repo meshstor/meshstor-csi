@@ -760,6 +760,81 @@ func getSysfsColumn(deviceName string, holders []string) int {
 	return columnForSlot(slot, raidDisks, copies, ok)
 }
 
+const (
+	provenLookInterval = 20 * time.Millisecond
+	provenLookTimeout  = time.Second
+	provenLookWindows  = 3
+
+	statCompletedField = 4 // writes completed, the fifth number of the block stat file
+)
+
+// IsMDDeviceProvenNotBroken proves from sysfs alone that an md array is not broken:
+// array_state is clean, or writes complete in three windows of a look of at most
+// a second. md refuses every write of a broken md array before it counts it.
+//
+//nolint:funlen,gocognit,gocyclo,cyclop,maintidx // one look loop, splitting it hides the order of the reads
+func IsMDDeviceProvenNotBroken(ctx context.Context, mdDeviceName string) bool {
+	name := filepath.Base(mdDeviceName)
+	statePath := filepath.Join(SysfsClassPath, name, MDSysfsSubdir(name), "array_state")
+	inflightPath := filepath.Join(SysfsClassPath, name, "inflight")
+	statPath := filepath.Join(SysfsClassPath, name, "stat")
+
+	began := time.Now()
+	windows := 0
+	anchored := false
+	var anchorCompleted, anchorInFlight, completed, inFlight uint64
+	var state string
+
+	for {
+		state = readSysfsFile(statePath)
+		switch state {
+		case "clean":
+			return true
+		case "active", "active-idle":
+			inFlightFields := strings.Fields(readSysfsFile(inflightPath))
+			completedFields := strings.Fields(readSysfsFile(statPath))
+			parsed := len(inFlightFields) > 1 && len(completedFields) > statCompletedField
+			var inFlightErr, completedErr error
+			if parsed {
+				inFlight, inFlightErr = strconv.ParseUint(inFlightFields[1], 10, 64)
+				completed, completedErr = strconv.ParseUint(completedFields[statCompletedField], 10, 64)
+			}
+
+			switch {
+			case !parsed || inFlightErr != nil || completedErr != nil:
+			case !anchored || completed < anchorCompleted:
+				anchorCompleted, anchorInFlight, anchored = completed, inFlight, true
+				windows = 0
+			case completed-anchorCompleted > anchorInFlight:
+				windows++
+				anchorCompleted, anchorInFlight = completed, inFlight
+			default:
+			}
+		case "write-pending":
+			windows, anchored = 0, false
+		default:
+			csilog.LogWarningS(ctx, "md array not proven alive", "mdDevice", name, "arrayState", state, "completed", completed, "inFlight", inFlight)
+
+			return false
+		}
+
+		if windows >= provenLookWindows {
+			return true
+		}
+		if time.Since(began) >= provenLookTimeout {
+			csilog.LogWarningS(ctx, "md array not proven alive", "mdDevice", name, "arrayState", state, "completed", completed, "inFlight", inFlight)
+
+			return false
+		}
+
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(provenLookInterval):
+		}
+	}
+}
+
 // GetMDDeviceAction reads the md array's sync_action straight from sysfs
 // (idle, recover, resync, check, repair, reshape or frozen); "" when it cannot
 // be read.
