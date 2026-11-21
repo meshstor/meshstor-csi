@@ -823,6 +823,24 @@ func GetMDDeviceAction(mdDeviceName string) string {
 	return readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(mdDeviceName), MDSysfsSubdir(mdDeviceName), "sync_action"))
 }
 
+// GetMDDeviceSyncedPercent reads how far the md array's running sync is from
+// its sysfs sync_completed ("done / total" sectors) as a percentage; 0 when
+// no sync runs or the file cannot be read.
+func GetMDDeviceSyncedPercent(mdDeviceName string) float64 {
+	name := filepath.Base(mdDeviceName)
+	doneText, totalText, found := strings.Cut(readSysfsFile(filepath.Join(SysfsClassPath, name, MDSysfsSubdir(name), "sync_completed")), " / ")
+	if !found {
+		return 0
+	}
+	done, doneErr := strconv.ParseFloat(doneText, 64)
+	total, totalErr := strconv.ParseFloat(totalText, 64)
+	if doneErr != nil || totalErr != nil || total <= 0 {
+		return 0
+	}
+
+	return 100 * done / total
+}
+
 // mdDeviceMembersFromDir reads an MD array's members from its sysfs md
 // directory in one pass, returning name → effective state
 // (readMemberStateAndSlot) and name → kernel slot for every POSITIONED member.

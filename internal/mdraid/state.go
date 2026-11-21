@@ -4,9 +4,6 @@
 package mdraid
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/prometheus/procfs"
@@ -211,55 +208,46 @@ func HasExcessMembers(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth i
 	return len(mdDevice.MDMembers) > expectedMembers
 }
 
-// GetMDStat reads /proc/{md,ms}stat (chosen by the device-name prefix)
-// and returns the stats for a specific MD/MS device. Returns nil, nil
-// when the proc file is absent or the device isn't listed.
-// A file that does not answer in time is an error: md holds its readers
-// while a member's bitmap write hangs.
-//
-// The upstream prometheus/procfs.MDStat() helper hardcodes the file name
-// "mdstat" under the FS root. To reuse that parser without copying it, the
-// chosen file's contents are staged into a per-call os.MkdirTemp directory
-// as "mdstat" and procfs.NewFS(tmpDir).MDStat() is invoked there.
-func GetMDStat(mdDeviceName string) (*procfs.MDStat, error) {
-	procStatPath := blkid.ProcStatPath(mdDeviceName)
-
-	data, err := blkid.ReadMDStat(procStatPath)
-	if err != nil {
-		return nil, err
-	}
-	if data == nil {
-		return nil, nil //nolint:nilnil // matches "device not found" return
+// MDStatFromDevice builds the md array's stats from the device scan: the state
+// word from its sync action, the active count from the distinct slots whose
+// member is in_sync, and the failed count from the members that read faulty or
+// missing. No broken word: the lookup that gives the md array refuses a broken one.
+func MDStatFromDevice(mdDevice blkid.DeviceInfo, syncedPercent float64) *procfs.MDStat {
+	var activityState string
+	switch mdDevice.MDAction {
+	case MDActionRecover:
+		activityState = "recovering"
+	case "resync", "repair":
+		activityState = "resyncing"
+	case "check":
+		activityState = "checking"
+	case "reshape":
+		activityState = "reshaping"
+	default:
+		activityState = "active"
 	}
 
-	tmpDir, err := os.MkdirTemp("", "meshstor-mdstat-")
-	if err != nil {
-		return nil, fmt.Errorf("mkdtemp: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-
-	err = os.WriteFile(filepath.Join(tmpDir, "mdstat"), data, 0o600) //nolint:gosec,mnd // tmpDir is from os.MkdirTemp, file name is a constant; 0o600 is rw for owner only
-	if err != nil {
-		return nil, fmt.Errorf("stage mdstat copy: %w", err)
-	}
-
-	fs, err := procfs.NewFS(tmpDir)
-	if err != nil {
-		return nil, fmt.Errorf("procfs.NewFS: %w", err)
-	}
-
-	mdStats, err := fs.MDStat()
-	if err != nil {
-		return nil, fmt.Errorf("parse mdstat: %w", err)
-	}
-
-	for _, stat := range mdStats {
-		if stat.Name == mdDeviceName {
-			return &stat, nil
+	inSyncSlots := make(map[int]struct{})
+	disksFailed := 0
+	for memberName, memberState := range mdDevice.MDMembers {
+		if IsMemberFaulty(memberState) {
+			disksFailed++
+		}
+		slot, positioned := mdDevice.MDMemberSlots[memberName]
+		if positioned && HasMemberStateFlag(memberState, MemberStateInSync) {
+			inSyncSlots[slot] = struct{}{}
 		}
 	}
 
-	return nil, nil //nolint:nilnil // we return nil if the device is not found
+	return &procfs.MDStat{
+		Name:            mdDevice.Name,
+		ActivityState:   activityState,
+		DisksActive:     int64(len(inSyncSlots)),
+		DisksTotal:      int64(mdDevice.MDRaidDisks),
+		DisksFailed:     int64(disksFailed),
+		DisksDown:       int64(mdDevice.MDRaidDisks - len(inSyncSlots)),
+		BlocksSyncedPct: syncedPercent,
+	}
 }
 
 // IsSyncInProgress checks if the MD device is currently syncing/recovering.

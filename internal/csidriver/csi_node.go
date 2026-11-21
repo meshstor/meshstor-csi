@@ -817,11 +817,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, wrappedErr
 	}
 
-	rawMDStat, err := mdraid.GetMDStat(mdDevice.Name)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to get volume condition")
-		return nil, status.Errorf(codes.Unavailable, "Failed to get volume condition: %v", err)
-	}
+	rawMDStat := mdraid.MDStatFromDevice(*mdDevice, blkid.GetMDDeviceSyncedPercent(mdDevice.Name))
 
 	// Correct MDStat values for external reporting: subtract the expected
 	// "missing" placeholder slots that exist when replicaCount=1.

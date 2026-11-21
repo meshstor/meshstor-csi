@@ -4,8 +4,6 @@
 package mdraid_test
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/prometheus/procfs"
@@ -1083,88 +1081,83 @@ func TestHasExcessMembers(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest,funlen // tests modify blkid.MDStatPath/MSStatPath globals; covers md and ms cases
-func TestGetMDStat_DispatchesByPrefix(t *testing.T) {
-	mdContent := `Personalities : [raid1]
-md101 : active raid1 nvme0n1p1[0] nvme1n1p1[1]
-      1048512 blocks super 1.2 [2/2] [UU]
+//nolint:funlen // one table of the md array shapes
+func TestMDStatFromDevice(t *testing.T) {
+	t.Parallel()
 
-unused devices: <none>
-`
-	msContent := `Personalities : [raid1]
-ms5 : active raid1 nvme2n1p1[0] nvme3n1p1[1]
-      2097024 blocks super 1.2 [2/2] [UU]
-
-unused devices: <none>
-`
-
-	mdDir := t.TempDir()
-	msDir := t.TempDir()
-	mdPath := filepath.Join(mdDir, "mdstat")
-	msPath := filepath.Join(msDir, "msstat")
-
-	err := os.WriteFile(mdPath, []byte(mdContent), 0o600)
-	if err != nil {
-		t.Fatalf("write mdstat: %v", err)
+	type member struct {
+		name  string
+		state string
+		slot  int // -1 for no slot
 	}
-	err = os.WriteFile(msPath, []byte(msContent), 0o600)
-	if err != nil {
-		t.Fatalf("write msstat: %v", err)
-	}
-
-	origMD := blkid.MDStatPath
-	origMS := blkid.MSStatPath
-	blkid.MDStatPath = mdPath
-	blkid.MSStatPath = msPath
-	t.Cleanup(func() {
-		blkid.MDStatPath = origMD
-		blkid.MSStatPath = origMS
-	})
-
-	mdStat, err := mdraid.GetMDStat("md101")
-	if err != nil {
-		t.Fatalf("GetMDStat md101: %v", err)
-	}
-	if mdStat == nil || mdStat.Name != "md101" {
-		t.Fatalf("md101: got %+v, want Name=md101", mdStat)
-	}
-	if mdStat.DisksTotal != 2 || mdStat.DisksActive != 2 {
-		t.Fatalf("md101: got DisksTotal=%d DisksActive=%d, want 2/2", mdStat.DisksTotal, mdStat.DisksActive)
+	tests := []struct {
+		name       string
+		action     string
+		raidDisks  int
+		members    []member
+		wantState  string
+		wantTotal  int
+		wantActive int
+		wantDown   int
+		wantFailed int
+	}{
+		{"raid1, two in sync", "idle", 2, []member{{"a", "in_sync", 0}, {"b", "in_sync", 1}}, "active", 2, 2, 0, 0},
+		{"one faulty, attached", "idle", 2, []member{{"a", "faulty", -1}, {"b", "in_sync", 1}}, "active", 2, 1, 1, 1},
+		{"one failed, its device gone", "idle", 2, []member{{"a", "missing", 0}, {"b", "in_sync", 1}}, "active", 2, 1, 1, 1},
+		{"that one removed", "idle", 2, []member{{"b", "in_sync", 1}}, "active", 2, 1, 1, 0},
+		{"recovery", "recover", 2, []member{{"a", "spare", 0}, {"b", "in_sync", 1}}, "recovering", 2, 1, 1, 0},
+		{"recovery frozen", "frozen", 2, []member{{"a", "spare", 0}, {"b", "in_sync", 1}}, "active", 2, 1, 1, 0},
+		{"idle spare beside a full pair", "idle", 2, []member{{"a", "in_sync", 0}, {"b", "in_sync", 1}, {"c", "idle-spare", -1}}, "active", 2, 2, 0, 0},
+		{"two in-sync members in one slot", "idle", 2, []member{{"a", "in_sync", 0}, {"b", "in_sync", 1}, {"c", "in_sync", 1}}, "active", 2, 2, 0, 0},
+		{"replacement running", "recover", 2, []member{{"a", "in_sync", 0}, {"b", "in_sync,want_replacement", 1}, {"c", "spare,replacement", 1}}, "recovering", 2, 2, 0, 0},
+		{"replacement finished", "idle", 2, []member{{"a", "in_sync", 0}, {"b", "faulty", -1}, {"c", "in_sync", 1}}, "active", 2, 2, 0, 1},
+		{"raid10, one removed", "idle", 4, []member{{"b", "in_sync", 1}, {"c", "in_sync", 2}, {"d", "in_sync", 3}}, "active", 4, 3, 1, 0},
+		{"no member listed", "idle", 2, nil, "active", 2, 0, 2, 0},
 	}
 
-	msStat, err := mdraid.GetMDStat("ms5")
-	if err != nil {
-		t.Fatalf("GetMDStat ms5: %v", err)
-	}
-	if msStat == nil || msStat.Name != "ms5" {
-		t.Fatalf("ms5: got %+v, want Name=ms5", msStat)
-	}
-	if msStat.DisksTotal != 2 || msStat.DisksActive != 2 {
-		t.Fatalf("ms5: got DisksTotal=%d DisksActive=%d, want 2/2", msStat.DisksTotal, msStat.DisksActive)
+	const syncedPercent = 37.5
+	deviceOf := func(action string, raidDisks int, members []member) blkid.DeviceInfo {
+		mdDevice := blkid.DeviceInfo{
+			Name:          "md101",
+			MDAction:      action,
+			MDRaidDisks:   raidDisks,
+			MDMembers:     map[string]string{},
+			MDMemberSlots: map[string]int{},
+		}
+		for _, m := range members {
+			mdDevice.MDMembers[m.name] = m.state
+			if m.slot >= 0 {
+				mdDevice.MDMemberSlots[m.name] = m.slot
+			}
+		}
+
+		return mdDevice
 	}
 
-	missing, err := mdraid.GetMDStat("md999")
-	if err != nil {
-		t.Fatalf("GetMDStat md999: %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := mdraid.MDStatFromDevice(deviceOf(tt.action, tt.raidDisks, tt.members), syncedPercent)
+			if got.Name != "md101" || got.ActivityState != tt.wantState || got.BlocksSyncedPct != syncedPercent {
+				t.Fatalf("got Name=%q State=%q Pct=%v, want md101 %q %v", got.Name, got.ActivityState, got.BlocksSyncedPct, tt.wantState, syncedPercent)
+			}
+			if got.DisksTotal != int64(tt.wantTotal) || got.DisksActive != int64(tt.wantActive) ||
+				got.DisksDown != int64(tt.wantDown) || got.DisksFailed != int64(tt.wantFailed) {
+				t.Fatalf("got total/active/down/failed = %d/%d/%d/%d, want %d/%d/%d/%d",
+					got.DisksTotal, got.DisksActive, got.DisksDown, got.DisksFailed,
+					tt.wantTotal, tt.wantActive, tt.wantDown, tt.wantFailed)
+			}
+		})
 	}
-	if missing != nil {
-		t.Fatalf("md999: got %+v, want nil", missing)
-	}
-}
 
-//nolint:paralleltest // tests modify blkid.MSStatPath global
-func TestGetMDStat_MissingFileReturnsNil(t *testing.T) {
-	tmp := t.TempDir()
-	origMS := blkid.MSStatPath
-	blkid.MSStatPath = filepath.Join(tmp, "does-not-exist")
-	t.Cleanup(func() { blkid.MSStatPath = origMS })
-
-	stat, err := mdraid.GetMDStat("ms5")
-	if err != nil {
-		t.Fatalf("GetMDStat ms5 with missing file: %v", err)
-	}
-	if stat != nil {
-		t.Fatalf("got %+v, want nil", stat)
+	for action, wantState := range map[string]string{"resync": "resyncing", "repair": "resyncing", "check": "checking", "reshape": "reshaping"} {
+		t.Run("action "+action, func(t *testing.T) {
+			t.Parallel()
+			got := mdraid.MDStatFromDevice(deviceOf(action, tests[0].raidDisks, tests[0].members), syncedPercent)
+			if got.ActivityState != wantState {
+				t.Fatalf("action %s: state %q, want %q", action, got.ActivityState, wantState)
+			}
+		})
 	}
 }
 

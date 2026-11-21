@@ -118,6 +118,10 @@ func GetMDDeviceAction(mdDeviceName string) string {
 	return ""
 }
 
+func GetMDDeviceSyncedPercent(mdDeviceName string) float64 {
+	return 0
+}
+
 func mdDeviceMembersFromDir(mdDir string) (map[string]string, map[string]int) {
 	return map[string]string{}, map[string]int{}
 }

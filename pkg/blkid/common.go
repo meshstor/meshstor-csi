@@ -8,7 +8,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -40,7 +39,6 @@ const (
 	gptProbeSize          = 32 * 1024
 	mediaProbeAlignment   = 4096
 	mediaProbeTimeout     = 10 * time.Second
-	statReadTimeout       = time.Second
 	blkidProbeTimeout     = 5 * time.Second
 	blkidExitNotFound     = 2
 )
@@ -98,60 +96,6 @@ const (
 	MDMemberStateIdleSpare = "idle-spare"
 	MDArrayStateBroken     = "broken" // md's word for an array that lost the last copy of a mirror
 )
-
-// MDStatPath is the path to the kernel's /proc/mdstat file. Exported so
-// tests can override it with a t.TempDir-staged file.
-//
-//nolint:gochecknoglobals // overridable for tests
-var MDStatPath = "/proc/mdstat"
-
-// MSStatPath is the path to the meshstor-md kernel module's /proc/msstat
-// file. Exported so tests can override it.
-//
-//nolint:gochecknoglobals // overridable for tests
-var MSStatPath = "/proc/msstat"
-
-// ProcStatPath returns /proc/msstat for an "ms" device name, else /proc/mdstat.
-func ProcStatPath(mdDeviceName string) string {
-	if strings.HasPrefix(mdDeviceName, "ms") {
-		return MSStatPath
-	}
-
-	return MDStatPath
-}
-
-// ErrMDStatTimeout marks a read of the md stat file given up after statReadTimeout.
-var ErrMDStatTimeout = errors.New("md stat file did not answer in time")
-
-// ReadMDStat returns the content of the stat file at statPath, nil when the
-// file is absent. md holds every reader of the file while a member's bitmap
-// write hangs, and such a read cannot be interrupted, only abandoned: it runs
-// in its own goroutine and the caller gets ErrMDStatTimeout after statReadTimeout.
-func ReadMDStat(statPath string) ([]byte, error) {
-	type statResult struct {
-		data []byte
-		err  error
-	}
-	results := make(chan statResult, 1)
-	go func() {
-		data, err := os.ReadFile(statPath) //nolint:gosec // path is a constant or test override
-		results <- statResult{data: data, err: err}
-	}()
-
-	select {
-	case result := <-results:
-		if os.IsNotExist(result.err) {
-			return nil, nil
-		}
-		if result.err != nil {
-			return nil, fmt.Errorf("read %s: %w", statPath, result.err)
-		}
-
-		return result.data, nil
-	case <-time.After(statReadTimeout):
-		return nil, fmt.Errorf("read %s: %w", statPath, ErrMDStatTimeout)
-	}
-}
 
 // blkidVerdict classifies one bounded `blkid -o export -p` run.
 type blkidVerdict int

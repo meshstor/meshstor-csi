@@ -9,7 +9,6 @@ import (
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/container-storage-interface/spec/lib/go/csi"
-	"github.com/prometheus/procfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -20,7 +19,6 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
-	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -74,12 +72,14 @@ func statsWithMDArray(t *testing.T, crMDState string, scanAction string, rereadA
 
 	rereads := 0
 	patches := gomonkey.ApplyFunc(volume.FindMDDeviceByVolumeID, func(context.Context, string) (*blkid.DeviceInfo, error) {
-		return &blkid.DeviceInfo{Name: frozenTestMDDevice, MDAction: scanAction}, nil
+		return &blkid.DeviceInfo{
+			Name: frozenTestMDDevice, MDAction: scanAction, MDState: "active", MDRaidDisks: 2,
+			MDMembers:     map[string]string{"a": "in_sync", "b": "in_sync"},
+			MDMemberSlots: map[string]int{"a": 0, "b": 1},
+		}, nil
 	})
 	patches.ApplyFunc(volume.IsMountedDeviceAndPath, func(string, string) (bool, error) { return true, nil })
-	patches.ApplyFunc(mdraid.GetMDStat, func(string) (*procfs.MDStat, error) {
-		return &procfs.MDStat{Name: frozenTestMDDevice, ActivityState: "active", DisksActive: 2, DisksTotal: 2, BlocksSyncedPct: 100}, nil
-	})
+	patches.ApplyFunc(blkid.GetMDDeviceSyncedPercent, func(string) float64 { return 0 })
 	patches.ApplyFunc(volume.GetVolumeUsage, func(string) ([]*csi.VolumeUsage, error) { return nil, nil })
 	patches.ApplyFunc(blkid.GetMDDeviceAction, func(string) string {
 		rereads++
