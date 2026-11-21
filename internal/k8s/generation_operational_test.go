@@ -125,23 +125,24 @@ func TestEnvtest_BumpJudgesTheScanItsContextHolds(t *testing.T) {
 	assertBumpWroteNothing(t, cli, before)
 }
 
-// A scan that failed, as when a stat file does not answer, leaves the md
-// array's state unknown: no rank is written.
+// A scan that failed leaves the md array's state unknown: no rank is
+// written.
 //
 //nolint:paralleltest // envtest apiserver is shared per-process; gomonkey is process-global
 func TestEnvtest_BumpWritesNothingWhenTheScanFails(t *testing.T) {
 	cli := testenv.Start(t)
 	meshstor := k8s.NewClient(cli)
 	ctx := seedRankedVolume(t, cli, meshstor, "pvc-failedscan")
+	errScanFailed := errors.New("scan failed") //nolint:err113 // test-only error
 	patches := gomonkey.ApplyFunc(blkid.ProcessAllDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
-		return nil, blkid.ErrMDStatUnreadable
+		return nil, errScanFailed
 	})
 	t.Cleanup(patches.Reset)
 	before := getVolumeForTest(t, cli, "pvc-failedscan")
 
 	err := meshstor.BumpObservedGenerations(ctx, "pvc-failedscan", "node-a", "ms0", true)
-	if !errors.Is(err, blkid.ErrMDStatUnreadable) {
-		t.Fatalf("bump over a failed scan: err = %v, want ErrMDStatUnreadable", err)
+	if !errors.Is(err, errScanFailed) {
+		t.Fatalf("bump over a failed scan: err = %v, want errScanFailed", err)
 	}
 	assertBumpWroteNothing(t, cli, before)
 }

@@ -40,7 +40,6 @@ const (
 
 // Array states (array_state sysfs, DeviceInfo.MDState) the driver acts on, from
 // https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c (array_states[]).
-// The scan reads broken from the stat file, which prints it first.
 const (
 	MDArrayStateActive = "active"
 	MDArrayStateClean  = "clean"
@@ -302,8 +301,7 @@ func CorrectedMDStat(mdStat *procfs.MDStat, replicaCount, stripeWidth int) *proc
 // suits the reconciler's replacement path.
 //
 // Uses MDAction (from sync_action sysfs) for sync detection, MDState
-// (array_state sysfs, or broken from the stat file) for array health, and
-// MDMembers for disk counts.
+// (array_state sysfs) for array health, and MDMembers for disk counts.
 func AreDeviceMembersSynced(mdDevice blkid.DeviceInfo, replicaCount int, stripeWidth int) bool {
 	realMembers := replicaCount * stripeWidth
 	if realMembers <= 0 {
