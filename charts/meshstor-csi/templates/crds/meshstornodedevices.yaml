@@ -125,6 +125,10 @@ spec:
                 anyOf:
                 - type: integer
                 - type: string
+                description: |-
+                  BiggestUsableFreeSpace is the largest aligned free region on the drive,
+                  or -1 when its partition table did not read in time: free space unknown,
+                  and the drive takes no new partition until it reads again.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
               localPartitions:

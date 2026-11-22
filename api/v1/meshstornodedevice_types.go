@@ -33,6 +33,9 @@ type MeshStorNodeDeviceSpec struct {
 
 // MeshStorNodeDeviceStatus defines the observed state of MeshStorNodeDevice.
 type MeshStorNodeDeviceStatus struct {
+	// BiggestUsableFreeSpace is the largest aligned free region on the drive,
+	// or -1 when its partition table did not read in time: free space unknown,
+	// and the drive takes no new partition until it reads again.
 	BiggestUsableFreeSpace resource.Quantity `json:"biggestUsableFreeSpace,omitempty"`
 	LocalPartitions        uint16            `json:"localPartitions,omitempty"`
 	RemotePartitions       uint16            `json:"remotePartitions,omitempty"`
