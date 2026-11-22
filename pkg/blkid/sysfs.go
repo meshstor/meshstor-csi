@@ -51,13 +51,22 @@ const (
 
 // readSysfsFile reads a sysfs file and returns its trimmed content.
 // Returns an empty string if the file cannot be read.
+// It takes one read() of a page, a sysfs attribute's limit: md renders some
+// attributes anew on every read(), so a second read() can append a newer text.
 func readSysfsFile(path string) string {
-	data, err := os.ReadFile(path) //nolint:gosec // no user input
+	file, err := os.Open(path) //nolint:gosec // no user input
+	if err != nil {
+		return ""
+	}
+	defer file.Close() //nolint:errcheck // read-only
+
+	buffer := make([]byte, os.Getpagesize())
+	length, err := file.Read(buffer)
 	if err != nil {
 		return ""
 	}
 
-	return strings.ToLower(strings.TrimSpace(string(data)))
+	return strings.ToLower(strings.TrimSpace(string(buffer[:length])))
 }
 
 // getDeviceTransport returns the transport type of a block device.
