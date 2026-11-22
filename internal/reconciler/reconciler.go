@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -150,8 +151,16 @@ func CollectPartitionsForExporting(
 			continue
 		}
 
-		localPartitions := ensureLocalPartitions(volCtx, volumeCR, nodeID, volumeLock, nodes)
-		if localPartitions == nil {
+		// A pass that could not look at the volume's partitions knows nothing
+		// against an export that already serves the owner: removing it would
+		// take a copy away from the owner's running md array.
+		localPartitions, obtained := ensureLocalPartitions(volCtx, volumeCR, nodeID, volumeLock, nodes)
+		if !obtained {
+			partitionsForExporting = append(partitionsForExporting, collectExportedPartitions(volCtx, volumeCR, nodeID, exportableUUIDs)...)
+
+			continue
+		}
+		if len(localPartitions) == 0 {
 			continue
 		}
 
@@ -173,6 +182,7 @@ func CollectPartitionsForExporting(
 				"localNodeTCPAddresses", localNode.TCPAddresses,
 				"remoteNodeTCPAddresses", remoteNode.TCPAddresses,
 			)
+			partitionsForExporting = append(partitionsForExporting, collectExportedPartitions(volCtx, volumeCR, nodeID, exportableUUIDs)...)
 
 			continue
 		}
@@ -249,8 +259,45 @@ func isUnexportableCreating(partition blkid.DeviceInfo, crPartitions []meshstorv
 	return partition.IsCreating() && volume.IsPartitionStillNew(crPartitions, partition.PartitionUUID)
 }
 
+// collectExportedPartitions returns the volume's partitions this node already
+// exports to the volume's owner, read from the CR and the nvmet tree without a
+// device scan: an enabled namespace in the owner's subsystem whose CR entry is
+// exportable. An export to a former owner is not among them.
+func collectExportedPartitions(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, exportableUUIDs map[string]bool) []nvmeof.Partition {
+	exportedPartitions := make([]nvmeof.Partition, 0)
+	for _, partition := range volumeCR.Status.Partitions {
+		if partition.NodeID != nodeID || !exportableUUIDs[partition.PartitionUUID] {
+			continue
+		}
+		for _, transport := range []string{network.TransportTCP, network.TransportRDMA} {
+			exportedPartition := nvmeof.Partition{
+				RemoteNodeID:      volumeCR.Status.NodeName,
+				PartitionUUID:     partition.PartitionUUID,
+				NVMEoFNamespaceID: partition.NVMEoFNamespaceID,
+				NVMEoFTransport:   transport,
+			}
+			namespacePath := nvmeof.PartitionNamespacePath(exportedPartition, nodeID)
+			devicePath, err := nvmeof.ReadConfigValue(filepath.Join(namespacePath, "device_path"))
+			if err != nil || filepath.Base(devicePath) != partition.PartitionUUID {
+				continue
+			}
+			enabled, err := nvmeof.ReadConfigValue(filepath.Join(namespacePath, "enable"))
+			if err != nil || enabled != "1" {
+				continue
+			}
+			exportedPartitions = append(exportedPartitions, exportedPartition)
+		}
+	}
+	if len(exportedPartitions) > 0 {
+		csilog.LogInfoS(ctx, "keeping the exports that already serve the owner", "count", len(exportedPartitions))
+	}
+
+	return exportedPartitions
+}
+
 // ensureLocalPartitions finds existing local partitions for a volume, creating
-// them if needed. Returns nil when partitions cannot be obtained.
+// them if needed. It reports false when they could not be looked up or
+// created; with true, an empty result means the scan shows none here.
 //
 // A short-of-stripeWidth result is NOT a failure: a consumer mid-teardown legitimately has
 // fewer partitions on disk while the replacement state machine drains the remaining members,
@@ -264,22 +311,22 @@ func ensureLocalPartitions(
 	nodeID string,
 	volumeLock *volumelock.Map,
 	nodes map[string]nodeinfo.NodeInfo,
-) []blkid.DeviceInfo {
+) ([]blkid.DeviceInfo, bool) {
 	volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 	localPartitions, err := volumeid.FindPartitionsByVolumeID(volCtx, volumeCR.Name)
 	if err != nil {
 		csilog.LogErrorS(volCtx, err, "failed to find partitions by volume ID")
 
-		return nil
+		return nil, false
 	}
 
 	if volume.HasAllLocalPartitions(volumeCR, localPartitions) {
-		return localPartitions
+		return localPartitions, true
 	}
 
 	err = volumeLock.Lock(volumeCR.Name)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 
 	updated, createErr := volume.CreateLocalPartitions(volCtx, volumeCR, nodes[nodeID], localPartitions)
@@ -287,15 +334,15 @@ func ensureLocalPartitions(
 	if createErr != nil {
 		csilog.LogErrorS(volCtx, createErr, "local partition creation failed")
 
-		return nil
+		return nil, false
 	}
 	// CreateLocalPartitions returns nil on soft-fail (no drives with capacity); fall back to
 	// whatever was on disk so an existing exporter member still gets exported.
 	if updated == nil {
-		return localPartitions
+		return localPartitions, true
 	}
 
-	return updated
+	return updated, true
 }
 
 // transitionRequestedToCreated updates partition states from Requested to

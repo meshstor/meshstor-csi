@@ -60,7 +60,7 @@ func TestEnsureLocalPartitions_ReturnsSurvivorBelowStripeWidth(t *testing.T) {
 			return parts, nil
 		})
 
-	got := ensureLocalPartitions(ctx, volumeCR, exporterNode, &volumelock.Map{}, map[string]nodeinfo.NodeInfo{exporterNode: {NodeID: exporterNode}})
+	got, _ := ensureLocalPartitions(ctx, volumeCR, exporterNode, &volumelock.Map{}, map[string]nodeinfo.NodeInfo{exporterNode: {NodeID: exporterNode}})
 
 	if len(got) != 1 || got[0].PartitionUUID != "uuid-exp-survivor" {
 		t.Fatalf("expected the surviving partition returned for export, got %+v", got)
