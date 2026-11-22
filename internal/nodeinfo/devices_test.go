@@ -562,3 +562,56 @@ func TestGetSelectedBlockDevices_NoGPTWithPartitionsWarnsAgainstNewTable(t *test
 		t.Errorf("warning should give the check and the fix command, got: %q", warnings[0])
 	}
 }
+
+// TestGetSelectedBlockDevices_UnreadableDiskGetsNoTableAdvice skips a disk
+// whose first sectors the scan could not read (it hangs, or the kernel gave up
+// on it): it has no table problem, so the warning must not advise sgdisk.
+//
+//nolint:paralleltest // gomonkey patches are process-global and we mutate devicePathPrefixes
+func TestGetSelectedBlockDevices_UnreadableDiskGetsNoTableAdvice(t *testing.T) {
+	tempDir := t.TempDir()
+	err := os.WriteFile(filepath.Join(tempDir, "nvme0n1"), []byte("device"), 0o600)
+	if err != nil {
+		t.Fatalf("failed to create device file: %v", err)
+	}
+	originalPrefixes := devicePathPrefixes
+	devicePathPrefixes = []string{tempDir}
+	defer func() { devicePathPrefixes = originalPrefixes }()
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ string) string {
+		return ""
+	})
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+		return 0, goparted.ErrDiskNotGPT
+	})
+	var warnings []string
+	patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, message string, _ ...any) {
+		warnings = append(warnings, message)
+	})
+
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "nvme0n1", ParentName: "", DeviceType: blkid.TypeDisk},
+		{Name: "nvme0n1p1", ParentName: "nvme0n1", DeviceType: blkid.TypePartition, MediaUnreadable: true},
+	})
+
+	selected, err := getSelectedBlockDevices(ctx, []string{"nvme0n1"}, 512*1024*1024)
+	if err != nil {
+		t.Fatalf("getSelectedBlockDevices: %v", err)
+	}
+	if len(selected) != 0 {
+		t.Fatalf("getSelectedBlockDevices selected %d devices, want 0 (an unreadable disk must be skipped)", len(selected))
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("got %d warnings, want 1: %v", len(warnings), warnings)
+	}
+	if strings.Contains(warnings[0], "sgdisk") {
+		t.Errorf("warning advises a table command for a disk that does not answer reads: %q", warnings[0])
+	}
+	if !strings.Contains(warnings[0], "does not answer reads") {
+		t.Errorf("warning should say the disk does not answer reads, got: %q", warnings[0])
+	}
+}

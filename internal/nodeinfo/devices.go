@@ -120,7 +120,7 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(
 // getSelectedBlockDevices gets the selected block devices for the node.
 // If no selected block devices are found, we should fallback to remote block devices.
 //
-//nolint:funlen // it is just long, not complex
+//nolint:funlen,gocognit // one pass over the drives, one skip reason per check
 func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []string, capacityBytes uint64) (map[string][]blkid.DeviceInfo, error) {
 	if len(preSelectedBlockDevices) == 0 {
 		// no log entry here, because lack of devices is should be logged on upper level
@@ -183,6 +183,16 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 		hasPartitions := slices.ContainsFunc(cachedDevices, func(d blkid.DeviceInfo) bool {
 			return d.ParentName == deviceName && d.DeviceType == blkid.TypePartition
 		})
+		// The scan's raw read of the disk's first sectors failed: the drive
+		// hangs or the kernel gave up on it, so no table advice applies.
+		mediaUnreadable := slices.ContainsFunc(cachedDevices, func(d blkid.DeviceInfo) bool {
+			return d.ParentName == deviceName && d.DeviceType == blkid.TypePartition && d.MediaUnreadable
+		})
+		if errors.Is(err, goparted.ErrDiskNotGPT) && mediaUnreadable {
+			csilog.LogWarningS(ctx, "device does not answer reads (check dmesg), so it gets no new partitions", "device", deviceName)
+
+			continue
+		}
 		if errors.Is(err, goparted.ErrDiskNotGPT) && hasPartitions {
 			// The kernel still has partitions on a disk whose GPT cannot be read
 			// here: it keeps the ones it read before the main table was damaged
