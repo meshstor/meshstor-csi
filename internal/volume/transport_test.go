@@ -29,6 +29,8 @@ var (
 	// errAlreadyConnected is nvme-cli's answer for a controller the kernel
 	// still holds although sysfs no longer lists its subsystem.
 	errAlreadyConnected = errors.New("nvme connect failed: already connected")
+	// errRefused is a connect that reached no controller.
+	errRefused = errors.New("nvme connect failed: connection refused")
 )
 
 const (
@@ -872,6 +874,61 @@ func TestImportPartitions_StaleReconnectCarriesKeys(t *testing.T) {
 	}
 	if !slices.Equal(connectedWith, []nvmeof.AuthenticationKeys{tickKeys, tickKeys}) {
 		t.Fatalf("connects carried %v, want the tick's keys on the first connect and on the reconnect", connectedWith)
+	}
+}
+
+// The device scan is taken again after the import step only when a connect
+// or a reconnect may have added NVMe-oF block devices; with every remote
+// already connected, or after a connect that failed, the scan the import step
+// started from still lists every device.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestConnectRemotePartitions_ScansAgainOnlyAfterAConnect(t *testing.T) {
+	testCases := []struct {
+		name        string
+		subsystems  map[string]string
+		connectErrs []error
+		wantScans   int
+	}{
+		{name: "remote_already_connected", subsystems: map[string]string{nvmeof.SubsystemQualifiedName("tcp", tNodeRemote, tNodeLocal): "nvme1"}, wantScans: 1},
+		{name: "connect_failed", subsystems: map[string]string{}, connectErrs: []error{errRefused}, wantScans: 1},
+		{name: "connected", subsystems: map[string]string{}, connectErrs: []error{nil}, wantScans: 2},
+		{name: "stale_controller_reconnected", subsystems: map[string]string{}, connectErrs: []error{errAlreadyConnected, nil}, wantScans: 2},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			scans := 0
+			connects := 0
+			patches := gomonkey.ApplyFunc(blkid.ProcessAllDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+				scans++
+
+				return nil, nil
+			})
+			t.Cleanup(patches.Reset)
+			patches.ApplyFunc(nvmeof.ListConnectedSubsystems, func() (map[string]string, error) { return testCase.subsystems, nil })
+			patches.ApplyFunc(nvmeof.Connect, func(_ context.Context, _, _, _, _, _ string, _ nvmeof.AuthenticationKeys) error {
+				if connects == len(testCase.connectErrs) {
+					t.Fatalf("connect %d, want %d", connects+1, len(testCase.connectErrs))
+				}
+				connects++
+
+				return testCase.connectErrs[connects-1]
+			})
+			patches.ApplyFunc(nvmeof.Disconnect, func(_ context.Context, _ string) error { return nil })
+			patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
+
+			ctx := devicecache.NewContext(context.Background())
+			_, _, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*newRemoteCR()}, tNodeLocal, importNodes(), tickKeys)
+			if err != nil {
+				t.Fatalf("ConnectRemotePartitions() err = %v", err)
+			}
+			if connects != len(testCase.connectErrs) {
+				t.Fatalf("connects = %d, want %d", connects, len(testCase.connectErrs))
+			}
+			if scans != testCase.wantScans {
+				t.Fatalf("device scans = %d, want %d", scans, testCase.wantScans)
+			}
+		})
 	}
 }
 

@@ -49,7 +49,6 @@ func ConnectRemotePartitions(
 	if err != nil {
 		return []blkid.DeviceInfo{}, []blkid.DeviceInfo{}, err
 	}
-	devicecache.Invalidate(ctx)
 
 	crPartitionsByNamespaceID := make(map[uint32][]meshstorv1.MeshStorVolumePartition, 0)
 	for _, volumeCR := range volumeCRs {
@@ -437,10 +436,12 @@ func ImportPartitions(
 	csilog.LogInfoS(ctx, "partitions to connect", "partitionsToConnect", partitionsNamesToConnect)
 
 	// Connect partitions
+	devicesChanged := false
 	for _, partitionForImporting := range partitionsToConnect {
 		subsystemQualifiedName := nvmeof.SubsystemQualifiedName(partitionForImporting.NVMEoFTransport, partitionForImporting.RemoteNodeID, localNodeID)
 		deviceName, found := connectedSubsystems[subsystemQualifiedName]
 		if found {
+			devicesChanged = true
 			err = nvmeof.RescanSubsystem(deviceName)
 			if err != nil {
 				csilog.LogErrorS(ctx, err, "failed to rescan subsystem", "deviceName", deviceName)
@@ -455,6 +456,7 @@ func ImportPartitions(
 		err = nvmeof.Connect(ctx, partitionForImporting.NVMEoFTransport, subsystemQualifiedName, hostNQN, partitionForImporting.RemoteAddress, nvmePort, keys)
 		if err != nil {
 			if strings.Contains(err.Error(), "already connected") {
+				devicesChanged = true
 				csilog.LogInfoS(ctx, "node already connected, rescanning subsystems", "nodeID", partitionForImporting.RemoteNodeID)
 				rescanErr := rescanSubsystemForNode(ctx, subsystemQualifiedName,
 					partitionForImporting.NVMEoFTransport, hostNQN, partitionForImporting.RemoteAddress, nvmePort, keys)
@@ -475,7 +477,13 @@ func ImportPartitions(
 
 			continue
 		}
+		devicesChanged = true
 		csilog.LogInfoS(ctx, "connected node", "nodeID", partitionForImporting.RemoteNodeID)
+	}
+	// A connect, rescan or reconnect can add or remove NVMe-oF block devices the
+	// scan taken before it does not show; a connect that failed changed none.
+	if devicesChanged {
+		devicecache.Invalidate(ctx)
 	}
 
 	return nil
