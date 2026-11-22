@@ -597,6 +597,63 @@ func TestExamineMDSuperblock_UnreadableSuperblockIsUnknown(t *testing.T) { //nol
 	}
 }
 
+// TestExamineMDSuperblock_MdadmThatDoesNotFinishIsUnknown: an mdadm held by a
+// drive that does not answer gives up at the bound as an unreadable
+// superblock, so its caller is not held until the kernel fails the read and
+// nothing reads the member as blank.
+func TestExamineMDSuperblock_MdadmThatDoesNotFinishIsUnknown(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	stdinRead, stdinWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdinWrite.Close() // lets the double exit
+		_ = stdinRead.Close()
+	})
+	patches := gomonkey.ApplyFunc(exec.CommandContext, func(context.Context, string, ...string) *exec.Cmd {
+		cmd := exec.Command("sh", "-c", "read -r line") //nolint:gosec,noctx // test double: waits like a read the drive never answers
+		cmd.Stdin = stdinRead
+
+		return cmd
+	})
+	t.Cleanup(patches.Reset)
+	probed := patchProbe(patches, nil, errTestIO)
+
+	original := examineTimeout
+	examineTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { examineTimeout = original })
+
+	type examineResult struct {
+		superblock MDSuperblock
+		err        error
+	}
+	device := DeviceInfo{Name: "nvme9n1p1"}
+	results := make(chan examineResult, 1)
+	go func() {
+		superblock, err := device.ExamineMDSuperblock(t.Context())
+		results <- examineResult{superblock, err}
+	}()
+
+	var result examineResult
+	select {
+	case result = <-results:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ExamineMDSuperblock still waits on an mdadm that does not finish")
+	}
+	if !errors.Is(result.err, ErrSuperblockUnreadable) || !errors.Is(result.err, context.DeadlineExceeded) {
+		t.Fatalf("ExamineMDSuperblock() err = %v, want ErrSuperblockUnreadable wrapping context.DeadlineExceeded", result.err)
+	}
+	if result.superblock.Events != EventsUnknown {
+		t.Fatalf("ExamineMDSuperblock().Events = %d, want EventsUnknown (a member that did not answer must never be classified empty)", result.superblock.Events)
+	}
+	if device.mdSuperblock != nil {
+		t.Fatalf("mdSuperblock memoized as %+v after a timed-out read, want nil", device.mdSuperblock)
+	}
+	if *probed {
+		t.Fatal("the media probe ran after a timed-out mdadm, want the timeout returned as is")
+	}
+}
+
 func TestExamineMDSuperblock_NoSuperblockNoMagicIsEmpty(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	patches := gomonkey.ApplyFunc(exec.CommandContext, func(_ context.Context, _ string, args ...string) *exec.Cmd {
 		return fakeMDExamine(noSuperblockMessage(args[len(args)-1]), 1)

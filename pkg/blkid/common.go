@@ -43,6 +43,9 @@ const (
 	blkidExitNotFound     = 2
 )
 
+//nolint:gochecknoglobals // tunable from tests; bounds the wait for mdadm's read of a member
+var examineTimeout = 5 * time.Second
+
 // DeviceInfo contains information about a block device.
 type DeviceInfo struct {
 	Name                   string
@@ -399,7 +402,9 @@ func (superblock MDSuperblock) IsEmpty() bool {
 // ExamineMDSuperblock reads the member's superblock with `mdadm --examine` and
 // returns the events counter, the recovery offset and the device role from
 // that one reading. The reading is memoized on the DeviceInfo; a failed read
-// memoizes nothing, so the next call retries.
+// memoizes nothing, so the next call retries. An mdadm that does not finish
+// within examineTimeout (a drive that does not answer) is an unreadable
+// superblock.
 //
 // mdadm --examine cannot be trusted to tell "blank" from "unreadable": its
 // Examine.c calls guess_super(), which invokes every load_super with devname
@@ -429,11 +434,27 @@ func (di *DeviceInfo) ExamineMDSuperblock(ctx context.Context) (MDSuperblock, er
 	unknown := MDSuperblock{Events: EventsUnknown}
 
 	devicePath := filepath.Join("/dev", filepath.Base(di.Name))
-	// NOTE: a child stuck in a D-state read cannot be bounded from here: ctx
-	// expiry sends SIGKILL, but Wait still blocks until the I/O completes and the
-	// process exits, and exec.Cmd.WaitDelay only covers pipe-holding grandchildren.
-	cmd := exec.CommandContext(ctx, "mdadm", "--examine", devicePath) //nolint:gosec // it should be safe with filepath.Base
-	output, err := cmd.CombinedOutput()
+	// A child stuck in a D-state read outlives its SIGKILL (Wait blocks until the
+	// I/O ends), so at the bound the call returns and leaves the wait behind.
+	examineCtx, cancel := context.WithTimeout(ctx, examineTimeout)
+	defer cancel()
+	type examineResult struct {
+		output []byte
+		err    error
+	}
+	results := make(chan examineResult, 1)
+	go func() {
+		cmd := exec.CommandContext(examineCtx, "mdadm", "--examine", devicePath) //nolint:gosec // it should be safe with filepath.Base
+		output, err := cmd.CombinedOutput()
+		results <- examineResult{output: output, err: err}
+	}()
+	var result examineResult
+	select {
+	case result = <-results:
+	case <-examineCtx.Done():
+		return unknown, fmt.Errorf("%w: mdadm --examine %s did not finish: %w", ErrSuperblockUnreadable, devicePath, examineCtx.Err())
+	}
+	output, err := result.output, result.err
 	if err == nil {
 		superblock := parseMDExamine(output)
 		di.mdSuperblock = &superblock
