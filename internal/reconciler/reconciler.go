@@ -198,6 +198,15 @@ func CollectPartitionsForExporting(
 
 				continue
 			}
+			// A holder is a local md array, such as a former owner's still serving its
+			// pod: an export would put the partition in two md arrays at once. nvmet
+			// registers no holder, so a served partition passes.
+			if len(localPartition.Holders) > 0 {
+				csilog.LogWarningS(volCtx, "not exporting partition: a local device holds it",
+					"partition", nvmeof.NicePartitionName(localPartition, nodeID), "holders", localPartition.Holders)
+
+				continue
+			}
 			nsid := nsidMap[localPartition.PartitionUUID]
 			if nsid == 0 {
 				csilog.LogErrorS(volCtx, nil, "no NSID found for partition, skipping export", "partition", nvmeof.NicePartitionName(localPartition, nodeID))

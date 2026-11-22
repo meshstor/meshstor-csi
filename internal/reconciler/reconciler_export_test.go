@@ -87,7 +87,8 @@ func patchExportConfiguration(t *testing.T) {
 // owner's running md array. It keeps that export and only that one: an export
 // to a former owner, of a partition marked Deleting, of a namespace that is not
 // enabled or holds another partition goes as before, nothing is exported anew,
-// and a scan that works and shows no partition still removes the export.
+// and a scan that works and shows no partition, or shows a local md array
+// holding it, still removes the export.
 //
 //nolint:paralleltest,funlen // gomonkey patches package-level functions; table-driven test is inherently long
 func TestCollectPartitionsForExporting_KeepsWhatAlreadyServesTheOwner(t *testing.T) {
@@ -95,6 +96,12 @@ func TestCollectPartitionsForExporting_KeepsWhatAlreadyServesTheOwner(t *testing
 	found := func() ([]blkid.DeviceInfo, error) { return []blkid.DeviceInfo{partition}, nil }
 	failed := func() ([]blkid.DeviceInfo, error) {
 		return nil, fmt.Errorf("device scan interrupted: %w", context.DeadlineExceeded)
+	}
+	held := func() ([]blkid.DeviceInfo, error) {
+		heldPartition := partition
+		heldPartition.Holders = []string{"ms0"}
+
+		return []blkid.DeviceInfo{heldPartition}, nil
 	}
 	tests := []struct {
 		name           string
@@ -124,6 +131,7 @@ func TestCollectPartitionsForExporting_KeepsWhatAlreadyServesTheOwner(t *testing
 		{name: "the scan fails, namespace holds another partition", lookup: failed, devicePathUUID: servedSiblingUUID},
 		{name: "the scan fails, partition not exported yet", lookup: failed, enable: "absent"},
 		{name: "the scan works and shows no partition", lookup: func() ([]blkid.DeviceInfo, error) { return nil, nil }},
+		{name: "the scan shows a local md array holding the partition", lookup: held},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
