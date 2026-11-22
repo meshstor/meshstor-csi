@@ -328,7 +328,7 @@ func TestGetSelectedBlockDevicesWithStatus_TolerateNoGPT(t *testing.T) {
 	defer patches.Reset()
 
 	// Stub the partition-table reader: simulate a freshly added disk with no GPT.
-	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (int64, error) {
 		return 0, goparted.ErrDiskNotGPT
 	})
 
@@ -387,7 +387,7 @@ func TestGetSelectedBlockDevices_NoGPTRecommendsGPT(t *testing.T) {
 	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ string) string {
 		return ""
 	})
-	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (int64, error) {
 		return 0, goparted.ErrDiskNotGPT
 	})
 
@@ -466,7 +466,7 @@ func TestGetSelectedBlockDevices_ReadOnlySkipped(t *testing.T) {
 
 				return test.reason
 			})
-			patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+			patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (int64, error) {
 				return 8 * 1024 * 1024 * 1024, nil
 			})
 			var warnings []string
@@ -527,7 +527,7 @@ func TestGetSelectedBlockDevices_NoGPTWithPartitionsWarnsAgainstNewTable(t *test
 	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ string) string {
 		return ""
 	})
-	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (int64, error) {
 		return 0, goparted.ErrDiskNotGPT
 	})
 	var warnings []string
@@ -584,7 +584,7 @@ func TestGetSelectedBlockDevices_UnreadableDiskGetsNoTableAdvice(t *testing.T) {
 	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ string) string {
 		return ""
 	})
-	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (uint64, error) {
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (int64, error) {
 		return 0, goparted.ErrDiskNotGPT
 	})
 	var warnings []string
@@ -613,5 +613,133 @@ func TestGetSelectedBlockDevices_UnreadableDiskGetsNoTableAdvice(t *testing.T) {
 	}
 	if !strings.Contains(warnings[0], "does not answer reads") {
 		t.Errorf("warning should say the disk does not answer reads, got: %q", warnings[0])
+	}
+}
+
+// TestGetSelectedBlockDevices_UnknownFreeSpaceTakesNoPartition skips, for a
+// partition of a given size, a disk whose free space is unknown (-1: its table
+// did not read in time), and says so instead of "not enough space".
+//
+//nolint:paralleltest // gomonkey patches are process-global and we mutate devicePathPrefixes
+func TestGetSelectedBlockDevices_UnknownFreeSpaceTakesNoPartition(t *testing.T) {
+	tempDir := t.TempDir()
+	err := os.WriteFile(filepath.Join(tempDir, "nvme0n1"), []byte("device"), 0o600)
+	if err != nil {
+		t.Fatalf("failed to create device file: %v", err)
+	}
+	originalPrefixes := devicePathPrefixes
+	devicePathPrefixes = []string{tempDir}
+	defer func() { devicePathPrefixes = originalPrefixes }()
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ string) string {
+		return ""
+	})
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (int64, error) {
+		return -1, nil
+	})
+	var warnings []string
+	patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, message string, _ ...any) {
+		warnings = append(warnings, message)
+	})
+
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "nvme0n1", ParentName: "", DeviceType: blkid.TypeDisk},
+	})
+
+	selected, err := getSelectedBlockDevices(ctx, []string{"nvme0n1"}, 512*1024*1024)
+	if err != nil {
+		t.Fatalf("getSelectedBlockDevices: %v", err)
+	}
+	if len(selected) != 0 {
+		t.Fatalf("getSelectedBlockDevices selected %d devices, want 0 (a disk of unknown free space takes no partition)", len(selected))
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("got %d warnings, want 1: %v", len(warnings), warnings)
+	}
+	if !strings.Contains(warnings[0], "did not read in time") {
+		t.Errorf("warning should say the partition table did not read in time, got: %q", warnings[0])
+	}
+}
+
+// TestGetSelectedBlockDevices_UnknownFreeSpaceStaysListedForTheHeartbeat keeps
+// a disk of unknown free space when no size is asked (the heartbeat): dropping
+// it would delete its MeshStorNodeDevice CR.
+//
+//nolint:paralleltest // gomonkey patches are process-global and we mutate devicePathPrefixes
+func TestGetSelectedBlockDevices_UnknownFreeSpaceStaysListedForTheHeartbeat(t *testing.T) {
+	tempDir := t.TempDir()
+	err := os.WriteFile(filepath.Join(tempDir, "nvme0n1"), []byte("device"), 0o600)
+	if err != nil {
+		t.Fatalf("failed to create device file: %v", err)
+	}
+	originalPrefixes := devicePathPrefixes
+	devicePathPrefixes = []string{tempDir}
+	defer func() { devicePathPrefixes = originalPrefixes }()
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ string) string {
+		return ""
+	})
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (int64, error) {
+		return -1, nil
+	})
+
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "nvme0n1", ParentName: "", DeviceType: blkid.TypeDisk},
+	})
+
+	selected, err := getSelectedBlockDevices(ctx, []string{"nvme0n1"}, 0)
+	if err != nil {
+		t.Fatalf("getSelectedBlockDevices: %v", err)
+	}
+	if len(selected["nvme0n1"]) != 1 {
+		t.Fatalf("getSelectedBlockDevices = %v, want nvme0n1 kept for the heartbeat", selected)
+	}
+}
+
+// TestGetSelectedBlockDevicesWithStatus_WritesUnknownFreeSpace checks the
+// heartbeat writes -1 for a disk whose table did not read in time, so the CR
+// does not show it as full.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestGetSelectedBlockDevicesWithStatus_WritesUnknownFreeSpace(t *testing.T) {
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	patches.ApplyFunc(goparted.GetBiggestGap, func(_ string) (int64, error) {
+		return -1, nil
+	})
+
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{})
+
+	node := NodeInfo{
+		NodeID:  "test-node",
+		IsLocal: false, // bypass the local discovery path; PreSelectedDevices is returned as-is
+		PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{
+			{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-node-nvme0n1"},
+				Spec:       meshstorv1.MeshStorNodeDeviceSpec{Node: "test-node", Device: "nvme0n1"},
+			},
+		},
+	}
+
+	got, err := node.GetSelectedBlockDevicesWithStatus(ctx, nil, 0, nil)
+	if err != nil {
+		t.Fatalf("GetSelectedBlockDevicesWithStatus: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("GetSelectedBlockDevicesWithStatus: returned %d devices, want 1", len(got))
+	}
+	if got[0].Status.BiggestUsableFreeSpace.Value() != -1 {
+		t.Fatalf("GetSelectedBlockDevicesWithStatus: BiggestUsableFreeSpace = %q, want -1",
+			got[0].Status.BiggestUsableFreeSpace.String())
 	}
 }

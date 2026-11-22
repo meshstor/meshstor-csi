@@ -899,9 +899,9 @@ func GrowXFS(ctx context.Context, mountPath string) error {
 var biggestGapTimeout = 5 * time.Second
 
 // GetBiggestGap finds the size of the biggest gap on deviceName. A drive whose
-// table does not read within biggestGapTimeout reports no free space, so it
-// takes no new partition; the read left behind ends when the drive answers or fails.
-func GetBiggestGap(deviceName string) (uint64, error) {
+// table does not read within biggestGapTimeout reports -1 (free space unknown);
+// the read left behind ends when the drive answers or fails.
+func GetBiggestGap(deviceName string) (int64, error) {
 	type gapResult struct {
 		gapBytes uint64
 		err      error
@@ -914,11 +914,11 @@ func GetBiggestGap(deviceName string) (uint64, error) {
 
 	select {
 	case result := <-results:
-		return result.gapBytes, result.err
+		return int64(result.gapBytes), result.err //nolint:gosec // a gap is smaller than the disk, far below 2^63 bytes
 	case <-time.After(biggestGapTimeout):
-		klog.InfoS("partition table did not read in time, reporting no free space", "severity", "WARNING", "device", deviceName, "timeout", biggestGapTimeout)
+		klog.InfoS("partition table did not read in time, reporting free space as unknown (-1)", "severity", "WARNING", "device", deviceName, "timeout", biggestGapTimeout)
 
-		return 0, nil
+		return -1, nil
 	}
 }
 

@@ -105,7 +105,7 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(
 		}
 		local, remote, unknown := countCSIPartitionsByLocality(ctx, deviceCR.Spec.Device, n.NodeID, volumeCRs, lockedSuffixes)
 		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{
-			BiggestUsableFreeSpace: *resource.NewQuantity(int64(biggestUsableFreeSpace), resource.BinarySI), //nolint:gosec // free space fits int64
+			BiggestUsableFreeSpace: *resource.NewQuantity(biggestUsableFreeSpace, resource.BinarySI),
 			LocalPartitions:        local,
 			RemotePartitions:       remote,
 			UnknownPartitions:      unknown,
@@ -215,7 +215,14 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 			csilog.LogErrorS(ctx, err, "failed to get free space on device", "devicePath", deviceName)
 			continue
 		}
-		if freeSpaceBytes < capacityBytes {
+		// -1: the table did not read in time. With no size asked (the
+		// heartbeat) the drive stays listed, so its CR is kept.
+		if freeSpaceBytes < 0 && capacityBytes > 0 {
+			csilog.LogWarningS(ctx, "device's partition table did not read in time, so it gets no new partitions", "device", deviceName)
+
+			continue
+		}
+		if freeSpaceBytes >= 0 && uint64(freeSpaceBytes) < capacityBytes {
 			csilog.LogWarningS(ctx, "device has not enough space", "device", deviceName, "freeSpaceBytes", freeSpaceBytes, "capacityBytes", capacityBytes)
 			continue
 		}

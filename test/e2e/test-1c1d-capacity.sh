@@ -118,8 +118,8 @@ if [ "${actual_increase}" -eq "${expected_increase}" ]; then
 		post_free_str=$(echo "${post_free}" | awk -v n="${name}" '$1==n {print $2}')
 		[ -z "${post_free_str}" ] && continue
 
-		base_bytes=$(parse_human_size "${base_free_str}")
-		post_bytes=$(parse_human_size "${post_free_str}")
+		base_bytes=$(parse_human_size "${base_free_str}") || continue
+		post_bytes=$(parse_human_size "${post_free_str}") || continue
 		[ "${post_bytes}" -ge "${base_bytes}" ] && continue
 
 		decrease=$((base_bytes - post_bytes))

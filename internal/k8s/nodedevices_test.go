@@ -15,6 +15,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/test/testenv"
 )
 
 const testDeviceName = "node-a-nvme0n1"
@@ -130,4 +131,21 @@ func TestUpdateDeviceStats_PersistsAndClearsModule(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, getDevice(t, cli).Status.Module,
 		"empty module must clear the previously stored value")
+}
+
+// TestEnvtest_UpdateDeviceStatsStoresUnknownFreeSpace checks the CRD accepts
+// -1 as a drive's free space (its table did not read in time) and reads it
+// back as -1.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestEnvtest_UpdateDeviceStatsStoresUnknownFreeSpace(t *testing.T) {
+	meshstor := k8s.NewClient(testenv.Start(t))
+
+	device := makeDevice(0)
+	device.Status.BiggestUsableFreeSpace = *resource.NewQuantity(-1, resource.BinarySI)
+	err := meshstor.UpdateDeviceStats(context.Background(), testNodeA, []meshstorv1.MeshStorNodeDevice{*device})
+	require.NoError(t, err)
+
+	got := getDevice(t, meshstor)
+	assert.Equal(t, int64(-1), got.Status.BiggestUsableFreeSpace.Value())
 }

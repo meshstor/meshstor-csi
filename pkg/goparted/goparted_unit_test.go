@@ -765,12 +765,13 @@ func TestErrPartitionNotFound_ClaimsNoWaitTime(t *testing.T) {
 	}
 }
 
-// TestGetBiggestGap_DriveThatDoesNotAnswerReportsNoFreeSpace checks a drive
-// whose partition table read hangs gives no free space and no error within the
-// bound, so the heartbeat that reads it is not held until the kernel fails it.
+// TestGetBiggestGap_DriveThatDoesNotAnswerReportsUnknownFreeSpace checks a
+// drive whose partition table read hangs gives -1 (free space unknown) and no
+// error within the bound, so the heartbeat that reads it is not held until the
+// kernel fails it.
 //
 //nolint:paralleltest // gomonkey patches are process-global
-func TestGetBiggestGap_DriveThatDoesNotAnswerReportsNoFreeSpace(t *testing.T) {
+func TestGetBiggestGap_DriveThatDoesNotAnswerReportsUnknownFreeSpace(t *testing.T) {
 	release := make(chan struct{})
 	patches := gomonkey.ApplyFunc(diskfs.Open, func(_ string, _ ...diskfs.OpenOpt) (*disk.Disk, error) {
 		<-release
@@ -785,7 +786,7 @@ func TestGetBiggestGap_DriveThatDoesNotAnswerReportsNoFreeSpace(t *testing.T) {
 	t.Cleanup(func() { biggestGapTimeout = original })
 
 	type gapResult struct {
-		gapBytes uint64
+		gapBytes int64
 		err      error
 	}
 	results := make(chan gapResult, 1)
@@ -796,8 +797,8 @@ func TestGetBiggestGap_DriveThatDoesNotAnswerReportsNoFreeSpace(t *testing.T) {
 
 	select {
 	case result := <-results:
-		if result.gapBytes != 0 || result.err != nil {
-			t.Fatalf("GetBiggestGap = %d, %v; want 0, nil", result.gapBytes, result.err)
+		if result.gapBytes != -1 || result.err != nil {
+			t.Fatalf("GetBiggestGap = %d, %v; want -1, nil", result.gapBytes, result.err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("GetBiggestGap still waits on a drive that does not answer")

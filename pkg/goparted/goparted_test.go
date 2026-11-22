@@ -45,7 +45,7 @@ func TestCreatePartition(t *testing.T) {
 	}
 
 	minPartitionSize := uint64(16 * 1024 * 1024)
-	if gap < minPartitionSize {
+	if gap < int64(minPartitionSize) {
 		t.Skipf("not enough free space on %s: need %d bytes, have %d bytes", deviceName, minPartitionSize, gap)
 	}
 
@@ -117,13 +117,13 @@ func TestGrowPartition(t *testing.T) {
 		}
 
 		gap, err := goparted.GetBiggestGap(deviceName)
-		if err != nil {
-			t.Fatalf("GetBiggestGap(%q): %v", deviceName, err)
+		if err != nil || gap < 0 {
+			t.Fatalf("GetBiggestGap(%q) = %d, %v", deviceName, gap, err)
 		}
 
 		// Verify the partition actually grew by checking the remaining gap
 		// shrunk compared to the original free space.
-		totalFree := gap + newSize
+		totalFree := uint64(gap) + newSize //nolint:gosec // gap is checked not negative above
 		if totalFree < minPartitionSize*2 {
 			t.Fatalf("partition does not appear to have grown: gap=%d, newSize=%d", gap, newSize)
 		}
@@ -200,7 +200,7 @@ func TestCreatePartition_ConcurrentSameDeviceDoesNotCorruptGPT(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBiggestGap(%q): %v", deviceName, err)
 	}
-	if gap < needed {
+	if gap < int64(needed) {
 		t.Skipf("not enough free space on %s: need %d bytes, have %d bytes", deviceName, needed, gap)
 	}
 
@@ -342,7 +342,7 @@ func TestPartitionZeroing_NewPartitionReadsZero(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBiggestGap(%q): %v", deviceName, err)
 	}
-	if gap < partitionSize {
+	if gap < int64(partitionSize) {
 		t.Skipf("not enough free space on %s: need %d bytes, have %d bytes", deviceName, partitionSize, gap)
 	}
 
@@ -400,7 +400,7 @@ func TestPartitionZeroing_InterruptedLeavesCreating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBiggestGap(%q): %v", deviceName, err)
 	}
-	if gap < partitionSize {
+	if gap < int64(partitionSize) {
 		t.Skipf("not enough free space on %s: need %d bytes, have %d bytes", deviceName, partitionSize, gap)
 	}
 
@@ -452,7 +452,7 @@ func TestPartitionZeroing_RemoveRefusedWhileHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBiggestGap(%q): %v", deviceName, err)
 	}
-	if gap < partitionSize {
+	if gap < int64(partitionSize) {
 		t.Skipf("not enough free space on %s: need %d bytes, have %d bytes", deviceName, partitionSize, gap)
 	}
 
@@ -500,7 +500,7 @@ func TestBlkid_ReportsTypeOnBlankPartition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBiggestGap(%q): %v", deviceName, err)
 	}
-	if gap < partitionSize {
+	if gap < int64(partitionSize) {
 		t.Skipf("not enough free space on %s: need %d bytes, have %d bytes", deviceName, partitionSize, gap)
 	}
 
