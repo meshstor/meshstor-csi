@@ -363,6 +363,31 @@ func TestScanStateProbeIdentity_ParentProbedOncePerScan(t *testing.T) { //nolint
 	}
 }
 
+// TestScanStateProbeIdentity_DiskWithUnreadableGPTSkipsBlkid: a local disk
+// whose primary GPT did not read in this scan is not asked again by blkid,
+// which would only wait out its own timeout; a disk whose GPT read back, or
+// whose GPT this scan never read, still is.
+func TestScanStateProbeIdentity_DiskWithUnreadableGPTSkipsBlkid(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	probes := patchIdentity(patches, blockIdentity{verdict: blkidTagsFound}, "/dev/nvme8n1")
+
+	scan := newScanState()
+	scan.probeIdentity(t.Context(), "/dev/nvme8n1p1", TypePartition, TransportNVME, "nvme8n1")
+	scan.probeIdentity(t.Context(), "/dev/nvme9n1p1", TypePartition, TransportNVME, "nvme9n1")
+	probes.blkidPaths = nil
+
+	identity, unreadable := scan.probeIdentity(t.Context(), "/dev/nvme8n1", TypeDisk, TransportNVME, "nvme8")
+	if identity != (blockIdentity{verdict: blkidFailed}) || unreadable {
+		t.Fatalf("probeIdentity(disk with unreadable GPT) = %+v, unreadable %v; want a failed blkid verdict, not unreadable", identity, unreadable)
+	}
+	scan.probeIdentity(t.Context(), "/dev/nvme9n1", TypeDisk, TransportNVME, "nvme9")
+	scan.probeIdentity(t.Context(), "/dev/nvme7n1", TypeDisk, TransportNVME, "nvme7")
+	if !reflect.DeepEqual(probes.blkidPaths, []string{"/dev/nvme9n1", "/dev/nvme7n1"}) {
+		t.Fatalf("blkid probed %v, want only the disks whose GPT this scan did not find unreadable", probes.blkidPaths)
+	}
+}
+
 // TestGetDeviceInfo_MediaUnreadable threads the identity verdict into
 // DeviceInfo for the three device shapes getDeviceInfo distinguishes: a local
 // partition (identity from blkid, parent GPT sentinel), a remote NVMe-oF

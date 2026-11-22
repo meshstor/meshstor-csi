@@ -224,6 +224,12 @@ func (scan *scanState) probeIdentity(ctx context.Context, devicePath string, dev
 		return blockIdentity{}, true
 	}
 
+	// local disk whose GPT did not read this scan: blkid on it would only wait out its own timeout
+	gptReadable, gptProbed := scan.gptReadableByParent[filepath.Base(devicePath)]
+	if !remote && deviceType == TypeDisk && gptProbed && !gptReadable {
+		return blockIdentity{verdict: blkidFailed}, false
+	}
+
 	// local disk, md raid, dm, etc
 	identity := probeBlockIdentity(ctx, devicePath)
 	if !remote && deviceType != TypePartition {
