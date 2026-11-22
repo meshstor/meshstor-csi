@@ -172,3 +172,54 @@ func TestEnsureRequiredModulesLoaded_TCPMissingAlwaysFails(t *testing.T) {
 		})
 	}
 }
+
+// setNVMeCoreParameters points nvmeof.SysModulePath at a temp dir holding
+// nvme_core/parameters/<name> files with the given contents.
+func setNVMeCoreParameters(t *testing.T, parameters map[string]string) {
+	t.Helper()
+	setSysModulePath(t, "nvme_core")
+	dir := filepath.Join(nvmeof.SysModulePath, "nvme_core", "parameters")
+	err := os.Mkdir(dir, 0o750)
+	if err != nil {
+		t.Fatalf("mkdir %s: %v", dir, err)
+	}
+	for name, content := range parameters {
+		err = os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
+		if err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+}
+
+//nolint:paralleltest // mutates SysModulePath global
+func TestNVMeCoreTimeouts_ReadsBothParameters(t *testing.T) {
+	setNVMeCoreParameters(t, map[string]string{"io_timeout": "30\n", "admin_timeout": "60\n"})
+
+	ioTimeout, adminTimeout, err := nvmeof.NVMeCoreTimeouts()
+	if err != nil {
+		t.Fatalf("expected nil, got %v", err)
+	}
+	if ioTimeout != 30 || adminTimeout != 60 {
+		t.Fatalf("expected io_timeout 30 and admin_timeout 60, got %d and %d", ioTimeout, adminTimeout)
+	}
+}
+
+//nolint:paralleltest // mutates SysModulePath global
+func TestNVMeCoreTimeouts_FailsOnUnreadableParameter(t *testing.T) {
+	cases := map[string]map[string]string{
+		"admin_timeout missing":   {"io_timeout": "2\n"},
+		"io_timeout not a number": {"io_timeout": "two\n", "admin_timeout": "2\n"},
+		"admin_timeout empty":     {"io_timeout": "2\n", "admin_timeout": ""},
+		"no nvme_core parameters": {},
+	}
+	for name, parameters := range cases {
+		t.Run(name, func(t *testing.T) {
+			setNVMeCoreParameters(t, parameters)
+
+			_, _, err := nvmeof.NVMeCoreTimeouts()
+			if err == nil {
+				t.Fatal("expected an error, got nil")
+			}
+		})
+	}
+}

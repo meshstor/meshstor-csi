@@ -1050,6 +1050,20 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 //
 //nolint:funlen // orchestration function with clear sequential steps
 func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
+	// A local NVMe drive that stops answering keeps a broken md array looking
+	// alive until nvme_core gives up on it, about 2 x io_timeout + admin_timeout.
+	ioTimeout, adminTimeout, err := nvmeof.NVMeCoreTimeouts()
+	switch {
+	case err != nil:
+		csilog.LogWarningS(ctx, "cannot read the nvme_core timeouts", "error", err.Error())
+	case ioTimeout != nvmeof.RecommendedNVMeCoreTimeout || adminTimeout != nvmeof.RecommendedNVMeCoreTimeout:
+		csilog.LogWarningS(ctx, "nvme_core timeouts differ from the recommended 2 s: a local NVMe drive that stops answering hides "+
+			"a broken md array for about 2 x io_timeout + admin_timeout seconds, and shorter ones reset a healthy drive that stalls briefly; "+
+			"set nvme_core.io_timeout=2 nvme_core.admin_timeout=2 on the kernel command line",
+			"ioTimeout", ioTimeout, "adminTimeout", adminTimeout, "recommended", nvmeof.RecommendedNVMeCoreTimeout)
+	default:
+	}
+
 	// check RDMA addresses
 	rdmaAddresses, err := network.GetRDMAAddresses(ctx)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/meshstor/meshstor-csi/internal/network"
@@ -19,6 +20,11 @@ import (
 //
 //nolint:gochecknoglobals // make path configurable for testing
 var SysModulePath = "/sys/module"
+
+// RecommendedNVMeCoreTimeout is the nvme_core io_timeout and admin_timeout, in
+// seconds, with which a local NVMe drive that stops answering fails its commands
+// within seconds; the kernel defaults (30 s, 60 s) take about two minutes.
+const RecommendedNVMeCoreTimeout = 2
 
 // ErrRequiredModulesNotLoaded indicates the node is missing one or more kernel
 // modules required for NVMe-oF.
@@ -60,4 +66,22 @@ func EnsureRequiredModulesLoaded(ctx context.Context) error {
 			"then the node plugin can export/import partitions over NVMe-oF",
 		ErrRequiredModulesNotLoaded, strings.Join(missing, ", "), strings.Join(missing, " "),
 	)
+}
+
+// NVMeCoreTimeouts reads nvme_core's io_timeout and admin_timeout, in seconds.
+func NVMeCoreTimeouts() (int, int, error) {
+	timeouts := make([]int, 0, 2) //nolint:mnd // io_timeout and admin_timeout
+	for _, name := range []string{"io_timeout", "admin_timeout"} {
+		content, err := os.ReadFile(filepath.Join(SysModulePath, "nvme_core", "parameters", name)) //nolint:gosec // fixed sysfs path, no user input
+		if err != nil {
+			return 0, 0, fmt.Errorf("failed to read nvme_core %s: %w", name, err)
+		}
+		value, err := strconv.Atoi(strings.TrimSpace(string(content)))
+		if err != nil {
+			return 0, 0, fmt.Errorf("failed to parse nvme_core %s %q: %w", name, content, err)
+		}
+		timeouts = append(timeouts, value)
+	}
+
+	return timeouts[0], timeouts[1], nil
 }
