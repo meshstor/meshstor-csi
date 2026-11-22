@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"github.com/diskfs/go-diskfs"
+	"github.com/diskfs/go-diskfs/disk"
 	"github.com/diskfs/go-diskfs/partition/gpt"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -760,5 +762,61 @@ func TestErrPartitionNotFound_ClaimsNoWaitTime(t *testing.T) {
 
 	if strings.Contains(ErrPartitionNotFound.Error(), "second") {
 		t.Fatalf("ErrPartitionNotFound claims a wait time: %q", ErrPartitionNotFound)
+	}
+}
+
+// TestGetBiggestGap_DriveThatDoesNotAnswerReportsNoFreeSpace checks a drive
+// whose partition table read hangs gives no free space and no error within the
+// bound, so the heartbeat that reads it is not held until the kernel fails it.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestGetBiggestGap_DriveThatDoesNotAnswerReportsNoFreeSpace(t *testing.T) {
+	release := make(chan struct{})
+	patches := gomonkey.ApplyFunc(diskfs.Open, func(_ string, _ ...diskfs.OpenOpt) (*disk.Disk, error) {
+		<-release
+
+		return nil, os.ErrDeadlineExceeded
+	})
+	t.Cleanup(patches.Reset)
+	t.Cleanup(func() { close(release) })
+
+	original := biggestGapTimeout
+	biggestGapTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { biggestGapTimeout = original })
+
+	type gapResult struct {
+		gapBytes uint64
+		err      error
+	}
+	results := make(chan gapResult, 1)
+	go func() {
+		gapBytes, err := GetBiggestGap("hung-test-drive")
+		results <- gapResult{gapBytes, err}
+	}()
+
+	select {
+	case result := <-results:
+		if result.gapBytes != 0 || result.err != nil {
+			t.Fatalf("GetBiggestGap = %d, %v; want 0, nil", result.gapBytes, result.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("GetBiggestGap still waits on a drive that does not answer")
+	}
+}
+
+// TestGetBiggestGap_ReturnsReadErrorInTime checks a read that fails before the
+// bound still returns its error: only a read that does not end is turned into
+// no free space.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestGetBiggestGap_ReturnsReadErrorInTime(t *testing.T) {
+	patches := gomonkey.ApplyFunc(diskfs.Open, func(_ string, _ ...diskfs.OpenOpt) (*disk.Disk, error) {
+		return nil, os.ErrPermission
+	})
+	t.Cleanup(patches.Reset)
+
+	_, err := GetBiggestGap("failing-test-drive")
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("GetBiggestGap error = %v, want %v", err, os.ErrPermission)
 	}
 }

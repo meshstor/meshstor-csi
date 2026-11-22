@@ -18,6 +18,7 @@ import (
 
 	"github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/partition/gpt"
+	"k8s.io/klog/v2"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
@@ -894,8 +895,36 @@ func GrowXFS(ctx context.Context, mountPath string) error {
 	return nil
 }
 
-// GetBiggestGap finds the size of the biggest gap on devicePath.
+//nolint:gochecknoglobals // tunable from tests; bounds the wait for a drive's partition table
+var biggestGapTimeout = 5 * time.Second
+
+// GetBiggestGap finds the size of the biggest gap on deviceName. A drive whose
+// table does not read within biggestGapTimeout reports no free space, so it
+// takes no new partition; the read left behind ends when the drive answers or fails.
 func GetBiggestGap(deviceName string) (uint64, error) {
+	type gapResult struct {
+		gapBytes uint64
+		err      error
+	}
+	results := make(chan gapResult, 1)
+	go func() {
+		gapBytes, err := readBiggestGap(deviceName)
+		results <- gapResult{gapBytes, err}
+	}()
+
+	select {
+	case result := <-results:
+		return result.gapBytes, result.err
+	case <-time.After(biggestGapTimeout):
+		klog.InfoS("partition table did not read in time, reporting no free space", "severity", "WARNING", "device", deviceName, "timeout", biggestGapTimeout)
+
+		return 0, nil
+	}
+}
+
+// readBiggestGap reads deviceName's partition table and returns its biggest
+// aligned gap.
+func readBiggestGap(deviceName string) (uint64, error) {
 	runlock := rlockDevice(deviceName)
 	defer runlock()
 
