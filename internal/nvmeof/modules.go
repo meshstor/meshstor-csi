@@ -21,10 +21,13 @@ import (
 //nolint:gochecknoglobals // make path configurable for testing
 var SysModulePath = "/sys/module"
 
-// RecommendedNVMeCoreTimeout is the nvme_core io_timeout and admin_timeout, in
-// seconds, with which a local NVMe drive that stops answering fails its commands
-// within seconds; the kernel defaults (30 s, 60 s) take about two minutes.
-const RecommendedNVMeCoreTimeout = 2
+// MinRecommendedNVMeCoreTimeout and MaxRecommendedNVMeCoreTimeout bound nvme_core's
+// io_timeout and admin_timeout, in seconds: 1 s suits server-grade drives (Intel
+// Optane), 5 s worn consumer drives that hold a command up to 4.6 s under heavy writes.
+const (
+	MinRecommendedNVMeCoreTimeout = 1
+	MaxRecommendedNVMeCoreTimeout = 5
+)
 
 // ErrRequiredModulesNotLoaded indicates the node is missing one or more kernel
 // modules required for NVMe-oF.

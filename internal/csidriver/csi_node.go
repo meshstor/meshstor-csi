@@ -1056,11 +1056,12 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	switch {
 	case err != nil:
 		csilog.LogWarningS(ctx, "cannot read the nvme_core timeouts", "error", err.Error())
-	case ioTimeout != nvmeof.RecommendedNVMeCoreTimeout || adminTimeout != nvmeof.RecommendedNVMeCoreTimeout:
-		csilog.LogWarningS(ctx, "nvme_core timeouts differ from the recommended 2 s: a local NVMe drive that stops answering hides "+
-			"a broken md array for about 2 x io_timeout + admin_timeout seconds, and shorter ones reset a healthy drive that stalls briefly; "+
-			"set nvme_core.io_timeout=2 nvme_core.admin_timeout=2 on the kernel command line",
-			"ioTimeout", ioTimeout, "adminTimeout", adminTimeout, "recommended", nvmeof.RecommendedNVMeCoreTimeout)
+	case min(ioTimeout, adminTimeout) < nvmeof.MinRecommendedNVMeCoreTimeout || max(ioTimeout, adminTimeout) > nvmeof.MaxRecommendedNVMeCoreTimeout:
+		csilog.LogWarningS(ctx, "nvme_core timeouts are outside the recommended 1 to 5 s: above that a local NVMe drive that stops answering "+
+			"hides a broken md array for about 2 x io_timeout + admin_timeout seconds, below it a healthy drive that stalls briefly gets reset; "+
+			"set nvme_core.io_timeout and nvme_core.admin_timeout on the kernel command line, 5 for consumer drives, down to 1 for server-grade drives",
+			"ioTimeout", ioTimeout, "adminTimeout", adminTimeout,
+			"recommendedMin", nvmeof.MinRecommendedNVMeCoreTimeout, "recommendedMax", nvmeof.MaxRecommendedNVMeCoreTimeout)
 	default:
 	}
 
