@@ -933,6 +933,7 @@ func readBiggestGap(deviceName string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+	defer disk.Close() //nolint:errcheck // best-effort close
 
 	table, err := disk.GetPartitionTable()
 	if err != nil {
@@ -978,7 +979,7 @@ func readBiggestGap(deviceName string) (uint64, error) {
 		}
 	}
 
-	return maxGapSectors * sectorSize, disk.Close()
+	return maxGapSectors * sectorSize, nil
 }
 
 // HasGPT returns true if the device has a GPT partition table.

@@ -18,6 +18,7 @@ import (
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/diskfs/go-diskfs"
+	"github.com/diskfs/go-diskfs/backend/file"
 	"github.com/diskfs/go-diskfs/disk"
 	"github.com/diskfs/go-diskfs/partition/gpt"
 
@@ -819,5 +820,36 @@ func TestGetBiggestGap_ReturnsReadErrorInTime(t *testing.T) {
 	_, err := GetBiggestGap("failing-test-drive")
 	if !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("GetBiggestGap error = %v, want %v", err, os.ErrPermission)
+	}
+}
+
+// TestGetBiggestGap_ClosesTheDiskWhenTheTableDoesNotRead checks a failed table
+// read closes the disk it opened instead of leaving the handle to the garbage
+// collector.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestGetBiggestGap_ClosesTheDiskWhenTheTableDoesNotRead(t *testing.T) {
+	imagePath := filepath.Join(t.TempDir(), "blank.img")
+	err := os.WriteFile(imagePath, make([]byte, 1<<20), 0o600)
+	if err != nil {
+		t.Fatalf("write blank image: %v", err)
+	}
+	imageFile, err := os.Open(imagePath) //nolint:gosec // a test image under the test's own directory
+	if err != nil {
+		t.Fatalf("open blank image: %v", err)
+	}
+	t.Cleanup(func() { _ = imageFile.Close() })
+	patches := gomonkey.ApplyFunc(diskfs.Open, func(_ string, opts ...diskfs.OpenOpt) (*disk.Disk, error) {
+		return diskfs.OpenBackend(file.New(imageFile, true), opts...)
+	})
+	t.Cleanup(patches.Reset)
+
+	_, err = GetBiggestGap("blank-test-drive")
+	if !errors.Is(err, ErrDiskNotGPT) {
+		t.Fatalf("GetBiggestGap error = %v, want %v", err, ErrDiskNotGPT)
+	}
+	_, err = imageFile.Stat()
+	if !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("the disk is still open after a failed table read (Stat error = %v)", err)
 	}
 }
