@@ -853,3 +853,58 @@ func TestGetBiggestGap_ClosesTheDiskWhenTheTableDoesNotRead(t *testing.T) {
 		t.Fatalf("the disk is still open after a failed table read (Stat error = %v)", err)
 	}
 }
+
+// TestPartitionTableWriters_CloseTheDiskWhenTheTableDoesNotRead checks each
+// table writer closes the disk it opened when the table does not read, under
+// its drive lock, instead of leaving the handle to the garbage collector.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestPartitionTableWriters_CloseTheDiskWhenTheTableDoesNotRead(t *testing.T) {
+	const partitionUUID = "77777770-f4bc-4070-98ec-64eef6e9f4ad"
+	writers := map[string]func() error{
+		"createPartitionEntry": func() error {
+			_, err := createPartitionEntry(context.Background(), "blank-test-drive", partitionUUID, "blank-test", 1<<20)
+
+			return err
+		},
+		"RemovePartition": func() error {
+			return RemovePartition(context.Background(), &blkid.DeviceInfo{Name: "blank-test-drive1", ParentName: "blank-test-drive", PartitionUUID: partitionUUID})
+		},
+		"GrowPartition": func() error {
+			return GrowPartition(context.Background(), "blank-test-drive", partitionUUID, 2<<20)
+		},
+	}
+	for name, write := range writers {
+		t.Run(name, func(t *testing.T) {
+			imagePath := filepath.Join(t.TempDir(), "blank.img")
+			err := os.WriteFile(imagePath, make([]byte, 1<<20), 0o600)
+			if err != nil {
+				t.Fatalf("write blank image: %v", err)
+			}
+			imageFile, err := os.OpenFile(imagePath, os.O_RDWR, 0) //nolint:gosec // a test image under the test's own directory
+			if err != nil {
+				t.Fatalf("open blank image: %v", err)
+			}
+			t.Cleanup(func() { _ = imageFile.Close() })
+			patches := gomonkey.ApplyFunc(diskfs.Open, func(_ string, opts ...diskfs.OpenOpt) (*disk.Disk, error) {
+				return diskfs.OpenBackend(file.New(imageFile, false), opts...)
+			})
+			patches.ApplyFunc(blkid.GetDeviceHolders, func(_ string, _ bool) []string {
+				return nil
+			})
+			patches.ApplyFunc(ZeroSuperblock, func(_ context.Context, _ string, _ string) error {
+				return nil
+			})
+			t.Cleanup(patches.Reset)
+
+			err = write()
+			if err == nil {
+				t.Fatalf("%s on a disk without a partition table returned no error", name)
+			}
+			_, err = imageFile.Stat()
+			if !errors.Is(err, os.ErrClosed) {
+				t.Fatalf("%s left the disk open after a failed table read (Stat error = %v)", name, err)
+			}
+		})
+	}
+}

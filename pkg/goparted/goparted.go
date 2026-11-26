@@ -213,17 +213,17 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 
 	table, err := disk.GetPartitionTable()
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, disk.Close())
 	}
 
 	gptTable, ok := table.(*gpt.Table)
 	if !ok {
-		return nil, ErrDiskNotGPT
+		return nil, errors.Join(ErrDiskNotGPT, disk.Close())
 	}
 
 	start, end, err := findAlignedFreeRegion(gptTable, partitionSizeBytes)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, disk.Close())
 	}
 
 	sectorSize := uint64(gptTable.LogicalSectorSize) //nolint:gosec // findAlignedFreeRegion refused a size that is not positive
@@ -238,12 +238,12 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 		// the range.
 		probeErr := ProbeDevice(ctx, deviceName)
 		if probeErr != nil {
-			return nil, errors.Join(err, probeErr)
+			return nil, errors.Join(err, probeErr, disk.Close())
 		}
 		err = checkRangeUnpartitioned(sysfsDevicePath, offsetBytes, lengthBytes)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("not creating a partition on %s at offset %d, length %d: %w", deviceName, offsetBytes, lengthBytes, err)
+		return nil, errors.Join(fmt.Errorf("not creating a partition on %s at offset %d, length %d: %w", deviceName, offsetBytes, lengthBytes, err), disk.Close())
 	}
 
 	// go-diskfs v1.9+ requires a 1-based Index on every partition entry.
@@ -265,7 +265,7 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 
 	err = disk.Partition(gptTable)
 	if err != nil && !isPartitionTableRereadError(err) {
-		return nil, err
+		return nil, errors.Join(err, disk.Close())
 	}
 
 	closeErr := disk.Close()
@@ -494,12 +494,12 @@ func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
 
 	table, err := disk.GetPartitionTable()
 	if err != nil {
-		return err
+		return errors.Join(err, disk.Close())
 	}
 
 	gptTable, ok := table.(*gpt.Table)
 	if !ok {
-		return ErrDiskNotGPT
+		return errors.Join(ErrDiskNotGPT, disk.Close())
 	}
 
 	gptTable.Partitions = slices.DeleteFunc(gptTable.Partitions, func(p *gpt.Partition) bool {
@@ -508,7 +508,7 @@ func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
 
 	err = disk.Partition(gptTable)
 	if err != nil && !isPartitionTableRereadError(err) {
-		return err
+		return errors.Join(err, disk.Close())
 	}
 
 	err = disk.Close()
@@ -790,20 +790,20 @@ func GrowPartition(ctx context.Context, deviceName string, partitionUUID string,
 
 	table, err := disk.GetPartitionTable()
 	if err != nil {
-		return err
+		return errors.Join(err, disk.Close())
 	}
 
 	gptTable, ok := table.(*gpt.Table)
 	if !ok {
-		return ErrDiskNotGPT
+		return errors.Join(ErrDiskNotGPT, disk.Close())
 	}
 
 	if gptTable.LogicalSectorSize < 0 {
-		return ErrInvalidSectorSize
+		return errors.Join(ErrInvalidSectorSize, disk.Close())
 	}
 	sectorSize := uint64(gptTable.LogicalSectorSize)
 	if sectorSize == 0 || alignBytes%sectorSize != 0 {
-		return ErrInvalidSectorSize
+		return errors.Join(ErrInvalidSectorSize, disk.Close())
 	}
 	newSizeSectors := (newSizeBytes + sectorSize - 1) / sectorSize
 
@@ -816,7 +816,7 @@ func GrowPartition(ctx context.Context, deviceName string, partitionUUID string,
 		}
 	}
 	if partIndex == -1 {
-		return ErrPartitionNotFound
+		return errors.Join(ErrPartitionNotFound, disk.Close())
 	}
 
 	partition := gptTable.Partitions[partIndex]
@@ -851,13 +851,13 @@ func GrowPartition(ctx context.Context, deviceName string, partitionUUID string,
 			continue
 		}
 		if newEnd >= other.Start {
-			return fmt.Errorf("%w: not enough free space after partition to grow", ErrNoSuitableFreeRegionFound)
+			return errors.Join(fmt.Errorf("%w: not enough free space after partition to grow", ErrNoSuitableFreeRegionFound), disk.Close())
 		}
 
 		break // only need to check the immediate next partition
 	}
 	if newEnd > gptTable.LastDataSector() {
-		return fmt.Errorf("%w: new size exceeds disk bounds", ErrNoSuitableFreeRegionFound)
+		return errors.Join(fmt.Errorf("%w: new size exceeds disk bounds", ErrNoSuitableFreeRegionFound), disk.Close())
 	}
 
 	gptTable.Partitions[partIndex].End = newEnd
@@ -865,7 +865,7 @@ func GrowPartition(ctx context.Context, deviceName string, partitionUUID string,
 
 	err = disk.Partition(gptTable)
 	if err != nil && !isPartitionTableRereadError(err) {
-		return err
+		return errors.Join(err, disk.Close())
 	}
 
 	closeErr := disk.Close()
