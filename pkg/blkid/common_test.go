@@ -317,17 +317,17 @@ func TestParseMDExamine(t *testing.T) {
 		{
 			name:   "active_in_sync",
 			output: "        Version : 1.2\n    Feature Map : 0x1\n         Events : 42\n   Device Role : Active device 1\n",
-			want:   MDSuperblock{Events: 42, Role: "Active device 1"},
+			want:   MDSuperblock{Events: 42, FeatureMap: 0x1, Role: "Active device 1"},
 		},
 		{
 			name:   "active_mid_recovery",
 			output: "    Feature Map : 0x3\nRecovery Offset : 12574720 sectors\n         Events : 42\n   Device Role : Active device 1\n",
-			want:   MDSuperblock{Events: 42, RecoveryOffset: true, Role: "Active device 1"},
+			want:   MDSuperblock{Events: 42, FeatureMap: 0x3, RecoveryOffset: true, Role: "Active device 1"},
 		},
 		{
 			name:   "completed_replacement",
 			output: "    Feature Map : 0x11\n         Events : 42\n   Device Role : Replacement device 1\n",
-			want:   MDSuperblock{Events: 42, Role: "Replacement device 1"},
+			want:   MDSuperblock{Events: 42, FeatureMap: 0x11, Role: "Replacement device 1"},
 		},
 		{
 			name:   "spare",
@@ -359,6 +359,68 @@ func TestParseMDExamine(t *testing.T) {
 				t.Fatalf("parseMDExamine() = %+v, want %+v", got, testCase.want)
 			}
 		})
+	}
+}
+
+func TestParseMDExamine_BadBlockLogAndFeatureMap(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name        string
+		output      string
+		badBlockLog bool
+		featureMap  uint64
+		cutCatchUp  bool
+		full        bool
+	}{
+		{name: "bad_block_log", output: "Bad Block Log : 512 entries available at offset 16 sectors\n", badBlockLog: true},
+		{name: "bad_blocks_present", output: "Bad Block Log : 512 entries available at offset 16 sectors - bad blocks present.\n", badBlockLog: true},
+		{name: "no_bad_block_log", output: "Events : 7\n"},
+		{name: "feature_map_1", output: "Feature Map : 0x1\n", featureMap: 0x1},
+		{name: "feature_map_3", output: "Feature Map : 0x3\n", featureMap: 0x3},
+		{name: "cut_catch_up", output: "Feature Map : 0x83\nRecovery Offset : 1024 sectors\n", featureMap: 0x83, cutCatchUp: true},
+		{name: "feature_map_93", output: "Feature Map : 0x93\n", featureMap: 0x93},
+		{name: "full", output: "Events : 7\nDevice Role : Active device 1\n", full: true},
+		{name: "offset_not_full", output: "Events : 7\nDevice Role : Active device 1\nRecovery Offset : 8 sectors\n"},
+		{name: "spare_not_full", output: "Events : 7\nDevice Role : spare\n"},
+		{name: "events_zero_not_full", output: "Events : 0\nDevice Role : Active device 1\n"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := parseMDExamine([]byte(testCase.output))
+			if got.BadBlockLog != testCase.badBlockLog || got.FeatureMap != testCase.featureMap {
+				t.Fatalf("parseMDExamine() = %+v, want BadBlockLog %t FeatureMap %#x", got, testCase.badBlockLog, testCase.featureMap)
+			}
+			if got.IsCutCatchUp() != testCase.cutCatchUp || got.IsFull() != testCase.full {
+				t.Fatalf("IsCutCatchUp() = %t IsFull() = %t, want %t %t", got.IsCutCatchUp(), got.IsFull(), testCase.cutCatchUp, testCase.full)
+			}
+		})
+	}
+}
+
+func TestRereadMDSuperblock_DropsTheMemo(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	calls := 0
+	patches := gomonkey.ApplyFunc(exec.CommandContext, func(_ context.Context, _ string, args ...string) *exec.Cmd {
+		calls++
+		if calls == 1 {
+			return fakeMDExamine("Events : 5\nDevice Role : Active device 0\n", 0)
+		}
+
+		return fakeMDExamine(noSuperblockMessage(args[len(args)-1]), 1)
+	})
+	defer patches.Reset()
+	patchProbe(patches, make([]byte, mdSuperblockProbeSize), nil)
+
+	device := DeviceInfo{Name: "nvme9n1p1"}
+	superblock, err := device.ExamineMDSuperblock(t.Context())
+	if err != nil || superblock.Events != 5 {
+		t.Fatalf("ExamineMDSuperblock() = %+v, %v, want events 5", superblock, err)
+	}
+	superblock, err = device.RereadMDSuperblock(t.Context())
+	if err != nil || superblock.Events != EventsNone {
+		t.Fatalf("RereadMDSuperblock() = %+v, %v, want EventsNone (the memo must not answer)", superblock, err)
 	}
 }
 

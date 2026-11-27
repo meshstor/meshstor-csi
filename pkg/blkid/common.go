@@ -379,9 +379,14 @@ func MDSysfsSubdir(name string) string {
 	return "md"
 }
 
+// mdFeatureCutCatchUp is the feature-map bit of a catch-up cut short.
+const mdFeatureCutCatchUp = 0x80
+
 type MDSuperblock struct {
 	Events         int // the events counter as printed; 0 never ran, EventsNone no superblock, EventsUnknown an absent or non-decimal line
 	RecoveryOffset bool
+	FeatureMap     uint64 // the superblock feature bits; 0x80 marks a rebuild cut short
+	BadBlockLog    bool   // the superblock carries a bad-block log
 	Role           string
 	RaidDisks      int
 	Copies         int
@@ -497,6 +502,10 @@ func parseMDExamine(examineOutput []byte) MDSuperblock {
 			}
 		case "Recovery Offset":
 			superblock.RecoveryOffset = true
+		case "Feature Map":
+			superblock.FeatureMap, _ = strconv.ParseUint(value, 0, 64)
+		case "Bad Block Log":
+			superblock.BadBlockLog = true
 		case "Device Role":
 			superblock.Role = value
 		case "Raid Level":
@@ -616,4 +625,24 @@ func (di *DeviceInfo) IsIncompleteReplacement(ctx context.Context) bool {
 // media first and documents when that matters.
 func (superblock MDSuperblock) IsIncompleteReplacement() bool {
 	return superblock.RecoveryOffset && strings.Contains(strings.ToLower(superblock.Role), "replacement")
+}
+
+// RereadMDSuperblock drops the memoized reading and examines the media again,
+// for a reading taken after a stop, which the memo may predate.
+func (di *DeviceInfo) RereadMDSuperblock(ctx context.Context) (MDSuperblock, error) {
+	di.mdSuperblock = nil
+
+	return di.ExamineMDSuperblock(ctx)
+}
+
+// IsFull reports a reading that has run (events above 0), names a raid slot and
+// records no recovery offset: the member holds a complete copy.
+func (superblock MDSuperblock) IsFull() bool {
+	return superblock.Events > 0 && superblock.GetSuperblockSlot() >= 0 && !superblock.RecoveryOffset
+}
+
+// IsCutCatchUp reports a recovery offset with feature bit 0x80 set: a member
+// whose catch-up was cut short, not one on its first rebuild.
+func (superblock MDSuperblock) IsCutCatchUp() bool {
+	return superblock.RecoveryOffset && superblock.FeatureMap&mdFeatureCutCatchUp != 0
 }
