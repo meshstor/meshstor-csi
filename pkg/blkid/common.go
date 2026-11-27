@@ -646,3 +646,10 @@ func (superblock MDSuperblock) IsFull() bool {
 func (superblock MDSuperblock) IsCutCatchUp() bool {
 	return superblock.RecoveryOffset && superblock.FeatureMap&mdFeatureCutCatchUp != 0
 }
+
+// IsCutFirstRebuild reports an active slot with a recovery offset and feature
+// bit 0x80 clear: a copy into an empty slot that stopped before its end. md
+// keeps no saved slot for such a member and may resume it at that offset.
+func (superblock MDSuperblock) IsCutFirstRebuild() bool {
+	return superblock.Events > 0 && strings.HasPrefix(superblock.Role, "Active device ") && superblock.RecoveryOffset && !superblock.IsCutCatchUp()
+}

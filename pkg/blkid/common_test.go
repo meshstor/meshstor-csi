@@ -400,6 +400,33 @@ func TestParseMDExamine_BadBlockLogAndFeatureMap(t *testing.T) {
 	}
 }
 
+func TestMDSuperblockIsCutFirstRebuild(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name   string
+		output string
+		want   bool
+	}{
+		{name: "first_rebuild_cut", output: "Feature Map : 0x3\nEvents : 12\nDevice Role : Active device 2\nRecovery Offset : 153600 sectors\n", want: true},
+		{name: "catch_up_cut", output: "Feature Map : 0x83\nEvents : 12\nDevice Role : Active device 2\nRecovery Offset : 153600 sectors\n"},
+		{name: "full", output: "Feature Map : 0x1\nEvents : 12\nDevice Role : Active device 2\n"},
+		{name: "replacement", output: "Feature Map : 0x13\nEvents : 12\nDevice Role : Replacement device 2\nRecovery Offset : 153600 sectors\n"},
+		{name: "spare", output: "Feature Map : 0x1\nEvents : 12\nDevice Role : spare\n"},
+		{name: "never_ran", output: "Feature Map : 0x3\nEvents : 0\nDevice Role : Active device 2\nRecovery Offset : 0 sectors\n"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := parseMDExamine([]byte(testCase.output)).IsCutFirstRebuild()
+			if got != testCase.want {
+				t.Fatalf("IsCutFirstRebuild() = %t, want %t", got, testCase.want)
+			}
+		})
+	}
+}
+
 func TestRereadMDSuperblock_DropsTheMemo(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	calls := 0
 	patches := gomonkey.ApplyFunc(exec.CommandContext, func(_ context.Context, _ string, args ...string) *exec.Cmd {
