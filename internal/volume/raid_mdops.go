@@ -209,10 +209,16 @@ func InterleaveMDPartitions(
 // own node's copy stays out as well: a resize stages the bigger partition next
 // to the member it will replace, and the slot another node's loss frees is for
 // a node without a copy. At replicaCount 1 the resize adds it beside its
-// member on purpose, and fail+remove then retires the undersized one. Anything
+// member on purpose, and fail+remove then retires the undersized one. A copy
+// cut short leaves a recovery offset in the superblock, and mdadm re-adds a
+// member inside an --add --slot when it can, so md would resume it at that
+// offset and never copy what lies below: such a partition is wiped before its
+// pin. A cut first rebuild (feature bit 0x80 clear) has no saved slot in md
+// either, so a --re-add would land in the lowest free slot of the whole array:
+// it is never re-added, but wiped and pinned like a fresh partition. Anything
 // refused is left for a later call or the revive.
 //
-//nolint:gocognit,gocyclo,funlen // one refusal per branch
+//nolint:gocognit,gocyclo,funlen,maintidx // one refusal per branch
 func AddPartitionsToMDDevice(
 	ctx context.Context,
 	localNodeID string,
@@ -281,9 +287,10 @@ func AddPartitionsToMDDevice(
 
 			continue
 		}
-		// A spare- or faulty-role superblock holds no data and is added fresh.
+		// A spare- or faulty-role superblock holds no data and is added fresh,
+		// and so is a cut first rebuild once it is wiped below.
 		savedSlot := superblock.GetSuperblockSlot()
-		stale := !superblock.IsEmpty() && savedSlot >= 0
+		stale := !superblock.IsEmpty() && savedSlot >= 0 && !superblock.IsCutFirstRebuild()
 		if stale && isSavedSlotFreeInColumn(superblock, mdDevice, yy, busy) {
 			err = mdraid.AddMember(ctx, mdDeviceName, partitionPath, true, -1)
 			if err != nil {
@@ -297,9 +304,10 @@ func AddPartitionsToMDDevice(
 
 			continue
 		}
-		// Any other slot rebuilds over the stale copy in full, so it is pinned
-		// below like a fresh partition, unless the running array may be behind
-		// it: after a stale start it may hold the newest data.
+		// Any other slot rebuilds over the stale copy in full (a cut copy is
+		// wiped first), so it is pinned below like a fresh partition, unless the
+		// running array may be behind it: after a stale start it may hold the
+		// newest data.
 		if stale {
 			behind, behindErr := runningArrayIsBehind(ctx, partition, mdDevice)
 			if behindErr != nil || behind {
@@ -354,7 +362,23 @@ func AddPartitionsToMDDevice(
 			continue
 		}
 		busy[slot] = true
+		// mdadm re-adds a member inside an --add --slot when it can, and md then
+		// resumes a cut copy at its old offset, past what it never copied.
+		wipeFirst := superblock.IsCutFirstRebuild() || superblock.IsCutCatchUp()
+		if wipeFirst {
+			err = wipeReturningPartition(ctx, localNodeID, mdDeviceName, mdDeviceUUID, partition, yy)
+			if err != nil {
+				csilog.LogWarningS(ctx, "partition with a cut copy is not wiped; not adding", "partition", niceName, "column", yy, "err", err.Error())
+
+				continue
+			}
+		}
 		err = mdraid.AddMember(ctx, mdDeviceName, partitionPath, false, slot)
+		if err != nil && wipeFirst {
+			csilog.LogWarningS(ctx, "pin of a wiped partition refused; it joins as a fresh copy on a later call", "partition", niceName, "slot", slot, "err", err.Error())
+
+			continue
+		}
 		if err != nil && stale {
 			csilog.LogWarningS(ctx, "pin of stale partition into its column refused; the revive reclaims it", "partition", niceName, "slot", slot, "err", err.Error())
 
@@ -387,7 +411,10 @@ func AddPartitionsToMDDevice(
 // the rebuild discards only a stale copy. A member mdadm refuses, or whose
 // column has no free slot, no in_sync member or a member still syncing, stays
 // out: it is tried again on later calls and retired once the array is fully
-// synced.
+// synced. A member whose copy was cut short records a recovery offset that md
+// resumes at when mdadm re-adds it inside an --add --slot, so it is wiped
+// before its pin; one whose first rebuild was cut (feature bit 0x80 clear) has
+// no saved slot in md, so it is never re-added but wiped and pinned.
 //
 //nolint:gocognit,gocyclo,funlen // one refusal per branch
 func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDeviceUUID string, mdDeviceName string, partitions []blkid.DeviceInfo) error {
@@ -450,7 +477,7 @@ func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDevice
 			continue
 		}
 		savedSlot := superblock.GetSuperblockSlot()
-		if isSavedSlotFreeInColumn(superblock, mdDevice, yy, busy) {
+		if !superblock.IsCutFirstRebuild() && isSavedSlotFreeInColumn(superblock, mdDevice, yy, busy) {
 			err = mdraid.AddMember(ctx, mdDeviceName, partitionPath, true, -1)
 			if err != nil {
 				csilog.LogWarningS(ctx, "re-add of reconnected member refused; retrying on a later call", "partition", niceName, "slot", savedSlot, "err", err.Error())
@@ -476,6 +503,16 @@ func ReAddPartitionsToMDDevice(ctx context.Context, localNodeID string, mdDevice
 			csilog.LogInfoS(ctx, "reconnected member's mirror column already syncs a member; not pinning it this call", "partition", niceName, "savedSlot", savedSlot, "column", yy)
 
 			continue
+		}
+		// mdadm re-adds a member inside an --add --slot when it can, and md then
+		// resumes a cut copy at its old offset, past what it never copied.
+		if superblock.IsCutFirstRebuild() || superblock.IsCutCatchUp() {
+			err = wipeReturningPartition(ctx, localNodeID, mdDeviceName, mdDeviceUUID, member, yy)
+			if err != nil {
+				csilog.LogWarningS(ctx, "reconnected member with a cut copy is not wiped; retrying on a later call", "partition", niceName, "column", yy, "err", err.Error())
+
+				continue
+			}
 		}
 		err = mdraid.AddMember(ctx, mdDeviceName, partitionPath, false, slot)
 		if err != nil {

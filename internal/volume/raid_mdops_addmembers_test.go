@@ -16,6 +16,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 const (
@@ -1060,5 +1061,281 @@ func TestAddPartitionsToMDDevice_StaysOutOfAColumnThatLostItsLastCopy(t *testing
 				t.Fatalf("adds = %+v, want %d", fixture.adds, testCase.wantAdds)
 			}
 		})
+	}
+}
+
+var (
+	errWipeFailed = errors.New("wipefs: device busy")
+	errPinRefused = errors.New("mdadm: cannot pin, array is frozen by another operation")
+)
+
+// wipeCall is one superblock wipe and how many mdadm adds ran before it.
+type wipeCall struct {
+	name       string
+	addsBefore int
+}
+
+// patchWipe records each superblock wipe and makes the re-read after it read
+// blank; wipeErr fails the wipe itself.
+func patchWipe(t *testing.T, fixture *seatFixture, wipeErr error) *[]wipeCall {
+	t.Helper()
+	wipes := &[]wipeCall{}
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+
+	patches.ApplyFunc(goparted.ZeroSuperblock, func(_ context.Context, partitionName string, _ string) error {
+		*wipes = append(*wipes, wipeCall{name: partitionName, addsBefore: len(fixture.adds)})
+
+		return wipeErr
+	})
+	patches.ApplyMethod(reflect.TypeFor[*blkid.DeviceInfo](), "RereadMDSuperblock",
+		func(_ *blkid.DeviceInfo, _ context.Context) (blkid.MDSuperblock, error) {
+			return blkid.MDSuperblock{Events: blkid.EventsNone}, nil
+		})
+
+	return wipes
+}
+
+// cutFirstRebuild is the superblock a copy into an empty slot leaves when it
+// stops before its end: an active role, a recovery offset, feature bit 0x80 clear.
+func cutFirstRebuild(role string, raidDisks int, copies int) blkid.MDSuperblock {
+	return blkid.MDSuperblock{Events: 12, Role: role, RecoveryOffset: true, FeatureMap: 0x3, RaidDisks: raidDisks, Copies: copies}
+}
+
+// TestAddPartitionsToMDDevice_WipesACutFirstRebuildBeforePinningItIntoItsColumn:
+// md keeps no saved slot for a partition whose first rebuild was cut, so a
+// --re-add would land in the lowest free slot of the whole array, and an
+// unwiped pin can resume at the old offset. The partition is wiped, then
+// pinned into a free slot of its own column, wherever its saved slot is.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_WipesACutFirstRebuildBeforePinningItIntoItsColumn(t *testing.T) {
+	cases := []struct{ name, role string }{
+		{name: "saved slot free", role: "Active device 1"},
+		{name: "saved slot taken", role: "Active device 0"},
+		{name: "saved slot in another column", role: "Active device 3"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			cut := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID}
+			view := stagedArrayView(cut)
+			view[1].NVMEoFQualifiedName = addTestRemoteNQN // column 1's member nvme0n1p1 is on another node
+			fixture := patchSeat(t, view, nil, map[string]blkid.MDSuperblock{"nvme1n1p1": cutFirstRebuild(testCase.role, 4, 2)})
+			wipes := patchWipe(t, fixture, nil)
+
+			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{cut}, nil)
+			if err != nil {
+				t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+			}
+			wantWipes := []wipeCall{{name: "nvme1n1p1", addsBefore: 0}}
+			if !slices.Equal(*wipes, wantWipes) {
+				t.Fatalf("wipes = %+v, want %+v (wiped before any add)", *wipes, wantWipes)
+			}
+			want := []addCall{{path: "/dev/nvme1n1p1", reAdd: false, slot: 1}}
+			if !slices.Equal(fixture.adds, want) {
+				t.Fatalf("adds = %+v, want %+v (pinned into column 1's free slot, never re-added)", fixture.adds, want)
+			}
+		})
+	}
+}
+
+// TestAddPartitionsToMDDevice_PinsAWipedCutFirstRebuildBesideItsNodesCopyAtReplicaCountOne:
+// once wiped the partition is a fresh one, so the stricter node rule of a
+// stale partition does not hold it: at replicaCount 1 a resize's bigger
+// partition, whose rebuild a restage cut, joins beside its node's own copy.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_PinsAWipedCutFirstRebuildBesideItsNodesCopyAtReplicaCountOne(t *testing.T) {
+	cut := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1SpareUUID, MDUUID: addTestMDUUID}
+	fixture := patchSeat(t, stagedArrayView(cut), nil, map[string]blkid.MDSuperblock{"nvme1n1p1": cutFirstRebuild("Active device 0", 4, 2)})
+	wipes := patchWipe(t, fixture, nil)
+
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{cut}, nil)
+	if err != nil {
+		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+	}
+	want := []addCall{{path: "/dev/nvme1n1p1", reAdd: false, slot: 1}}
+	if len(*wipes) != 1 || !slices.Equal(fixture.adds, want) {
+		t.Fatalf("wipes = %+v, adds = %+v, want one wipe and %+v", *wipes, fixture.adds, want)
+	}
+}
+
+// TestAddPartitionsToMDDevice_CutFirstRebuildWaitsWhileItsColumnSyncs: unlike a
+// --re-add, the pin of a wiped partition is held by the column's running
+// sync, and nothing is wiped for a pin that will not run.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_CutFirstRebuildWaitsWhileItsColumnSyncs(t *testing.T) {
+	cut := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1SpareUUID, MDUUID: addTestMDUUID}
+	view := tripleCopyView(addTestRemoteNQN, cut)
+	view[0].MDAction = mdraid.MDActionRecover
+	view[0].MDMembers["nvme8n1"] = mdraid.MemberStateSpare // column 1's second member, still rebuilding
+	view[0].MDMemberSlots["nvme8n1"] = 1
+	fixture := patchSeat(t, view, nil, map[string]blkid.MDSuperblock{"nvme1n1p1": cutFirstRebuild("Active device 2", 6, 3)})
+	wipes := patchWipe(t, fixture, nil)
+
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 3, []blkid.DeviceInfo{cut}, nil)
+	if err != nil {
+		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+	}
+	if len(*wipes) != 0 || len(fixture.adds) != 0 {
+		t.Fatalf("wipes = %+v, adds = %+v, want neither while column 1 syncs", *wipes, fixture.adds)
+	}
+}
+
+// TestAddPartitionsToMDDevice_CutFirstRebuildIsLeftOutWhenTheWipeFailsOrThePinIsRefused:
+// a failed wipe adds nothing, and a refused pin of a wiped partition leaves a
+// blank partition for a later call; neither fails the call.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_CutFirstRebuildIsLeftOutWhenTheWipeFailsOrThePinIsRefused(t *testing.T) {
+	cases := []struct {
+		name      string
+		wipeErr   error
+		addErr    error
+		wantAdds  int
+		wantWipes int
+	}{
+		{name: "wipe fails", wipeErr: errWipeFailed, wantAdds: 0, wantWipes: 1},
+		{name: "pin refused", addErr: errPinRefused, wantAdds: 1, wantWipes: 1},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			cut := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID}
+			view := stagedArrayView(cut)
+			view[1].NVMEoFQualifiedName = addTestRemoteNQN
+			fixture := patchSeat(t, view, nil, map[string]blkid.MDSuperblock{"nvme1n1p1": cutFirstRebuild("Active device 1", 4, 2)})
+			fixture.addErr = testCase.addErr
+			wipes := patchWipe(t, fixture, testCase.wipeErr)
+
+			err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{cut}, nil)
+			if err != nil {
+				t.Fatalf("AddPartitionsToMDDevice() returned error: %v, want nil", err)
+			}
+			if len(*wipes) != testCase.wantWipes || len(fixture.adds) != testCase.wantAdds {
+				t.Fatalf("wipes = %+v, adds = %+v, want %d wipes and %d adds", *wipes, fixture.adds, testCase.wantWipes, testCase.wantAdds)
+			}
+		})
+	}
+}
+
+// TestReAddPartitionsToMDDevice_WipesACutFirstRebuildBeforePinningItIntoItsColumn:
+// a reconnected member whose first rebuild was cut is wiped, then pinned into
+// a free slot of its own column, never re-added and never pinned unwiped.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_WipesACutFirstRebuildBeforePinningItIntoItsColumn(t *testing.T) {
+	cases := []struct{ name, role string }{
+		{name: "saved slot free", role: "Active device 3"},
+		{name: "saved slot taken", role: "Active device 2"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+			fixture := patchSeat(t, stagedArrayView(member), nil, map[string]blkid.MDSuperblock{"nvme2n1": cutFirstRebuild(testCase.role, 4, 2)})
+			wipes := patchWipe(t, fixture, nil)
+
+			err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+			if err != nil {
+				t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+			}
+			wantWipes := []wipeCall{{name: "nvme2n1", addsBefore: 0}}
+			if !slices.Equal(*wipes, wantWipes) {
+				t.Fatalf("wipes = %+v, want %+v (wiped before any add)", *wipes, wantWipes)
+			}
+			want := []addCall{{path: "/dev/nvme2n1", reAdd: false, slot: 3}}
+			if !slices.Equal(fixture.adds, want) {
+				t.Fatalf("adds = %+v, want %+v (pinned into column 2's free slot, never re-added)", fixture.adds, want)
+			}
+		})
+	}
+}
+
+// TestReAddPartitionsToMDDevice_CutCatchUpIsStillReAdded: a member whose
+// catch-up was cut (feature bit 0x80) keeps its saved slot in md and is
+// re-added there, unwiped, as before.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_CutCatchUpIsStillReAdded(t *testing.T) {
+	member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+	reading := blkid.MDSuperblock{Events: 42, Role: "Active device 3", RecoveryOffset: true, FeatureMap: 0x83, RaidDisks: 4, Copies: 2}
+	fixture := patchSeat(t, stagedArrayView(member), nil, map[string]blkid.MDSuperblock{"nvme2n1": reading})
+	wipes := patchWipe(t, fixture, nil)
+
+	err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+	if err != nil {
+		t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+	}
+	want := []addCall{{path: "/dev/nvme2n1", reAdd: true, slot: -1}}
+	if len(*wipes) != 0 || !slices.Equal(fixture.adds, want) {
+		t.Fatalf("wipes = %+v, adds = %+v, want no wipe and %+v", *wipes, fixture.adds, want)
+	}
+}
+
+// TestReAddPartitionsToMDDevice_CutFirstRebuildIsLeftOutWhenTheWipeFails: a
+// failed wipe adds nothing and the member is tried again on a later call.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_CutFirstRebuildIsLeftOutWhenTheWipeFails(t *testing.T) {
+	member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+	fixture := patchSeat(t, stagedArrayView(member), nil, map[string]blkid.MDSuperblock{"nvme2n1": cutFirstRebuild("Active device 3", 4, 2)})
+	wipes := patchWipe(t, fixture, errWipeFailed)
+
+	err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+	if err != nil {
+		t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+	}
+	if len(*wipes) != 1 || len(fixture.adds) != 0 {
+		t.Fatalf("wipes = %+v, adds = %+v, want one failed wipe and no add", *wipes, fixture.adds)
+	}
+}
+
+// TestAddPartitionsToMDDevice_WipesACutCatchUpBeforePinningItIntoAnotherSlot:
+// a member whose catch-up was cut keeps its recovery offset, and mdadm re-adds
+// it inside an --add --slot, resuming at that offset: it is wiped before it is
+// pinned into a slot other than its own.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_WipesACutCatchUpBeforePinningItIntoAnotherSlot(t *testing.T) {
+	stale := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID}
+	reading := blkid.MDSuperblock{Events: 42, Role: "Active device 0", RecoveryOffset: true, FeatureMap: 0x83, RaidDisks: 4, Copies: 2}
+	view := stagedArrayView(stale)
+	view[1].NVMEoFQualifiedName = addTestRemoteNQN // column 1's member nvme0n1p1 is on another node
+	fixture := patchSeat(t, view, nil, map[string]blkid.MDSuperblock{
+		"nvme1n1p1": reading,
+		"nvme0n1p1": {Events: 50, Role: "Active device 0", RaidDisks: 4, Copies: 2},
+		"nvme0n1p2": {Events: 50, Role: "Active device 2", RaidDisks: 4, Copies: 2},
+	})
+	wipes := patchWipe(t, fixture, nil)
+
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{stale}, nil)
+	if err != nil {
+		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+	}
+	wantWipes := []wipeCall{{name: "nvme1n1p1", addsBefore: 0}}
+	want := []addCall{{path: "/dev/nvme1n1p1", reAdd: false, slot: 1}}
+	if !slices.Equal(*wipes, wantWipes) || !slices.Equal(fixture.adds, want) {
+		t.Fatalf("wipes = %+v, adds = %+v, want %+v then %+v", *wipes, fixture.adds, wantWipes, want)
+	}
+}
+
+// TestReAddPartitionsToMDDevice_WipesACutCatchUpBeforePinningItIntoAnotherSlot:
+// the same for a reconnected member whose saved slot is taken.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReAddPartitionsToMDDevice_WipesACutCatchUpBeforePinningItIntoAnotherSlot(t *testing.T) {
+	member := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID, MDUUID: addTestMDUUID, NVMEoFQualifiedName: addTestRemoteNQN}
+	reading := blkid.MDSuperblock{Events: 42, Role: "Active device 2", RecoveryOffset: true, FeatureMap: 0x83, RaidDisks: 4, Copies: 2}
+	fixture := patchSeat(t, stagedArrayView(member), nil, map[string]blkid.MDSuperblock{"nvme2n1": reading})
+	wipes := patchWipe(t, fixture, nil)
+
+	err := volume.ReAddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, []blkid.DeviceInfo{member})
+	if err != nil {
+		t.Fatalf("ReAddPartitionsToMDDevice() returned error: %v", err)
+	}
+	wantWipes := []wipeCall{{name: "nvme2n1", addsBefore: 0}}
+	want := []addCall{{path: "/dev/nvme2n1", reAdd: false, slot: 3}}
+	if !slices.Equal(*wipes, wantWipes) || !slices.Equal(fixture.adds, want) {
+		t.Fatalf("wipes = %+v, adds = %+v, want %+v then %+v", *wipes, fixture.adds, wantWipes, want)
 	}
 }
