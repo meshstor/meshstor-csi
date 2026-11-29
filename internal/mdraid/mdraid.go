@@ -56,14 +56,12 @@ import (
 //	                                --bitmap=internal; specify explicitly
 //	                                for clarity. journal / ppl are
 //	                                RAID4/5/6 only.
-//	--failfast                      kernel 4.10+. Tells md to fail a
-//	                                member quickly on I/O error instead
-//	                                of retrying through block-layer
-//	                                timeouts. Combined with the bitmap,
-//	                                a brief nvme-tcp disconnect results
-//	                                in rapid fail → bitmap-scoped re-add
-//	                                within seconds, rather than minutes
-//	                                of hung I/O.
+//	--failfast (not passed)         md fails a failfast member at one
+//	                                controller reset of a busy drive and
+//	                                at every read of a bad sector, which
+//	                                md otherwise rewrites from another
+//	                                copy. fast_io_fail_tmo=1 already
+//	                                bounds a dropped remote copy's stall.
 //	--chunk=64 (RAID10 only)        64 KiB chunk. The mdadm default of
 //	                                512 KiB is too large for 100 GbE
 //	                                NVMe/TCP. At 64 KiB (a) each 8 KiB
@@ -169,7 +167,6 @@ func buildCreateArgs(deviceName, uuid string, replicaCount, stripeWidth int, sub
 		"--bitmap="+bitmap,
 		"--bitmap-chunk=128M",
 		"--consistency-policy=bitmap",
-		"--failfast",
 	)
 	if layout != "" {
 		// RAID10: set chunk=64K to match XFS su=64k. --chunk is silently

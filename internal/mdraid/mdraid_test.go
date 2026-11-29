@@ -45,10 +45,11 @@ func TestBuildCreateArgs(t *testing.T) {
 			wantPrefix:   []string{"mdadm", "--subsys=auto", "--verbose", "--create", "--level=1"},
 			wantContains: []string{
 				"--bitmap=internal", "--bitmap-chunk=128M", "--consistency-policy=bitmap",
-				"--failfast", "--metadata=1.2", "--homehost=any", "--assume-clean",
+				"--metadata=1.2", "--homehost=any", "--assume-clean",
 				"--uuid", "11111111-1111-1111-1111-111111111111",
 			},
-			wantTail: []string{"/dev/md101", "/dev/nvme0n1p1", "/dev/nvme1n1p1"},
+			wantNotContains: []string{"--failfast"},
+			wantTail:        []string{"/dev/md101", "/dev/nvme0n1p1", "/dev/nvme1n1p1"},
 		},
 		{
 			name:            "raid1_ms_lockless_no_chunk_layout",
