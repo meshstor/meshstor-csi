@@ -969,6 +969,120 @@ func TestInitiateReplaceMember_EvictsFromThePartialNodeFirst(t *testing.T) {
 	}
 }
 
+// doubledColumnArray is a replicaCount=2, stripeWidth=2 array staged on
+// localNodeID whose node-a holds both members of column 1: a1 (slot 0) and
+// a2 (slot 1, its UUID names column 2). node-c's c2 (slot 2) and node-b's b2
+// (slot 3) hold column 2, and node-c's fresh column-1 copy c1 waits outside.
+func doubledColumnArray(localNodeID string) (*meshstorv1.MeshStorVolume, blkid.DeviceInfo, map[string]blkid.DeviceInfo) {
+	member := func(name, nodeID, partitionUUID string, slot, column int) blkid.DeviceInfo {
+		if nodeID == localNodeID {
+			return blkid.DeviceInfo{Name: name, PartitionUUID: partitionUUID, Holders: []string{testMDName}, MDState: mdraid.MemberStateInSync, Slot: slot, Column: column}
+		}
+
+		return remoteMember(name, nodeID, partitionUUID, slot, column, mdraid.MemberStateInSync)
+	}
+	freshC1 := remoteMember("c1", testNodeC, testColumn1CUUID, -1, blkid.ColumnNone, "")
+	freshC1.Holders = nil // a non-member
+	deviceByName := deviceMap(
+		member("a1", testNodeA, testColumn1AUUID, 0, 1),
+		member("a2", testNodeA, testColumn2AUUID, 1, 1),
+		member("c2", testNodeC, testJoinColumn2CUUID, 2, 2),
+		member("b2", testNodeB, testColumn2BUUID, 3, 2),
+		freshC1,
+	)
+	mdDevice := blkid.DeviceInfo{
+		Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 4, MDCopies: 2,
+		MDMembers: map[string]string{
+			"a1": mdraid.MemberStateInSync, "a2": mdraid.MemberStateInSync, "c2": mdraid.MemberStateInSync, "b2": mdraid.MemberStateInSync,
+		},
+		MDMemberSlots: map[string]int{"a1": 0, "a2": 1, "c2": 2, "b2": 3},
+	}
+	volumeCR := replaceVolumeCR()
+	volumeCR.Spec.StripeWidth = 2
+	volumeCR.Status.NodeName = localNodeID
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: testNodeA, PartitionUUID: testColumn1AUUID, State: k8s.StateSynced},
+		{NodeID: testNodeA, PartitionUUID: testColumn2AUUID, State: k8s.StateSynced},
+		{NodeID: testNodeC, PartitionUUID: testJoinColumn2CUUID, State: k8s.StateSynced},
+		{NodeID: testNodeB, PartitionUUID: testColumn2BUUID, State: k8s.StateWantReplacement},
+		{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateCreated},
+	}
+
+	return volumeCR, mdDevice, deviceByName
+}
+
+// node-a holds both members of column 1, so c1 must replace one of them,
+// wherever the pod runs: a2, whose UUID names column 2 or does not read,
+// since replacing a1 would leave a2 in the wrong column for good. A fresh
+// copy on node-a itself never joins column 1.
+//
+//nolint:funlen,paralleltest // table of join cases; gomonkey patches global functions
+func TestInitiateReplaceMember_EvictsTheWrongNameMemberOfADoubledColumn(t *testing.T) {
+	testCases := []struct {
+		name        string
+		localNodeID string
+		mutate      func(volumeCR *meshstorv1.MeshStorVolume, deviceByName map[string]blkid.DeviceInfo)
+		wantOld     string
+		wantUUID    string
+	}{
+		{name: "pod on the doubled node", localNodeID: testNodeA, wantOld: "a2", wantUUID: testColumn2AUUID},
+		{name: "pod on another node", localNodeID: testNodeB, wantOld: "a2", wantUUID: testColumn2AUUID},
+		{
+			name: "a member whose UUID does not read goes first", localNodeID: testNodeA, wantOld: "a2", wantUUID: testColumn2AUUID,
+			mutate: func(volumeCR *meshstorv1.MeshStorVolume, deviceByName map[string]blkid.DeviceInfo) {
+				unreadableA2 := deviceByName["a2"]
+				unreadableA2.PartitionUUID, unreadableA2.DeviceType = "", blkid.TypePartition
+				deviceByName["a2"] = unreadableA2
+				volumeCR.Status.Partitions[1].Slot, volumeCR.Status.Partitions[1].State = intPtr(1), k8s.StateWantReplacement
+			},
+		},
+		{
+			name: "a fresh copy on the doubled node waits", localNodeID: testNodeA,
+			mutate: func(volumeCR *meshstorv1.MeshStorVolume, deviceByName map[string]blkid.DeviceInfo) {
+				localC1 := deviceByName["c1"]
+				localC1.NVMEoFQualifiedName, localC1.DeviceTransport = "", blkid.TransportNVME
+				deviceByName["c1"] = localC1
+				volumeCR.Status.Partitions[4].NodeID = testNodeA
+			},
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR, mdDevice, deviceByName := doubledColumnArray(testCase.localNodeID)
+			if testCase.mutate != nil {
+				testCase.mutate(volumeCR, deviceByName)
+			}
+			recorder := recordReplaceMember(t, deviceByName)
+			patchJoinMedia(t, nil)
+			// a1 is the slowest, so the latency tier alone would pick it.
+			patches := gomonkey.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, deviceName string) (time.Duration, error) {
+				if deviceName == "a1" {
+					return 2 * time.Millisecond, nil
+				}
+
+				return time.Millisecond, nil
+			})
+			t.Cleanup(patches.Reset)
+
+			acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testCase.localNodeID, nil)
+			if err != nil {
+				t.Fatalf("initiateReplaceMember() err = %v", err)
+			}
+			if testCase.wantOld == "" {
+				if acted || recorder.oldMember != "" || len(recorder.states) != 0 {
+					t.Fatalf("acted=%v, --replace %q --with %q, states %v; want no join", acted, recorder.oldMember, recorder.newMember, recorder.states)
+				}
+
+				return
+			}
+			if !acted || recorder.oldMember != testCase.wantOld || recorder.newMember != "c1" || recorder.states[testCase.wantUUID] != k8s.StateReplacing {
+				t.Fatalf("acted=%v, --replace %q --with %q, states %v; want --replace %s --with c1 and its entry Replacing",
+					acted, recorder.oldMember, recorder.newMember, recorder.states, testCase.wantOld)
+			}
+		})
+	}
+}
+
 // 3: a fresh copy that waited past memberMissingTimeout while another rebuild
 // ran is joined as soon as the array is idle, not retired to Deleting.
 //

@@ -602,8 +602,9 @@ func TestInitiateReplaceMember_NoCrossColumnReplace(t *testing.T) {
 	k8sClient := &k8s.Client{}
 	const (
 		yy1member = "77777701-aaaa-44a4-9b2a-07d927c803a7" // in-array, column 1, local
-		yy1second = "77777701-eeee-44a4-9b2a-07d927c803a7" // in-array, column 1, local
+		yy1second = "77777701-eeee-44a4-9b2a-07d927c803a7" // in-array, column 1, node-b
 		yy2member = "77777702-cccc-44a4-9b2a-07d927c803a7" // doomed, column 2, node-b
+		yy2local  = "77777702-ffff-44a4-9b2a-07d927c803a7" // in-array, column 2, local
 		yy1spare  = "77777701-bbbb-44a4-9b2a-07d927c803a7" // fresh copy, column 1, node-d
 	)
 
@@ -612,44 +613,40 @@ func TestInitiateReplaceMember_NoCrossColumnReplace(t *testing.T) {
 	volumeCR.Spec.StripeWidth = 2
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: "local-node", PartitionUUID: yy1member, State: k8s.StateSynced},
-		{NodeID: "local-node", PartitionUUID: yy1second, State: k8s.StateSynced},
+		{NodeID: testNodeB, PartitionUUID: yy1second, State: k8s.StateSynced},
 		{NodeID: testNodeB, PartitionUUID: yy2member, State: k8s.StateWantReplacement},
+		{NodeID: "local-node", PartitionUUID: yy2local, State: k8s.StateSynced},
 		{NodeID: "node-d", PartitionUUID: yy1spare, State: k8s.StateCreated},
 	}
 
-	// The fresh copy is for column 1, whose copies are local, healthy and not
-	// doomed, so the ranking has nothing to pick there; the only doomed member is
-	// column 2's, on node-b, which holds column 2 alone (a partial node) → must
-	// NOT replace.
+	// The fresh copy is for column 1. Both nodes hold a whole copy, so the only
+	// member ranked above the latency tier is the doomed m2 of column 2 → it
+	// must NOT go; the latency tier takes node-b's column-1 copy instead.
 	mdDevice := blkid.DeviceInfo{
 		Name: "md0", MDAction: "idle", MDState: "active", MDRaidDisks: 4, MDCopies: 2,
-		MDMembers:     map[string]string{"m1": "in_sync", "m1b": "in_sync", "m2": "in_sync"},
-		MDMemberSlots: map[string]int{"m1": 0, "m1b": 1, "m2": 2},
+		MDMembers:     map[string]string{"m1": "in_sync", "m1b": "in_sync", "m2": "in_sync", "l2": "in_sync"},
+		MDMemberSlots: map[string]int{"m1": 0, "m1b": 1, "m2": 2, "l2": 3},
 	}
 	deviceByName := map[string]blkid.DeviceInfo{
 		"m1":     {Name: "m1", PartitionUUID: yy1member, Holders: []string{"md0"}, Slot: 0, Column: 1},
-		"m1b":    {Name: "m1b", PartitionUUID: yy1second, Holders: []string{"md0"}, Slot: 1, Column: 1},
+		"m1b":    {Name: "m1b", PartitionUUID: yy1second, Holders: []string{"md0"}, Slot: 1, Column: 1, NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:" + testNodeB + ":local-node"},
 		"m2":     {Name: "m2", PartitionUUID: yy2member, Holders: []string{"md0"}, Slot: 2, Column: 2, NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:" + testNodeB + ":local-node"},
+		"l2":     {Name: "l2", PartitionUUID: yy2local, Holders: []string{"md0"}, Slot: 3, Column: 2},
 		"spare1": {Name: "spare1", PartitionUUID: yy1spare, NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":tcp:node-d:local-node"},
 	}
 
-	replaceCalled := false
-	patches := gomonkey.NewPatches()
-	t.Cleanup(patches.Reset)
-	patches.ApplyFunc(devicecache.GetDevices,
-		func(_ context.Context) ([]blkid.DeviceInfo, error) {
-			return []blkid.DeviceInfo{deviceByName["m1"], deviceByName["m1b"], deviceByName["m2"], deviceByName["spare1"]}, nil
-		})
-	patches.ApplyFunc(mdraid.ReplaceMember,
-		func(_ context.Context, _ string, _ string, _ string) error { replaceCalled = true; return nil })
+	recorder := recordReplaceMember(t, deviceByName)
 	patchJoinMedia(t, nil)
+	patches := gomonkey.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, _ string) (time.Duration, error) { return time.Millisecond, nil })
+	t.Cleanup(patches.Reset)
 
 	acted, err := initiateReplaceMember(ctx, k8sClient, volumeCR, mdDevice, deviceByName, "local-node", nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if acted || replaceCalled {
-		t.Fatal("a column-1 fresh copy must NOT --replace a column-2 member (cross-column replace)")
+	if !acted || recorder.oldMember != "m1b" || recorder.states[yy2member] != "" {
+		t.Fatalf("acted=%v, --replace %q, states %v; want --replace m1b: a column-1 fresh copy must NOT --replace a column-2 member (cross-column replace)",
+			acted, recorder.oldMember, recorder.states)
 	}
 }
 

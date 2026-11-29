@@ -35,8 +35,9 @@ const keepAliveTimeout = 1 * time.Second
 // to replace or remove. spareName names the fresh copy a `--replace` seats in
 // the member's slot; the fail+remove path names none. Priority order:
 //  1. Faulty kernel member (any node).
-//  2. With a spare named: the member of a node holding a partial copy
-//     (partialNodeMember), so a move ends with a whole copy on every node.
+//  2. With a spare named: the member of a node holding two members of its
+//     column or lacking a column (partialNodeMember), so a move ends with a
+//     whole copy on every node.
 //  3. Member, local or remote, whose CR partition is in StateWantReplacement
 //     (the reconciler's mark: a doomed copy's survivor, or an owner member
 //     whose identity no longer reads). Deterministic tiebreak: NodeID asc,
@@ -114,7 +115,7 @@ func FindFaultyOrSlowestPartition(
 		}
 	}
 
-	// Priority 2: the member of a node that holds a partial copy.
+	// Priority 2: the member of a node that doubles a column or lacks one.
 	if partialNode != nil {
 		return partialNode, nil
 	}
@@ -193,20 +194,23 @@ func FindFaultyOrSlowestPartition(
 }
 
 // partialNodeMember returns the member of an allowed mirror column whose node
-// holds fewer than stripeWidth positioned members, spareNode aside: lowest
-// node, then lowest name; nil when every such node holds a whole copy or the
-// array has a single column. Full copy per node: evicting it first means a
-// move ends with a whole copy on every node instead of half a copy on two. A
-// member's column is its slot's. Every live positioned member must be placed
-// on a node, so one missing from deviceByName or without a node is an error.
+// holds another member of that column or lacks a column, spareNode aside: a
+// doubled column first, its member whose UUID names another column or does
+// not read first of the pair, then lowest node, then lowest name; nil when
+// every such node holds one member of each column or the array has a single
+// column. Full copy per node and mirror anti-affinity: evicting it first means
+// a move ends with a whole copy on every node instead of half a copy on two,
+// or a column on one node. A member's column is its slot's. Every live
+// positioned member must be placed on a node, so one missing from deviceByName
+// or without a node is an error.
 func partialNodeMember(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.DeviceInfo, localNodeID string, spareNode string, allowedYY map[int]bool) (*blkid.DeviceInfo, error) {
 	stripeWidth := mdDevice.MDRaidDisks / mdDevice.MDCopies
 	if stripeWidth < 2 { //nolint:mnd // a single column has no partial copy
 		return nil, nil //nolint:nilnil // no partial copy to evict
 	}
-	membersPerNode := make(map[string]int)
+	columnMembers := make(map[string]map[int]int) // node → column → members
 	memberNode := make(map[string]string)
-	for memberName := range mdDevice.MDMemberSlots {
+	for memberName, slot := range mdDevice.MDMemberSlots {
 		if mdraid.IsMemberFaulty(mdDevice.MDMembers[memberName]) {
 			continue
 		}
@@ -218,18 +222,34 @@ func partialNodeMember(mdDevice blkid.DeviceInfo, deviceByName map[string]blkid.
 		if node == "" {
 			return nil, fmt.Errorf("%w: %s has no node", ErrMemberUnplaceable, nvmeof.NicePartitionName(member, localNodeID))
 		}
-		membersPerNode[node]++
+		if columnMembers[node] == nil {
+			columnMembers[node] = make(map[int]int)
+		}
+		columnMembers[node][slot/mdDevice.MDCopies+1]++
 		memberNode[memberName] = node
 	}
+	// Rank 0: a doubled column's member whose UUID names another column or
+	// does not read; 1: any other doubled member; 2: a node lacking a column.
 	var best *blkid.DeviceInfo
+	bestRank := 0
 	for _, memberName := range slices.Sorted(maps.Keys(memberNode)) {
 		node := memberNode[memberName]
-		if !allowedYY[mdDevice.MDMemberSlots[memberName]/mdDevice.MDCopies+1] || node == spareNode || membersPerNode[node] >= stripeWidth {
+		column := mdDevice.MDMemberSlots[memberName]/mdDevice.MDCopies + 1
+		doubled := columnMembers[node][column] > 1
+		if !allowedYY[column] || node == spareNode || (!doubled && len(columnMembers[node]) >= stripeWidth) {
 			continue
 		}
-		if best == nil || node < memberNode[best.Name] {
-			member := deviceByName[memberName]
-			best = &member
+		member := deviceByName[memberName]
+		rank := 2
+		if doubled {
+			rank = 1
+			nameColumn, decoded := volumeid.PartitionUUIDSeq(member.PartitionUUID)
+			if !decoded || nameColumn != column {
+				rank = 0
+			}
+		}
+		if best == nil || rank < bestRank || (rank == bestRank && node < memberNode[best.Name]) {
+			best, bestRank = &member, rank
 		}
 	}
 
