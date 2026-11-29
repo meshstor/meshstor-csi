@@ -5,6 +5,7 @@ package volume
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,12 +61,11 @@ func ExportPartitions(
 		}
 	}
 	frozen := make(map[string]bool)
+	passErrors := make([]error, 0)
 
 	// A re-key failure is logged, not returned, so a failing idle entry does
 	// not stop the exports to other importers. An entry of a partition being
-	// exported fails again inside ConfigurePartitionExport, and the
-	// pre-existing return on the first error there still ends the pass before
-	// the unexport prune below.
+	// exported fails again inside ConfigurePartitionExport, below.
 	if keys != (nvmeof.AuthenticationKeys{}) {
 		rekeyedCount, err := nvmeof.RekeyHostEntries(keys)
 		if err != nil {
@@ -76,9 +76,11 @@ func ExportPartitions(
 		}
 	}
 
+	// Namespaces need no port: on a failed port setup the exports and the
+	// prune still run, and a subsystem gets its port link on a later pass.
 	portTCPIDs, portRDMAIDs, err := ConfigureExportPorts(ctx, localNode)
 	if err != nil {
-		return err
+		passErrors = append(passErrors, err)
 	}
 
 	namespacePaths := make([]string, 0, len(partitionsForExporting))
@@ -105,7 +107,12 @@ func ExportPartitions(
 		}
 		namespacePath, changed, err := nvmeof.ConfigurePartitionExport(partition, portIDs, localNode.NodeID, keys)
 		if err != nil {
-			return err
+			// The partition's existing export may still serve the owner, and
+			// the other partitions and the prune must not wait for this one.
+			passErrors = append(passErrors, fmt.Errorf("export partition %s: %w", partition.PartitionUUID+"@"+localNode.NodeID, err))
+			namespacePaths = append(namespacePaths, nvmeof.PartitionNamespacePath(partition, localNode.NodeID))
+
+			continue
 		}
 		if changed {
 			csilog.LogInfoS(volCtx, "exported partition", "partition", partition.PartitionUUID+"@"+localNode.NodeID, "transport", partition.NVMEoFTransport)
@@ -127,12 +134,14 @@ func ExportPartitions(
 		}
 		err := os.RemoveAll(namespacePath)
 		if err != nil {
-			return err
+			passErrors = append(passErrors, err)
+
+			continue
 		}
 		csilog.LogInfoS(volCtx, "unexported partition", "partition", partitionUUID+"@"+localNode.NodeID)
 	}
 
-	return nil
+	return errors.Join(passErrors...)
 }
 
 // enrichContextFromNamespacePath reads the device_path from a namespace config
