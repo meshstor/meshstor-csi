@@ -216,7 +216,9 @@ func (d *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 	// this volume, so nothing on disk is orphaned: delete the CR directly.
 	// Such a CR is never reached by the partition-driven reconciler cleanup, so
 	// without this the CR — and the DeleteVolume RPC polling for it to vanish —
-	// would linger forever.
+	// would linger forever. No record exists while the list is empty: the reap and the
+	// expired-request removal never write an empty list, the move refuses the last
+	// entry, and every apply body carries an entry.
 	if len(volumeCR.Status.Partitions) == 0 {
 		err := d.k8sClient.DeleteVolume(ctx, req.GetVolumeId())
 		if err != nil {

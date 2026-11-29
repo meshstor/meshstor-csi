@@ -237,3 +237,43 @@ func TestRequestMissingPartitions_HoldsExpiredEntriesWithoutServingArray(t *test
 		t.Fatalf("applied = %+v, want nothing: without a serving array no entry can be shown absent", *applied)
 	}
 }
+
+// expiryRecord is node-b's record of expiryRemoteUUID, quarantined an hour ago.
+func expiryRecord() meshstorv1.MeshStorVolumePartition {
+	return meshstorv1.MeshStorVolumePartition{
+		NodeID: "node-b", PartitionUUID: expiryRemoteUUID, State: k8s.StateSplitBrain,
+		UpdatedAt: &metav1.Time{Time: time.Now().Add(-time.Hour)},
+	}
+}
+
+// A record is not an entry: however old, step 1 never expires it or writes
+// anything for its partition (review finding 15).
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_QuarantinedIsNeverExpired(t *testing.T) {
+	fresh := metav1.Time{Time: time.Now().Add(-time.Minute)}
+	local := meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: expiryLocalUUID, State: k8s.StateSynced, UpdatedAt: &fresh}
+	volumeCR := expiredVolume(local)
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{expiryRecord()}
+	mdDevice := blkid.DeviceInfo{
+		Name: expiryMDName, MDMembers: map[string]string{"nvme0n1p1": "in_sync"},
+		MDRaidDisks: 2, MDCopies: 2, MDMemberSlots: map[string]int{"nvme0n1p1": 0},
+	}
+	devices := []blkid.DeviceInfo{{
+		Name: "nvme0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+		PartitionUUID: expiryLocalUUID, Holders: []string{expiryMDName}, MDState: "in_sync", Slot: 0, Column: 1,
+	}}
+	k8sClient := &k8s.Client{}
+	applied := stubExpiryEnvironment(t, k8sClient, mdDevice, devices)
+
+	nodes := map[string]nodeinfo.NodeInfo{testNodeA: {NodeID: testNodeA, Ready: true}}
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, partition := range *applied {
+		if partition.PartitionUUID == expiryRemoteUUID {
+			t.Fatalf("applied %+v: a quarantined partition is never expired", partition)
+		}
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -25,6 +26,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
+	"github.com/meshstor/meshstor-csi/test/testenv"
 )
 
 func TestCleanupLocalVolumeCR_NilVolumeCR(t *testing.T) {
@@ -289,4 +291,42 @@ func TestCleanupLocalVolumeCR_RemovesOnlyListedUUIDs(t *testing.T) {
 			assert.ElementsMatch(t, testCase.wantPartitions, gotUUIDs)
 		})
 	}
+}
+
+// A record counts as remaining: reaping the last Deleting entry leaves the
+// msvol, and that entry, in place until the record's node erases its
+// partition. The real reap runs; a patched one would pass without the count.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestCleanupLocalVolumeCR_WaitsForRecords(t *testing.T) {
+	const (
+		volName         = "pvc-0000dddd-dddd-4dd4-9dd2-07d927c803a7"
+		quarantinedUUID = "77777701-a1a1-4dd4-9dd2-07d927c803a7"
+		deletingUUID    = "77777701-c3c3-4dd4-9dd2-07d927c803a7"
+	)
+	ctx := context.Background()
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	testenv.SeedVolume(t, cli, volName)
+	seeded := &meshstorv1.MeshStorVolume{}
+	require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: volName}, seeded))
+	seeded.Status.Phase = k8s.PhaseDeleting
+	seeded.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-b", NVMEoFNamespaceID: 2, PartitionUUID: deletingUUID, State: k8s.StateDeleting},
+	}
+	seeded.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: "node-a", PartitionUUID: quarantinedUUID, State: k8s.StateSplitBrain},
+	}
+	require.NoError(t, cli.Status().Update(ctx, seeded))
+
+	deleted, err := volume.CleanupLocalVolumeCR(ctx, meshstor, volName, "node-b", seeded, []blkid.DeviceInfo{{PartitionUUID: deletingUUID}})
+	require.NoError(t, err)
+	assert.False(t, deleted, "the msvol is not deleted while a record remains")
+
+	got, err := meshstor.GetVolume(ctx, volName)
+	require.NoError(t, err, "the msvol stays while a record remains")
+	require.Len(t, got.Status.Partitions, 1, "the last entry stays: the reap never empties the list")
+	assert.Equal(t, deletingUUID, got.Status.Partitions[0].PartitionUUID)
+	require.Len(t, got.Status.QuarantinedPartitions, 1, "the record stays for its node to erase")
+	assert.Equal(t, quarantinedUUID, got.Status.QuarantinedPartitions[0].PartitionUUID)
 }

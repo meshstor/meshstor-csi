@@ -421,10 +421,11 @@ func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, node
 	if volumeCR != nil {
 		volCtx = csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 	}
-	// get correct local partition UUIDs from volume CR
+	// get correct local partition UUIDs from volume CR; DeleteVolume also
+	// erases this node's quarantined partitions, which only a record names
 	var localCRPartitionUUIDs []string
 	if nodeID != "" && volumeCR != nil {
-		localCRPartitionUUIDs, _ = k8s.GetPartitionsFromVolumeCR(volumeCR.Status.Partitions, nodeID)
+		localCRPartitionUUIDs, _ = k8s.GetPartitionsFromVolumeCR(slices.Concat(volumeCR.Status.Partitions, volumeCR.Status.QuarantinedPartitions), nodeID)
 	}
 
 	// find local partition by volume ID

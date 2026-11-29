@@ -6,6 +6,7 @@ package reconciler_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -28,13 +29,22 @@ var errRemoveFailed = errors.New("remove failed")
 
 var errListFailed = errors.New("list node devices failed")
 
+// patchNoSplitBrain lets every erase through the split-brain hold, for the
+// tests whose nil client the real hold cannot read.
+func patchNoSplitBrain(patches *gomonkey.Patches) {
+	patches.ApplyFunc(volume.HoldSplitBrainCopy,
+		func(_ context.Context, _ volume.SplitBrainClient, _ string, _ string, _ *blkid.DeviceInfo) bool {
+			return false
+		})
+}
+
 // TestProcessDeletingPartitions covers the reachable outcomes for a single
 // CR row in StateDeleting on the local node, including the settle-delay
 // gate that protects against transient sysfs gaps after a sibling partition
 // is created, and the unreadable-identity gate that keeps a CR-only cleanup
 // from erasing an entry whose partition may still be on disk, unidentified.
 //
-//nolint:paralleltest,funlen // gomonkey patches package-level functions; table-driven test is inherently long
+//nolint:paralleltest,funlen,maintidx // gomonkey patches package-level functions; table-driven test is inherently long
 func TestProcessDeletingPartitions(t *testing.T) {
 	const nodeID = "node-a"
 	const volName = "vol-delete"
@@ -67,6 +77,7 @@ func TestProcessDeletingPartitions(t *testing.T) {
 		kernelPartitions        []blkid.DeviceInfo
 		devices                 []blkid.DeviceInfo
 		removeReturns           error
+		hold                    bool
 		wantRemoveCalled        bool
 		wantCleanupRemovedUUIDs []string
 	}{
@@ -122,6 +133,17 @@ func TestProcessDeletingPartitions(t *testing.T) {
 			devices:                 []blkid.DeviceInfo{identifiedPartition},
 			removeReturns:           errRemoveFailed,
 			wantRemoveCalled:        true,
+			wantCleanupRemovedUUIDs: []string{},
+		},
+		{
+			// The split-brain hold keeps the partition on disk, so its entry
+			// stays for the next pass to judge again.
+			name:                    "split_brain_hold_skips_erase_and_cleanup",
+			updatedAt:               staleUpdatedAt,
+			kernelPartitions:        []blkid.DeviceInfo{identifiedPartition},
+			devices:                 []blkid.DeviceInfo{identifiedPartition},
+			hold:                    true,
+			wantRemoveCalled:        false,
 			wantCleanupRemovedUUIDs: []string{},
 		},
 		{
@@ -256,6 +278,10 @@ func TestProcessDeletingPartitions(t *testing.T) {
 				func(_ context.Context) ([]blkid.DeviceInfo, error) {
 					return testCase.devices, nil
 				})
+			patches.ApplyFunc(volume.HoldSplitBrainCopy,
+				func(_ context.Context, _ volume.SplitBrainClient, _ string, _ string, _ *blkid.DeviceInfo) bool {
+					return testCase.hold
+				})
 
 			removeCalls := 0
 			patches.ApplyFunc(volume.RemoveLocalPartition,
@@ -351,6 +377,7 @@ func TestProcessDeletingPartitionsEmptyCR(t *testing.T) {
 				func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
 					return nil, nil
 				})
+			patchNoSplitBrain(patches)
 
 			cleanupCalls := 0
 			var capturedRemoved []blkid.DeviceInfo
@@ -449,6 +476,7 @@ func TestProcessDeletingPartitionsGPTGone(t *testing.T) {
 				func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
 					return []blkid.DeviceInfo{{Name: "nvme0n1p5", ParentName: "nvme0n1", PartitionUUID: "uuid-A"}}, nil
 				})
+			patchNoSplitBrain(patches)
 
 			patches.ApplyFunc(volume.RemoveLocalPartition,
 				func(_ context.Context, _ *blkid.DeviceInfo, _ string, _ *meshstorv1.MeshStorVolume) error {
@@ -589,6 +617,7 @@ func TestProcessDeletingPartitionsUnreadableTicks(t *testing.T) {
 				func(_ context.Context) ([]blkid.DeviceInfo, error) {
 					return current.devices, nil
 				})
+			patchNoSplitBrain(patches)
 
 			removeCalls := 0
 			patches.ApplyFunc(volume.RemoveLocalPartition,
@@ -680,6 +709,7 @@ func TestProcessDeletingPartitionsUnreadableScan(t *testing.T) {
 
 			patches := gomonkey.NewPatches()
 			t.Cleanup(patches.Reset)
+			patchNoSplitBrain(patches)
 
 			removeCalls := 0
 			patches.ApplyFunc(volume.RemoveLocalPartition,
@@ -713,5 +743,294 @@ func TestProcessDeletingPartitionsUnreadableScan(t *testing.T) {
 			}
 			assert.ElementsMatch(t, testCase.wantCleanupRemovedUUIDs, gotUUIDs, "UUIDs handed to CleanupLocalVolumeCR")
 		})
+	}
+}
+
+// The partitions of the quarantine tests: u1 (quarantinedUUID) is the one a
+// record names, the other two are ordinary copies on node-a and node-b.
+const (
+	quarantineNodeA      = "node-a"
+	quarantineNodeB      = "node-b"
+	quarantineVolumeName = "pvc-0000dddd-dddd-4dd4-9dd2-07d927c803a7"
+	quarantinedUUID      = "77777701-a1a1-4dd4-9dd2-07d927c803a7"
+	siblingUUID          = "77777702-b2b2-4dd4-9dd2-07d927c803a7"
+	otherNodeUUID        = "77777701-c3c3-4dd4-9dd2-07d927c803a7"
+)
+
+// localPartition is a readable partition on one of node-a's disks.
+func localPartition(deviceName string, partitionUUID string) blkid.DeviceInfo {
+	return blkid.DeviceInfo{Name: deviceName + "p1", ParentName: deviceName, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME, PartitionUUID: partitionUUID}
+}
+
+// quarantineVolume builds the volume of the quarantine tests.
+func quarantineVolume(phase string, entries []meshstorv1.MeshStorVolumePartition, records ...meshstorv1.MeshStorVolumePartition) meshstorv1.MeshStorVolume {
+	volumeCR := meshstorv1.MeshStorVolume{
+		Status: meshstorv1.MeshStorVolumeStatus{Phase: phase, Partitions: entries, QuarantinedPartitions: records},
+	}
+	volumeCR.Name = quarantineVolumeName
+
+	return volumeCR
+}
+
+func deletingEntry(nodeID string, partitionUUID string, age time.Duration) meshstorv1.MeshStorVolumePartition {
+	return meshstorv1.MeshStorVolumePartition{NodeID: nodeID, PartitionUUID: partitionUUID, State: k8s.StateDeleting, UpdatedAt: &metav1.Time{Time: time.Now().Add(-age)}}
+}
+
+// quarantineRecord is nodeID's record of u1, quarantined an hour ago.
+func quarantineRecord(nodeID string) meshstorv1.MeshStorVolumePartition {
+	return meshstorv1.MeshStorVolumePartition{
+		NodeID: nodeID, PartitionUUID: quarantinedUUID, State: k8s.StateSplitBrain, UpdatedAt: &metav1.Time{Time: time.Now().Add(-time.Hour)},
+	}
+}
+
+// quarantineCalls records what ProcessDeletingPartitions erased and handed the reap.
+type quarantineCalls struct {
+	erased         []string
+	cleanupRemoved [][]string
+}
+
+// stubQuarantineErase patches the scan, the physical erase and the reap. The
+// erase runs the real RemoveLocalPartition down to goparted.RemovePartition, so
+// its CR match is part of what is tested.
+func stubQuarantineErase(t *testing.T, patches *gomonkey.Patches, kernelPartitions []blkid.DeviceInfo, devices []blkid.DeviceInfo) *quarantineCalls {
+	t.Helper()
+	calls := &quarantineCalls{}
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) { return kernelPartitions, nil })
+	patches.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) { return devices, nil })
+	patches.ApplyFunc(goparted.RemovePartition, func(_ context.Context, partition *blkid.DeviceInfo) error {
+		calls.erased = append(calls.erased, partition.PartitionUUID)
+
+		return nil
+	})
+	patches.ApplyFunc(volume.CleanupLocalVolumeCR,
+		func(_ context.Context, _ *k8s.Client, _ string, _ string, _ *meshstorv1.MeshStorVolume, removed []blkid.DeviceInfo) (bool, error) {
+			partitionUUIDs := make([]string, 0, len(removed))
+			for _, partition := range removed {
+				partitionUUIDs = append(partitionUUIDs, partition.PartitionUUID)
+			}
+			calls.cleanupRemoved = append(calls.cleanupRemoved, partitionUUIDs)
+
+			return false, nil
+		})
+
+	return calls
+}
+
+// patchFreshVolume makes the real HoldSplitBrainCopy read volumeCR as the
+// fresh msvol and records each quarantine move it asks for.
+func patchFreshVolume(patches *gomonkey.Patches, volumeCR meshstorv1.MeshStorVolume) *[]string {
+	moves := &[]string{}
+	patches.ApplyMethodFunc(&k8s.Client{}, "GetVolume", func(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) {
+		return volumeCR.DeepCopy(), nil
+	})
+	patches.ApplyMethodFunc(&k8s.Client{}, "QuarantineVolumePartition",
+		func(_ context.Context, _ string, nodeID string, partitionUUID string) (bool, error) {
+			*moves = append(*moves, nodeID+"/"+partitionUUID)
+
+			return false, nil
+		})
+
+	return moves
+}
+
+// A held partition keeps only its own entry: the pass still erases the
+// volume's other Deleting partitions.
+//
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestProcessDeletingPartitions_HeldPartitionDoesNotBlockSiblings(t *testing.T) {
+	volumeCR := quarantineVolume(k8s.PhaseSynced, []meshstorv1.MeshStorVolumePartition{
+		deletingEntry(quarantineNodeA, quarantinedUUID, 2*time.Minute),
+		deletingEntry(quarantineNodeA, siblingUUID, 2*time.Minute),
+	})
+	held := localPartition("nvme0n1", quarantinedUUID)
+	sibling := localPartition("nvme1n1", siblingUUID)
+
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	calls := stubQuarantineErase(t, patches, []blkid.DeviceInfo{held, sibling}, []blkid.DeviceInfo{held, sibling})
+	patches.ApplyFunc(volume.HoldSplitBrainCopy,
+		func(_ context.Context, _ volume.SplitBrainClient, _ string, _ string, partition *blkid.DeviceInfo) bool {
+			return partition.PartitionUUID == quarantinedUUID
+		})
+
+	reconciler.ProcessDeletingPartitions(context.Background(), &k8s.Client{}, quarantineNodeA, &volumelock.Map{}, []meshstorv1.MeshStorVolume{volumeCR})
+
+	assert.Equal(t, []string{siblingUUID}, calls.erased, "only the partition the hold let through is erased")
+	assert.Equal(t, [][]string{{siblingUUID}}, calls.cleanupRemoved, "only the erased partition's entry is reaped")
+}
+
+// A Deleting entry in the pass's snapshot whose partition was quarantined
+// since (the fresh msvol holds its record instead) is never erased while the
+// PVC lives: the real hold reads the record.
+//
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestProcessDeletingPartitions_StaleDeletingOfQuarantinedIsNotErased(t *testing.T) {
+	otherEntry := meshstorv1.MeshStorVolumePartition{NodeID: quarantineNodeB, PartitionUUID: otherNodeUUID, State: k8s.StateSynced}
+	snapshotCR := quarantineVolume(k8s.PhaseSynced, []meshstorv1.MeshStorVolumePartition{deletingEntry(quarantineNodeA, quarantinedUUID, 2*time.Minute), otherEntry})
+	freshCR := quarantineVolume(k8s.PhaseSynced, []meshstorv1.MeshStorVolumePartition{otherEntry}, quarantineRecord(quarantineNodeA))
+	partition := localPartition("nvme0n1", quarantinedUUID)
+
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	calls := stubQuarantineErase(t, patches, []blkid.DeviceInfo{partition}, []blkid.DeviceInfo{partition})
+	moves := patchFreshVolume(patches, freshCR)
+
+	reconciler.ProcessDeletingPartitions(context.Background(), &k8s.Client{}, quarantineNodeA, &volumelock.Map{}, []meshstorv1.MeshStorVolume{snapshotCR})
+
+	assert.Empty(t, calls.erased, "goparted.RemovePartition must never run on a quarantined partition")
+	assert.Empty(t, *moves, "a quarantined partition is held without a move")
+	assert.Equal(t, [][]string{{}}, calls.cleanupRemoved, "the held entry is not reaped as erased")
+}
+
+// DeleteVolume erases this node's quarantined partition, unchecked, and hands
+// its UUID to the reap, which drops the record with the entries.
+//
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestProcessDeletingPartitions_VolumeDeletingErasesQuarantined(t *testing.T) {
+	volumeCR := quarantineVolume(k8s.PhaseDeleting,
+		[]meshstorv1.MeshStorVolumePartition{deletingEntry(quarantineNodeB, otherNodeUUID, 2*time.Minute)},
+		quarantineRecord(quarantineNodeA),
+	)
+	partition := localPartition("nvme0n1", quarantinedUUID)
+
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	calls := stubQuarantineErase(t, patches, []blkid.DeviceInfo{partition}, []blkid.DeviceInfo{partition})
+	moves := patchFreshVolume(patches, volumeCR)
+
+	reconciler.ProcessDeletingPartitions(context.Background(), &k8s.Client{}, quarantineNodeA, &volumelock.Map{}, []meshstorv1.MeshStorVolume{volumeCR})
+
+	assert.Equal(t, []string{quarantinedUUID}, calls.erased, "the quarantined partition is erased under DeleteVolume")
+	assert.Empty(t, *moves, "nothing is quarantined under DeleteVolume")
+	assert.Equal(t, [][]string{{quarantinedUUID}}, calls.cleanupRemoved, "the reap gets the erased UUID")
+}
+
+// A record whose partition is gone from the disk is aged by the volume's
+// newest Deleting stamp (DeleteVolume's), like a Deleting entry: it waits out
+// the settle delay, and an unidentified local partition holds it up to
+// memberMissingTimeout.
+//
+//nolint:paralleltest,funlen // gomonkey patches package-level functions; table-driven test is inherently long
+func TestProcessDeletingPartitions_VolumeDeletingDropsAbsentRecord(t *testing.T) {
+	unidentified := blkid.DeviceInfo{Name: "nvme1n1p3", ParentName: "nvme1n1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME, MediaUnreadable: true}
+	tests := []struct {
+		name         string
+		deletingAges []time.Duration
+		devices      []blkid.DeviceInfo
+		wantRemoved  bool
+	}{
+		{name: "stale_stamp_removes_the_record", deletingAges: []time.Duration{2 * time.Minute}, wantRemoved: true},
+		{name: "fresh_stamp_keeps_the_record", deletingAges: []time.Duration{10 * time.Second}, wantRemoved: false},
+		// An entry Deleting long before DeleteVolume keeps its old stamp; the
+		// settle delay still runs from DeleteVolume's stamp.
+		{name: "newest_stamp_ages_the_record", deletingAges: []time.Duration{2 * time.Hour, 10 * time.Second}, wantRemoved: false},
+		{name: "unidentified_partition_holds_a_young_record", deletingAges: []time.Duration{2 * time.Minute}, devices: []blkid.DeviceInfo{unidentified}, wantRemoved: false},
+		{name: "unidentified_partition_hold_ends_at_member_missing_timeout", deletingAges: []time.Duration{20 * time.Minute}, devices: []blkid.DeviceInfo{unidentified}, wantRemoved: true},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			entries := make([]meshstorv1.MeshStorVolumePartition, 0, len(testCase.deletingAges))
+			for index, age := range testCase.deletingAges {
+				entries = append(entries, deletingEntry(quarantineNodeB, fmt.Sprintf("7777770%d-c3c3-4dd4-9dd2-07d927c803a7", index+1), age))
+			}
+			volumeCR := quarantineVolume(k8s.PhaseDeleting, entries, quarantineRecord(quarantineNodeA))
+
+			patches := gomonkey.NewPatches()
+			t.Cleanup(patches.Reset)
+			calls := stubQuarantineErase(t, patches, nil, testCase.devices)
+			patchNoSplitBrain(patches)
+
+			reconciler.ProcessDeletingPartitions(context.Background(), &k8s.Client{}, quarantineNodeA, &volumelock.Map{}, []meshstorv1.MeshStorVolume{volumeCR})
+
+			assert.Empty(t, calls.erased, "nothing is on the disk to erase")
+			if testCase.wantRemoved {
+				assert.Equal(t, [][]string{{quarantinedUUID}}, calls.cleanupRemoved, "the reap gets the absent partition's UUID")
+			} else {
+				assert.Equal(t, [][]string{{}}, calls.cleanupRemoved, "the record is kept this pass")
+			}
+		})
+	}
+}
+
+// A record whose disk lost its GPT and its msnd is reaped like a Deleting
+// entry, so a dead drive cannot keep the msvol forever.
+//
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestProcessDeletingPartitions_RecordOnGoneGPTIsReaped(t *testing.T) {
+	volumeCR := quarantineVolume(k8s.PhaseDeleting,
+		[]meshstorv1.MeshStorVolumePartition{deletingEntry(quarantineNodeB, otherNodeUUID, 2*time.Minute)},
+		quarantineRecord(quarantineNodeA),
+	)
+	partition := localPartition("nvme0n1", quarantinedUUID)
+
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	calls := stubQuarantineErase(t, patches, []blkid.DeviceInfo{partition}, []blkid.DeviceInfo{partition})
+	patchNoSplitBrain(patches)
+	patches.ApplyFunc(volume.RemoveLocalPartition, func(_ context.Context, _ *blkid.DeviceInfo, _ string, _ *meshstorv1.MeshStorVolume) error {
+		return goparted.ErrDiskNotGPT
+	})
+	patches.ApplyMethodFunc(&k8s.Client{}, "ListNodeDevices", func(_ context.Context) (map[string]meshstorv1.MeshStorNodeDevice, error) {
+		return map[string]meshstorv1.MeshStorNodeDevice{}, nil
+	})
+
+	reconciler.ProcessDeletingPartitions(context.Background(), &k8s.Client{}, quarantineNodeA, &volumelock.Map{}, []meshstorv1.MeshStorVolume{volumeCR})
+
+	assert.Equal(t, [][]string{{quarantinedUUID}}, calls.cleanupRemoved, "the record on a disk without GPT and msnd is reaped")
+}
+
+// Another node's record is that node's to erase: a record is matched by
+// (node, UUID), so even a partition of the same UUID here is left alone.
+//
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestProcessDeletingPartitions_RecordOnOtherNodeIsLeftAlone(t *testing.T) {
+	volumeCR := quarantineVolume(k8s.PhaseDeleting,
+		[]meshstorv1.MeshStorVolumePartition{deletingEntry(quarantineNodeA, siblingUUID, 2*time.Minute)},
+		quarantineRecord(quarantineNodeB),
+	)
+	sameUUID := localPartition("nvme0n1", quarantinedUUID)
+
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	calls := stubQuarantineErase(t, patches, []blkid.DeviceInfo{sameUUID}, []blkid.DeviceInfo{sameUUID})
+	patchNoSplitBrain(patches)
+
+	reconciler.ProcessDeletingPartitions(context.Background(), &k8s.Client{}, quarantineNodeA, &volumelock.Map{}, []meshstorv1.MeshStorVolume{volumeCR})
+
+	assert.Empty(t, calls.erased, "another node's quarantined UUID is not erased here")
+	for _, removed := range calls.cleanupRemoved {
+		assert.NotContains(t, removed, quarantinedUUID, "another node's record is not reaped here")
+	}
+}
+
+// While the PVC lives a record is never erased or dropped by the delete pass,
+// whether its partition is on the disk or not.
+//
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestProcessDeletingPartitions_RecordIgnoredOutsideDeleting(t *testing.T) {
+	volumeCR := quarantineVolume(k8s.PhaseSynced,
+		[]meshstorv1.MeshStorVolumePartition{
+			deletingEntry(quarantineNodeA, siblingUUID, 2*time.Minute),
+			{NodeID: quarantineNodeB, PartitionUUID: otherNodeUUID, State: k8s.StateSynced},
+		},
+		quarantineRecord(quarantineNodeA),
+	)
+	quarantined := localPartition("nvme0n1", quarantinedUUID)
+
+	for _, kernelPartitions := range [][]blkid.DeviceInfo{{quarantined}, nil} {
+		patches := gomonkey.NewPatches()
+		calls := stubQuarantineErase(t, patches, kernelPartitions, kernelPartitions)
+		patchNoSplitBrain(patches)
+
+		reconciler.ProcessDeletingPartitions(context.Background(), &k8s.Client{}, quarantineNodeA, &volumelock.Map{}, []meshstorv1.MeshStorVolume{volumeCR})
+		patches.Reset()
+
+		assert.NotContains(t, calls.erased, quarantinedUUID, "a quarantined partition is not erased while the PVC lives")
+		for _, removed := range calls.cleanupRemoved {
+			assert.NotContains(t, removed, quarantinedUUID, "a record is not reaped while the PVC lives")
+		}
 	}
 }

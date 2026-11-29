@@ -127,6 +127,7 @@ func newExportedDeletingPass(t *testing.T) *exportedDeletingPass {
 		func(_ context.Context, _ *k8s.Client, _ string, _ string, _ *meshstorv1.MeshStorVolume, _ []blkid.DeviceInfo) (bool, error) {
 			return false, nil
 		})
+	patchNoSplitBrain(patches)
 	t.Cleanup(patches.Reset)
 
 	return pass

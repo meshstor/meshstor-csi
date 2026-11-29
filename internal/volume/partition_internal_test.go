@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,6 +16,7 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 // mustQuantity parses a human-readable size, treating "" as the zero
@@ -427,5 +429,62 @@ func TestFilterDevicesBySectorSize(t *testing.T) {
 	got = filterDevicesBySectorSize(withUnknown, 4096)
 	if len(got) != 1 || got[0].Spec.Device != "b" {
 		t.Fatalf("want only b (4096); 512 and unknown(0) dropped; got %+v", got)
+	}
+}
+
+// Under DeleteVolume the erase pass hands RemoveLocalPartition a quarantined
+// partition: its CR match accepts this node's records beside its entries, and
+// only this node's (a record is matched by node and UUID).
+//
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestRemoveLocalPartition_AcceptsQuarantinedUUID(t *testing.T) {
+	const (
+		quarantinedUUID = "77777701-a1a1-4dd4-9dd2-07d927c803a7"
+		deletingUUID    = "77777701-c3c3-4dd4-9dd2-07d927c803a7"
+	)
+	tests := []struct {
+		name       string
+		recordNode string
+		wantErased bool
+	}{
+		{name: "this_nodes_record_is_erased", recordNode: "node-a", wantErased: true},
+		{name: "another_nodes_record_is_not_this_nodes_partition", recordNode: "node-b", wantErased: false},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR := &meshstorv1.MeshStorVolume{
+				Status: meshstorv1.MeshStorVolumeStatus{
+					Phase:      k8s.PhaseDeleting,
+					Partitions: []meshstorv1.MeshStorVolumePartition{{NodeID: "node-a", PartitionUUID: deletingUUID, State: k8s.StateDeleting}},
+					QuarantinedPartitions: []meshstorv1.MeshStorVolumePartition{
+						{NodeID: testCase.recordNode, PartitionUUID: quarantinedUUID, State: k8s.StateSplitBrain},
+					},
+				},
+			}
+			volumeCR.Name = "pvc-0000dddd-dddd-4dd4-9dd2-07d927c803a7"
+
+			patches := gomonkey.NewPatches()
+			t.Cleanup(patches.Reset)
+			var erased []string
+			patches.ApplyFunc(goparted.RemovePartition, func(_ context.Context, partition *blkid.DeviceInfo) error {
+				erased = append(erased, partition.PartitionUUID)
+
+				return nil
+			})
+
+			partition := &blkid.DeviceInfo{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: quarantinedUUID}
+			err := RemoveLocalPartition(context.Background(), partition, "node-a", volumeCR)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if testCase.wantErased && !slices.Equal(erased, []string{quarantinedUUID}) {
+				t.Fatalf("erased = %v, want the quarantined partition %s erased", erased, quarantinedUUID)
+			}
+			if !testCase.wantErased && len(erased) != 0 {
+				t.Fatalf("erased = %v, want nothing: the record is another node's", erased)
+			}
+		})
 	}
 }

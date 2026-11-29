@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"time"
@@ -638,8 +639,11 @@ const crOnlyDeleteSettleDelay = 30 * time.Second
 // Safe: an empty partition list means no kernel partition was ever recorded for
 // this volume, so nothing on disk is orphaned, and CleanupLocalVolumeCR
 // re-reads the CR and deletes it only while it is still empty. The global
-// emptiness check (not the per-node deletingUpdatedAt) leaves volumes whose
-// partitions live on other nodes to those nodes' reconcilers.
+// emptiness check (not the per-node erasableUpdatedAt) leaves volumes whose
+// partitions live on other nodes to those nodes' reconcilers. No record exists
+// while the partition list is empty: the reap and the expired-request removal
+// never write an empty list, the move refuses the last entry, and every apply
+// body carries an entry.
 func garbageCollectEmptyDeletingCR(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCR *meshstorv1.MeshStorVolume) {
 	if volumeCR.Status.Phase != k8s.PhaseDeleting || len(volumeCR.Status.Partitions) != 0 {
 		return
@@ -657,22 +661,46 @@ func garbageCollectEmptyDeletingCR(ctx context.Context, k8sClient *k8s.Client, n
 	}
 }
 
-//nolint:gocognit,funlen // single-volume cleanup orchestration; splitting hurts readability
+// ProcessDeletingPartitions erases this node's Deleting partitions, each past the split-brain hold, and
+// reaps their entries. Under DeleteVolume it also erases this node's quarantined partitions, whose records
+// the reap removes with the entries.
+//
+//nolint:gocognit,gocyclo,funlen // single-volume cleanup orchestration; splitting hurts readability
 func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeLock *volumelock.Map, volumeCRs []meshstorv1.MeshStorVolume) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]
 		volCtx := csilog.ContextEnrichPVC(ctx, volumeCR.Name)
 		deletingUpdatedAt := make(map[string]time.Time)
+		var newestDeletingAt time.Time
 		for _, partition := range volumeCR.Status.Partitions {
-			if partition.NodeID == nodeID && partition.State == k8s.StateDeleting {
-				var updatedAt time.Time
-				if partition.UpdatedAt != nil {
-					updatedAt = partition.UpdatedAt.Time
-				}
+			if partition.State != k8s.StateDeleting {
+				continue
+			}
+			var updatedAt time.Time
+			if partition.UpdatedAt != nil {
+				updatedAt = partition.UpdatedAt.Time
+			}
+			if updatedAt.After(newestDeletingAt) {
+				newestDeletingAt = updatedAt
+			}
+			if partition.NodeID == nodeID {
 				deletingUpdatedAt[partition.PartitionUUID] = updatedAt
 			}
 		}
-		if len(deletingUpdatedAt) == 0 {
+		// A record runs through the same per-UUID rules as a Deleting entry, aged by the volume's newest
+		// Deleting stamp: DeleteVolume's, as an entry Deleting before it keeps its older stamp.
+		erasableUpdatedAt := maps.Clone(deletingUpdatedAt)
+		for _, record := range volumeCR.Status.QuarantinedPartitions {
+			if volumeCR.Status.Phase != k8s.PhaseDeleting || record.NodeID != nodeID {
+				continue
+			}
+			_, isEntry := erasableUpdatedAt[record.PartitionUUID]
+			if isEntry {
+				continue
+			}
+			erasableUpdatedAt[record.PartitionUUID] = newestDeletingAt
+		}
+		if len(erasableUpdatedAt) == 0 {
 			garbageCollectEmptyDeletingCR(volCtx, k8sClient, nodeID, volumeLock, volumeCR)
 
 			continue
@@ -707,8 +735,8 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 		unidentifiedLocalPartition := hasUnidentifiedLocalPartition(devices)
 		memberMissingTimeout := k8s.GetMemberMissingTimeout(volumeCR)
 
-		removedPartitions := make([]blkid.DeviceInfo, 0, len(deletingUpdatedAt))
-		for uuid, updatedAt := range deletingUpdatedAt {
+		removedPartitions := make([]blkid.DeviceInfo, 0, len(erasableUpdatedAt))
+		for uuid, updatedAt := range erasableUpdatedAt {
 			partition, present := partitionByUUID[uuid]
 			if !present && unidentifiedLocalPartition {
 				// The miss proves nothing: a local partition went unidentified
@@ -752,6 +780,9 @@ func ProcessDeletingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeI
 				}
 				removedPartitions = append(removedPartitions, blkid.DeviceInfo{PartitionUUID: uuid})
 
+				continue
+			}
+			if volume.HoldSplitBrainCopy(volCtx, k8sClient, volumeCR.Name, nodeID, &partition) {
 				continue
 			}
 			err = volume.RemoveLocalPartition(volCtx, &partition, nodeID, volumeCR)
