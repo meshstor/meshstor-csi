@@ -234,6 +234,39 @@ func TestAddPartitionsToMDDevice_ReAddsStalePartitionNeverFreshAdds(t *testing.T
 	}
 }
 
+// TestAddPartitionsToMDDevice_LeavesAPinForLaterOnceTheArraySyncs: a re-add
+// whose merged bitmap starts a resync makes mdadm refuse every pin after it,
+// and a refused fresh pin fails the call. A pin that finds the md array
+// syncing waits for a later call instead.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_LeavesAPinForLaterOnceTheArraySyncs(t *testing.T) {
+	stale := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID}
+	remote := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID}
+	readings := map[string]blkid.MDSuperblock{
+		"nvme1n1p1": {Events: 42, Role: "Active device 1", RaidDisks: 4, Copies: 2},
+	}
+	fixture := patchSeat(t, stagedArrayView(stale, remote), nil, readings)
+	patches := gomonkey.ApplyFunc(blkid.GetMDDeviceAction, func(string) string {
+		if len(fixture.adds) > 0 {
+			return "resync"
+		}
+
+		return "idle"
+	})
+	t.Cleanup(patches.Reset)
+
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{stale}, []blkid.DeviceInfo{remote})
+	if err != nil {
+		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+	}
+
+	want := []addCall{{path: "/dev/nvme1n1p1", reAdd: true, slot: -1}}
+	if !slices.Equal(fixture.adds, want) {
+		t.Fatalf("adds = %+v, want %+v (the stale local re-added, the fresh pin left for a later call)", fixture.adds, want)
+	}
+}
+
 // TestAddPartitionsToMDDevice_SkipsColumnWithoutSurvivor verifies a fresh
 // partition is not seated into a column that has no in_sync member to rebuild
 // from: a blank spare would mirror nothing.

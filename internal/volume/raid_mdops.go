@@ -361,6 +361,14 @@ func AddPartitionsToMDDevice(
 
 			continue
 		}
+		// A re-add above resyncs the chunks it merged first, and mdadm pins
+		// only into an idle or recovering md array.
+		syncAction := blkid.GetMDDeviceAction(mdDeviceName)
+		if syncAction != "" && syncAction != mdraid.MDActionIdle && syncAction != mdraid.MDActionRecover {
+			csilog.LogInfoS(ctx, "array started syncing; not pinning partitions into it this call", "partition", niceName, "mdDevice", mdDeviceName, "syncAction", syncAction)
+
+			continue
+		}
 		busy[slot] = true
 		// mdadm re-adds a member inside an --add --slot when it can, and md then
 		// resumes a cut copy at its old offset, past what it never copied.
