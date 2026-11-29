@@ -18,4 +18,5 @@ var (
 	ErrMemberUnplaceable         = errors.New("array member cannot be placed on a node")
 	ErrDemotionFailed            = errors.New("lowering the failed partitions' ranks failed; the md array is kept running")
 	ErrExpansionSpareCreating    = errors.New("expansion spare is still being zeroed")
+	ErrPartitionStillExported    = errors.New("partition is still exported over NVMe-oF")
 )

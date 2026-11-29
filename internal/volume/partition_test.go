@@ -6,8 +6,11 @@ package volume_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -18,8 +21,10 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
+	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 func TestCleanupLocalVolumeCR_NilVolumeCR(t *testing.T) {
@@ -72,6 +77,66 @@ func TestRemoveLocalPartition_PartitionUUIDMismatch(t *testing.T) {
 	err := volume.RemoveLocalPartition(ctx, partition, "node-1", volumeCR)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// nvmet holds an exported partition open without a holders entry, so the
+// holder check inside RemovePartition cannot see the export: the erase waits
+// until the export pass has removed it, and fails closed when the nvmet tree
+// cannot be read.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestRemoveLocalPartition_WaitsForTheExportToGo(t *testing.T) {
+	const (
+		partitionUUID      = "33333301-aaaa-44a4-9b2a-07d927c803a7"
+		otherPartitionUUID = "33333302-aaaa-44a4-9b2a-07d927c803a7"
+	)
+	testCases := []struct {
+		name string
+		// exportedUUID is the device_path of the one nvmet namespace; empty
+		// means a subsystem whose namespaces directory cannot be read.
+		exportedUUID string
+		wantErr      error
+		wantRemoved  bool
+	}{
+		{name: "exported", exportedUUID: partitionUUID, wantErr: volume.ErrPartitionStillExported},
+		{name: "export_state_unknown", exportedUUID: "", wantErr: volume.ErrPartitionStillExported},
+		{name: "another_partition_exported", exportedUUID: otherPartitionUUID, wantRemoved: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			root := t.TempDir()
+			savedRoot := nvmeof.TargetRootPath
+			nvmeof.TargetRootPath = root
+			t.Cleanup(func() { nvmeof.TargetRootPath = savedRoot })
+			subsystemPath := filepath.Join(root, "subsystems", "nqn.test")
+			require.NoError(t, os.MkdirAll(subsystemPath, 0o750))
+			if testCase.exportedUUID != "" {
+				namespacePath := filepath.Join(subsystemPath, "namespaces", "1")
+				require.NoError(t, os.MkdirAll(namespacePath, 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(namespacePath, "device_path"), []byte("/dev/disk/by-partuuid/"+testCase.exportedUUID+"\n"), 0o600))
+			}
+			removed := false
+			patches := gomonkey.ApplyFunc(goparted.RemovePartition, func(_ context.Context, _ *blkid.DeviceInfo) error {
+				removed = true
+
+				return nil
+			})
+			t.Cleanup(patches.Reset)
+			partition := &blkid.DeviceInfo{Name: "nvme0n1p1", ParentName: "nvme0n1", DeviceType: blkid.TypePartition, PartitionUUID: partitionUUID}
+			volumeCR := &meshstorv1.MeshStorVolume{}
+			volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{{NodeID: "node-1", PartitionUUID: partitionUUID, State: k8s.StateDeleting}}
+
+			err := volume.RemoveLocalPartition(context.Background(), partition, "node-1", volumeCR)
+
+			if testCase.wantErr == nil {
+				require.NoError(t, err)
+			}
+			if testCase.wantErr != nil {
+				require.ErrorIs(t, err, testCase.wantErr)
+			}
+			assert.Equal(t, testCase.wantRemoved, removed, "RemovePartition called")
+		})
 	}
 }
 

@@ -338,8 +338,9 @@ const udevSettleTimeout = 10 * time.Second
 // every queued uevent. A settle that fails is only logged: the host queue is
 // node-wide, so one slow event on any device would otherwise fail a step whose
 // on-disk change already happened, and no step relies on the settle for
-// safety (the holder check and wipefs's exclusive open guard the wipe). It
-// returns an error only when ctx itself ends.
+// safety (the holder check and wipefs's exclusive open guard the wipe against
+// local users; neither sees an nvmet export, which callers check). It returns
+// an error only when ctx itself ends.
 func UdevSettle(ctx context.Context) error {
 	settleCtx, cancel := context.WithTimeout(ctx, udevSettleTimeout)
 	defer cancel()

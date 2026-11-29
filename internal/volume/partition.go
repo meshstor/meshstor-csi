@@ -423,8 +423,19 @@ func RemoveLocalPartition(ctx context.Context, partition *blkid.DeviceInfo, node
 		return nil // skip removal when UUID doesn't match any CR partition
 	}
 
+	// nvmet serves a partition without a holders entry, so RemovePartition's
+	// holder check cannot see an export: wait until the export pass has
+	// removed it, and treat an unreadable nvmet tree as exported.
+	exported, err := nvmeof.IsPartitionExported(partition.PartitionUUID)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrPartitionStillExported, nvmeof.NicePartitionName(*partition, nodeID), err)
+	}
+	if exported {
+		return fmt.Errorf("%w: %s", ErrPartitionStillExported, nvmeof.NicePartitionName(*partition, nodeID))
+	}
+
 	// remove local partition only if it matches the one from volume CR
-	err := goparted.RemovePartition(volCtx, partition)
+	err = goparted.RemovePartition(volCtx, partition)
 	if err != nil {
 		return err
 	}
