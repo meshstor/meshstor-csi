@@ -194,24 +194,6 @@ func rootSubsystems() []string {
 	return []string{"md", "ms"}
 }
 
-// failTogether fails and removes the members in one mdadm call each, so
-// neither superblock records the other failed: they assemble together later.
-func failTogether(ctx context.Context, t *testing.T, mdDeviceName string, memberPaths ...string) {
-	t.Helper()
-	failArgs := make([]string, 0, 3+2*len(memberPaths))
-	failArgs = append(failArgs, "--subsys="+blkid.MDSysfsSubdir(mdDeviceName), "--manage", "/dev/"+mdDeviceName)
-	for _, memberPath := range memberPaths {
-		failArgs = append(failArgs, "--fail", memberPath)
-	}
-	removeArgs := append([]string{"--subsys=" + blkid.MDSysfsSubdir(mdDeviceName), "--manage", "/dev/" + mdDeviceName, "--remove"}, memberPaths...)
-	for _, args := range [][]string{failArgs, removeArgs} {
-		output, err := exec.CommandContext(ctx, "mdadm", args...).CombinedOutput() //nolint:gosec // test devices
-		if err != nil {
-			t.Fatalf("mdadm %v: %v: %s", args, err, output)
-		}
-	}
-}
-
 // diffCopies lists the 64 KiB blocks where two copies of one column differ,
 // with each side's first bytes, so a mismatch names its place.
 func diffCopies(t *testing.T, mdDeviceName string, memberX string, memberY string) string {
@@ -281,11 +263,12 @@ func TestRootAddMember_ReAddCopiesWhatOnlyTheReturningMemberWrote(t *testing.T) 
 				writeBlock(t, mdDevicePath, 200<<20, "BASE200")
 				stopSubsysArray(mdDeviceName)
 
-				err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA, memberB, memberC})
+				// The old owner runs on alone; B's and C's superblocks stay as they
+				// were, so the two assemble together afterwards.
+				err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA})
 				if err != nil {
 					t.Fatalf("assemble the old owner's md array: %v", err)
 				}
-				failTogether(ctx, t, mdDeviceName, memberB, memberC)
 				writeBlock(t, mdDevicePath, 200<<20, "OLDPOD")
 				stopSubsysArray(mdDeviceName)
 
@@ -401,11 +384,11 @@ func TestRootAddMember_ReAddCopiesWhatOnlyTheReturningMembersWroteRaid10(t *test
 			writeBlock(t, mdDevicePath, 100<<20+64<<10, "BASE100C2")
 			stopSubsysArray(mdDeviceName)
 
-			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA0, memberB0, memberA1, memberB1})
+			// A0+A1 run on alone; B0's and B1's superblocks stay as they were.
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA0, memberA1})
 			if err != nil {
 				t.Fatalf("assemble the old owner's md array: %v", err)
 			}
-			failTogether(ctx, t, mdDeviceName, memberB0, memberB1)
 			writeBlock(t, mdDevicePath, 100<<20, "OLDPODC1")
 			writeBlock(t, mdDevicePath, 100<<20+64<<10, "OLDPODC2")
 			stopSubsysArray(mdDeviceName)
