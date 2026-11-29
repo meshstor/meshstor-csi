@@ -322,6 +322,14 @@ func AddMember(ctx context.Context, deviceName string, partitionPath string, reA
 	if !blkid.IsMDDeviceProvenNotBroken(ctx, deviceName) {
 		return fmt.Errorf("%w: %s", ErrMDArrayNotProven, deviceName)
 	}
+	// md catches a re-add (mdadm tries one inside an unpinned --add too) up by
+	// the running bitmap alone; a pinned add clears the saved slot: a full copy.
+	if reAdd || slot < 0 {
+		err := mergeMemberBitmap(ctx, deviceName, partitionPath)
+		if err != nil {
+			return fmt.Errorf("merge the bitmap of %s into %s: %w", partitionPath, deviceName, err)
+		}
+	}
 	commandArgs := buildAddArgs(deviceName, partitionPath, reAdd, slot)
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
