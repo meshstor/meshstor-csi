@@ -95,6 +95,9 @@ func (c *Client) CreateVolume(
 	bitmap string,
 	sectorSize uint16,
 ) error {
+	c.createVolumeMutex.Lock()
+	defer c.createVolumeMutex.Unlock()
+
 	volumeCRList := &meshstorv1.MeshStorVolumeList{}
 	err := c.inner.List(ctx, volumeCRList)
 	if err != nil {

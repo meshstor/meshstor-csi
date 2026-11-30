@@ -18,6 +18,9 @@ type Client struct {
 	// (see collectMirrorDivergences). sync.Map because NodeGetVolumeStats runs
 	// UpdateVolumePartitionStatesByMDName concurrently for different MDs.
 	divergenceWarned sync.Map
+	// createVolumeMutex serializes CreateVolume's List -> Create, so each new
+	// msvol draws its NSIDs from a List that holds every msvol created before.
+	createVolumeMutex sync.Mutex
 }
 
 // NewClient creates a new Client wrapping the given controller-runtime client.
