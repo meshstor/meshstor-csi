@@ -340,6 +340,11 @@ func TestParseMDExamine(t *testing.T) {
 			want:   MDSuperblock{Events: 0, Role: "Active device 0"},
 		},
 		{
+			name:   "array_state",
+			output: "   Device Role : Active device 1\n   Array State : .A ('A' == active, '.' == missing, 'R' == replacing)\n         Events : 9\n",
+			want:   MDSuperblock{Events: 9, Role: "Active device 1", ArrayState: ".A"},
+		},
+		{
 			name:   "events_missing",
 			output: "        Version : 1.2\n",
 			want:   MDSuperblock{Events: EventsUnknown},
@@ -422,6 +427,60 @@ func TestMDSuperblockIsCutFirstRebuild(t *testing.T) {
 			got := parseMDExamine([]byte(testCase.output)).IsCutFirstRebuild()
 			if got != testCase.want {
 				t.Fatalf("IsCutFirstRebuild() = %t, want %t", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestMDSuperblockLastOfColumn(t *testing.T) {
+	t.Parallel()
+
+	raid1 := MDSuperblock{Events: 9, RaidDisks: 2, Copies: 2}
+	rc3 := MDSuperblock{RaidDisks: 3, Copies: 3}
+	raid10 := MDSuperblock{RaidDisks: 4, Copies: 2}
+	testCases := []struct {
+		name           string
+		base           MDSuperblock
+		role           string
+		arrayState     string
+		recoveryOffset bool
+		wantLast       bool
+		wantDecided    bool
+	}{
+		{name: "healthy_copy", base: raid1, role: "Active device 1", arrayState: "AA", wantDecided: true},
+		{name: "stale_restart_newer_copy", base: raid1, role: "Active device 1", arrayState: ".A", wantLast: true, wantDecided: true},
+		{name: "rc1_only_copy_reads_last", base: raid1, role: "Active device 0", arrayState: "A.", wantLast: true, wantDecided: true},
+		{name: "replaced_old_copy", base: raid1, role: "Active device 1", arrayState: "AR", wantDecided: true},
+		{name: "own_role_replacing_partner_gone", base: raid1, role: "Active device 1", arrayState: ".R", wantLast: true, wantDecided: true},
+		{name: "completed_replacement_alone", base: raid1, role: "Active device 1", arrayState: ".A", wantLast: true, wantDecided: true},
+		{name: "completed_replacement_role_defence", base: raid1, role: "Replacement device 1", arrayState: ".A", wantLast: true, wantDecided: true},
+		{name: "incomplete_replacement", base: raid1, role: "Replacement device 1", arrayState: ".R", recoveryOffset: true, wantDecided: true},
+		{name: "rebuilding_copy", base: raid1, role: "Active device 0", arrayState: "A.", recoveryOffset: true, wantDecided: true},
+		{name: "spare", base: raid1, role: "spare", arrayState: ".A", wantDecided: true},
+		{name: "rc3_survivor", base: rc3, role: "Active device 2", arrayState: "..A", wantLast: true, wantDecided: true},
+		{name: "rc3_two_left", base: rc3, role: "Active device 1", arrayState: ".AA", wantDecided: true},
+		{name: "raid10_node_b_col1", base: raid10, role: "Active device 1", arrayState: ".A.A", wantLast: true, wantDecided: true},
+		{name: "raid10_node_b_col2", base: raid10, role: "Active device 3", arrayState: ".A.A", wantLast: true, wantDecided: true},
+		{name: "raid10_healthy", base: raid10, role: "Active device 2", arrayState: "AAAA", wantDecided: true},
+		{name: "raid10_col1_short", base: raid10, role: "Active device 0", arrayState: "A.AA", wantLast: true, wantDecided: true},
+		{name: "raid10_col2_full", base: raid10, role: "Active device 2", arrayState: "A.AA", wantDecided: true},
+		{name: "no_array_state", base: raid1, role: "Active device 1"},
+		{name: "wrong_length", base: raid1, role: "Active device 1", arrayState: "AAA"},
+		{name: "three_holders", base: raid1, role: "Active device 1", arrayState: "?A"},
+		{name: "no_copies", base: MDSuperblock{Events: 9, RaidDisks: 2}, role: "Active device 1", arrayState: ".A"},
+		{name: "own_char_missing", base: raid1, role: "Active device 1", arrayState: "A."},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			superblock := testCase.base
+			superblock.Role = testCase.role
+			superblock.ArrayState = testCase.arrayState
+			superblock.RecoveryOffset = testCase.recoveryOffset
+			last, decided := superblock.LastOfColumn()
+			if last != testCase.wantLast || decided != testCase.wantDecided {
+				t.Fatalf("LastOfColumn() = (%t, %t), want (%t, %t)", last, decided, testCase.wantLast, testCase.wantDecided)
 			}
 		})
 	}

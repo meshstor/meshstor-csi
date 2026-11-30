@@ -392,6 +392,7 @@ type MDSuperblock struct {
 	FeatureMap     uint64 // the superblock feature bits; 0x80 marks a rebuild cut short
 	BadBlockLog    bool   // the superblock carries a bad-block log
 	Role           string
+	ArrayState     string // the first word of Array State: one char per role, A active, R replacing, . missing
 	RaidDisks      int
 	Copies         int
 }
@@ -512,6 +513,8 @@ func parseMDExamine(examineOutput []byte) MDSuperblock {
 			superblock.BadBlockLog = true
 		case "Device Role":
 			superblock.Role = value
+		case "Array State":
+			superblock.ArrayState, _, _ = strings.Cut(value, " ")
 		case "Raid Level":
 			level = value
 		case "Raid Devices":
@@ -567,6 +570,31 @@ func (superblock MDSuperblock) GetSuperblockSlot() int {
 	}
 
 	return slot
+}
+
+// LastOfColumn reports whether this copy is the only whole copy of its mirror
+// column by its own Array State (facts F2, F12; a completed replacement reads
+// as an active role, F14; a copy reading A or R in its own role is whole, F13).
+// It returns (last, decided); decided is false for a reading the rule cannot
+// judge, and callers then hold.
+func (superblock MDSuperblock) LastOfColumn() (bool, bool) {
+	slot := superblock.GetSuperblockSlot()
+	if slot < 0 || superblock.RecoveryOffset {
+		return false, true
+	}
+	if superblock.Copies < 1 || len(superblock.ArrayState) != superblock.RaidDisks || slot >= superblock.RaidDisks || strings.Trim(superblock.ArrayState, "AR.") != "" {
+		return false, false
+	}
+	if superblock.ArrayState[slot] == '.' {
+		return false, false
+	}
+	for role := range len(superblock.ArrayState) {
+		if role != slot && role/superblock.Copies == slot/superblock.Copies && superblock.ArrayState[role] != '.' {
+			return false, true
+		}
+	}
+
+	return true, true
 }
 
 // hasMDSuperblockMagic reports whether region (the bytes at the v1.2
