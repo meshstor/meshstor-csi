@@ -668,6 +668,36 @@ func TestFormatXFS_PassesNoDiscard(t *testing.T) {
 	}
 }
 
+// TestZeroSuperblock_FlushesPartitionBeforeWipe pins the order: the partition's
+// own page cache is dropped before wipefs and mdadm read it, so a page cached
+// while nvmet or md held the partition cannot hide a superblock from them.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestZeroSuperblock_FlushesPartitionBeforeWipe(t *testing.T) {
+	var gotCommands [][]string
+	patches := gomonkey.ApplyFunc(exec.CommandContext, func(_ context.Context, name string, args ...string) *exec.Cmd {
+		gotCommands = append(gotCommands, append([]string{name}, args...))
+
+		return exec.Command("true") //nolint:noctx // test double; exec.CommandContext is the patched target
+	})
+	defer patches.Reset()
+
+	err := ZeroSuperblock(context.Background(), "nvme0n1p3", "nvme0n1")
+	if err != nil {
+		t.Fatalf("ZeroSuperblock: %v", err)
+	}
+
+	want := [][]string{
+		{"blockdev", "--flushbufs", "/dev/nvme0n1p3"},
+		{"wipefs", "--all", "/dev/nvme0n1p3"},
+		{"mdadm", "--zero-superblock", "/dev/nvme0n1p3"},
+		{"blockdev", "--flushbufs", "/dev/nvme0n1"},
+	}
+	if !reflect.DeepEqual(gotCommands, want) {
+		t.Fatalf("commands = %v; want %v", gotCommands, want)
+	}
+}
+
 //nolint:paralleltest // gomonkey patches process-global symbols
 func TestWaitForMDDevice_TimesOutByWallClock(t *testing.T) {
 	patches := gomonkey.NewPatches()

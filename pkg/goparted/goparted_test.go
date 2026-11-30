@@ -11,10 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/partition/gpt"
@@ -30,6 +33,9 @@ const testDeviceEnv = "TEST_DEVICE"
 // residueByte fills a partition to stand for a deleted volume's data left on
 // the sectors a new partition reuses.
 const residueByte byte = 0xA5
+
+// mdSuperblockOffset is where a v1.2 md superblock sits on its member.
+const mdSuperblockOffset = 4096
 
 //nolint:paralleltest // no parallel test possible
 func TestCreatePartition(t *testing.T) {
@@ -483,6 +489,87 @@ func TestPartitionZeroing_RemoveRefusedWhileHeld(t *testing.T) {
 	}
 }
 
+// TestZeroSuperblock_ErasesSuperblockBehindStalePageCache pins that the wipe
+// reads the media, not the partition's page cache. nvmet and md write below
+// that cache, and nothing drops it while any opener holds the partition, so a
+// page cached blank can hide an md superblock from wipefs and mdadm.
+//
+//nolint:paralleltest,funlen // drives a single shared block device; one scenario in three steps
+func TestZeroSuperblock_ErasesSuperblockBehindStalePageCache(t *testing.T) {
+	deviceName := filepath.Base(os.Getenv(testDeviceEnv))
+	if deviceName == "" || deviceName == "." {
+		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
+	}
+	testdevice.LockDevice(t, deviceName)
+
+	partitionSize := uint64(16 << 20)
+	gap, err := goparted.GetBiggestGap(deviceName)
+	if err != nil {
+		t.Fatalf("GetBiggestGap(%q): %v", deviceName, err)
+	}
+	if gap < int64(partitionSize) {
+		t.Skipf("not enough free space on %s: need %d bytes, have %d bytes", deviceName, partitionSize, gap)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	partition := createTestPartition(ctx, t, deviceName, partitionSize)
+	partitionPath := filepath.Join("/dev", partition.Name)
+
+	// A real md superblock, put aside; then the partition reads blank again.
+	// The MeshStor MD UUID keeps udev from assembling it after the stop.
+	output, err := exec.CommandContext(ctx, "mdadm", "--create", "/dev/md241", "--run", "--level=1", "--raid-devices=2", "--metadata=1.2", //nolint:gosec // a partition of the test device
+		"--bitmap=none", "--assume-clean", "--uuid=77777801-0241-4000-8000-000000000241", partitionPath, "missing").CombinedOutput()
+	if err != nil {
+		t.Fatalf("mdadm --create on %s: %v: %s", partitionPath, err, output)
+	}
+	t.Cleanup(func() { _ = exec.Command("mdadm", "--stop", "/dev/md241").Run() }) //nolint:noctx // teardown must outlive ctx
+	output, err = exec.CommandContext(ctx, "mdadm", "--stop", "/dev/md241").CombinedOutput()
+	if err != nil {
+		t.Fatalf("mdadm --stop /dev/md241: %v: %s", err, output)
+	}
+	superblock := readDirect(t, partitionPath, mdSuperblockOffset)
+	writeDirect(t, partitionPath, mdSuperblockOffset, nil)
+
+	// An opener keeps the partition's page cache, cached blank; the superblock
+	// comes back through the parent disk, below that cache, as nvmet writes it.
+	holder, err := os.Open(partitionPath) //nolint:gosec // a partition of the test device
+	if err != nil {
+		t.Fatalf("open %s: %v", partitionPath, err)
+	}
+	defer holder.Close() //nolint:errcheck // read-only opener
+	cached := make([]byte, len(superblock))
+	_, err = holder.ReadAt(cached, mdSuperblockOffset)
+	if err != nil {
+		t.Fatalf("buffered read of %s: %v", partitionPath, err)
+	}
+	startText, err := os.ReadFile(filepath.Join("/sys/class/block", partition.Name, "start"))
+	if err != nil {
+		t.Fatalf("read the start sector of %s: %v", partition.Name, err)
+	}
+	startSectors, err := strconv.ParseInt(strings.TrimSpace(string(startText)), 10, 64)
+	if err != nil {
+		t.Fatalf("parse the start sector of %s: %v", partition.Name, err)
+	}
+	writeDirect(t, filepath.Join("/dev", deviceName), startSectors*512+mdSuperblockOffset, superblock)
+	_, err = holder.ReadAt(cached, mdSuperblockOffset)
+	if err != nil {
+		t.Fatalf("buffered read of %s: %v", partitionPath, err)
+	}
+	if !bytes.Equal(cached, make([]byte, len(cached))) || !hasMDSuperblock(t, partitionPath) {
+		t.Fatalf("setup: want a blank cached page over an md superblock on the media of %s", partitionPath)
+	}
+
+	err = goparted.ZeroSuperblock(ctx, partition.Name, partition.ParentName)
+	if err != nil {
+		t.Fatalf("ZeroSuperblock(%s): %v", partition.Name, err)
+	}
+	if hasMDSuperblock(t, partitionPath) {
+		t.Fatalf("ZeroSuperblock(%s) left the md superblock on the media: the wipe read a stale page", partition.Name)
+	}
+}
+
 // TestBlkid_ReportsTypeOnBlankPartition pins that blkid prints PART_ENTRY_TYPE
 // for a freshly created, wiped partition that holds no signature, so the
 // CREATING marker reads back before anything is written to the partition.
@@ -543,6 +630,63 @@ func createTestPartition(ctx context.Context, t *testing.T, deviceName string, s
 	})
 
 	return partition
+}
+
+// readDirect reads the 4 KiB block at offset of devicePath with O_DIRECT,
+// below every page cache.
+func readDirect(t *testing.T, devicePath string, offset int64) []byte {
+	t.Helper()
+
+	block := directBlock()
+	deviceFile, err := os.OpenFile(devicePath, os.O_RDONLY|syscall.O_DIRECT, 0) //nolint:gosec // the test device or one of its partitions
+	if err != nil {
+		t.Fatalf("open %s O_DIRECT: %v", devicePath, err)
+	}
+	defer deviceFile.Close() //nolint:errcheck // read-only
+	_, err = deviceFile.ReadAt(block, offset)
+	if err != nil {
+		t.Fatalf("O_DIRECT read of %s at %d: %v", devicePath, offset, err)
+	}
+
+	return block
+}
+
+// writeDirect writes data, zero-padded to 4 KiB, at offset of devicePath with
+// O_DIRECT, below every page cache.
+func writeDirect(t *testing.T, devicePath string, offset int64, data []byte) {
+	t.Helper()
+
+	block := directBlock()
+	copy(block, data)
+	deviceFile, err := os.OpenFile(devicePath, os.O_WRONLY|syscall.O_DIRECT, 0) //nolint:gosec // the test device or one of its partitions
+	if err != nil {
+		t.Fatalf("open %s O_DIRECT: %v", devicePath, err)
+	}
+	_, err = deviceFile.WriteAt(block, offset)
+	if err != nil {
+		_ = deviceFile.Close()
+		t.Fatalf("O_DIRECT write of %s at %d: %v", devicePath, offset, err)
+	}
+	err = deviceFile.Close()
+	if err != nil {
+		t.Fatalf("close %s: %v", devicePath, err)
+	}
+}
+
+// directBlock returns a zeroed 4 KiB buffer aligned for O_DIRECT.
+func directBlock() []byte {
+	raw := make([]byte, 2*mdSuperblockOffset)
+	shift := mdSuperblockOffset - int(uintptr(unsafe.Pointer(&raw[0]))%mdSuperblockOffset) //nolint:gosec // pointer arithmetic only for alignment
+
+	return raw[shift : shift+mdSuperblockOffset]
+}
+
+// hasMDSuperblock reports whether mdadm --examine, which reads O_DIRECT, finds
+// an md superblock on devicePath.
+func hasMDSuperblock(t *testing.T, devicePath string) bool {
+	t.Helper()
+
+	return exec.CommandContext(t.Context(), "mdadm", "--examine", devicePath).Run() == nil //nolint:gosec // a partition of the test device
 }
 
 // openExclusive opens /dev/<partitionName> O_RDWR|O_EXCL, the zeroing worker's

@@ -558,10 +558,20 @@ func WaitForMDDevice(ctx context.Context, mdDeviceName string) error {
 	return fmt.Errorf("%w: %s", ErrMDDeviceNotFound, mdDeviceName)
 }
 
+// ZeroSuperblock erases every signature on the partition. The partition's own
+// page cache is dropped first: nvmet and md write below it, so a page cached
+// while either held the partition can hide a superblock from wipefs and mdadm.
 func ZeroSuperblock(ctx context.Context, partitionName string, parentName string) error {
-	commandArgs := []string{"wipefs", "--all", filepath.Join("/dev", partitionName)}
+	commandArgs := []string{"blockdev", "--flushbufs", filepath.Join("/dev", partitionName)}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
 	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("blockdev flushbufs failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+
+	commandArgs = []string{"wipefs", "--all", filepath.Join("/dev", partitionName)}
+	cmd = exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // ignore security risk, no user input
+	output, err = cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("wipefs failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
 	}
