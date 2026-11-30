@@ -272,7 +272,12 @@ func mergeMemberBitmap(ctx context.Context, mdDeviceName string, partitionPath s
 	if err != nil {
 		return fmt.Errorf("read the md superblock of %s: %w", partitionPath, err)
 	}
-	if superblock.IsEmpty() || superblock.GetSuperblockSlot() < 0 {
+	if superblock.IsEmpty() {
+		return nil
+	}
+	if superblock.GetSuperblockSlot() < 0 {
+		csilog.LogInfoS(ctx, "the returning partition has no active role and holds no data; nothing to merge", "partition", partitionPath, "mdDevice", mdDeviceName, "role", superblock.Role)
+
 		return nil
 	}
 	partitionBitmap, err := ExamineBitmapExport(ctx, mdDeviceName, partitionPath, false)
@@ -315,10 +320,16 @@ func mergeMemberBitmap(ctx context.Context, mdDeviceName string, partitionPath s
 	}
 	// Another md array's partition: mdadm adds it as a new member, a full copy.
 	if partitionBitmap.UUID != arrayBitmap.UUID {
+		csilog.LogInfoS(ctx, "the returning partition belongs to another md array; nothing to merge",
+			"partition", partitionPath, "mdDevice", mdDeviceName, "partitionBitmapUUID", partitionBitmap.UUID, "arrayBitmapUUID", arrayBitmap.UUID)
+
 		return nil
 	}
 	// md refuses a bitmap catch-up below the events cleared mark: a full copy follows.
 	if superblock.Events < arrayBitmap.EventsCleared {
+		csilog.LogInfoS(ctx, "the returning partition is older than the md array's bitmap; nothing to merge",
+			"partition", partitionPath, "mdDevice", mdDeviceName, "events", superblock.Events, "eventsCleared", arrayBitmap.EventsCleared)
+
 		return nil
 	}
 
@@ -339,6 +350,8 @@ func mergeMemberBitmap(ctx context.Context, mdDeviceName string, partitionPath s
 	}
 	chunks := partitionBitmap.DirtyChunks
 	if len(ranges) == 0 {
+		csilog.LogInfoS(ctx, "the returning partition wrote nothing on its own; nothing to merge", "partition", partitionPath, "mdDevice", mdDeviceName)
+
 		return nil
 	}
 	err = SetBitmapBits(MDAttributePath(mdDeviceName, "bitmap_set_bits"), chunks)

@@ -19,6 +19,7 @@ import (
 
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 const capturedBitmapExport = `   MD_BITMAP_UUID=77777061:61614000:80000000:00000061
@@ -174,7 +175,7 @@ func TestSetBitmapBits_WritesEveryPieceAndCreatesNothing(t *testing.T) {
 
 // mergeFixture fakes the reads mergeMemberBitmap makes: the md array's bitmap
 // type, the partition's superblock, the scan's md array and members, both
-// bitmap exports and the sysfs write.
+// bitmap exports and the sysfs write; it keeps the log messages.
 type mergeFixture struct {
 	bitmapType      string
 	superblock      blkid.MDSuperblock
@@ -189,6 +190,7 @@ type mergeFixture struct {
 	setErr          error
 	written         []string
 	exported        []string
+	logged          []string
 }
 
 func (fixture *mergeFixture) patch(t *testing.T) *gomonkey.Patches {
@@ -235,6 +237,12 @@ func (fixture *mergeFixture) patch(t *testing.T) *gomonkey.Patches {
 
 		return fixture.setErr
 	})
+	patches.ApplyFunc(csilog.LogInfoS, func(_ context.Context, message string, _ ...any) {
+		fixture.logged = append(fixture.logged, message)
+	})
+	patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, message string, _ ...any) {
+		fixture.logged = append(fixture.logged, message)
+	})
 
 	return patches
 }
@@ -259,12 +267,20 @@ func TestMergeMemberBitmap(t *testing.T) {
 	partitionRead := "/dev/nvme5n1 force=false"
 	memberRead := "/dev/nvme1n1p3 force=true"
 	written := "/sys/class/block/md127/md/bitmap_set_bits: 2 5-6"
+	// A re-add that merges nothing says why, so its log tells the case apart.
+	noRole := "the returning partition has no active role and holds no data; nothing to merge"
+	lockless := "md array has a lockless bitmap; the returning partition's own writes are not merged"
+	otherOwner := "the returning partition belongs to another md array; nothing to merge"
+	belowCleared := "the returning partition is older than the md array's bitmap; nothing to merge"
+	clean := "the returning partition wrote nothing on its own; nothing to merge"
+	merged := "merged the returning partition's bitmap into the md array"
 	cases := []struct {
 		name         string
 		fixture      mergeFixture
 		wantErr      bool
 		wantWritten  []string
 		wantExported []string
+		wantLogged   []string
 	}{
 		{
 			name:    "a blank partition has nothing to merge",
@@ -275,12 +291,14 @@ func TestMergeMemberBitmap(t *testing.T) {
 			fixture: mergeFixture{superblock: blkid.MDSuperblock{Events: 0, Role: "Active device 0"}, members: inSync, remote: remote},
 		},
 		{
-			name:    "a spare role holds no data and has nothing to merge",
-			fixture: mergeFixture{superblock: blkid.MDSuperblock{Events: 5, Role: "spare"}, members: inSync, remote: remote},
+			name:       "a spare role holds no data and has nothing to merge",
+			fixture:    mergeFixture{superblock: blkid.MDSuperblock{Events: 5, Role: "spare"}, members: inSync, remote: remote},
+			wantLogged: []string{noRole},
 		},
 		{
-			name:    "an md array with a lockless bitmap is not merged",
-			fixture: mergeFixture{bitmapType: "none bitmap [llbitmap]", superblock: ran, members: inSync, remote: remote},
+			name:       "an md array with a lockless bitmap is not merged",
+			fixture:    mergeFixture{bitmapType: "none bitmap [llbitmap]", superblock: ran, members: inSync, remote: remote},
+			wantLogged: []string{lockless},
 		},
 		{
 			name:    "an unreadable superblock refuses",
@@ -309,6 +327,7 @@ func TestMergeMemberBitmap(t *testing.T) {
 			name:         "an md array with only a remote in-sync member is read there",
 			fixture:      mergeFixture{superblock: ran, members: map[string]string{"nvme10n1": "in_sync"}, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("")},
 			wantExported: []string{partitionRead, "/dev/nvme10n1 force=true"},
+			wantLogged:   []string{clean},
 		},
 		{
 			name:         "an unreadable md array bitmap refuses",
@@ -326,16 +345,19 @@ func TestMergeMemberBitmap(t *testing.T) {
 			name:         "another md array's partition has nothing to merge",
 			fixture:      mergeFixture{superblock: ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: otherArray},
 			wantExported: []string{partitionRead, memberRead},
+			wantLogged:   []string{otherOwner},
 		},
 		{
 			name:         "a partition below the events cleared mark has nothing to merge",
 			fixture:      mergeFixture{superblock: ran, members: inSync, remote: remote, arrayExport: clearedPast, partitionExport: bitmap("2")},
 			wantExported: []string{partitionRead, memberRead},
+			wantLogged:   []string{belowCleared},
 		},
 		{
 			name:         "a clean partition bitmap writes nothing",
 			fixture:      mergeFixture{superblock: ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("")},
 			wantExported: []string{partitionRead, memberRead},
+			wantLogged:   []string{clean},
 		},
 		{
 			name:         "a partition bitmap of another chunk size refuses",
@@ -360,6 +382,7 @@ func TestMergeMemberBitmap(t *testing.T) {
 			fixture:      mergeFixture{superblock: ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("2 5-6"), readBack: bitmap("0 2 5-7")},
 			wantWritten:  []string{written},
 			wantExported: []string{partitionRead, memberRead, memberRead},
+			wantLogged:   []string{merged},
 		},
 		{
 			name:         "a failed write refuses",
@@ -398,6 +421,9 @@ func TestMergeMemberBitmap(t *testing.T) {
 			}
 			if !slices.Equal(fixture.exported, testCase.wantExported) {
 				t.Errorf("exported %q, want %q", fixture.exported, testCase.wantExported)
+			}
+			if !slices.Equal(fixture.logged, testCase.wantLogged) {
+				t.Errorf("logged %q, want %q", fixture.logged, testCase.wantLogged)
 			}
 		})
 	}
