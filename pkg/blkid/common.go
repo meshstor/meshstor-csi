@@ -47,6 +47,10 @@ const (
 var examineTimeout = 5 * time.Second
 
 // DeviceInfo contains information about a block device.
+//
+// MDUUID of a partition or remote namespace comes from blkid's buffered read. nvmet and md write below the page cache,
+// which stays while either keeps the device open (nvmet is not in Holders), so MDUUID can lag: "" or the device's earlier
+// UUID, which for a MeshStor partition is its own volume's, never another array's. ExamineMDSuperblock reads O_DIRECT.
 type DeviceInfo struct {
 	Name                   string
 	DeviceType             string
