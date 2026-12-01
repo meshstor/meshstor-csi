@@ -288,3 +288,109 @@ func TestCollectPartitionsForExporting_KeepsWhatServesTheOwnerWhenARescanFails(t
 		t.Fatalf("%d scans, exported namespaces = %v; want 2 scans and only %s", scans, exported, servedPath)
 	}
 }
+
+// TestExport_QuarantinedIsNotExportedAndPruned: a quarantined partition with a
+// record and no entry stays on disk but leaves the export set, and the prune
+// removes the export that still serves the owner, before and after the owner
+// asks this node for the new copy at the freed key.
+//
+//nolint:paralleltest,funlen,gocognit // gomonkey patches package-level functions; one table of the export pass
+func TestExport_QuarantinedIsNotExportedAndPruned(t *testing.T) {
+	const quarantinedUUID = "33333301-bbbb-44a4-9b2a-07d927c803a7"
+	tests := []struct {
+		name        string
+		thisNodeNew []meshstorv1.MeshStorVolumePartition
+		wantCarves  int
+	}{
+		{name: "no entry on this node"},
+		{name: "the new copy is requested", wantCarves: 1, thisNodeNew: []meshstorv1.MeshStorVolumePartition{
+			{NodeID: servedExporter, NVMEoFNamespaceID: servedNamespaceID, State: k8s.StateRequested},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			savedRoot := nvmeof.TargetRootPath
+			nvmeof.TargetRootPath = t.TempDir()
+			t.Cleanup(func() { nvmeof.TargetRootPath = savedRoot })
+			namespacePath := nvmeof.PartitionNamespacePath(
+				nvmeof.Partition{RemoteNodeID: servedOwner, NVMEoFNamespaceID: servedNamespaceID, NVMEoFTransport: network.TransportTCP}, servedExporter)
+			writeExportedNamespace(t, namespacePath, quarantinedUUID, "1")
+
+			volumeCR := meshstorv1.MeshStorVolume{}
+			volumeCR.Name = servedVolume
+			volumeCR.Spec.ReplicaCount = 2
+			volumeCR.Spec.StripeWidth = 1
+			volumeCR.Status.NodeName = servedOwner
+			volumeCR.Status.Partitions = append([]meshstorv1.MeshStorVolumePartition{
+				{NodeID: servedOwner, NVMEoFNamespaceID: 3, PartitionUUID: "33333301-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced},
+			}, tt.thisNodeNew...)
+			volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{
+				{NodeID: servedExporter, PartitionUUID: quarantinedUUID, State: k8s.StateSplitBrain},
+			}
+			volumeCRs := []meshstorv1.MeshStorVolume{volumeCR}
+			nodes := map[string]nodeinfo.NodeInfo{
+				servedExporter: {NodeID: servedExporter, TCPAddresses: "10.0.0.1/24"},
+				servedOwner:    {NodeID: servedOwner, TCPAddresses: "10.0.0.2/24"},
+			}
+
+			exportable := collectExportableUUIDs(volumeCR.Status.Partitions, servedExporter)
+			if exportable[quarantinedUUID] {
+				t.Fatalf("exportable UUIDs %v, want the quarantined partition left out", exportable)
+			}
+
+			var carved [][]blkid.DeviceInfo
+			var recorded []string
+			patches := gomonkey.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+				func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+					return []blkid.DeviceInfo{{Name: "nvme1n1p3", DeviceType: blkid.TypePartition, PartitionUUID: quarantinedUUID}}, nil
+				})
+			patches.ApplyFunc(volume.CreateLocalPartitions,
+				func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, partitions []blkid.DeviceInfo) ([]blkid.DeviceInfo, error) {
+					carved = append(carved, slices.Clone(partitions))
+
+					return nil, nil
+				})
+			patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
+				func(_ *k8s.Client, _ context.Context, current *meshstorv1.MeshStorVolume, _ string, partitionUUID string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+					recorded = append(recorded, partitionUUID)
+
+					return current, nil
+				})
+			t.Cleanup(patches.Reset)
+			patchExportConfiguration(t)
+
+			ctx := context.Background()
+			locks := &volumelock.Map{}
+			keys := nvmeof.AuthenticationKeys{HostKey: "DHHC-1:00:host-key-of-the-tick:", ControllerKey: "DHHC-1:00:controller-key-of-the-tick:"}
+			partitions := CollectPartitionsForExporting(ctx, &k8s.Client{}, servedExporter, locks, volumeCRs, nodes)
+			if len(recorded) != 0 {
+				t.Fatalf("recorded %v, want the quarantined partition never adopted as the new copy", recorded)
+			}
+			for _, partition := range partitions {
+				if partition.PartitionUUID == quarantinedUUID {
+					t.Fatalf("export list %+v holds the quarantined partition", partitions)
+				}
+			}
+			if len(carved) != tt.wantCarves {
+				t.Fatalf("%d carves, want %d", len(carved), tt.wantCarves)
+			}
+			for _, handed := range carved {
+				if slices.ContainsFunc(handed, func(partition blkid.DeviceInfo) bool { return partition.PartitionUUID == quarantinedUUID }) {
+					t.Fatalf("the carve was handed %+v, want the quarantined partition left out", handed)
+				}
+			}
+			err := volume.ExportPartitions(ctx, partitions, nodes[servedExporter], volumeCRs, locks, keys)
+			if err != nil {
+				t.Fatalf("ExportPartitions() error = %v", err)
+			}
+
+			exported, err := filepath.Glob(filepath.Join(nvmeof.TargetRootPath, "subsystems", "*", "namespaces", "*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(exported) != 0 {
+				t.Fatalf("exported namespaces = %v, want the quarantined partition's export pruned", exported)
+			}
+		})
+	}
+}

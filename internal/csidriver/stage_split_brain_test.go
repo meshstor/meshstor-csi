@@ -5,6 +5,7 @@ package csidriver //nolint:testpackage // it tests internal functions
 
 import (
 	"context"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/agiledragon/gomonkey/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
@@ -21,6 +23,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 const stageNewLocalUUID = "77777701-cccc-44a4-9b2a-07d927c803a7"
@@ -109,6 +112,7 @@ func assertDeferred(t *testing.T, calls *stageSplitBrainCalls, err error) {
 //
 //nolint:paralleltest // gomonkey patches process-global state
 func TestNodeStage_HeldLocalPartitionDefersTheStage(t *testing.T) {
+	pinStageUUIDPrefixes(t)
 	calls := patchStageSplitBrain(t, stageSplitBrainCR())
 	server := &nodeServer{k8sClient: &k8s.Client{}, nodeID: stageNodeID}
 
@@ -132,6 +136,7 @@ func TestNodeStage_HeldLocalPartitionDefersTheStage(t *testing.T) {
 //
 //nolint:paralleltest // gomonkey patches process-global state
 func TestNodeStage_QuarantinedOwnCopyIsReplacedOnTheRetry(t *testing.T) {
+	pinStageUUIDPrefixes(t)
 	moved := stageSplitBrainCR()
 	moved.Status.Partitions = slices.DeleteFunc(moved.Status.Partitions, func(entry meshstorv1.MeshStorVolumePartition) bool {
 		return entry.PartitionUUID == stagePartUUID
@@ -178,6 +183,7 @@ func TestNodeStage_QuarantinedOwnCopyIsReplacedOnTheRetry(t *testing.T) {
 //
 //nolint:paralleltest,funlen // gomonkey patches process-global state; one linear fixture of the restage
 func TestNodeStage_RestageOfReplicaCount1KeepsItsCopy(t *testing.T) {
+	pinStageUUIDPrefixes(t)
 	volumeCR := stageZeroingCR(stageLocalSlot(stagePartUUID, 1, k8s.StateSynced))
 	volumeCR.Spec.ReplicaCount = 1
 	volumeCR.Spec.FormattedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
@@ -254,4 +260,86 @@ func TestNodeStage_RestageOfReplicaCount1KeepsItsCopy(t *testing.T) {
 	if len(added) != 1 || !slices.Equal(partitionUUIDs(added[0]), []string{stagePartUUID}) {
 		t.Fatalf("added = %v, want the copy offered to the add", added)
 	}
+}
+
+// This node holds only the quarantined u2 (stagePartUUID, YY 01) on disk, and the
+// msvol has no entry for this node. The scan drops u2 without calling it stale, so
+// the Stage does not defer: it assembles on the remote copy and carves the column's
+// new copy, on the same drive and with a UUID other than u2's (the first draw rebuilds u2's).
+//
+//nolint:paralleltest,funlen // gomonkey patches process-global state; one linear fixture of the Stage
+func TestNodeStage_CarvesBesideQuarantined(t *testing.T) {
+	pinStageUUIDPrefixes(t)
+	volumeCR := stageZeroingCR(stageRemoteSlot(2, k8s.StateSynced, time.Hour))
+	volumeCR.Spec.FormattedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: stageNodeID, PartitionUUID: stagePartUUID, State: k8s.StateSplitBrain},
+	}
+	quarantined := stageLocalPartition("nvme0n1p1", stagePartUUID, stageLinuxRAIDType)
+	quarantined.ParentName = "nvme0n1"
+	_, zeroingCalls := patchStageZeroing(t, []*meshstorv1.MeshStorVolume{volumeCR}, []blkid.DeviceInfo{quarantined})
+	assembled, added := patchStageRemoteCopies(t, zeroingCalls, volumeCR)
+	var created []blkid.DeviceInfo
+
+	patches := gomonkey.ApplyFunc(nodeinfo.ListNodes,
+		func(_ context.Context, _ *k8s.Client, _ string) (map[string]nodeinfo.NodeInfo, error) {
+			return map[string]nodeinfo.NodeInfo{
+				stageNodeID: {
+					NodeID: stageNodeID, Ready: true,
+					PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1"}}},
+				},
+				stageRemoteNodeID: {NodeID: stageRemoteNodeID, Ready: true},
+			}, nil
+		})
+	draws := []uint32{0xaaaa, 0xcccc}
+	patches.ApplyFunc(rand.Uint32, func() uint32 {
+		draw := draws[0]
+		draws = draws[min(1, len(draws)-1):]
+
+		return draw
+	})
+	patches.ApplyFunc(goparted.CreatePartition,
+		func(_ context.Context, deviceName string, partitionUUID string, _ string, sizeBytes uint64) (*blkid.DeviceInfo, error) {
+			partition := blkid.DeviceInfo{
+				Name: deviceName + "p2", ParentName: deviceName, DeviceType: blkid.TypePartition,
+				PartitionUUID: partitionUUID, PartitionType: blkid.CreatingPartitionType, Size: sizeBytes,
+			}
+			created = append(created, partition)
+
+			return &partition, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	server := &nodeServer{k8sClient: &k8s.Client{}, nodeID: stageNodeID}
+	_, err := server.NodeStageVolume(context.Background(), stageZeroingRequest(t, "1"))
+	if err != nil {
+		t.Fatalf("stage failed: %v, want no deferral on the quarantined u2", err)
+	}
+	if len(*assembled) != 1 || len((*assembled)[0]) != 0 {
+		t.Fatalf("assembled with local partitions %v, want the md array assembled on the remote copy alone", *assembled)
+	}
+	yy, decoded := volumeid.PartitionUUIDSeq(stageNewLocalUUID)
+	if len(created) != 1 || created[0].PartitionUUID != stageNewLocalUUID || !decoded || yy != 1 || created[0].ParentName != "nvme0n1" {
+		t.Fatalf("created %+v, want one partition %s in column 01 on nvme0n1", created, stageNewLocalUUID)
+	}
+	for _, handed := range slices.Concat(zeroingCalls.zeroed, zeroingCalls.recorded, *added) {
+		if slices.Contains(partitionUUIDs(handed), stagePartUUID) {
+			t.Fatalf("a later step was handed %v, want u2 left out", partitionUUIDs(handed))
+		}
+	}
+	if len(zeroingCalls.recorded) != 1 || !slices.Equal(partitionUUIDs(zeroingCalls.recorded[0]), []string{stageNewLocalUUID}) {
+		t.Fatalf("RequestVolumePartitions got %v, want only the new copy %s", zeroingCalls.recorded, stageNewLocalUUID)
+	}
+}
+
+// pinStageUUIDPrefixes sets the default UUID families these tests hard-code;
+// the root-only sanity test leaves its own prefixes set.
+func pinStageUUIDPrefixes(t *testing.T) {
+	t.Helper()
+	previous := [3]string{volumeid.PartitionPrefix, volumeid.MDPrefix, volumeid.FSPrefix}
+	t.Cleanup(func() {
+		volumeid.PartitionPrefix, volumeid.MDPrefix, volumeid.FSPrefix = previous[0], previous[1], previous[2]
+	})
+	volumeid.PartitionPrefix, volumeid.MDPrefix, volumeid.FSPrefix = "777777", "77777801-", "77777901-"
 }

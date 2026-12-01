@@ -1436,3 +1436,37 @@ func TestRequestMissingPartitions_MarkingRetryDuringReplaceKeepsCopiesWhole(t *t
 		t.Errorf("expected only node-d's data-bearing member marked, got %v", rec.marked)
 	}
 }
+
+// A node whose only trace of the volume is a quarantine record holds no counted
+// copy and no entry, so the owner asks it for a new copy at the freed key.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_HoldingNodeGetsNewCopy(t *testing.T) {
+	const holdingNode = "node-b"
+	volumeCR := pendingVolume(1, fullCopy(testNodeA, "aaaa", 1)...)
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: holdingNode, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", State: k8s.StateSplitBrain},
+	}
+	k8sClient := &k8s.Client{}
+	rec := recordRequestWrites(t, k8sClient, holdingNode)
+	nodes := map[string]nodeinfo.NodeInfo{
+		testNodeA:   {NodeID: testNodeA, Ready: true},
+		holdingNode: {NodeID: holdingNode, Ready: true},
+	}
+
+	err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []meshstorv1.MeshStorVolumePartition{{NodeID: holdingNode, NVMEoFNamespaceID: 1, State: k8s.StateRequested}}
+	if len(rec.applied) != 1 || rec.applied[0].UpdatedAt == nil {
+		t.Fatalf("applied %+v, want one stamped request on %s", rec.applied, holdingNode)
+	}
+	rec.applied[0].UpdatedAt = nil
+	if !reflect.DeepEqual(rec.applied, want) {
+		t.Fatalf("applied %+v, want %+v", rec.applied, want)
+	}
+	if len(rec.marked) != 0 {
+		t.Fatalf("marked %v, want nothing: no counted copy is doomed", rec.marked)
+	}
+}
