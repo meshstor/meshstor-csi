@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -226,6 +227,35 @@ func TestGateExcludesDeletingCandidates(t *testing.T) {
 	}
 	if *examined != 0 {
 		t.Fatalf("examined = %d, want 0: an excluded candidate is not probed", *examined)
+	}
+}
+
+// A candidate whose UUID is any record's is dropped from the witness set and
+// the argv: the gate has no holder node, and a false match only drops a
+// candidate. Without the record, a candidate with no entry stays (a pin).
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestEvaluateFreshnessGate_DropsQuarantinedCandidate(t *testing.T) {
+	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: activeMember(1, 1), uuidB: activeMember(1, 1)})
+	volumeCR := gateVolumeCR(4, 0)
+	volumeCR.Status.Partitions = volumeCR.Status.Partitions[:1] // entry A only: B has no entry
+	candidates := []blkid.DeviceInfo{candidateWithUUID(uuidA), candidateWithUUID(uuidB)}
+
+	eligible, err := evaluateFreshnessGate(context.Background(), volumeCR, candidates)
+	if err != nil {
+		t.Fatalf("without a record: %v", err)
+	}
+	if !slices.Equal(partitionUUIDsOf(eligible), []string{uuidA, uuidB}) {
+		t.Fatalf("without a record: eligible = %v, want [A B]", partitionUUIDsOf(eligible))
+	}
+
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{quarantineRecord("node-other", uuidB)}
+	eligible, err = evaluateFreshnessGate(context.Background(), volumeCR, candidates)
+	if err != nil {
+		t.Fatalf("with a record: %v", err)
+	}
+	if !slices.Equal(partitionUUIDsOf(eligible), []string{uuidA}) {
+		t.Fatalf("with a record: eligible = %v, want [A]", partitionUUIDsOf(eligible))
 	}
 }
 

@@ -18,6 +18,8 @@ var (
 	ErrInvalidVolumeID     = errors.New("invalid volume ID")
 	ErrDeviceNotFound      = errors.New("failed to find device by UUID")
 	ErrNoFreePartitionSlot = errors.New("no free partition slot index")
+	// ErrPartitionIdentityTaken: every draw rebuilt a UUID the caller must avoid.
+	ErrPartitionIdentityTaken = errors.New("partition identity taken")
 )
 
 //nolint:gochecknoglobals // constants, kept as vars for test overrides
@@ -32,6 +34,9 @@ var (
 const (
 	minPartitionSeq = 1
 	maxPartitionSeq = 99
+	// maxIdentityDraws bounds the redraws of XXXX: a volume holds few quarantined
+	// partitions, so 16 taken draws in a row mean a broken random source.
+	maxIdentityDraws = 16
 )
 
 // IsValidVolumeID checks if volumeID matches Kubernetes PV naming produced by the provisioner:
@@ -56,32 +61,35 @@ func GetFilesystemUUID(volumeID string) string {
 }
 
 // buildPartitionIdentity builds the partition UUID and GPT label for per-node
-// slot index yy, sharing one freshly generated random XXXX. Returns ("", "")
-// if volumeID is invalid or yy is outside [1,99].
+// slot index yy, sharing one freshly generated random XXXX. The callers check
+// volumeID and yy. XXXX is drawn again while the UUID is in avoidUUIDs: on a
+// same-drive collision goparted's ensurePartitionVisible takes the first
+// partition with that UUID and wipes the quarantined copy's md superblock.
 //
 //	UUID:  <PartitionPrefix><YY>-<XXXX>-<volumeID[18:40]>
 //	Label: meshstor-<YY>-<XXXX>-<volumeID[0:17]>
-func buildPartitionIdentity(volumeID string, yy int) (string, string) {
-	if !IsValidVolumeID(volumeID) {
-		return "", ""
+func buildPartitionIdentity(volumeID string, yy int, avoidUUIDs map[string]bool) (string, string, error) {
+	for range maxIdentityDraws {
+		randomHexSegment := fmt.Sprintf("%04x", rand.Uint32()&0xffff) //nolint:gosec,mnd // no safe random needed here
+
+		uuid := fmt.Sprintf("%s%02d-%s-%s", PartitionPrefix, yy, randomHexSegment, GetVolumeIDSuffix(volumeID, 18, 40)) //nolint:mnd // 18,40 per scheme
+		if avoidUUIDs[uuid] {
+			continue
+		}
+		label := fmt.Sprintf("meshstor-%02d-%s-%s", yy, randomHexSegment, GetVolumeIDSuffix(volumeID, 0, 17)) //nolint:mnd // 0,17 per scheme
+
+		return uuid, label, nil
 	}
-	if yy < minPartitionSeq || yy > maxPartitionSeq {
-		return "", ""
-	}
 
-	randomHexSegment := fmt.Sprintf("%04x", rand.Uint32()&0xffff) //nolint:gosec,mnd // no safe random needed here
-
-	uuid := fmt.Sprintf("%s%02d-%s-%s", PartitionPrefix, yy, randomHexSegment, GetVolumeIDSuffix(volumeID, 18, 40)) //nolint:mnd // 18,40 per scheme
-	label := fmt.Sprintf("meshstor-%02d-%s-%s", yy, randomHexSegment, GetVolumeIDSuffix(volumeID, 0, 17))           //nolint:mnd // 0,17 per scheme
-
-	return uuid, label
+	return "", "", fmt.Errorf("%w: %d draws for slot %02d of %s", ErrPartitionIdentityTaken, maxIdentityDraws, yy, volumeID)
 }
 
 // NewPartitionIdentity returns the UUID + label for a freshly created local
 // partition, choosing the minimal-unused per-node slot index by scanning the YY
-// of existing local partitions (gap-fill from 1). Errors on invalid volumeID or
-// when no free slot index <= 99 remains.
-func NewPartitionIdentity(volumeID string, existing []blkid.DeviceInfo) (string, string, error) {
+// of existing local partitions (gap-fill from 1) and avoiding avoidUUIDs. Errors
+// on invalid volumeID, when no free slot index <= 99 remains, or with
+// ErrPartitionIdentityTaken.
+func NewPartitionIdentity(volumeID string, existing []blkid.DeviceInfo, avoidUUIDs map[string]bool) (string, string, error) {
 	if !IsValidVolumeID(volumeID) {
 		return "", "", fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
 	}
@@ -102,15 +110,14 @@ func NewPartitionIdentity(volumeID string, existing []blkid.DeviceInfo) (string,
 		return "", "", fmt.Errorf("%w for %s", ErrNoFreePartitionSlot, volumeID)
 	}
 
-	uuid, label := buildPartitionIdentity(volumeID, yy)
-
-	return uuid, label, nil
+	return buildPartitionIdentity(volumeID, yy, avoidUUIDs)
 }
 
 // NewReplacementPartitionIdentity returns the UUID + label for a same-node
 // expansion replacement that must preserve the superseded member's slot index
-// yy (with a fresh XXXX). Errors on invalid volumeID or yy outside [1,99].
-func NewReplacementPartitionIdentity(volumeID string, yy int) (string, string, error) {
+// yy (with a fresh XXXX, avoiding avoidUUIDs). Errors on invalid volumeID, yy
+// outside [1,99], or with ErrPartitionIdentityTaken.
+func NewReplacementPartitionIdentity(volumeID string, yy int, avoidUUIDs map[string]bool) (string, string, error) {
 	if !IsValidVolumeID(volumeID) {
 		return "", "", fmt.Errorf("%w: %s", ErrInvalidVolumeID, volumeID)
 	}
@@ -118,9 +125,7 @@ func NewReplacementPartitionIdentity(volumeID string, yy int) (string, string, e
 		return "", "", fmt.Errorf("%w: slot index %d out of range", ErrInvalidVolumeID, yy)
 	}
 
-	uuid, label := buildPartitionIdentity(volumeID, yy)
-
-	return uuid, label, nil
+	return buildPartitionIdentity(volumeID, yy, avoidUUIDs)
 }
 
 // ParseLabelVolumePrefix extracts the 17-char volume-ID prefix

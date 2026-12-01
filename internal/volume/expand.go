@@ -326,7 +326,7 @@ func createExpansionPartition(
 
 	devicesToTry := append(preferredDevices, otherDevices...) //nolint:gocritic // intentional append to new slice
 
-	newPartitions, err := createPartitionsOnDevices(ctx, volumeCR.Name, localNode.NodeID, devicesToTry, targetSize, existingPartitions, 1, true, oldYY)
+	newPartitions, err := createPartitionsOnDevices(ctx, volumeCR.Name, localNode.NodeID, devicesToTry, targetSize, existingPartitions, 1, true, oldYY, volumeCR.Status.QuarantinedPartitions)
 	if err != nil {
 		return nil, err
 	}

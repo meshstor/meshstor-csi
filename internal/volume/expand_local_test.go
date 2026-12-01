@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -1183,5 +1184,69 @@ func TestExpandLocalPartitions_AllowsAddOnHealthyRC1(t *testing.T) { //nolint:pa
 	}
 	if replaceCalled {
 		t.Fatal("ReplaceMember must NOT follow the add on a healthy rc=1 array: the spare already holds the pad's slot")
+	}
+}
+
+// TestExpandLocalPartitions_IgnoresQuarantined pins existing behaviour: only md
+// members are grown or replaced, so the quarantined u1 beside u3 (both column 1)
+// is never touched.
+func TestExpandLocalPartitions_IgnoresQuarantined(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	const quarantineU4 = "77777702-4444-44a4-9b2a-07d927c803a7"
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = quarantineVolume
+	volumeCR.Spec.ReplicaCount = 1
+	volumeCR.Spec.StripeWidth = 2
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{quarantineRecord(quarantineNode, quarantineU1)}
+
+	u4 := quarantinePartition("nvme1n1p1", quarantineU4)
+	u4.ParentName = "nvme1n1"
+	scan := []blkid.DeviceInfo{quarantinePartition("nvme0n1p1", quarantineU1), quarantinePartition("nvme0n1p2", quarantineU3), u4}
+	for index := range scan {
+		scan[index].Size = 1 << 30
+	}
+
+	var grown []string
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) { return scan, nil })
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{
+				Name:      "md0",
+				MDMembers: map[string]string{"nvme0n1p2": "in_sync", "nvme1n1p1": "in_sync"},
+			}, nil
+		})
+	patches.ApplyFunc(deviceInfoByName,
+		func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+			return map[string]blkid.DeviceInfo{
+				"nvme0n1p2": {Name: "nvme0n1p2", MDState: "in_sync", Slot: 0, Column: 1},
+				"nvme1n1p1": {Name: "nvme1n1p1", MDState: "in_sync", Slot: 2, Column: 2},
+			}, nil
+		})
+	patches.ApplyFunc(goparted.GrowPartition,
+		func(_ context.Context, _ string, partitionUUID string, _ uint64) error {
+			grown = append(grown, partitionUUID)
+
+			return nil
+		})
+	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+	patches.ApplyFunc((*k8s.Client).UpdatePartitionSize,
+		func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ int64) error {
+			return nil
+		})
+	patches.ApplyFunc(findOrStageExpansionSpare,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			t.Fatal("no member needs a spare: each grows in place")
+
+			return nil, errNoFreeSpaceForExpansion
+		})
+	t.Cleanup(patches.Reset)
+
+	err := ExpandLocalPartitions(context.Background(), &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: quarantineNode}, 2<<30)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Equal(grown, []string{quarantineU3, quarantineU4}) {
+		t.Fatalf("grown = %v, want [u3 u4]: the quarantined u1 is never grown", grown)
 	}
 }

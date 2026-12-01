@@ -322,6 +322,52 @@ func TestCountCSIPartitionsByLocality_LockedDoesNotOverrideCRMatch(t *testing.T)
 	}
 }
 
+// TestCountCSIPartitionsByLocality_RecordIsNotUnknown: a local partition that
+// only a quarantine record claims belongs to its volume. Counted as unknown, it
+// would read as an orphan and stop the e2e suite from starting.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestCountCSIPartitionsByLocality_RecordIsNotUnknown(t *testing.T) {
+	const (
+		thisNode        = "node-a"
+		ownerNode       = "node-b"
+		quarantinedUUID = "77777701-1111-44a4-9b2a-07d927c803a7"
+		orphanMessage   = "found partition without corresponding MeshStorVolume CR"
+	)
+	volumeResources := []meshstorv1.MeshStorVolume{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				NodeName:   ownerNode,
+				Partitions: []meshstorv1.MeshStorVolumePartition{{NodeID: ownerNode, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7"}},
+				QuarantinedPartitions: []meshstorv1.MeshStorVolumePartition{
+					{NodeID: thisNode, PartitionUUID: quarantinedUUID, State: "SplitBrain"},
+				},
+			},
+		},
+	}
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "device1p1", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: quarantinedUUID},
+	})
+	var orphanLogs int
+	patches := gomonkey.ApplyFunc(csilog.LogInfoS, func(_ context.Context, message string, _ ...any) {
+		if message == orphanMessage {
+			orphanLogs++
+		}
+	})
+	t.Cleanup(patches.Reset)
+
+	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, nil)
+	if local != 0 || remote != 1 || unknown != 0 {
+		t.Fatalf("countCSIPartitionsByLocality = (local=%d remote=%d unknown=%d), want (0, 1, 0)", local, remote, unknown)
+	}
+	LogOrphanPartitions(ctx, thisNode, "device1", volumeResources)
+	if orphanLogs != 0 {
+		t.Fatalf("logged %d orphan(s), want none: a record claims the partition", orphanLogs)
+	}
+}
+
 //nolint:paralleltest // gomonkey patches are process-global
 func TestGetSelectedBlockDevicesWithStatus_TolerateNoGPT(t *testing.T) {
 	patches := gomonkey.NewPatches()

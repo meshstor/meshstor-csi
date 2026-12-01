@@ -4,9 +4,13 @@
 package volumeid_test
 
 import (
+	"errors"
+	"math/rand/v2"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/agiledragon/gomonkey/v2"
 
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
@@ -94,7 +98,7 @@ func TestNewPartitionIdentity(t *testing.T) {
 
 	t.Run("first_partition_yy_01", func(t *testing.T) {
 		t.Parallel()
-		uuid, label, err := volumeid.NewPartitionIdentity(vid, nil)
+		uuid, label, err := volumeid.NewPartitionIdentity(vid, nil, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -131,7 +135,7 @@ func TestNewPartitionIdentity(t *testing.T) {
 			{PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
 			{PartitionUUID: "77777703-bbbb-44a4-9b2a-07d927c803a7"},
 		}
-		uuid, _, err := volumeid.NewPartitionIdentity(vid, existing)
+		uuid, _, err := volumeid.NewPartitionIdentity(vid, existing, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -142,11 +146,73 @@ func TestNewPartitionIdentity(t *testing.T) {
 
 	t.Run("invalid_volume_id", func(t *testing.T) {
 		t.Parallel()
-		_, _, err := volumeid.NewPartitionIdentity("pvc-invalid", nil)
+		_, _, err := volumeid.NewPartitionIdentity("pvc-invalid", nil, nil)
 		if err == nil {
 			t.Fatal("want error for invalid volume ID")
 		}
 	})
+}
+
+// patchRandomDraws makes rand.Uint32 return draws in order, repeating the last
+// one, and counts the calls.
+func patchRandomDraws(t *testing.T, draws ...uint32) *int {
+	t.Helper()
+	calls := 0
+	patches := gomonkey.ApplyFunc(rand.Uint32, func() uint32 {
+		draw := draws[min(calls, len(draws)-1)]
+		calls++
+
+		return draw
+	})
+	t.Cleanup(patches.Reset)
+
+	return &calls
+}
+
+// The first draw rebuilds u1, a quarantined partition of the same column on
+// this node: the creator draws again and keeps the YY.
+//
+//nolint:paralleltest // gomonkey patches rand.Uint32 process-wide
+func TestNewPartitionIdentity_AvoidsTakenUUID(t *testing.T) {
+	const vid = "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
+	const quarantinedUUID = "77777701-1111-44a4-9b2a-07d927c803a7"
+	patchRandomDraws(t, 0x1111, 0x2222, 0x1111, 0x2222)
+
+	uuid, label, err := volumeid.NewPartitionIdentity(vid, nil, map[string]bool{quarantinedUUID: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if uuid != "77777701-2222-44a4-9b2a-07d927c803a7" || label != "meshstor-01-2222-pvc-00b37c01-6223" {
+		t.Fatalf("got (%q, %q), want the second draw in column 01", uuid, label)
+	}
+
+	uuid, label, err = volumeid.NewReplacementPartitionIdentity(vid, 1, map[string]bool{quarantinedUUID: true})
+	if err != nil {
+		t.Fatalf("replacement: unexpected error: %v", err)
+	}
+	if uuid != "77777701-2222-44a4-9b2a-07d927c803a7" || label != "meshstor-01-2222-pvc-00b37c01-6223" {
+		t.Fatalf("replacement: got (%q, %q), want the second draw in column 01", uuid, label)
+	}
+}
+
+// A creator that keeps rebuilding a taken UUID gives up after 16 draws.
+//
+//nolint:paralleltest // gomonkey patches rand.Uint32 process-wide
+func TestNewPartitionIdentity_GivesUpAfter16Draws(t *testing.T) {
+	const vid = "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
+	const quarantinedUUID = "77777701-1111-44a4-9b2a-07d927c803a7"
+	calls := patchRandomDraws(t, 0x1111)
+
+	uuid, label, err := volumeid.NewPartitionIdentity(vid, nil, map[string]bool{quarantinedUUID: true})
+	if !errors.Is(err, volumeid.ErrPartitionIdentityTaken) {
+		t.Fatalf("err = %v, want ErrPartitionIdentityTaken", err)
+	}
+	if uuid != "" || label != "" {
+		t.Fatalf("got (%q, %q), want no identity", uuid, label)
+	}
+	if *calls != 16 {
+		t.Fatalf("draws = %d, want 16", *calls)
+	}
 }
 
 func TestNewReplacementPartitionIdentity(t *testing.T) {
@@ -156,7 +222,7 @@ func TestNewReplacementPartitionIdentity(t *testing.T) {
 
 	t.Run("pins_yy", func(t *testing.T) {
 		t.Parallel()
-		uuid, label, err := volumeid.NewReplacementPartitionIdentity(vid, 7)
+		uuid, label, err := volumeid.NewReplacementPartitionIdentity(vid, 7, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -171,7 +237,7 @@ func TestNewReplacementPartitionIdentity(t *testing.T) {
 	t.Run("rejects_out_of_range", func(t *testing.T) {
 		t.Parallel()
 		for _, yy := range []int{0, 100} {
-			_, _, err := volumeid.NewReplacementPartitionIdentity(vid, yy)
+			_, _, err := volumeid.NewReplacementPartitionIdentity(vid, yy, nil)
 			if err == nil {
 				t.Errorf("yy=%d: want error", yy)
 			}

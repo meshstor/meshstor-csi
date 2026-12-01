@@ -30,6 +30,20 @@ func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions 
 	return len(localPartitions) >= max(volumeCR.Spec.StripeWidth, 1)
 }
 
+// WithoutQuarantined drops the partitions that nodeID's quarantine records name.
+// Such a partition stays on disk beside the new copy of its column, so a scan
+// that counts or carves would count or adopt it in place of the new copy.
+func WithoutQuarantined(partitions []blkid.DeviceInfo, volumeCR *meshstorv1.MeshStorVolume, nodeID string) []blkid.DeviceInfo {
+	if volumeCR == nil || len(volumeCR.Status.QuarantinedPartitions) == 0 {
+		return partitions
+	}
+	quarantinedUUIDs, _ := k8s.GetPartitionsFromVolumeCR(volumeCR.Status.QuarantinedPartitions, nodeID)
+
+	return lo.Filter(partitions, func(partition blkid.DeviceInfo, _ int) bool {
+		return !slices.Contains(quarantinedUUIDs, partition.PartitionUUID)
+	})
+}
+
 // FilterFreshLocalPartitions splits localPartitions into fresh partitions and
 // stale ones whose CR entry is StateDeleting. Such partitions still exist on
 // disk during the small window between the controller transitioning the
@@ -53,12 +67,16 @@ func HasAllLocalPartitions(volumeCR *meshstorv1.MeshStorVolume, localPartitions 
 // detected by the e2e unknown-partition check). Deferring lets the reconciler
 // complete physical removal first, so the next attempt records the fresh
 // partition without overwriting any live record.
+//
+// A quarantined partition is dropped first and is never stale: it stays on disk
+// until DeleteVolume or the operator removes it, so deferring on it never ends.
 func FilterFreshLocalPartitions(
 	ctx context.Context,
 	localPartitions []blkid.DeviceInfo,
 	volumeCR *meshstorv1.MeshStorVolume,
 	localNodeID string,
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo) {
+	localPartitions = WithoutQuarantined(localPartitions, volumeCR, localNodeID)
 	if volumeCR == nil {
 		return localPartitions, nil
 	}
@@ -207,7 +225,8 @@ func selectAvailableDevices(
 // createPartitionsOnDevices creates up to maxCount partitions of the given size
 // on the provided devices. When tolerateErrors is true, individual CreatePartition
 // failures are logged and the next device is tried; when false, the first error
-// is fatal. Returns only the newly created partitions.
+// is fatal. No new UUID equals a quarantined partition's, on any node.
+// Returns only the newly created partitions.
 //
 //nolint:revive // yes, tolerateErrors is control flag
 func createPartitionsOnDevices(
@@ -220,8 +239,10 @@ func createPartitionsOnDevices(
 	maxCount int,
 	tolerateErrors bool,
 	pinnedYY int,
+	quarantined []meshstorv1.MeshStorVolumePartition,
 ) ([]blkid.DeviceInfo, error) {
 	working := slices.Clone(existingPartitions)
+	avoidUUIDs := lo.SliceToMap(quarantined, func(record meshstorv1.MeshStorVolumePartition) (string, bool) { return record.PartitionUUID, true })
 
 	created := make([]blkid.DeviceInfo, 0, maxCount)
 	for _, device := range devices {
@@ -232,9 +253,9 @@ func createPartitionsOnDevices(
 		var partitionUUID, partitionLabel string
 		var err error
 		if pinnedYY > 0 {
-			partitionUUID, partitionLabel, err = volumeid.NewReplacementPartitionIdentity(volumeName, pinnedYY)
+			partitionUUID, partitionLabel, err = volumeid.NewReplacementPartitionIdentity(volumeName, pinnedYY, avoidUUIDs)
 		} else {
-			partitionUUID, partitionLabel, err = volumeid.NewPartitionIdentity(volumeName, working)
+			partitionUUID, partitionLabel, err = volumeid.NewPartitionIdentity(volumeName, working, avoidUUIDs)
 		}
 		if err != nil {
 			return nil, err
@@ -323,7 +344,8 @@ func CreateLocalPartitions(
 		return nil, nil //nolint:nilnil // it is ok if no free space is found
 	}
 
-	newPartitions, err := createPartitionsOnDevices(volCtx, volumeCR.Name, localNode.NodeID, availableDevices[:remainingCount], partitionSize, localPartitions, remainingCount, false, 0)
+	newPartitions, err := createPartitionsOnDevices(
+		volCtx, volumeCR.Name, localNode.NodeID, availableDevices[:remainingCount], partitionSize, localPartitions, remainingCount, false, 0, volumeCR.Status.QuarantinedPartitions)
 	if err != nil {
 		return nil, err
 	}

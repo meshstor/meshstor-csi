@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/samber/lo"
+
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
@@ -25,7 +27,8 @@ var ErrFreshnessFenced = errors.New("freshness gate fenced the assembly")
 // provably fresher copy exists but is unreachable. It returns the argv-eligible
 // candidates (a Deleting entry's candidate is dropped from the witness set AND
 // the argv: a decommission leftover can stay tied at the ceiling until the
-// survivors are bumped past it).
+// survivors are bumped past it; so is a quarantined candidate: the reassembly
+// scans keep it, and its export can outlive the move by one prune tick).
 //
 // Columns are physical on both sides: CR entries bucket by their recorded
 // Column (k8s.ColMaxByColumn); a candidate's column comes from its own MD
@@ -74,8 +77,18 @@ func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		}
 	}
 
+	// A record is matched by UUID alone: the gate has no holder node, and a
+	// false match only drops a candidate.
+	quarantinedUUIDs := lo.SliceToMap(volumeCR.Status.QuarantinedPartitions, func(record meshstorv1.MeshStorVolumePartition) (string, bool) { return record.PartitionUUID, true })
+
 	eligible := make([]blkid.DeviceInfo, 0, len(candidates))
 	for _, candidate := range candidates {
+		if quarantinedUUIDs[candidate.PartitionUUID] {
+			csilog.LogWarningS(ctx, "gate: excluding a quarantined candidate from the witness set and the assemble argv",
+				"partitionUUID", candidate.PartitionUUID)
+
+			continue
+		}
 		entry, known := entryByUUID[candidate.PartitionUUID]
 		if known && entry.State == k8s.StateDeleting {
 			csilog.LogWarningS(ctx, "gate: excluding a Deleting candidate from the witness set and the assemble argv",

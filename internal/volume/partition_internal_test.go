@@ -5,8 +5,10 @@ package volume //nolint:testpackage // tests unexported helper
 
 import (
 	"context"
+	"slices"
 	"testing"
 
+	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -327,6 +329,75 @@ func TestFilterFreshLocalPartitions_SoleReplacingMemberKept(t *testing.T) {
 	}
 	if len(stale) != 0 {
 		t.Fatalf("stale: got %v, want []: a StateReplacing member must never be dropped from assembly", stale)
+	}
+}
+
+// Quarantine fixture (stripeWidth 1): quarantineNode holds the quarantined u1
+// beside u3, the column's counted copy, both column 1 (YY 01) on nvme0n1.
+const (
+	quarantineVolume = "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
+	quarantineNode   = "node-a"
+	quarantineU1     = "77777701-1111-44a4-9b2a-07d927c803a7"
+	quarantineU3     = "77777701-3333-44a4-9b2a-07d927c803a7"
+)
+
+func quarantinePartition(name string, partitionUUID string) blkid.DeviceInfo {
+	return blkid.DeviceInfo{Name: name, ParentName: "nvme0n1", DeviceType: blkid.TypePartition, PartitionUUID: partitionUUID, Size: 2 << 30}
+}
+
+func quarantineRecord(nodeID string, partitionUUID string) meshstorv1.MeshStorVolumePartition {
+	return meshstorv1.MeshStorVolumePartition{NodeID: nodeID, PartitionUUID: partitionUUID, State: k8s.StateSplitBrain}
+}
+
+func partitionUUIDsOf(partitions []blkid.DeviceInfo) []string {
+	return lo.Map(partitions, func(partition blkid.DeviceInfo, _ int) string { return partition.PartitionUUID })
+}
+
+// A record drops only its own node's partition: node-b's record of the same
+// UUID leaves node-a's scan whole.
+func TestWithoutQuarantined(t *testing.T) {
+	t.Parallel()
+
+	scan := []blkid.DeviceInfo{quarantinePartition("nvme0n1p1", quarantineU1), quarantinePartition("nvme0n1p2", quarantineU3)}
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{quarantineRecord(quarantineNode, quarantineU1)}
+
+	got := partitionUUIDsOf(WithoutQuarantined(scan, volumeCR, quarantineNode))
+	if !slices.Equal(got, []string{quarantineU3}) {
+		t.Fatalf("node-a's own record: got %v, want [u3]", got)
+	}
+
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{quarantineRecord("node-b", quarantineU1)}
+	got = partitionUUIDsOf(WithoutQuarantined(scan, volumeCR, quarantineNode))
+	if !slices.Equal(got, []string{quarantineU1, quarantineU3}) {
+		t.Fatalf("node-b's record: got %v, want [u1 u3]: a record is matched by (node, UUID)", got)
+	}
+
+	got = partitionUUIDsOf(WithoutQuarantined(scan, nil, quarantineNode))
+	if !slices.Equal(got, []string{quarantineU1, quarantineU3}) {
+		t.Fatalf("no CR: got %v, want [u1 u3]", got)
+	}
+}
+
+// A quarantined partition is dropped, not stale: it stays on disk until DeleteVolume
+// or the operator removes it, so a stale verdict would defer NodeStage forever.
+func TestFilterFreshLocalPartitions_DropsQuarantinedNotStale(t *testing.T) {
+	t.Parallel()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: quarantineNode, NVMEoFNamespaceID: 1, PartitionUUID: quarantineU3, State: k8s.StateSynced},
+	}
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{quarantineRecord(quarantineNode, quarantineU1)}
+	scan := []blkid.DeviceInfo{quarantinePartition("nvme0n1p1", quarantineU1), quarantinePartition("nvme0n1p2", quarantineU3)}
+
+	fresh, stale := FilterFreshLocalPartitions(context.Background(), scan, volumeCR, quarantineNode)
+
+	if !slices.Equal(partitionUUIDsOf(fresh), []string{quarantineU3}) {
+		t.Fatalf("fresh: got %v, want [u3]", partitionUUIDsOf(fresh))
+	}
+	if len(stale) != 0 {
+		t.Fatalf("stale: got %v, want []: a quarantined partition must not defer NodeStage", partitionUUIDsOf(stale))
 	}
 }
 

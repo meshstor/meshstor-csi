@@ -333,6 +333,39 @@ func TestReassembleMDDeviceInheritsFence(t *testing.T) {
 	}
 }
 
+// The NodePublish self-heal never assembles this node's quarantined u1, whose
+// superblock would seat it: its scan keeps u1 and the gate drops it. The node's
+// counted copy A still goes.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReassembleMDDevice_QuarantinedNotAssembled(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 1)
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{quarantineRecord("node-this", quarantineU1)}
+	record := patchChokepoint(t, volumeCR, nil, nil)
+	record.readings[quarantineU1] = activeMember(1, 1)
+	patches := gomonkey.ApplyFunc(nodeinfo.ListNodes,
+		func(_ context.Context, _ *k8s.Client, _ string) (map[string]nodeinfo.NodeInfo, error) {
+			return map[string]nodeinfo.NodeInfo{}, nil
+		})
+	patches.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			return nil, nil, nil
+		})
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{quarantinePartition("nvme0n1p2", quarantineU1), candidateWithUUID(uuidA)}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	if err != nil {
+		t.Fatalf("self-heal errored: %v", err)
+	}
+	if !slices.Equal(record.argv, []string{"/dev/nvme0n1p1"}) {
+		t.Fatalf("assemble argv = %v, want [/dev/nvme0n1p1] (A): the quarantined u1 is never assembled", record.argv)
+	}
+}
+
 // Without readable keys the self-heal refuses before it touches the array:
 // stopping first and then failing the reconnect would leave a healthy array
 // down until the keys return.

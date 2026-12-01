@@ -240,13 +240,16 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 
 // findVolumeByPartitionUUID returns the MeshStorVolume CR that owns the given
 // partition UUID, or nil if no volume in volumeCRs claims it. Returns a pointer
-// into the slice; callers must not mutate the result.
+// into the slice; callers must not mutate the result. A quarantine record claims
+// its partition too, matched by UUID alone: there is no node here, and the result
+// only feeds the msnd counters and the orphan log.
 func findVolumeByPartitionUUID(partitionUUID string, volumeCRs []meshstorv1.MeshStorVolume) *meshstorv1.MeshStorVolume {
+	claims := func(crPartition meshstorv1.MeshStorVolumePartition) bool {
+		return crPartition.PartitionUUID == partitionUUID
+	}
 	for index := range volumeCRs {
-		for _, crPartition := range volumeCRs[index].Status.Partitions {
-			if crPartition.PartitionUUID == partitionUUID {
-				return &volumeCRs[index]
-			}
+		if slices.ContainsFunc(volumeCRs[index].Status.Partitions, claims) || slices.ContainsFunc(volumeCRs[index].Status.QuarantinedPartitions, claims) {
+			return &volumeCRs[index]
 		}
 	}
 

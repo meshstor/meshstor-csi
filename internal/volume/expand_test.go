@@ -5,6 +5,7 @@ package volume //nolint:testpackage // tests unexported functions
 
 import (
 	"context"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -153,7 +154,9 @@ func TestExpandRemotePartitions_CreatesExpansionPartition(t *testing.T) { //noli
 
 	// createPartitionsOnDevices: return a new expansion partition
 	patches.ApplyFunc(createPartitionsOnDevices,
-		func(_ context.Context, _ string, _ string, _ []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, _ int, _ bool, _ int) ([]blkid.DeviceInfo, error) {
+		func(
+			_ context.Context, _ string, _ string, _ []meshstorv1.MeshStorNodeDevice, _ uint64, _ []blkid.DeviceInfo, _ int, _ bool, _ int, _ []meshstorv1.MeshStorVolumePartition,
+		) ([]blkid.DeviceInfo, error) {
 			created = true
 
 			return []blkid.DeviceInfo{
@@ -636,5 +639,77 @@ func TestFindOrStageExpansionSpare_SkipsDeletingCandidate(t *testing.T) { //noli
 	}
 	if spare == nil || spare.PartitionUUID == deletingUUID {
 		t.Fatalf("findOrStageExpansionSpare returned the deleting candidate %v — must create a fresh one", spare)
+	}
+}
+
+// TestFindOrStageExpansionSpare_QuarantinedIsNotReused: the quarantined u1 has
+// the slot's YY and room enough, but reusing it would put the split-brain copy
+// back into the md array. A new spare is staged, and its placement never sees u1.
+func TestFindOrStageExpansionSpare_QuarantinedIsNotReused(t *testing.T) { //nolint:paralleltest // gomonkey
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = quarantineVolume
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{quarantineRecord(quarantineNode, quarantineU1)}
+
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{quarantinePartition("nvme0n1p1", quarantineU1)}, nil
+		})
+	var placedAmong []blkid.DeviceInfo
+	createCalled := false
+	patches.ApplyFunc(createExpansionPartition,
+		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, existing []blkid.DeviceInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+			createCalled = true
+			placedAmong = existing
+
+			return &blkid.DeviceInfo{Name: "nvme0n1p2", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	spare, err := findOrStageExpansionSpare(context.Background(), volumeCR, nodeinfo.NodeInfo{NodeID: quarantineNode}, 2<<30, 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !createCalled || spare == nil || spare.PartitionUUID == quarantineU1 {
+		t.Fatalf("spare = %+v (created %v), want a new spare, never u1", spare, createCalled)
+	}
+	if len(placedAmong) != 0 {
+		t.Fatalf("placement saw %v, want no partition: u1 is dropped from the scan", partitionUUIDsOf(placedAmong))
+	}
+}
+
+// TestCreateExpansionPartition_AvoidsAnotherNodesQuarantinedUUID: the spare's
+// first draw rebuilds the UUID of node-b's quarantined partition. The freshness
+// gate matches a record by UUID alone, so the spare takes the second draw.
+func TestCreateExpansionPartition_AvoidsAnotherNodesQuarantinedUUID(t *testing.T) { //nolint:paralleltest // gomonkey
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = quarantineVolume
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{quarantineRecord("node-b", quarantineU1)}
+	localNode := nodeinfo.NodeInfo{
+		NodeID:             quarantineNode,
+		PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1"}}},
+	}
+
+	draws := []uint32{0x1111, 0x5555}
+	patches := gomonkey.ApplyFunc(rand.Uint32, func() uint32 {
+		draw := draws[0]
+		draws = draws[min(1, len(draws)-1):]
+
+		return draw
+	})
+	patches.ApplyFunc(goparted.CreatePartition,
+		func(_ context.Context, deviceName string, partitionUUID string, _ string, sizeBytes uint64) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: deviceName + "p2", ParentName: deviceName, PartitionUUID: partitionUUID, Size: sizeBytes}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	spare, err := createExpansionPartition(context.Background(), volumeCR, localNode, nil, 2<<30, 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if spare.PartitionUUID != "77777701-5555-44a4-9b2a-07d927c803a7" {
+		t.Fatalf("spare UUID = %s, want the second draw: the first is node-b's quarantined UUID", spare.PartitionUUID)
 	}
 }

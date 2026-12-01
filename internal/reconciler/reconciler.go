@@ -328,6 +328,9 @@ func ensureLocalPartitions(
 
 		return nil, false
 	}
+	// Everything below picks by YY or adopts by absence of an entry; a
+	// quarantined partition beside its column's new copy must reach none of it.
+	localPartitions = volume.WithoutQuarantined(localPartitions, volumeCR, nodeID)
 
 	if volume.HasAllLocalPartitions(volumeCR, localPartitions) {
 		return localPartitions, true

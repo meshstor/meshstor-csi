@@ -5,10 +5,12 @@ package reconciler //nolint:testpackage // tests unexported ensureLocalPartition
 
 import (
 	"context"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -17,6 +19,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 // TestEnsureLocalPartitions_ReturnsSurvivorBelowStripeWidth regresses the relocation-cleanup
@@ -118,6 +121,97 @@ func TestCollectPartitionsForExporting_SkipsCreatingWhileSlotIsNew(t *testing.T)
 	want := []string{creatingReplacing.PartitionUUID, creatingSynced.PartitionUUID, readyCreated.PartitionUUID}
 	if !slices.Equal(gotUUIDs, want) {
 		t.Fatalf("exported partitions = %v, want %v", gotUUIDs, want)
+	}
+}
+
+// TestCollectPartitionsForExporting_QuarantinedIsNotAdopted: the holding node
+// gets a Requested entry for the key its quarantined u1 freed. The tick must
+// carve a new copy (same column, the same drive allowed) and record it, never
+// adopt u1: the owner would rebuild over the split-brain copy. The first random
+// draw rebuilds u1's UUID and the second the UUID of the owner's own record,
+// which the freshness gate would match by UUID alone, so the carve takes the third.
+//
+//nolint:paralleltest,funlen // gomonkey patches package-level functions
+func TestCollectPartitionsForExporting_QuarantinedIsNotAdopted(t *testing.T) {
+	const holdingNode = "node-a"
+	const ownerNode = "node-owner"
+	const quarantinedUUID = "77777701-1111-44a4-9b2a-07d927c803a7"
+	quarantined := blkid.DeviceInfo{
+		Name: "nvme0n1p1", ParentName: "nvme0n1", DeviceType: blkid.TypePartition,
+		PartitionUUID: quarantinedUUID, Size: 1 << 30,
+	}
+	volumeCR := meshstorv1.MeshStorVolume{}
+	volumeCR.Name = "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
+	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
+	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Status.NodeName = ownerNode
+	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: ownerNode, NVMEoFNamespaceID: 2, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced},
+		{NodeID: holdingNode, NVMEoFNamespaceID: 1, State: k8s.StateRequested},
+	}
+	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{
+		{NodeID: holdingNode, PartitionUUID: quarantinedUUID, State: k8s.StateSplitBrain},
+		{NodeID: ownerNode, PartitionUUID: "77777701-2222-44a4-9b2a-07d927c803a7", State: k8s.StateSplitBrain},
+	}
+
+	var created []blkid.DeviceInfo
+	var recorded []string
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{quarantined}, nil
+		})
+	draws := []uint32{0x1111, 0x2222, 0x3333}
+	patches.ApplyFunc(rand.Uint32, func() uint32 {
+		draw := draws[0]
+		draws = draws[min(1, len(draws)-1):]
+
+		return draw
+	})
+	patches.ApplyFunc(goparted.CreatePartition,
+		func(_ context.Context, deviceName string, partitionUUID string, _ string, sizeBytes uint64) (*blkid.DeviceInfo, error) {
+			partition := blkid.DeviceInfo{
+				Name: deviceName + "p2", ParentName: deviceName, DeviceType: blkid.TypePartition,
+				PartitionUUID: partitionUUID, Size: sizeBytes,
+			}
+			created = append(created, partition)
+
+			return &partition, nil
+		})
+	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
+		func(_ *k8s.Client, _ context.Context, current *meshstorv1.MeshStorVolume, _ string, partitionUUID string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+			recorded = append(recorded, partitionUUID)
+
+			return current, nil
+		})
+
+	nodes := map[string]nodeinfo.NodeInfo{
+		holdingNode: {
+			NodeID: holdingNode, TCPAddresses: "10.0.0.3",
+			PreSelectedDevices: []meshstorv1.MeshStorNodeDevice{{Spec: meshstorv1.MeshStorNodeDeviceSpec{Device: "nvme0n1"}}},
+		},
+		ownerNode: {NodeID: ownerNode, TCPAddresses: "10.0.0.2"},
+	}
+	exported := CollectPartitionsForExporting(context.Background(), &k8s.Client{}, holdingNode, &volumelock.Map{}, []meshstorv1.MeshStorVolume{volumeCR}, nodes)
+
+	if slices.Contains(recorded, quarantinedUUID) {
+		t.Fatalf("recorded %v: the quarantined u1 was adopted as the new copy", recorded)
+	}
+	if len(created) != 1 {
+		t.Fatalf("created %d partitions, want one new copy", len(created))
+	}
+	if created[0].ParentName != "nvme0n1" || created[0].PartitionUUID != "77777701-3333-44a4-9b2a-07d927c803a7" {
+		t.Fatalf("created %s on %s, want the third draw in column 01 on nvme0n1", created[0].PartitionUUID, created[0].ParentName)
+	}
+	if !slices.Equal(recorded, []string{created[0].PartitionUUID}) {
+		t.Fatalf("recorded %v, want only the new copy %s, never u1", recorded, created[0].PartitionUUID)
+	}
+	for _, partition := range exported {
+		if partition.PartitionUUID == quarantinedUUID {
+			t.Fatal("the quarantined u1 is in the export list")
+		}
 	}
 }
 

@@ -314,7 +314,7 @@ func TestInterleaveMDPartitionsRemappedSuffix(t *testing.T) {
 	defer patches.Reset()
 
 	volumeID := "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
-	partitionUUID, _, err := volumeid.NewReplacementPartitionIdentity(volumeID, 1)
+	partitionUUID, _, err := volumeid.NewReplacementPartitionIdentity(volumeID, 1, nil)
 	if err != nil {
 		t.Fatalf("NewReplacementPartitionIdentity: %v", err)
 	}
