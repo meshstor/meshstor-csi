@@ -45,6 +45,7 @@ const (
 	StateReplacing       = "Replacing"       // partition is being replaced
 	StateDeleting        = "Deleting"        // partition is going to be deleted
 	StateUnknown         = "Unknown"         // partition state is unknown
+	StateSplitBrain      = "SplitBrain"      // partition may hold writes the running md array lacks; the move's state for a status.quarantinedPartitions record
 )
 
 const (
@@ -153,4 +154,8 @@ var (
 
 	ErrGetNodeLabelFromName = errors.New("failed to get node label from name")
 	ErrHashVolumeID         = errors.New("failed to hash volume ID")
+
+	ErrQuarantineEntryNotFound = errors.New("no partition entry to quarantine")
+	ErrQuarantineLastEntry     = errors.New("refusing to quarantine the volume's last partition entry")
+	ErrPartitionQuarantined    = errors.New("partition is quarantined")
 )

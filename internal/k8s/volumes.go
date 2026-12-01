@@ -61,7 +61,7 @@ type Volumes interface {
 	ListVolumesByNodeID(ctx context.Context, nodeID string) ([]meshstorv1.MeshStorVolume, error)
 	UpdateVolumeFormattedAt(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeMDStats(ctx context.Context, name string, mdStat *procfs.MDStat, phase string) error
-	ReapVolumeStatusPartitions(ctx context.Context, name string, removedUUIDs map[string]bool) (int, error)
+	ReapVolumeStatusPartitions(ctx context.Context, name string, nodeID string, removedUUIDs map[string]bool) (int, error)
 	UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNodeID string, mdDeviceName string) error
 	UpdateVolumeNodeLabels(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume) error
 	UpdateVolumeLocalPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, nodeID string, partitionUUID string, state string, sizeBytes int64) (*meshstorv1.MeshStorVolume, error)
@@ -269,11 +269,14 @@ func (c *Client) UpdateVolumeMDStats(
 // as a whole (JSON Merge Patch treats the array atomically) under the
 // non-partition field manager, returning how many remain. The patch carries the read's
 // resourceVersion and read, filter and patch run inside one RetryOnConflict
-// closure, so a write landing in between is re-read instead of reverted. At
-// zero survivors nothing is patched: GetVolume rejects a formatted CR with no
-// partitions, so the caller deletes the CR instead.
+// closure, so a write landing in between is re-read instead of reverted.
+//
+// While the fresh read is Deleting, nodeID's records of removedUUIDs also go, in the same patch; in any other
+// phase a stale caller's UUID may name a record made since, so records stay. Kept records count as remaining.
+// At zero survivors nothing is patched: GetVolume rejects a formatted CR with no partitions. The caller
+// deletes the CR only at zero remaining, so a record keeps the last CR-only entries in place until it goes.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
-func (c *Client) ReapVolumeStatusPartitions(ctx context.Context, name string, removedUUIDs map[string]bool) (int, error) {
+func (c *Client) ReapVolumeStatusPartitions(ctx context.Context, name string, nodeID string, removedUUIDs map[string]bool) (int, error) {
 	remaining := 0
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest, err := c.GetVolume(ctx, name)
@@ -290,13 +293,20 @@ func (c *Client) ReapVolumeStatusPartitions(ctx context.Context, name string, re
 			}
 			survivors = append(survivors, partition)
 		}
-		remaining = len(survivors)
-		if remaining == 0 {
+		records := latest.Status.QuarantinedPartitions
+		if latest.Status.Phase == PhaseDeleting {
+			records = slices.DeleteFunc(slices.Clone(records), func(record meshstorv1.MeshStorVolumePartition) bool {
+				return record.NodeID == nodeID && removedUUIDs[record.PartitionUUID]
+			})
+		}
+		remaining = len(survivors) + len(records)
+		if len(survivors) == 0 {
 			return nil
 		}
 		patch := client.MergeFromWithOptions(latest.DeepCopy(), client.MergeFromWithOptimisticLock{})
 		updated := latest.DeepCopy()
 		updated.Status.Partitions = survivors
+		updated.Status.QuarantinedPartitions = records
 
 		return c.inner.Status().Patch(ctx, updated, patch, client.FieldOwner(FieldManagerNonPartition))
 	})
@@ -769,12 +779,14 @@ func collectMirrorDivergences(devices []blkid.DeviceInfo, mdDeviceName string, w
 }
 
 // UpdateVolumeNodeLabels sets the volume CR's node labels from its
-// partitions. Other writers update the CR's status at any time, such as a
-// provider node carving its requested partition: the read, the label
-// computation and the update run inside one RetryOnConflict closure, so a
-// write landing between the read and the update re-reads the CR and
-// recomputes the labels from it instead of failing the caller. The passed-in
-// volumeCR names the volume; its contents may be stale.
+// partitions and its records: a record's node stays labelled with no entry
+// left, or it would stop listing the volume and never handle the record.
+// Other writers update the CR's status at any time, such as a provider node
+// carving its requested partition: the read, the label computation and the
+// update run inside one RetryOnConflict closure, so a write landing between
+// the read and the update re-reads the CR and recomputes the labels from it
+// instead of failing the caller. The passed-in volumeCR names the volume; its
+// contents may be stale.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes,verbs=update
 func (c *Client) UpdateVolumeNodeLabels(
 	ctx context.Context,
@@ -816,7 +828,7 @@ func (c *Client) UpdateVolumeNodeLabels(
 		// label key, not its value -- finds the volume even before any partition UUID
 		// is known.
 		nodePartitionFragments := make(map[string][]string)
-		for _, partition := range latest.Status.Partitions {
+		for _, partition := range slices.Concat(latest.Status.Partitions, latest.Status.QuarantinedPartitions) {
 			_, registered := nodePartitionFragments[partition.NodeID]
 			if !registered {
 				nodePartitionFragments[partition.NodeID] = nil
@@ -1192,7 +1204,8 @@ func findPartitionByUUID(partitions []meshstorv1.MeshStorVolumePartition, uuid s
 
 // RequestVolumePartitionStateUpdate applies a state transition for the
 // partition identified by partitionUUID via SSA under the intent field
-// manager with ForceOwnership. Carries no ResourceVersion; cannot 409.
+// manager with ForceOwnership. It writes through ApplyVolumeIntentPartition,
+// so it can return ErrPartitionQuarantined or that apply's fifth conflict.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) RequestVolumePartitionStateUpdate(
 	ctx context.Context,
@@ -1356,39 +1369,50 @@ func (c *Client) ClearVolumeNodeName(ctx context.Context, name, nodeID string) e
 // callers re-applying entries copied from a CR read
 // (RequestVolumePartitionStateUpdate, UpdatePartitionSize, reconciler re-adds)
 // can never seize or replay them into the intent apply body.
+//
+// An entry whose (nodeID, partitionUUID) is quarantined is refused with
+// ErrPartitionQuarantined. The apply carries the read's resourceVersion, so a
+// write computed from a read before the move conflicts, re-reads and is refused.
+// The fifth conflict is returned.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) ApplyVolumeIntentPartition(
 	ctx context.Context,
 	name string,
 	partition meshstorv1.MeshStorVolumePartition,
 ) error {
-	latest, err := c.GetVolume(ctx, name)
-	if err != nil {
-		return err
-	}
-
-	partition.Generation = nil
-	if needsGenerationZero(latest.Status.Partitions, partition) {
-		zero := int64(0)
-		partition.Generation = &zero
-	}
-
 	partition.Slot = nil
 	partition.Column = nil
-
 	if partition.UpdatedAt == nil {
 		now := metav1.Time{Time: time.Now()}
 		partition.UpdatedAt = &now
 	}
 
-	applyObj := NewVolumeStatusApplyObj(name, []meshstorv1.MeshStorVolumePartition{partition})
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest, err := c.GetVolume(ctx, name)
+		if err != nil {
+			return err
+		}
+		quarantinedUUIDs, _ := GetPartitionsFromVolumeCR(latest.Status.QuarantinedPartitions, partition.NodeID)
+		if partition.PartitionUUID != "" && slices.Contains(quarantinedUUIDs, partition.PartitionUUID) {
+			return fmt.Errorf("%w: %s on node %s", ErrPartitionQuarantined, partition.PartitionUUID, partition.NodeID)
+		}
 
-	return c.inner.Status().Apply(
-		ctx,
-		client.ApplyConfigurationFromUnstructured(applyObj),
-		client.FieldOwner(intentManagerForPartition(partition)),
-		client.ForceOwnership,
-	)
+		partition.Generation = nil
+		if needsGenerationZero(latest.Status.Partitions, partition) {
+			zero := int64(0)
+			partition.Generation = &zero
+		}
+
+		applyObj := NewVolumeStatusApplyObj(name, []meshstorv1.MeshStorVolumePartition{partition})
+		applyObj.SetResourceVersion(latest.ResourceVersion)
+
+		return c.inner.Status().Apply(
+			ctx,
+			client.ApplyConfigurationFromUnstructured(applyObj),
+			client.FieldOwner(intentManagerForPartition(partition)),
+			client.ForceOwnership,
+		)
+	})
 }
 
 // intentManagerForPartition returns the field-manager name scoped to the

@@ -55,6 +55,10 @@ type MeshStorVolumeStatus struct {
 	// +listMapKey=nodeID
 	// +listMapKey=nvmeofNamespaceID
 	Partitions []MeshStorVolumePartition `json:"partitions,omitempty"`
+	// QuarantinedPartitions holds entries moved out of Partitions in state SplitBrain: never added, counted or
+	// exported, and erased only by DeleteVolume or meshstor-cleanup. Merge patches replace it whole: atomic.
+	// +listType=atomic
+	QuarantinedPartitions []MeshStorVolumePartition `json:"quarantinedPartitions,omitempty"`
 }
 
 // MeshStorVolumePartition defines the status of a particular partition of the volume.

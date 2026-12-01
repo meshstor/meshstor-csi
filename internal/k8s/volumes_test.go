@@ -26,7 +26,9 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/test/testenv"
 )
 
 const (
@@ -962,6 +964,34 @@ func TestUpdateVolumeNodeLabels_RetriesAWriteBetweenReadAndUpdate(t *testing.T) 
 	remoteKey, err := k8s.GetNodeLabelFromName("node-b")
 	require.NoError(t, err)
 	assert.Equal(t, "c4f2", getVolume(t, cli).Labels[remoteKey], "the labels are computed from the CR read after the write")
+}
+
+// The holding node of a record lists the volume even with no entry left:
+// without its label it would never handle the record.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestUpdateVolumeNodeLabels_NamesTheRecordNode(t *testing.T) {
+	ctx := context.Background()
+	cli := testenv.Start(t)
+	meshstor := k8s.NewClient(cli)
+	testenv.SeedVolume(t, cli, testVolumeName)
+	seedEntries(t, meshstor, meshstorv1.MeshStorVolumePartition{
+		NodeID: testNodeB, NVMEoFNamespaceID: 1, PartitionUUID: partitionUUID2, State: k8s.StateSynced,
+	})
+	seedRecords(t, cli, meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, PartitionUUID: partitionUUID1})
+
+	err := meshstor.UpdateVolumeNodeLabels(ctx, readVolume(t, cli))
+	require.NoError(t, err)
+
+	labels := readVolume(t, cli).Labels
+	recordKey, err := k8s.GetNodeLabelFromName(testNodeA)
+	require.NoError(t, err)
+	value, found := labels[recordKey]
+	require.True(t, found, "the record's node gets a label key")
+	assert.Contains(t, value, volumeid.PartitionUUIDFragment(partitionUUID1))
+	entryKey, err := k8s.GetNodeLabelFromName(testNodeB)
+	require.NoError(t, err)
+	assert.Equal(t, volumeid.PartitionUUIDFragment(partitionUUID2), labels[entryKey])
 }
 
 func TestFilterObservedPartitions_DropsReplacingAndDeleting(t *testing.T) {

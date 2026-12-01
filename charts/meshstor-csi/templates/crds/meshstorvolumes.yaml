@@ -203,6 +203,45 @@ spec:
                 x-kubernetes-list-type: map
               phase:
                 type: string
+              quarantinedPartitions:
+                description: |-
+                  QuarantinedPartitions holds entries moved out of Partitions in state SplitBrain: never added, counted or
+                  exported, and erased only by DeleteVolume or meshstor-cleanup. Merge patches replace it whole: atomic.
+                items:
+                  description: MeshStorVolumePartition defines the status of a particular
+                    partition of the volume.
+                  properties:
+                    column:
+                      type: integer
+                    generation:
+                      format: int64
+                      type: integer
+                    nodeID:
+                      type: string
+                    nvmeofNamespaceID:
+                      format: int32
+                      type: integer
+                    partitionUUID:
+                      type: string
+                    size:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    slot:
+                      type: integer
+                    state:
+                      type: string
+                    updatedAt:
+                      format: date-time
+                      type: string
+                  required:
+                  - nodeID
+                  - nvmeofNamespaceID
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               ready:
                 type: string
               syncPercentage:

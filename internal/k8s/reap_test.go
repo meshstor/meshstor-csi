@@ -8,6 +8,8 @@ import (
 	"math"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -68,7 +70,7 @@ func TestEnvtest_ReapRetriesAStaleReadAndKeepsTheConcurrentBump(t *testing.T) {
 	}
 	calls := patchStaleGetVolume(t, cli, stale, 1)
 
-	remaining, err := meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", map[string]bool{reapedUUID: true})
+	remaining, err := meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", "node-c", map[string]bool{reapedUUID: true})
 	if err != nil {
 		t.Fatalf("reap: %v", err)
 	}
@@ -120,7 +122,7 @@ func TestEnvtest_ReapSurfacesAnUnresolvedConflictAndWritesNothing(t *testing.T) 
 	}
 	patchStaleGetVolume(t, cli, stale, math.MaxInt)
 
-	_, err = meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", map[string]bool{reapedUUID: true})
+	_, err = meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", "node-c", map[string]bool{reapedUUID: true})
 	if !apierrors.IsConflict(err) {
 		t.Fatalf("err = %v, want a conflict", err)
 	}
@@ -167,7 +169,7 @@ func TestEnvtest_ReapDropsZombieEntries(t *testing.T) {
 		t.Fatalf("seed zombie: %v", err)
 	}
 
-	remaining, err := meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", map[string]bool{deletingUUID: true})
+	remaining, err := meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", "node-a", map[string]bool{deletingUUID: true})
 	if err != nil {
 		t.Fatalf("reap: %v", err)
 	}
@@ -249,5 +251,121 @@ func TestEnvtest_ObserveDropsMountedZombie(t *testing.T) {
 	}
 	if survivor.State != k8s.StateSynced {
 		t.Errorf("survivor state = %q, want %q (the full member keeps its state)", survivor.State, k8s.StateSynced)
+	}
+}
+
+// A record keeps the msvol: the reap counts it as remaining, so the caller
+// never deletes the msvol under it, and the last entries stay in place.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestReapVolumeStatusPartitions_CountsRecords(t *testing.T) {
+	ctx := context.Background()
+	cli := testenv.Start(t)
+	testenv.SeedVolume(t, cli, "pvc-1")
+	seedEntries(t, k8s.NewClient(cli), meshstorv1.MeshStorVolumePartition{
+		NodeID: testNodeB, NVMEoFNamespaceID: 1, PartitionUUID: partitionUUID2, State: k8s.StateDeleting,
+	})
+	seedRecords(t, cli, meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, PartitionUUID: partitionUUID1})
+	meshstor, patches := newCountingClient(cli, nil)
+
+	remaining, err := meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", testNodeB, map[string]bool{partitionUUID2: true})
+	require.NoError(t, err)
+	assert.Equal(t, 1, remaining, "the record remains")
+	assert.Zero(t, *patches, "the reap never patches status.partitions to empty")
+	assert.Equal(t, []string{testNodeB + "/" + partitionUUID2}, entryKeys(readVolume(t, cli).Status.Partitions))
+
+	seedEntries(t, k8s.NewClient(cli), meshstorv1.MeshStorVolumePartition{
+		NodeID: testNodeB, NVMEoFNamespaceID: 2, PartitionUUID: partitionUUID4, State: k8s.StateDeleting,
+	})
+	remaining, err = meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", testNodeB, map[string]bool{partitionUUID4: true})
+	require.NoError(t, err)
+	assert.Equal(t, 2, remaining, "u2's entry and the record remain")
+	assert.Equal(t, 1, *patches)
+	got := readVolume(t, cli)
+	assert.Equal(t, []string{testNodeB + "/" + partitionUUID2}, entryKeys(got.Status.Partitions))
+	assert.Equal(t, []string{testNodeA + "/" + partitionUUID1}, entryKeys(got.Status.QuarantinedPartitions))
+}
+
+// A reaped UUID drops the reaping node's record, in the same patch as the
+// entries, only while the fresh read is Deleting: in any other phase the UUID
+// may come from a stale Deleting entry whose partition was quarantined since,
+// still on disk.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestReapVolumeStatusPartitions_DropsRecordsOnlyUnderDeleting(t *testing.T) {
+	ctx := context.Background()
+	cli := testenv.Start(t)
+	testenv.SeedVolume(t, cli, "pvc-1")
+	seedEntries(t, k8s.NewClient(cli),
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeB, NVMEoFNamespaceID: 1, PartitionUUID: partitionUUID2, State: k8s.StateDeleting},
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeB, NVMEoFNamespaceID: 2, PartitionUUID: partitionUUID4, State: k8s.StateSynced},
+	)
+	seedRecords(t, cli,
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, PartitionUUID: partitionUUID1},
+		meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, PartitionUUID: partitionUUID3},
+	)
+	meshstor, patches := newCountingClient(cli, nil)
+
+	remaining, err := meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", testNodeA, map[string]bool{partitionUUID2: true, partitionUUID1: true})
+	require.NoError(t, err)
+	assert.Equal(t, 3, remaining, "u4's entry and both records remain")
+	got := readVolume(t, cli)
+	assert.Equal(t, []string{testNodeB + "/" + partitionUUID4}, entryKeys(got.Status.Partitions))
+	assert.Equal(t, []string{testNodeA + "/" + partitionUUID1, testNodeA + "/" + partitionUUID3}, entryKeys(got.Status.QuarantinedPartitions))
+
+	got.Status.Phase = k8s.PhaseDeleting
+	require.NoError(t, cli.Status().Update(ctx, got))
+	remaining, err = meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", testNodeB, map[string]bool{partitionUUID1: true})
+	require.NoError(t, err)
+	assert.Equal(t, 3, remaining, "another node's reap of the same UUID keeps node-a's record")
+	remaining, err = meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", testNodeA, map[string]bool{partitionUUID1: true})
+	require.NoError(t, err)
+	assert.Equal(t, 2, remaining, "u4's entry and u3's record remain")
+	assert.Equal(t, 3, *patches, "each reap is one patch")
+	got = readVolume(t, cli)
+	assert.Equal(t, []string{testNodeB + "/" + partitionUUID4}, entryKeys(got.Status.Partitions))
+	assert.Equal(t, []string{testNodeA + "/" + partitionUUID3}, entryKeys(got.Status.QuarantinedPartitions))
+}
+
+// With no entry left the reap writes nothing, records included: at zero remaining
+// the caller deletes the msvol, otherwise the dropped record waits for a reap that
+// keeps an entry.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestReapVolumeStatusPartitions_NoSurvivorWritesNothing(t *testing.T) {
+	tests := map[string]struct {
+		otherRecord   bool
+		wantRemaining int
+	}{
+		"last_entry_and_last_record": {wantRemaining: 0},
+		"another_nodes_record_stays": {otherRecord: true, wantRemaining: 1},
+	}
+	for name, testCase := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			cli := testenv.Start(t)
+			testenv.SeedVolume(t, cli, "pvc-1")
+			seedEntries(t, k8s.NewClient(cli), meshstorv1.MeshStorVolumePartition{
+				NodeID: testNodeB, NVMEoFNamespaceID: 1, PartitionUUID: partitionUUID2, State: k8s.StateDeleting,
+			})
+			records := []meshstorv1.MeshStorVolumePartition{{NodeID: testNodeB, PartitionUUID: partitionUUID4}}
+			if testCase.otherRecord {
+				records = append(records, meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, PartitionUUID: partitionUUID1})
+			}
+			seedRecords(t, cli, records...)
+			got := readVolume(t, cli)
+			got.Status.Phase = k8s.PhaseDeleting
+			require.NoError(t, cli.Status().Update(ctx, got))
+			before := readVolume(t, cli).Status
+			meshstor, patches := newCountingClient(cli, nil)
+
+			remaining, err := meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", testNodeB, map[string]bool{partitionUUID2: true, partitionUUID4: true})
+			require.NoError(t, err)
+			assert.Equal(t, testCase.wantRemaining, remaining)
+			assert.Zero(t, *patches, "the reap never patches status.partitions to empty")
+			after := readVolume(t, cli).Status
+			assert.Equal(t, entryKeys(before.Partitions), entryKeys(after.Partitions))
+			assert.Equal(t, entryKeys(before.QuarantinedPartitions), entryKeys(after.QuarantinedPartitions))
+		})
 	}
 }

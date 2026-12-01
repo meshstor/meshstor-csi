@@ -346,7 +346,7 @@ func CleanupLocalVolumeCR(
 	ctx context.Context,
 	k8sClient *k8s.Client,
 	volumeID string,
-	_ string,
+	nodeID string,
 	volumeCR *meshstorv1.MeshStorVolume,
 	removedPartitions []blkid.DeviceInfo,
 ) (bool, error) {
@@ -364,7 +364,7 @@ func CleanupLocalVolumeCR(
 	for _, partition := range removedPartitions {
 		removedUUIDs[partition.PartitionUUID] = true
 	}
-	remaining, err := k8sClient.ReapVolumeStatusPartitions(volCtx, volumeID, removedUUIDs)
+	remaining, err := k8sClient.ReapVolumeStatusPartitions(volCtx, volumeID, nodeID, removedUUIDs)
 	if status.Code(err) == codes.NotFound {
 		// Another node's reconciler already deleted the CR between this node's
 		// list snapshot and now. The desired end state — no CR — is reached, so

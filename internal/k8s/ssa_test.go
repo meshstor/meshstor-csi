@@ -315,7 +315,7 @@ func TestEnvtest_ReapVolumeStatusPartitions(t *testing.T) {
 	}
 
 	// Reap uuid-c only; uuid-a and uuid-b are survivors.
-	remaining, err := meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", map[string]bool{"uuid-c": true})
+	remaining, err := meshstor.ReapVolumeStatusPartitions(ctx, "pvc-1", "node-c", map[string]bool{"uuid-c": true})
 	if err != nil {
 		t.Fatalf("reap: %v", err)
 	}
