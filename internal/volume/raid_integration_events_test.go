@@ -28,11 +28,13 @@ func mirrorVolumeCR() *meshstorv1.MeshStorVolume {
 
 // patchIntegration stubs the re-add path around IntegrateNonEmptyPartitions:
 // the device scan holds the running array's local member, the mount table is
-// empty, and ReAddPartitionsToMDDevice records the partitions it would add.
+// empty, the split-brain check lets every copy through, and
+// ReAddPartitionsToMDDevice records the partitions it would add.
 func patchIntegration(t *testing.T) *[]blkid.DeviceInfo {
 	t.Helper()
 	added := &[]blkid.DeviceInfo{}
 	withFakeMountPoints(t, nil)
+	patchSplitBrainHold(t, nil, false)
 	patches := gomonkey.ApplyFunc(devicecache.GetDevices,
 		func(_ context.Context) ([]blkid.DeviceInfo, error) {
 			return []blkid.DeviceInfo{candidateWithUUID(uuidA)}, nil
@@ -51,7 +53,7 @@ func patchIntegration(t *testing.T) *[]blkid.DeviceInfo {
 func integrateReconnectedRemote(volumeLock *volumelock.Map, volumeCR *meshstorv1.MeshStorVolume) map[string][]blkid.DeviceInfo {
 	healthy := map[string]blkid.DeviceInfo{healthyMDDevice().MDUUID: healthyMDDevice()}
 
-	return IntegrateNonEmptyPartitions(context.Background(), volumeLock, []blkid.DeviceInfo{reconnectedRemote()}, "node-this",
+	return IntegrateNonEmptyPartitions(context.Background(), &fakeSplitBrainClient{volumeCR: volumeCR}, volumeLock, []blkid.DeviceInfo{reconnectedRemote()}, "node-this",
 		[]meshstorv1.MeshStorVolume{*volumeCR}, healthy, nil)
 }
 
@@ -95,22 +97,6 @@ func TestIntegrateNonEmptyPartitionsQueuesAFresherMemberForGatedReassembly(t *te
 	queued := assemble[volumeCR.Name]
 	if len(queued) != 1 || queued[0].PartitionUUID != uuidB {
 		t.Fatalf("assemble[%s] = %+v, want the fresher remote queued", volumeCR.Name, queued)
-	}
-}
-
-// A mounted array behind a reconnected member is serving a pod from data the
-// member does not have: nothing automatic is right, so neither side is touched.
-//
-//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestIntegrateNonEmptyPartitionsLeavesAMountedArrayBehindAFresherMember(t *testing.T) {
-	volumeCR := mirrorVolumeCR()
-	added := patchIntegration(t)
-	stageHealthyMDDevice(t)
-	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: memberWithEvents(100), uuidB: memberWithEvents(105)})
-
-	assemble := integrateReconnectedRemote(&volumelock.Map{}, volumeCR)
-	if len(*added) != 0 || len(assemble) != 0 {
-		t.Fatalf("added = %+v, assemble = %v, want both untouched", *added, assemble)
 	}
 }
 

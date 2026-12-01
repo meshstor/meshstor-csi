@@ -154,7 +154,7 @@ func TestExpandLocalPartitions_StacksOnRunningHeal(t *testing.T) { //nolint:para
 	})
 	patches.ApplyFunc(goparted.GrowPartition, func(_ context.Context, _ string, _ string, _ uint64) error { return errNoContiguousSpace })
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: "nvme0n1p2", PartitionUUID: stagedSpareUUID, Size: 2 * expandGiB}, nil
 		})
 	patches.ApplyMethodFunc(&k8s.Client{}, "UpdateVolumeLocalPartition",

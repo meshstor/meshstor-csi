@@ -574,7 +574,7 @@ func TestExpandRemotePartitions_DoesNotReviveDeletingPartition(t *testing.T) { /
 	// Stub staging so we isolate the revival concern (the slot will look
 	// "needing" once the deleting partition is filtered out of Pass 1).
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			return nil, nil //nolint:nilnil // test stub: do not create in this test
 		})
 	revived := false
@@ -630,7 +630,7 @@ func TestFindOrStageExpansionSpare_SkipsDeletingCandidate(t *testing.T) { //noli
 		})
 	t.Cleanup(patches.Reset)
 
-	spare, err := findOrStageExpansionSpare(ctx, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, 2<<30, 1)
+	spare, err := findOrStageExpansionSpare(ctx, &fakeSplitBrainClient{volumeCR: volumeCR}, volumeCR, nodeinfo.NodeInfo{NodeID: "node-a"}, 2<<30, 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -667,7 +667,7 @@ func TestFindOrStageExpansionSpare_QuarantinedIsNotReused(t *testing.T) { //noli
 		})
 	t.Cleanup(patches.Reset)
 
-	spare, err := findOrStageExpansionSpare(context.Background(), volumeCR, nodeinfo.NodeInfo{NodeID: quarantineNode}, 2<<30, 1)
+	spare, err := findOrStageExpansionSpare(context.Background(), &fakeSplitBrainClient{volumeCR: volumeCR}, volumeCR, nodeinfo.NodeInfo{NodeID: quarantineNode}, 2<<30, 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

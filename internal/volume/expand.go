@@ -27,6 +27,7 @@ import (
 var (
 	errNoFreeSpaceForExpansion = errors.New("no drive with enough free space for expansion partition")
 	errNoTransportFound        = errors.New("no transport found")
+	errExpansionSpareHeld      = errors.New("the split-brain check holds the expansion spare candidate")
 )
 
 // ExpandRemotePartitions expands the provider's local partitions for a remote
@@ -83,7 +84,7 @@ func ExpandRemotePartitions(
 			continue
 		}
 
-		_, stageErr := findOrStageExpansionSpare(ctx, volumeCR, localNode, targetSize, yy)
+		_, stageErr := findOrStageExpansionSpare(ctx, k8sClient, volumeCR, localNode, targetSize, yy)
 		if stageErr != nil {
 			return fmt.Errorf("failed to find or stage expansion spare: %w", stageErr)
 		}
@@ -256,9 +257,12 @@ func tryGrowPartition(
 // "not yet in CR" (!crUUIDs) filter is load-bearing for idempotency: a spare
 // created+registered but not yet replaced/exported must be REUSED on re-entry,
 // not skipped (which would mint a duplicate). The create branch is unchanged
-// (same-drive-preferred device selection, pinned YY).
+// (same-drive-preferred device selection, pinned YY). A candidate the
+// split-brain check holds returns errExpansionSpareHeld and carves nothing, so
+// a retry rescans instead of carving one more spare of the slot each time.
 func findOrStageExpansionSpare(
 	ctx context.Context,
+	k8sClient SplitBrainClient,
 	volumeCR *meshstorv1.MeshStorVolume,
 	localNode nodeinfo.NodeInfo,
 	targetSize uint64,
@@ -279,12 +283,18 @@ func findOrStageExpansionSpare(
 	for i := range localPartitions {
 		candidate := &localPartitions[i]
 		seq, ok := volumeid.PartitionUUIDSeq(candidate.PartitionUUID)
-		if candidate.Size >= targetSize && ok && seq == oldYY {
-			csilog.LogInfoS(ctx, "found existing expansion partition on disk",
-				"partition", nvmeof.NicePartitionName(*candidate, localNode.NodeID))
-
-			return candidate, nil
+		if candidate.Size < targetSize || !ok || seq != oldYY {
+			continue
 		}
+		// A reusable spare is blank; a held one may carry data and stays as it is.
+		// A spare carved beside it would be one more leftover per retry: fail, and the next call rescans.
+		if HoldSplitBrainCopy(ctx, k8sClient, volumeCR.Name, localNode.NodeID, candidate) {
+			return nil, fmt.Errorf("%w: %s", errExpansionSpareHeld, nvmeof.NicePartitionName(*candidate, localNode.NodeID))
+		}
+		csilog.LogInfoS(ctx, "found existing expansion partition on disk",
+			"partition", nvmeof.NicePartitionName(*candidate, localNode.NodeID))
+
+		return candidate, nil
 	}
 
 	// No existing expansion partition found — create one (pinned YY, same-drive preferred).

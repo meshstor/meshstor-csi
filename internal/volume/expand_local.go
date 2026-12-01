@@ -245,7 +245,7 @@ func ExpandLocalPartitions(
 			continue
 		}
 
-		spare, stageErr := findOrStageExpansionSpare(ctx, volumeCR, localNode, targetSize, yy)
+		spare, stageErr := findOrStageExpansionSpare(ctx, k8sClient, volumeCR, localNode, targetSize, yy)
 		if stageErr != nil {
 			return fmt.Errorf("failed to find or stage expansion spare: %w", stageErr)
 		}

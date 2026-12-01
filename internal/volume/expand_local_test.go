@@ -496,7 +496,7 @@ func TestExpandLocalPartitions_SingleCopyAddsSpareWithoutReplace(t *testing.T) {
 			return errNoFreeSpaceForExpansion // in-place grow fails
 		})
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
 		})
 	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
@@ -582,7 +582,7 @@ func TestExpandLocalPartitions_FullColumnReplacesWithoutAdd(t *testing.T) { //no
 			return errNoFreeSpaceForExpansion
 		})
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: testPartition1n1, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
 		})
 	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
@@ -670,7 +670,7 @@ func TestExpandLocalPartitions_MidReplaceIsNoOp(t *testing.T) { //nolint:paralle
 			}, nil
 		})
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			stageCalled = true
 			return nil, nil //nolint:nilnil // test stub
 		})
@@ -746,7 +746,7 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 		})
 	// Step 2 finds existing partition on disk — no new creation needed.
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
 		})
 	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
@@ -836,7 +836,7 @@ func TestExpandLocalPartitions_PostReplaceFaultyIsNoOp(t *testing.T) { //nolint:
 			return errNoFreeSpaceForExpansion
 		})
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
 		})
 	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
@@ -960,7 +960,7 @@ func TestExpandLocalPartitions_RefusesAddOnDegradedArray(t *testing.T) { //nolin
 			return errNoFreeSpaceForExpansion // in-place grow fails, would fall through to stage-and-replace
 		})
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			stageCalled = true
 
 			return &blkid.DeviceInfo{Name: "nvme2n1p1", PartitionUUID: "77777701-cccc-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
@@ -1049,7 +1049,7 @@ func TestExpandLocal_DoesNotAddCreatingSpare(t *testing.T) { //nolint:parallelte
 			return errNoFreeSpaceForExpansion // in-place grow fails, fall through to stage-and-replace
 		})
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			spare := creatingSpare
 
 			return &spare, nil
@@ -1149,7 +1149,7 @@ func TestExpandLocalPartitions_AllowsAddOnHealthyRC1(t *testing.T) { //nolint:pa
 			return errNoFreeSpaceForExpansion // in-place grow fails, fall through to stage-and-replace
 		})
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			return &blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", Size: 2 << 30}, nil
 		})
 	patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
@@ -1235,7 +1235,7 @@ func TestExpandLocalPartitions_IgnoresQuarantined(t *testing.T) { //nolint:paral
 			return nil
 		})
 	patches.ApplyFunc(findOrStageExpansionSpare,
-		func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
+		func(_ context.Context, _ SplitBrainClient, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64, _ int) (*blkid.DeviceInfo, error) {
 			t.Fatal("no member needs a spare: each grows in place")
 
 			return nil, errNoFreeSpaceForExpansion

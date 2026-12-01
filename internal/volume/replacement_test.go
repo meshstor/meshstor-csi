@@ -1519,7 +1519,7 @@ func TestProcessPartitionReplacement_ExpansionFailRemove(t *testing.T) { //nolin
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if updatedUUID != "77777701-aaaa-44a4-9b2a-07d927c803a7" {
+	if updatedUUID != "77777701-aaaa-44a4-9b2a-07d927c803a7" { //nolint:goconst // test fixture UUID
 		t.Fatalf("expected CR update for uuid-small, got %s", updatedUUID)
 	}
 	if updatedState != k8s.StateReplacing {
@@ -2589,6 +2589,7 @@ func TestReviveHostLocalOrphan_RevivesEligibleOrphan(t *testing.T) {
 				{Name: "nvme2n1p3", ParentName: testDevice2n1, PartitionUUID: testHostOrphanUUID},
 			}, nil
 		})
+	patchSplitBrainHold(t, nil, false)
 	patches.ApplyFunc(goparted.ZeroSuperblock,
 		func(_ context.Context, partitionName string, parentName string) error {
 			zeroedName, zeroedParent = partitionName, parentName
@@ -2656,6 +2657,7 @@ func TestReviveHostLocalOrphan_RevivesStaleCreatedHostOrphan(t *testing.T) {
 				{Name: "nvme2n1p3", ParentName: testDevice2n1, PartitionUUID: testHostOrphanUUID},
 			}, nil
 		})
+	patchSplitBrainHold(t, nil, false)
 	patches.ApplyFunc(goparted.ZeroSuperblock, func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
 	patchJoinMedia(t, map[string]blkid.MDSuperblock{"nvme2n1p3": dataBearingOrphan})
@@ -2807,6 +2809,7 @@ func TestInitiateRetireOrphan_RevivesHostOrphan(t *testing.T) {
 				{Name: "nvme2n1p3", ParentName: testDevice2n1, PartitionUUID: testHostOrphanUUID},
 			}, nil
 		})
+	patchSplitBrainHold(t, nil, false)
 	patches.ApplyFunc(goparted.ZeroSuperblock,
 		func(_ context.Context, _ string, _ string) error { return nil })
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
@@ -2907,6 +2910,7 @@ func TestReviveHostLocalOrphan_RevivesWideStripeOrphan(t *testing.T) {
 				{Name: "nvme2n1p3", ParentName: testDevice2n1, PartitionUUID: testHostOrphanUUID},
 			}, nil
 		})
+	patchSplitBrainHold(t, nil, false)
 	patches.ApplyFunc(goparted.ZeroSuperblock,
 		func(_ context.Context, partitionName string, _ string) error { zeroedName = partitionName; return nil })
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
@@ -2992,6 +2996,7 @@ func patchReviveCalls(t *testing.T, k8sClient *k8s.Client, addErr error, holders
 				{Name: "nvme2n1p3", ParentName: testDevice2n1, PartitionUUID: testHostOrphanUUID},
 			}, nil
 		})
+	patchSplitBrainHold(t, nil, false)
 	patches.ApplyFunc(goparted.ZeroSuperblock,
 		func(_ context.Context, _ string, _ string) error { calls.zeroed++; return nil })
 	patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})

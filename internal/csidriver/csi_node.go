@@ -266,6 +266,18 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 	}
 
+	// A local partition outside the md array just assembled may hold writes the md array
+	// lacks, and the add would rebuild over them. The retry's scan leaves a quarantined one
+	// out and carves its column's new copy. A partition still zeroing holds none.
+	if mdDeviceName != "" {
+		for _, partition := range volume.WithoutCreating(localPartitions) {
+			if volume.HoldSplitBrainCopy(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, &partition) {
+				csilog.LogWarningS(ctx, "deferring NodeStage: a local partition may hold writes the md array lacks", "deviceName", partition.Name)
+				return nil, status.Errorf(codes.Unavailable, "Local partition %s may hold writes the md array lacks, retry", partition.Name)
+			}
+		}
+	}
+
 	// If local partitions count does not match stripeWidth, we need to create them locally in cases:
 	// - If it is a brand new PV;
 	// - If there are remote partitions with data.

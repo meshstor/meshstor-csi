@@ -42,7 +42,7 @@ func AddImportedPartitions(
 	}
 
 	healthyMDDevices, unhealthyMDDevices := ClassifyMDDevices(ctx, devices)
-	assembleMDDevices := IntegrateNonEmptyPartitions(ctx, volumeLock, nonEmptyPartitions, localNodeID, volumeCRs, healthyMDDevices, unhealthyMDDevices)
+	assembleMDDevices := IntegrateNonEmptyPartitions(ctx, k8sClient, volumeLock, nonEmptyPartitions, localNodeID, volumeCRs, healthyMDDevices, unhealthyMDDevices)
 	IntegrateEmptyPartitions(ctx, volumeLock, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
 
 	for volumeID, partitions := range assembleMDDevices {
@@ -129,9 +129,10 @@ func ClassifyMDDevices(ctx context.Context, devices []blkid.DeviceInfo) (map[str
 // healthy MD devices or queues them for assembly. Returns a map of volume IDs
 // to partitions that need new MD device assembly.
 //
-//nolint:funlen // one routing decision per partition: no array, full array, stale start, re-add
+//nolint:funlen // one routing decision per partition: no array, full array, stale start (reassemble or judge), re-add
 func IntegrateNonEmptyPartitions(
 	ctx context.Context,
+	k8sClient SplitBrainClient,
 	volumeLock *volumelock.Map,
 	nonEmptyPartitions []blkid.DeviceInfo,
 	localNodeID string,
@@ -180,23 +181,36 @@ func IntegrateNonEmptyPartitions(
 
 				continue
 			}
-			if mountPath != "" {
-				csilog.LogErrorS(volCtx, nil, "mounted MD device is behind a reconnected member; manual intervention is necessary", "mdDeviceName", mdDevice.Name, "mountPath", mountPath)
+			// An unmounted md array took no writes since its stale start, so the gated
+			// reassembly may take the member when it is its column's top-ranked copy.
+			remoteNodeID := nvmeof.ParseRemoteNodeIDFromNQN(partition.NVMEoFQualifiedName)
+			colMax := k8s.ColMaxByColumn(volumeCR.Status.Partitions)
+			topRanked := slices.ContainsFunc(volumeCR.Status.Partitions, func(entry meshstorv1.MeshStorVolumePartition) bool {
+				return entry.NodeID == remoteNodeID && entry.PartitionUUID == partition.PartitionUUID &&
+					entry.Column != nil && *entry.Column >= 1 && k8s.GenerationValue(entry) == colMax[*entry.Column]
+			})
+			if mountPath == "" && topRanked {
+				csilog.LogErrorS(volCtx, nil, "MD device is behind a reconnected member; queuing a gated reassembly instead of adding",
+					"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
+				assembleMDDevices[volumeCR.GetName()] = append(assembleMDDevices[volumeCR.GetName()], partition)
 
 				continue
 			}
-			csilog.LogErrorS(volCtx, nil, "MD device is behind a reconnected member; queuing a gated reassembly instead of adding",
-				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
-			assembleMDDevices[volumeCR.GetName()] = append(assembleMDDevices[volumeCR.GetName()], partition)
-
-			continue
+			csilog.LogErrorS(volCtx, nil, "MD device is behind a reconnected member; leaving the member out for the split-brain check",
+				"mdDeviceName", mdDevice.Name, "mountPath", mountPath, "partition", nvmeof.NicePartitionName(partition, localNodeID))
 		}
 		err = volumeLock.Lock(volumeCR.GetName())
 		if err != nil {
 			csilog.LogInfoS(volCtx, "volume is locked by a lifecycle call, skipping re-add this tick", "partition", nvmeof.NicePartitionName(partition, localNodeID))
 			continue
 		}
-		err = ReAddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, []blkid.DeviceInfo{partition})
+		// A member its own superblock calls the last of its column, or one ahead of the
+		// md array (rule E), may hold writes the md array lacks: the re-add would rebuild
+		// over them. A member ahead stays out even when the check lets it through.
+		held := HoldSplitBrainCopy(volCtx, k8sClient, volumeCR.GetName(), localNodeID, &partition)
+		if !held && !behind {
+			err = ReAddPartitionsToMDDevice(volCtx, localNodeID, mdDeviceUUID, mdDevice.Name, []blkid.DeviceInfo{partition})
+		}
 		volumeLock.Unlock(volumeCR.GetName())
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to add partitions to MD device", "partition", nvmeof.NicePartitionName(partition, localNodeID))

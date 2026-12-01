@@ -170,9 +170,11 @@ func patchStageConnectionWait(t *testing.T, calls *stageZeroingCalls, connected 
 
 // patchStageRemoteCopies makes the remote copies of a formatted volume
 // connect and assemble into stageRemoteMDDevice, the array NodeStage then
-// ranks, and counts the waits. It returns the local partitions
-// AssembleMDDevice and AddPartitionsToMDDevice were handed, one list per
-// call.
+// ranks, and counts the waits. The split-brain check lets every local
+// partition through. It returns the local partitions AssembleMDDevice and
+// AddPartitionsToMDDevice were handed, one list per call.
+//
+//nolint:funlen // one linear fixture: every stub from the wait to the bump, in call order
 func patchStageRemoteCopies(t *testing.T, calls *stageZeroingCalls, volumeCR *meshstorv1.MeshStorVolume) (*[][]blkid.DeviceInfo, *[][]blkid.DeviceInfo) {
 	t.Helper()
 	assembled := &[][]blkid.DeviceInfo{}
@@ -191,6 +193,10 @@ func patchStageRemoteCopies(t *testing.T, calls *stageZeroingCalls, volumeCR *me
 			*assembled = append(*assembled, slices.Clone(localPartitions))
 
 			return stageRemoteMDDevice, nil
+		})
+	patches.ApplyFunc(volume.HoldSplitBrainCopy,
+		func(_ context.Context, _ volume.SplitBrainClient, _ string, _ string, _ *blkid.DeviceInfo) bool {
+			return false
 		})
 	patches.ApplyFunc(volume.AddPartitionsToMDDevice,
 		func(_ context.Context, _ string, _ string, mdDeviceName string, _ int, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {

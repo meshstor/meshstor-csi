@@ -1364,7 +1364,7 @@ func reviveHostLocalOrphan(
 		return false, nil
 	}
 
-	if !zeroAndPinPartition(ctx, localNodeID, mdDevice.Name, mdDeviceUUID, volumeCR.Spec.ReplicaCount, *device) {
+	if !zeroAndPinPartition(ctx, k8sClient, volumeCR.Name, localNodeID, mdDevice.Name, mdDeviceUUID, volumeCR.Spec.ReplicaCount, *device) {
 		return false, nil
 	}
 
@@ -1387,7 +1387,11 @@ func reviveHostLocalOrphan(
 // a column with room; on a full column it adds nothing and returns nil, and the
 // join step takes the blank partition on a later Probe. The caller decides from
 // the live holders whether the partition actually joined.
-func zeroAndPinPartition(ctx context.Context, localNodeID, mdDeviceName, mdDeviceUUID string, replicaCount int, device blkid.DeviceInfo) bool {
+func zeroAndPinPartition(ctx context.Context, k8sClient SplitBrainClient, volumeName, localNodeID, mdDeviceName, mdDeviceUUID string, replicaCount int, device blkid.DeviceInfo) bool {
+	// The orphan may be the newest copy of its column: the wipe would lose it.
+	if HoldSplitBrainCopy(ctx, k8sClient, volumeName, localNodeID, &device) {
+		return false
+	}
 	err := goparted.ZeroSuperblock(ctx, device.Name, device.ParentName)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to zero superblock for orphan revival",
