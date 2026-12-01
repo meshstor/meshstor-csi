@@ -17,15 +17,23 @@ import (
 const volumePrefixLength = 17
 
 // buildClaims indexes (nodeID, partitionUUID) tuples that are actively
-// claimed by some MeshStorVolume CR's status.
-func buildClaims(volumes []meshstorv1.MeshStorVolume) map[claimKey]struct{} {
-	claims := make(map[claimKey]struct{})
+// claimed by some MeshStorVolume CR's status. A status.quarantinedPartitions
+// record maps to its volume's name, a status.partitions entry to "".
+func buildClaims(volumes []meshstorv1.MeshStorVolume) map[claimKey]string {
+	claims := make(map[claimKey]string)
 	for _, vol := range volumes {
-		for _, p := range vol.Status.Partitions {
-			if p.PartitionUUID == "" {
+		records := vol.Status.QuarantinedPartitions
+		// Entries are written after records: a partition counted in status.partitions
+		// is never erased, even if both lists held it.
+		for index, partition := range slices.Concat(records, vol.Status.Partitions) {
+			if partition.PartitionUUID == "" {
 				continue
 			}
-			claims[claimKey{nodeID: p.NodeID, partitionUUID: p.PartitionUUID}] = struct{}{}
+			quarantiningVolume := ""
+			if index < len(records) {
+				quarantiningVolume = vol.Name
+			}
+			claims[claimKey{nodeID: partition.NodeID, partitionUUID: partition.PartitionUUID}] = quarantiningVolume
 		}
 	}
 

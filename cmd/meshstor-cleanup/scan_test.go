@@ -9,6 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 func TestBuildClaims(t *testing.T) {
@@ -54,6 +56,87 @@ func TestBuildClaims(t *testing.T) {
 
 	if len(claims) != 3 {
 		t.Errorf("claims size=%d, want 3", len(claims))
+	}
+}
+
+// TestBuildClaims_RecordAndNewCopyOnOneNode: node-a holds the quarantined
+// partition u1 and its new copy u3 of the same column (same YY). Only u1 is
+// split-brain; u3 stays claimed.
+func TestBuildClaims_RecordAndNewCopyOnOneNode(t *testing.T) {
+	t.Parallel()
+
+	const (
+		volumeName = "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"
+		recordUUID = "77777701-1111-44a4-9b2a-07d927c803a7"
+		entryUUID  = "77777701-3333-44a4-9b2a-07d927c803a7"
+		label      = "meshstor-01-1111-pvc-00b37c01-6223"
+	)
+	volumes := []meshstorv1.MeshStorVolume{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: volumeName},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				Partitions: []meshstorv1.MeshStorVolumePartition{
+					{NodeID: "node-a", PartitionUUID: entryUUID},
+					{NodeID: "node-b", PartitionUUID: "77777701-2222-44a4-9b2a-07d927c803a7"},
+				},
+				QuarantinedPartitions: []meshstorv1.MeshStorVolumePartition{
+					{NodeID: "node-a", PartitionUUID: recordUUID, State: k8s.StateSplitBrain},
+				},
+			},
+		},
+	}
+
+	claims := buildClaims(volumes)
+	prefixes := buildVolumePrefixes(volumes)
+
+	gotRecord := claims[claimKey{nodeID: "node-a", partitionUUID: recordUUID}]
+	if gotRecord != volumeName {
+		t.Errorf("record claim=%q, want %q", gotRecord, volumeName)
+	}
+	gotEntry := claims[claimKey{nodeID: "node-a", partitionUUID: entryUUID}]
+	if gotEntry != "" {
+		t.Errorf("entry claim=%q, want \"\" for an entry", gotEntry)
+	}
+
+	recordPartition := blkid.DeviceInfo{Name: "nvme0n1p1", DeviceType: blkid.TypePartition, PartitionUUID: recordUUID, PartitionLabel: label}
+	entryPartition := blkid.DeviceInfo{Name: "nvme0n1p2", DeviceType: blkid.TypePartition, PartitionUUID: entryUUID, PartitionLabel: label}
+	got := classify(recordPartition, "node-a", claims, prefixes, true).bucket
+	if got != bucketSplitBrain {
+		t.Errorf("record partition bucket=%v, want %v", got, bucketSplitBrain)
+	}
+	got = classify(entryPartition, "node-a", claims, prefixes, true).bucket
+	if got != bucketClaimed {
+		t.Errorf("new copy bucket=%v, want %v", got, bucketClaimed)
+	}
+}
+
+// TestBuildClaims_EntryWinsOverRecord: a partition in both lists stays
+// claimed, so the tool never erases a counted partition.
+func TestBuildClaims_EntryWinsOverRecord(t *testing.T) {
+	t.Parallel()
+
+	const partitionUUID = "77777701-1111-44a4-9b2a-07d927c803a7"
+	volumes := []meshstorv1.MeshStorVolume{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				Partitions: []meshstorv1.MeshStorVolumePartition{
+					{NodeID: "node-a", PartitionUUID: partitionUUID, State: k8s.StateSynced},
+					{NodeID: "node-b", PartitionUUID: "77777701-2222-44a4-9b2a-07d927c803a7"},
+				},
+				QuarantinedPartitions: []meshstorv1.MeshStorVolumePartition{
+					{NodeID: "node-a", PartitionUUID: partitionUUID, State: k8s.StateSplitBrain},
+				},
+			},
+		},
+	}
+
+	got, ok := buildClaims(volumes)[claimKey{nodeID: "node-a", partitionUUID: partitionUUID}]
+	if !ok {
+		t.Fatal("partition in both lists is not claimed")
+	}
+	if got != "" {
+		t.Fatalf("claim=%q, want the entry's \"\"", got)
 	}
 }
 

@@ -16,6 +16,7 @@ const (
 	bucketStale
 	bucketUnknown
 	bucketMalformed
+	bucketSplitBrain
 )
 
 func (b bucket) String() string {
@@ -28,6 +29,8 @@ func (b bucket) String() string {
 		return "unknown"
 	case bucketMalformed:
 		return "malformed"
+	case bucketSplitBrain:
+		return "split-brain"
 	}
 
 	return "invalid"
@@ -54,12 +57,16 @@ type classification struct {
 func classify(
 	partition blkid.DeviceInfo,
 	localNodeID string,
-	claims map[claimKey]struct{},
+	claims map[claimKey]string,
 	volumeIDPrefixes map[string]struct{},
 	_ bool,
 ) classification {
 	key := claimKey{nodeID: localNodeID, partitionUUID: partition.PartitionUUID}
-	if _, ok := claims[key]; ok {
+	quarantiningVolume, claimed := claims[key]
+	if quarantiningVolume != "" {
+		return classification{bucket: bucketSplitBrain, reason: "in MeshStorVolume status.quarantinedPartitions"}
+	}
+	if claimed {
 		return classification{bucket: bucketClaimed, reason: "in MeshStorVolume status.partitions"}
 	}
 
@@ -83,7 +90,7 @@ func shouldRetire(b bucket, force bool) bool {
 		return false
 	case bucketUnknown, bucketMalformed:
 		return true
-	case bucketStale:
+	case bucketStale, bucketSplitBrain:
 		return force
 	}
 

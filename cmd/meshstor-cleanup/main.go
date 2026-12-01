@@ -41,12 +41,13 @@ type plannedRetire struct {
 
 func main() {
 	apply := flag.Bool("apply", false, "Commit changes; without this flag, the tool only prints a plan.")
-	force := flag.Bool("force", false, "Also retire 'stale' partitions (CR exists but does not claim this node/UUID).")
+	force := flag.Bool("force", false, "Also retire 'stale' partitions (CR exists but does not claim this node/UUID) and 'split-brain' partitions.")
 	flag.Parse()
 
 	os.Exit(run(runOptions{apply: *apply, force: *force}))
 }
 
+//nolint:funlen // one linear flow: inputs, plan, dangling records, apply
 func run(opts runOptions) int {
 	ctx := context.Background()
 
@@ -88,10 +89,21 @@ func run(opts runOptions) int {
 
 	_, _ = fmt.Fprintf(os.Stdout, "node: %s, drives from MeshStorNodeDevice: %v\n\n", localNodeID, drives)
 
-	retireQueue, counts, total := planDrives(ctx, drives, localNodeID, claims, prefixes, opts)
+	retireQueue, counts, total, seen := planDrives(ctx, drives, localNodeID, claims, prefixes, opts)
 
-	_, _ = fmt.Fprintf(os.Stdout, "summary: %d partitions scanned, %d claimed, %d unknown, %d stale, %d malformed\n",
-		total, counts[bucketClaimed], counts[bucketUnknown], counts[bucketStale], counts[bucketMalformed])
+	// A record needs no partition to stay valid; it goes with the PVC, so it
+	// is listed here and left in both modes.
+	for _, vol := range volumes {
+		for _, record := range vol.Status.QuarantinedPartitions {
+			if record.NodeID != localNodeID || seen[record.PartitionUUID] {
+				continue
+			}
+			_, _ = fmt.Fprintf(os.Stdout, "record uuid=%s  volume=%s  status=record without partition (removed with the PVC)\n", record.PartitionUUID, vol.Name)
+		}
+	}
+
+	_, _ = fmt.Fprintf(os.Stdout, "summary: %d partitions scanned, %d claimed, %d unknown, %d stale, %d malformed, %d split-brain\n",
+		total, counts[bucketClaimed], counts[bucketUnknown], counts[bucketStale], counts[bucketMalformed], counts[bucketSplitBrain])
 
 	if !opts.apply {
 		_, _ = fmt.Fprintf(os.Stdout, "plan: would remove %d partition(s) (use --apply to commit)\n", len(retireQueue))
@@ -103,18 +115,22 @@ func run(opts runOptions) int {
 }
 
 // planDrives walks every drive, prints per-partition status, and returns
-// the queue of partitions to retire plus per-bucket counts and total.
+// the queue of partitions to retire, per-bucket counts, the total, and the
+// UUIDs it saw.
+//
+//nolint:revive // the seen UUIDs ride with the plan; a result struct for one caller adds nothing
 func planDrives(
 	ctx context.Context,
 	drives []string,
 	localNodeID string,
-	claims map[claimKey]struct{},
+	claims map[claimKey]string,
 	prefixes map[string]struct{},
 	opts runOptions,
-) ([]plannedRetire, map[bucket]int, int) {
+) ([]plannedRetire, map[bucket]int, int, map[string]bool) {
 	var queue []plannedRetire
 	counts := map[bucket]int{}
 	total := 0
+	seen := map[string]bool{}
 
 	for _, drive := range drives {
 		_, _ = fmt.Fprintf(os.Stdout, "drive %s\n", drive)
@@ -125,6 +141,7 @@ func planDrives(
 		}
 		for _, partition := range parts {
 			total++
+			seen[partition.PartitionUUID] = true
 			cls := classify(partition, localNodeID, claims, prefixes, opts.force)
 			counts[cls.bucket]++
 			retire := shouldRetire(cls.bucket, opts.force)
@@ -138,13 +155,13 @@ func planDrives(
 		_, _ = fmt.Fprintln(os.Stdout)
 	}
 
-	return queue, counts, total
+	return queue, counts, total, seen
 }
 
 // planAction renders the per-partition action label shown in the plan.
 func planAction(retire bool, b bucket, apply bool) string {
 	switch {
-	case !retire && b == bucketStale:
+	case !retire && (b == bucketStale || b == bucketSplitBrain):
 		return "skipped (use --force)"
 	case retire && !apply:
 		return "will-remove"
@@ -156,8 +173,11 @@ func planAction(retire bool, b bucket, apply bool) string {
 }
 
 // applyRetire re-resolves each candidate against fresh CR state, then
-// runs teardownAndRetire. Returns exitOK if every retire succeeded;
+// runs teardownAndRetire; a split-brain partition's record goes after its
+// erase. Returns exitOK if every retire and removal succeeded;
 // exitPartialFail otherwise.
+//
+//nolint:funlen // one loop over the queue; the record removal follows its erase inline
 func applyRetire(
 	ctx context.Context,
 	cli *k8s.Client,
@@ -197,6 +217,21 @@ func applyRetire(
 		err = teardownAndRetire(ctx, item.partition)
 		if err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "    failed: %v\n", err)
+			failed++
+
+			continue
+		}
+		if cls.bucket != bucketSplitBrain {
+			removed++
+
+			continue
+		}
+		// The record goes only after the erase: a partition without one is no
+		// longer dropped by the scans, and adoption could take it.
+		volumeName := claims[claimKey{nodeID: localNodeID, partitionUUID: item.partition.PartitionUUID}]
+		err = cli.RemoveVolumeQuarantinedPartition(ctx, volumeName, localNodeID, item.partition.PartitionUUID)
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "    erased, but its record in %s stays until the PVC goes: %v\n", volumeName, err)
 			failed++
 
 			continue
