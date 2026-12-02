@@ -167,12 +167,25 @@ host_key_hashes() {
 	' 2>/dev/null
 }
 
-# auth_log_count prints how many lines of node $1's kernel log match $2.
+# kernel_log_mark prints the stamp, in seconds since boot, of node $1's newest
+# kernel log line. Fails when no stamped line can be read.
+kernel_log_mark() {
+	local mark
+	mark=$(exec_on_csi_pod "$1" sh -c 'dmesg | tail -n 20' 2>/dev/null | sed -n 's/^\[ *\([0-9]*\.[0-9]*\)\].*/\1/p' | tail -n 1)
+	[ -n "${mark}" ] || return 1
+	echo "${mark}"
+}
+
+# auth_log_count prints how many lines of node $1's kernel log match $2 and
+# carry a stamp after $3, a kernel_log_mark. A count of every match can stand
+# still: once the log is full, each new line pushes the oldest out.
 auth_log_count() {
-	local count
+	local lines
 	# shellcheck disable=SC2016
-	count=$(exec_on_csi_pod "$1" sh -c 'dmesg | grep -c "$1"' sh "$2" 2>/dev/null) || true
-	echo "${count:-0}"
+	lines=$(exec_on_csi_pod "$1" sh -c 'dmesg | grep "$1"' sh "$2" 2>/dev/null) || true
+	printf '%s\n' "${lines}" | awk -v mark="$3" '
+		match($0, /^\[ *[0-9]+\.[0-9]+\]/) && substr($0, RSTART + 1, RLENGTH - 2) + 0 > mark + 0 { count++ }
+		END { print count + 0 }'
 }
 
 # md_degraded_path prints the sysfs file holding the kernel's count of missing
@@ -443,7 +456,7 @@ else
 	DHHC-1:*DHHC-1:*) ;;
 	*) die "${TEST_NAME}: nvme gen-dhchap-key on ${outsider_node} produced no key" ;;
 	esac
-	failures_before=$(auth_log_count "${outsider_node}" "authentication failed")
+	kernel_mark=$(kernel_log_mark "${outsider_node}") || die "${TEST_NAME}: cannot read a stamped kernel log line on ${outsider_node}"
 	# The kernel pairs each host ID with exactly one host NQN: a connect that
 	# reuses the node's default ID under another NQN fails with EINVAL before
 	# it reaches the target. Every connect under a foreign NQN gets its own ID.
@@ -471,11 +484,11 @@ else
 		log "  OK: keyless connect refused (exit ${rc}): ${output//$'\n'/ }"
 	fi
 
-	failures_after=$(auth_log_count "${outsider_node}" "authentication failed")
-	if [ "${failures_after}" -gt "${failures_before}" ]; then
-		log "  OK: ${outsider_node} logged $((failures_after - failures_before)) new 'authentication failed' line(s)"
+	failures=$(auth_log_count "${outsider_node}" "authentication failed" "${kernel_mark}")
+	if [ "${failures}" -gt 0 ]; then
+		log "  OK: ${outsider_node} logged ${failures} new 'authentication failed' line(s)"
 	else
-		fail "${TEST_NAME}: section 1: ${outsider_node} logged no new 'authentication failed' line (${failures_before} -> ${failures_after})"
+		fail "${TEST_NAME}: section 1: ${outsider_node} logged no 'authentication failed' line after kernel time ${kernel_mark}"
 	fi
 	if connected_nqns "${outsider_node}" | grep -qxF "${spoofed_nqn}"; then
 		fail "${TEST_NAME}: section 1: ${outsider_node} holds a controller for ${spoofed_nqn}"
@@ -531,7 +544,7 @@ else
 		' sh "${THROWAWAY_NQN}" "${THROWAWAY_HOST_NQN}" "${exporter_port_id}" \
 			|| die "${TEST_NAME}: cannot link the throwaway export on ${exporter_node}"
 
-		authenticated_before=$(auth_log_count "${outsider_node}" "qid 0: authenticated")
+		kernel_mark=$(kernel_log_mark "${outsider_node}") || die "${TEST_NAME}: cannot read a stamped kernel log line on ${outsider_node}"
 		# Own host ID for the foreign NQN, as in section 1.
 		throwaway_hostid=$(exec_on_csi_pod "${outsider_node}" cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '\n') || throwaway_hostid=""
 		[ -n "${throwaway_hostid}" ] || die "${TEST_NAME}: cannot read a random uuid on ${outsider_node}"
@@ -551,8 +564,8 @@ else
 		elif ! connected_nqns "${outsider_node}" | grep -qxF "${THROWAWAY_NQN}"; then
 			fail "${TEST_NAME}: section 2: connect exited 0 but ${outsider_node} holds no controller for ${THROWAWAY_NQN}"
 		else
-			authenticated_after=$(auth_log_count "${outsider_node}" "qid 0: authenticated")
-			log "  OK: ${outsider_node} connected in ${connect_ms} ms, a no-op exec takes ${baseline_ms} ms ($((authenticated_after - authenticated_before)) new 'qid 0: authenticated' line(s))"
+			authenticated=$(auth_log_count "${outsider_node}" "qid 0: authenticated" "${kernel_mark}")
+			log "  OK: ${outsider_node} connected in ${connect_ms} ms, a no-op exec takes ${baseline_ms} ms (${authenticated} new 'qid 0: authenticated' line(s))"
 		fi
 		if ! exec_on_csi_pod "${outsider_node}" nvme disconnect -n "${THROWAWAY_NQN}" >/dev/null; then
 			fail "${TEST_NAME}: section 2: nvme disconnect -n ${THROWAWAY_NQN} failed on ${outsider_node}"
