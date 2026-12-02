@@ -23,6 +23,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
 const (
@@ -118,6 +119,7 @@ func (f *fakeSplitBrainClient) hasRecord(nodeID string, partitionUUID string) bo
 // splitBrainFixture is what the hold reads from the devices: each device's
 // superblock by name, the holders, the md array lookup (nil mdDevice: no md
 // array on node-a), and the scan behind the running md array's in-sync member.
+// warnings holds each warning the hold logs, its fields after the message.
 type splitBrainFixture struct {
 	client      *fakeSplitBrainClient
 	partition   *blkid.DeviceInfo
@@ -130,6 +132,7 @@ type splitBrainFixture struct {
 	rereads     int
 	mdLookups   int
 	memberReads int
+	warnings    []string
 }
 
 // lastOfColumn is a raid1 copy that saw its partner fail and ran alone.
@@ -166,6 +169,9 @@ func newSplitBrainFixture(t *testing.T) *splitBrainFixture {
 
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, message string, keysAndValues ...any) {
+		fixture.warnings = append(fixture.warnings, fmt.Sprintf("%s %v", message, keysAndValues))
+	})
 	patches.ApplyFunc(blkid.GetDeviceHolders, func(deviceName string, _ bool) []string {
 		return fixture.holders[deviceName]
 	})
@@ -226,9 +232,33 @@ func (fixture *splitBrainFixture) assertNoMoveNoEvent(t *testing.T) {
 	}
 }
 
-// assertOneEvent checks the single Warning event on the PVC and that its message names the node and the rule.
-func (fixture *splitBrainFixture) assertOneEvent(t *testing.T, holderNode string, why string) {
+// quarantineLogs returns the warnings that report a quarantine.
+func (fixture *splitBrainFixture) quarantineLogs() []string {
+	return slices.DeleteFunc(slices.Clone(fixture.warnings), func(warning string) bool {
+		return !strings.HasPrefix(warning, "quarantined a partition")
+	})
+}
+
+// assertOneQuarantineLog checks the single quarantine line in the driver log and that it names the partition,
+// the node and the rule: the PVC event expires, the log line stays.
+func (fixture *splitBrainFixture) assertOneQuarantineLog(t *testing.T, holderNode string, why string) {
 	t.Helper()
+	logs := fixture.quarantineLogs()
+	if len(logs) != 1 {
+		t.Fatalf("quarantine log lines = %q, want one", logs)
+	}
+	for _, want := range []string{splitBrainU1, holderNode, why} {
+		if !strings.Contains(logs[0], want) {
+			t.Fatalf("quarantine log line %q lacks %q", logs[0], want)
+		}
+	}
+}
+
+// assertQuarantineReported checks the single Warning event on the PVC and that its message names the node and
+// the rule, and the single quarantine line in the driver log.
+func (fixture *splitBrainFixture) assertQuarantineReported(t *testing.T, holderNode string, why string) {
+	t.Helper()
+	fixture.assertOneQuarantineLog(t, holderNode, why)
 	wantEvent := fmt.Sprintf("%s %s %s %s", splitBrainVolume, splitBrainNodeA, corev1.EventTypeWarning, splitBrainEventReason)
 	if !slices.Equal(fixture.client.events, []string{wantEvent}) {
 		t.Fatalf("events = %v, want [%s]", fixture.client.events, wantEvent)
@@ -252,13 +282,14 @@ func TestHoldSplitBrainCopy_LastMovesAndPostsEventOnce(t *testing.T) {
 	if !slices.Equal(fixture.client.moves, []string{wantMove}) {
 		t.Fatalf("moves = %v, want [%s]", fixture.client.moves, wantMove)
 	}
-	fixture.assertOneEvent(t, splitBrainNodeA, splitBrainRuleL)
+	fixture.assertQuarantineReported(t, splitBrainNodeA, splitBrainRuleL)
 
 	if !fixture.hold() {
 		t.Fatal("second hold = false, want the quarantined copy held")
 	}
-	if len(fixture.client.moves) != 1 || len(fixture.client.events) != 1 {
-		t.Fatalf("after the second call: moves = %v, events = %v, want no new move or event", fixture.client.moves, fixture.client.events)
+	if len(fixture.client.moves) != 1 || len(fixture.client.events) != 1 || len(fixture.quarantineLogs()) != 1 {
+		t.Fatalf("after the second call: moves = %v, events = %v, quarantine log lines = %q, want no new move, event or line",
+			fixture.client.moves, fixture.client.events, fixture.quarantineLogs())
 	}
 }
 
@@ -479,7 +510,7 @@ func TestHoldSplitBrainCopy_RemoteEntryResolvedByNQN(t *testing.T) {
 	if !slices.Equal(fixture.client.moves, []string{wantMove}) {
 		t.Fatalf("moves = %v, want [%s]", fixture.client.moves, wantMove)
 	}
-	fixture.assertOneEvent(t, splitBrainNodeB, splitBrainRuleL)
+	fixture.assertQuarantineReported(t, splitBrainNodeB, splitBrainRuleL)
 }
 
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
@@ -506,11 +537,14 @@ func TestHoldSplitBrainCopy_RacingHoldHoldsWithoutEvent(t *testing.T) {
 	if !fixture.hold() {
 		t.Fatal("hold = false, want a copy another hold just quarantined held")
 	}
-	if len(fixture.client.moves) != 1 || len(fixture.client.events) != 0 {
-		t.Fatalf("moves = %v, events = %v, want one move that finds the record and no event", fixture.client.moves, fixture.client.events)
+	if len(fixture.client.moves) != 1 || len(fixture.client.events) != 0 || len(fixture.quarantineLogs()) != 0 {
+		t.Fatalf("moves = %v, events = %v, quarantine log lines = %q, want one move that finds the record, no event and no line",
+			fixture.client.moves, fixture.client.events, fixture.quarantineLogs())
 	}
 }
 
+// A lost PVC event leaves the driver log line as the trace of the move.
+//
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
 func TestHoldSplitBrainCopy_EventFailureStillHolds(t *testing.T) {
 	fixture := newSplitBrainFixture(t)
@@ -522,6 +556,7 @@ func TestHoldSplitBrainCopy_EventFailureStillHolds(t *testing.T) {
 	if len(fixture.client.moves) != 1 || !fixture.client.hasRecord(splitBrainNodeA, splitBrainU1) {
 		t.Fatalf("moves = %v, records = %v, want the move done", fixture.client.moves, fixture.client.volumeCR.Status.QuarantinedPartitions)
 	}
+	fixture.assertOneQuarantineLog(t, splitBrainNodeA, splitBrainRuleL)
 }
 
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
@@ -537,7 +572,7 @@ func TestHoldSplitBrainCopy_AheadOfRunningArrayMoves(t *testing.T) {
 	if len(fixture.client.moves) != 1 {
 		t.Fatalf("moves = %v, want one", fixture.client.moves)
 	}
-	fixture.assertOneEvent(t, splitBrainNodeA, splitBrainRuleE)
+	fixture.assertQuarantineReported(t, splitBrainNodeA, splitBrainRuleE)
 }
 
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
