@@ -258,7 +258,7 @@ func findVolumeByPartitionUUID(partitionUUID string, volumeCRs []meshstorv1.Mesh
 }
 
 // countCSIPartitionsByLocality scans MeshStor-owned partitions on deviceName
-// and classifies each as split-brain (a volume's quarantine record claims it),
+// and classifies each as split-brain (a quarantine record of nodeID names it),
 // local (its owning volume's MD is on nodeID), remote (owned by a volume whose
 // MD is on a different node, or pre-assembly with empty NodeName), or unknown
 // (no matching volume CR).
@@ -288,6 +288,11 @@ func countCSIPartitionsByLocality(
 	quarantinedUUIDs := make(map[string]struct{})
 	for index := range volumeCRs {
 		for _, record := range volumeCRs[index].Status.QuarantinedPartitions {
+			// Two nodes can draw one UUID for a volume: another node's record
+			// says nothing about the copy on this node.
+			if record.NodeID != nodeID {
+				continue
+			}
 			quarantinedUUIDs[record.PartitionUUID] = struct{}{}
 		}
 	}

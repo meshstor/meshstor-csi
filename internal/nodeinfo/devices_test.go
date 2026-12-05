@@ -369,6 +369,40 @@ func TestCountCSIPartitionsByLocality_RecordIsNotUnknown(t *testing.T) {
 	}
 }
 
+// TestCountCSIPartitionsByLocality_OtherNodesRecordSameUUID: two nodes drew
+// the same partition UUID for one volume (same slot, same 16 random bits).
+// Node A's copy is quarantined; node B's copy is a live member. Node B's msnd
+// counts its own copy as remote, not as split-brain.
+func TestCountCSIPartitionsByLocality_OtherNodesRecordSameUUID(t *testing.T) {
+	t.Parallel()
+
+	const (
+		nodeA      = "node-a"
+		nodeB      = "node-b"
+		ownerNode  = "node-c"
+		sharedUUID = "77777701-abcd-44a4-9b2a-07d927c803a7"
+	)
+	volumeResources := []meshstorv1.MeshStorVolume{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				NodeName:              ownerNode,
+				Partitions:            []meshstorv1.MeshStorVolumePartition{{NodeID: nodeB, PartitionUUID: sharedUUID}},
+				QuarantinedPartitions: []meshstorv1.MeshStorVolumePartition{{NodeID: nodeA, PartitionUUID: sharedUUID, State: "SplitBrain"}},
+			},
+		},
+	}
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "device1p1", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: sharedUUID},
+	})
+
+	local, remote, unknown, splitBrain := countCSIPartitionsByLocality(ctx, "device1", nodeB, volumeResources, nil)
+	if local != 0 || remote != 1 || unknown != 0 || splitBrain != 0 {
+		t.Fatalf("on node-b: (local=%d remote=%d unknown=%d splitBrain=%d), want (0, 1, 0, 0)", local, remote, unknown, splitBrain)
+	}
+}
+
 //nolint:paralleltest // gomonkey patches are process-global
 func TestGetSelectedBlockDevicesWithStatus_TolerateNoGPT(t *testing.T) {
 	patches := gomonkey.NewPatches()
