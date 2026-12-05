@@ -40,6 +40,10 @@ type MeshStorNodeDeviceStatus struct {
 	LocalPartitions        uint16            `json:"localPartitions,omitempty"`
 	RemotePartitions       uint16            `json:"remotePartitions,omitempty"`
 	UnknownPartitions      uint16            `json:"unknownPartitions,omitempty"`
+	// SplitBrainPartitions counts partitions a MeshStorVolume holds in
+	// quarantinedPartitions: md never adds them, and only DeleteVolume or
+	// meshstor-cleanup erases them. Not counted as local or remote.
+	SplitBrainPartitions uint16 `json:"splitBrainPartitions,omitempty"`
 	// Module is the loaded ms kernel module version, composed from
 	// /sys/module/ms_mod/{version,srcversion} as "version (srcversion)".
 	// Empty when the module is not loaded.
@@ -53,6 +57,7 @@ type MeshStorNodeDeviceStatus struct {
 // +kubebuilder:printcolumn:name="Local",type=number,JSONPath=".status.localPartitions"
 // +kubebuilder:printcolumn:name="Remote",type=number,JSONPath=".status.remotePartitions"
 // +kubebuilder:printcolumn:name="Unknown",type=number,JSONPath=".status.unknownPartitions"
+// +kubebuilder:printcolumn:name="SplitBrain",type=number,JSONPath=".status.splitBrainPartitions"
 // +kubebuilder:printcolumn:name="Usable",type=string,JSONPath=".status.biggestUsableFreeSpace"
 // +kubebuilder:printcolumn:name="Size",type=string,JSONPath=".spec.size"
 // +kubebuilder:printcolumn:name="Sector",type=number,JSONPath=".spec.sectorSize"

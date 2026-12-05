@@ -232,11 +232,11 @@ func TestCountCSIPartitionsByLocality(t *testing.T) {
 		{Name: "device1", ParentName: "", DeviceType: blkid.TypeDisk, PartitionUUID: "77777706-ffff-44a4-9b2a-07d927c803a7"},
 	})
 
-	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, nil)
+	local, remote, unknown, splitBrain := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, nil)
 
-	if local != 1 || remote != 2 || unknown != 1 {
-		t.Fatalf("countCSIPartitionsByLocality = (local=%d remote=%d unknown=%d), want (1, 2, 1)",
-			local, remote, unknown)
+	if local != 1 || remote != 2 || unknown != 1 || splitBrain != 0 {
+		t.Fatalf("countCSIPartitionsByLocality = (local=%d remote=%d unknown=%d splitBrain=%d), want (1, 2, 1, 0)",
+			local, remote, unknown, splitBrain)
 	}
 }
 
@@ -273,12 +273,12 @@ func TestCountCSIPartitionsByLocality_LockedSkip(t *testing.T) {
 		"492c-addd-e06455a5c2bd": {},
 	}
 
-	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, lockedSuffixes)
+	local, remote, unknown, splitBrain := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, lockedSuffixes)
 
-	if local != 1 || remote != 0 || unknown != 1 {
-		t.Fatalf("with lock-aware skip: got (local=%d remote=%d unknown=%d), want (1, 0, 1) — "+
+	if local != 1 || remote != 0 || unknown != 1 || splitBrain != 0 {
+		t.Fatalf("with lock-aware skip: got (local=%d remote=%d unknown=%d splitBrain=%d), want (1, 0, 1, 0) — "+
 			"uuidLocal stays local, uuidInflight skipped, uuidUnrelated still unknown",
-			local, remote, unknown)
+			local, remote, unknown, splitBrain)
 	}
 }
 
@@ -313,18 +313,19 @@ func TestCountCSIPartitionsByLocality_LockedDoesNotOverrideCRMatch(t *testing.T)
 		"492c-addd-e06455a5c2bd": {},
 	}
 
-	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, lockedSuffixes)
+	local, remote, unknown, splitBrain := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, lockedSuffixes)
 
-	if local != 0 || remote != 1 || unknown != 0 {
-		t.Fatalf("CR-claimed partition with locked suffix: got (local=%d remote=%d unknown=%d), want (0, 1, 0) — "+
+	if local != 0 || remote != 1 || unknown != 0 || splitBrain != 0 {
+		t.Fatalf("CR-claimed partition with locked suffix: got (local=%d remote=%d unknown=%d splitBrain=%d), want (0, 1, 0, 0) — "+
 			"lock-aware skip must not override an explicit CR match",
-			local, remote, unknown)
+			local, remote, unknown, splitBrain)
 	}
 }
 
 // TestCountCSIPartitionsByLocality_RecordIsNotUnknown: a local partition that
 // only a quarantine record claims belongs to its volume. Counted as unknown, it
-// would read as an orphan and stop the e2e suite from starting.
+// would read as an orphan and stop the e2e suite from starting. It counts as
+// split-brain, not as a local or remote copy: md never adds it.
 //
 //nolint:paralleltest // gomonkey patches are process-global
 func TestCountCSIPartitionsByLocality_RecordIsNotUnknown(t *testing.T) {
@@ -358,9 +359,9 @@ func TestCountCSIPartitionsByLocality_RecordIsNotUnknown(t *testing.T) {
 	})
 	t.Cleanup(patches.Reset)
 
-	local, remote, unknown := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, nil)
-	if local != 0 || remote != 1 || unknown != 0 {
-		t.Fatalf("countCSIPartitionsByLocality = (local=%d remote=%d unknown=%d), want (0, 1, 0)", local, remote, unknown)
+	local, remote, unknown, splitBrain := countCSIPartitionsByLocality(ctx, "device1", thisNode, volumeResources, nil)
+	if local != 0 || remote != 0 || unknown != 0 || splitBrain != 1 {
+		t.Fatalf("countCSIPartitionsByLocality = (local=%d remote=%d unknown=%d splitBrain=%d), want (0, 0, 0, 1)", local, remote, unknown, splitBrain)
 	}
 	LogOrphanPartitions(ctx, thisNode, "device1", volumeResources)
 	if orphanLogs != 0 {

@@ -32,6 +32,9 @@ spec:
     - jsonPath: .status.unknownPartitions
       name: Unknown
       type: number
+    - jsonPath: .status.splitBrainPartitions
+      name: SplitBrain
+      type: number
     - jsonPath: .status.biggestUsableFreeSpace
       name: Usable
       type: string
@@ -133,6 +136,12 @@ spec:
                   Empty when the module is not loaded.
                 type: string
               remotePartitions:
+                type: integer
+              splitBrainPartitions:
+                description: |-
+                  SplitBrainPartitions counts partitions a MeshStorVolume holds in
+                  quarantinedPartitions: md never adds them, and only DeleteVolume or
+                  meshstor-cleanup erases them. Not counted as local or remote.
                 type: integer
               unknownPartitions:
                 type: integer

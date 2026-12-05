@@ -72,6 +72,7 @@ func (c *Client) UpdateDeviceStats(ctx context.Context, nodeID string, selectedD
 			"localPartitions":        computedStatus.LocalPartitions,
 			"remotePartitions":       computedStatus.RemotePartitions,
 			"unknownPartitions":      computedStatus.UnknownPartitions,
+			"splitBrainPartitions":   computedStatus.SplitBrainPartitions,
 			"module":                 computedStatus.Module,
 			"updatedAt":              computedStatus.UpdatedAt,
 		}

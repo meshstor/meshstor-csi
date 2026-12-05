@@ -103,12 +103,13 @@ func (n NodeInfo) GetSelectedBlockDevicesWithStatus(
 		if err != nil && !errors.Is(err, goparted.ErrDiskNotGPT) {
 			return nil, err
 		}
-		local, remote, unknown := countCSIPartitionsByLocality(ctx, deviceCR.Spec.Device, n.NodeID, volumeCRs, lockedSuffixes)
+		local, remote, unknown, splitBrain := countCSIPartitionsByLocality(ctx, deviceCR.Spec.Device, n.NodeID, volumeCRs, lockedSuffixes)
 		deviceCR.Status = meshstorv1.MeshStorNodeDeviceStatus{
 			BiggestUsableFreeSpace: *resource.NewQuantity(biggestUsableFreeSpace, resource.BinarySI),
 			LocalPartitions:        local,
 			RemotePartitions:       remote,
 			UnknownPartitions:      unknown,
+			SplitBrainPartitions:   splitBrain,
 			Module:                 moduleVersion,
 			UpdatedAt:              &metav1.Time{Time: time.Now()},
 		}
@@ -257,35 +258,51 @@ func findVolumeByPartitionUUID(partitionUUID string, volumeCRs []meshstorv1.Mesh
 }
 
 // countCSIPartitionsByLocality scans MeshStor-owned partitions on deviceName
-// and classifies each as local (its owning volume's MD is on nodeID), remote
-// (owned by a volume whose MD is on a different node, or pre-assembly with
-// empty NodeName), or unknown (no matching volume CR).
+// and classifies each as split-brain (a volume's quarantine record claims it),
+// local (its owning volume's MD is on nodeID), remote (owned by a volume whose
+// MD is on a different node, or pre-assembly with empty NodeName), or unknown
+// (no matching volume CR).
 //
 // lockedSuffixes is the set of partition-UUID suffixes derived from volume
 // IDs whose volumeLock is currently held on this node. A partition that has
 // no CR claim but whose UUID suffix is in lockedSuffixes is treated as
 // in-flight (NodeStage or reconciler is mid-update) and skipped from all
-// three counters; the next reconciler tick will count it correctly once
+// four counters; the next reconciler tick will count it correctly once
 // the CR Apply-patch lands. lockedSuffixes may be nil — equivalent to an
 // empty set.
+//
+//nolint:revive // function-result-limit: one counter per msnd column
 func countCSIPartitionsByLocality(
 	ctx context.Context,
 	deviceName string,
 	nodeID string,
 	volumeCRs []meshstorv1.MeshStorVolume,
 	lockedSuffixes map[string]struct{},
-) (uint16, uint16, uint16) {
+) (uint16, uint16, uint16, uint16) {
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to get devices for partition count")
-		return 0, 0, 0
+		return 0, 0, 0, 0
+	}
+
+	quarantinedUUIDs := make(map[string]struct{})
+	for index := range volumeCRs {
+		for _, record := range volumeCRs[index].Status.QuarantinedPartitions {
+			quarantinedUUIDs[record.PartitionUUID] = struct{}{}
+		}
 	}
 
 	local := uint16(0)
 	remote := uint16(0)
 	unknown := uint16(0)
+	splitBrain := uint16(0)
 	for _, partition := range devices {
 		if partition.ParentName != deviceName || !volumeid.IsMeshstorPartition(partition) {
+			continue
+		}
+		if _, held := quarantinedUUIDs[partition.PartitionUUID]; held {
+			splitBrain++
+
 			continue
 		}
 		owningVolume := findVolumeByPartitionUUID(partition.PartitionUUID, volumeCRs)
@@ -305,7 +322,7 @@ func countCSIPartitionsByLocality(
 		unknown++
 	}
 
-	return local, remote, unknown
+	return local, remote, unknown, splitBrain
 }
 
 // LogOrphanPartitions logs each MeshStor-owned partition on deviceName that has no corresponding MeshStorVolume CR.

@@ -69,10 +69,11 @@ func TestUpdateDeviceStats_ClearsPartitionCountsOnZero(t *testing.T) {
 	t.Parallel()
 
 	seeded := makeDevice(2)
+	seeded.Status.SplitBrainPartitions = 1
 	cli := newFakeClientWithDevice(t, seeded)
 
 	// Simulate a reconcile tick after the last volume on this device was
-	// deleted: computed status has all three partition counters at 0.
+	// deleted: computed status has all four partition counters at 0.
 	// Prior to the RawPatch fix, encoding/json would drop the zero values
 	// via omitempty and the fields on the CR would stay at their seeded
 	// values.
@@ -86,6 +87,7 @@ func TestUpdateDeviceStats_ClearsPartitionCountsOnZero(t *testing.T) {
 			LocalPartitions:        0,
 			RemotePartitions:       0,
 			UnknownPartitions:      0,
+			SplitBrainPartitions:   0,
 			BiggestUsableFreeSpace: resource.MustParse("100Gi"),
 			UpdatedAt:              &metav1.Time{Time: metav1.Now().Time},
 		},
@@ -100,6 +102,8 @@ func TestUpdateDeviceStats_ClearsPartitionCountsOnZero(t *testing.T) {
 		"remotePartitions must be reset to 0 after all volumes deleted")
 	assert.Equal(t, uint16(0), got.Status.UnknownPartitions,
 		"unknownPartitions must be reset to 0 after all volumes deleted")
+	assert.Equal(t, uint16(0), got.Status.SplitBrainPartitions,
+		"splitBrainPartitions must be reset to 0 after all volumes deleted")
 	assert.Equal(t, int64(100)*1024*1024*1024, got.Status.BiggestUsableFreeSpace.Value())
 }
 
