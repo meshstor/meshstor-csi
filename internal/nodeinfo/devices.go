@@ -239,14 +239,14 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 	return selectedBlockDevices, nil
 }
 
-// findVolumeByPartitionUUID returns the MeshStorVolume CR that owns the given
-// partition UUID, or nil if no volume in volumeCRs claims it. Returns a pointer
-// into the slice; callers must not mutate the result. A quarantine record claims
-// its partition too, matched by UUID alone: there is no node here, and the result
-// only feeds the msnd counters and the orphan log.
-func findVolumeByPartitionUUID(partitionUUID string, volumeCRs []meshstorv1.MeshStorVolume) *meshstorv1.MeshStorVolume {
+// findVolumeByPartitionUUID returns the MeshStorVolume CR whose entry or
+// quarantine record names the partition UUID on nodeID, or nil if none does.
+// Returns a pointer into the slice; callers must not mutate the result. Two
+// nodes can draw one UUID for a volume: another node's claim says nothing
+// about the copy on this node.
+func findVolumeByPartitionUUID(nodeID string, partitionUUID string, volumeCRs []meshstorv1.MeshStorVolume) *meshstorv1.MeshStorVolume {
 	claims := func(crPartition meshstorv1.MeshStorVolumePartition) bool {
-		return crPartition.PartitionUUID == partitionUUID
+		return crPartition.NodeID == nodeID && crPartition.PartitionUUID == partitionUUID
 	}
 	for index := range volumeCRs {
 		if slices.ContainsFunc(volumeCRs[index].Status.Partitions, claims) || slices.ContainsFunc(volumeCRs[index].Status.QuarantinedPartitions, claims) {
@@ -261,7 +261,7 @@ func findVolumeByPartitionUUID(partitionUUID string, volumeCRs []meshstorv1.Mesh
 // and classifies each as split-brain (a quarantine record of nodeID names it),
 // local (its owning volume's MD is on nodeID), remote (owned by a volume whose
 // MD is on a different node, or pre-assembly with empty NodeName), or unknown
-// (no matching volume CR).
+// (no entry or record of nodeID names it).
 //
 // lockedSuffixes is the set of partition-UUID suffixes derived from volume
 // IDs whose volumeLock is currently held on this node. A partition that has
@@ -310,7 +310,7 @@ func countCSIPartitionsByLocality(
 
 			continue
 		}
-		owningVolume := findVolumeByPartitionUUID(partition.PartitionUUID, volumeCRs)
+		owningVolume := findVolumeByPartitionUUID(nodeID, partition.PartitionUUID, volumeCRs)
 		if owningVolume != nil {
 			if owningVolume.Status.NodeName == nodeID {
 				local++
@@ -342,7 +342,7 @@ func LogOrphanPartitions(ctx context.Context, localNodeID string, deviceName str
 		if partition.ParentName != deviceName || !volumeid.IsMeshstorPartition(partition) {
 			continue
 		}
-		if findVolumeByPartitionUUID(partition.PartitionUUID, volumeCRs) != nil {
+		if findVolumeByPartitionUUID(localNodeID, partition.PartitionUUID, volumeCRs) != nil {
 			continue
 		}
 		csilog.LogInfoS(ctx, "found partition without corresponding MeshStorVolume CR", "deviceName", partition.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))

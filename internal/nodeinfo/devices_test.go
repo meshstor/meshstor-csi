@@ -139,7 +139,7 @@ func TestFindVolumeByPartitionUUID(t *testing.T) {
 		Status: meshstorv1.MeshStorVolumeStatus{
 			NodeName: "node-a",
 			Partitions: []meshstorv1.MeshStorVolumePartition{
-				{PartitionUUID: "uuid-one"},
+				{NodeID: "node-a", PartitionUUID: "uuid-one"},
 			},
 		},
 	}
@@ -148,20 +148,25 @@ func TestFindVolumeByPartitionUUID(t *testing.T) {
 		Status: meshstorv1.MeshStorVolumeStatus{
 			NodeName: "node-b",
 			Partitions: []meshstorv1.MeshStorVolumePartition{
-				{PartitionUUID: "uuid-two"},
+				{NodeID: "node-b", PartitionUUID: "uuid-two"},
 			},
 		},
 	}
 	vols := []meshstorv1.MeshStorVolume{matchingVolume, otherVolume}
 
-	got := findVolumeByPartitionUUID("uuid-one", vols)
+	got := findVolumeByPartitionUUID("node-a", "uuid-one", vols)
 	if got == nil || got.Name != "vol-match" {
-		t.Fatalf("findVolumeByPartitionUUID(uuid-one) = %v, want vol-match", got)
+		t.Fatalf("findVolumeByPartitionUUID(node-a, uuid-one) = %v, want vol-match", got)
 	}
 
-	got = findVolumeByPartitionUUID("uuid-missing", vols)
+	got = findVolumeByPartitionUUID("node-a", "uuid-missing", vols)
 	if got != nil {
-		t.Fatalf("findVolumeByPartitionUUID(uuid-missing) = %v, want nil", got)
+		t.Fatalf("findVolumeByPartitionUUID(node-a, uuid-missing) = %v, want nil", got)
+	}
+
+	got = findVolumeByPartitionUUID("node-b", "uuid-one", vols)
+	if got != nil {
+		t.Fatalf("findVolumeByPartitionUUID(node-b, uuid-one) = %v, want nil: node-a's entry", got)
 	}
 }
 
@@ -188,7 +193,7 @@ func TestCountCSIPartitionsByLocality(t *testing.T) {
 			Status: meshstorv1.MeshStorVolumeStatus{
 				NodeName: thisNode,
 				Partitions: []meshstorv1.MeshStorVolumePartition{
-					{PartitionUUID: uuidLocal},
+					{NodeID: thisNode, PartitionUUID: uuidLocal},
 				},
 			},
 		},
@@ -197,7 +202,7 @@ func TestCountCSIPartitionsByLocality(t *testing.T) {
 			Status: meshstorv1.MeshStorVolumeStatus{
 				NodeName: otherNode,
 				Partitions: []meshstorv1.MeshStorVolumePartition{
-					{PartitionUUID: uuidRemote},
+					{NodeID: thisNode, PartitionUUID: uuidRemote},
 				},
 			},
 		},
@@ -206,7 +211,7 @@ func TestCountCSIPartitionsByLocality(t *testing.T) {
 			Status: meshstorv1.MeshStorVolumeStatus{
 				NodeName: "", // pre-assembly window
 				Partitions: []meshstorv1.MeshStorVolumePartition{
-					{PartitionUUID: uuidTransient},
+					{NodeID: thisNode, PartitionUUID: uuidTransient},
 				},
 			},
 		},
@@ -215,7 +220,7 @@ func TestCountCSIPartitionsByLocality(t *testing.T) {
 			Status: meshstorv1.MeshStorVolumeStatus{
 				NodeName: thisNode,
 				Partitions: []meshstorv1.MeshStorVolumePartition{
-					{PartitionUUID: uuidWrongDev},
+					{NodeID: thisNode, PartitionUUID: uuidWrongDev},
 				},
 			},
 		},
@@ -256,7 +261,7 @@ func TestCountCSIPartitionsByLocality_LockedSkip(t *testing.T) {
 			Status: meshstorv1.MeshStorVolumeStatus{
 				NodeName: thisNode,
 				Partitions: []meshstorv1.MeshStorVolumePartition{
-					{PartitionUUID: uuidLocal},
+					{NodeID: thisNode, PartitionUUID: uuidLocal},
 				},
 			},
 		},
@@ -297,7 +302,7 @@ func TestCountCSIPartitionsByLocality_LockedDoesNotOverrideCRMatch(t *testing.T)
 			Status: meshstorv1.MeshStorVolumeStatus{
 				NodeName: otherNode,
 				Partitions: []meshstorv1.MeshStorVolumePartition{
-					{PartitionUUID: uuidRemote},
+					{NodeID: thisNode, PartitionUUID: uuidRemote},
 				},
 			},
 		},
@@ -822,5 +827,53 @@ func TestGetSelectedBlockDevicesWithStatus_WritesUnknownFreeSpace(t *testing.T) 
 	if got[0].Status.BiggestUsableFreeSpace.Value() != -1 {
 		t.Fatalf("GetSelectedBlockDevicesWithStatus: BiggestUsableFreeSpace = %q, want -1",
 			got[0].Status.BiggestUsableFreeSpace.String())
+	}
+}
+
+// TestCountCSIPartitionsByLocality_LeftoverTwinOfOtherNode: two nodes drew
+// the same partition UUID for one volume. Node B keeps a leftover copy that no
+// entry or record of node B names, while node A's entry and node A's record
+// carry the same UUIDs. Node B counts both leftovers as unknown and logs them
+// as orphans: node A's claims say nothing about node B's drive.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestCountCSIPartitionsByLocality_LeftoverTwinOfOtherNode(t *testing.T) {
+	const (
+		nodeA         = "node-a"
+		nodeB         = "node-b"
+		entryUUID     = "77777701-abcd-44a4-9b2a-07d927c803a7"
+		recordUUID    = "77777701-dcba-44a4-9b2a-07d927c803a7"
+		orphanMessage = "found partition without corresponding MeshStorVolume CR"
+	)
+	volumeResources := []meshstorv1.MeshStorVolume{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-00b37c01-6223-44a4-9b2a-07d927c803a7"},
+			Status: meshstorv1.MeshStorVolumeStatus{
+				NodeName:              nodeA,
+				Partitions:            []meshstorv1.MeshStorVolumePartition{{NodeID: nodeA, PartitionUUID: entryUUID}},
+				QuarantinedPartitions: []meshstorv1.MeshStorVolumePartition{{NodeID: nodeA, PartitionUUID: recordUUID, State: "SplitBrain"}},
+			},
+		},
+	}
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "device1p1", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: entryUUID},
+		{Name: "device1p2", ParentName: "device1", DeviceType: blkid.TypePartition, PartitionUUID: recordUUID},
+	})
+	var orphanLogs int
+	patches := gomonkey.ApplyFunc(csilog.LogInfoS, func(_ context.Context, message string, _ ...any) {
+		if message == orphanMessage {
+			orphanLogs++
+		}
+	})
+	t.Cleanup(patches.Reset)
+
+	local, remote, unknown, splitBrain := countCSIPartitionsByLocality(ctx, "device1", nodeB, volumeResources, nil)
+	if local != 0 || remote != 0 || unknown != 2 || splitBrain != 0 {
+		t.Fatalf("on node-b: (local=%d remote=%d unknown=%d splitBrain=%d), want (0, 0, 2, 0)", local, remote, unknown, splitBrain)
+	}
+	LogOrphanPartitions(ctx, nodeB, "device1", volumeResources)
+	if orphanLogs != 2 {
+		t.Fatalf("logged %d orphan(s), want 2", orphanLogs)
 	}
 }
