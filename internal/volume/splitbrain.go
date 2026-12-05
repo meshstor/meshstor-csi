@@ -124,10 +124,10 @@ func HoldSplitBrainCopy(ctx context.Context, k8sClient SplitBrainClient, volumeN
 	// A record already there was made, logged and its event posted by an earlier move.
 	// The log line stays after the PVC event expires.
 	if added {
-		csilog.LogWarningS(volumeCtx, "quarantined a partition that may hold writes the running md array lacks; the volume gets a new copy",
+		csilog.LogWarningS(volumeCtx, "quarantined a partition that may hold writes the running md array lacks",
 			append(logFields, "holderNode", holderNode, "reason", why)...)
 		message := fmt.Sprintf("partition %s on node %s may hold writes the running md array lacks (%s); "+
-			"it is kept in status.quarantinedPartitions and the volume gets a new copy. "+
+			"it is kept in status.quarantinedPartitions and no longer counts as a copy of the volume. "+
 			"Delete the PVC, or run meshstor-cleanup --apply --force on node %s, which removes every stale and split-brain partition on that node",
 			partition.PartitionUUID, holderNode, why, holderNode)
 		k8sClient.RecordVolumeClaimEvent(volumeCtx, volumeName, nodeID, corev1.EventTypeWarning, splitBrainEventReason, message)
