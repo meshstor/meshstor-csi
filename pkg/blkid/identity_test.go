@@ -6,7 +6,9 @@ package blkid //nolint:testpackage // tests unexported probeBlockIdentity and sc
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"github.com/diskfs/go-diskfs/partition/gpt"
 )
 
 // blkidArgv is the exact argument vector getDeviceInfo has always used; a
@@ -385,6 +388,220 @@ func TestScanStateProbeIdentity_DiskWithUnreadableGPTSkipsBlkid(t *testing.T) { 
 	scan.probeIdentity(t.Context(), "/dev/nvme7n1", TypeDisk, TransportNVME, "nvme7")
 	if !reflect.DeepEqual(probes.blkidPaths, []string{"/dev/nvme9n1", "/dev/nvme7n1"}) {
 		t.Fatalf("blkid probed %v, want only the disks whose GPT this scan did not find unreadable", probes.blkidPaths)
+	}
+}
+
+const (
+	testCreatingUUID = "77777701-f9ea-437d-a954-8235423f6c49"
+	testReadyUUID    = "77777702-0b1c-437d-a954-8235423f6c49"
+	testLinuxRAID    = "a19d880f-05fc-4d3b-a006-743f0f84911e"
+)
+
+// testGPTRegion writes a GPT holding a 16 MiB CREATING entry at 1 MiB and a
+// 16 MiB ready entry at 17 MiB onto a sparse 64 MiB file, as go-diskfs writes
+// a drive's table, and returns the file's first gptProbeSize bytes, the region
+// the scan reads off a parent.
+func testGPTRegion(t *testing.T, logicalBlockSize int) []byte {
+	t.Helper()
+	const sizeBytes, mebibyte = 64 << 20, 1 << 20
+	sectors := uint64(mebibyte / logicalBlockSize) //nolint:gosec // 512 or 4096
+	path := filepath.Join(t.TempDir(), "disk.img")
+	file, err := os.Create(path) //nolint:gosec // a file in the test temp dir
+	if err != nil {
+		t.Fatalf("create %s: %v", path, err)
+	}
+	defer file.Close() //nolint:errcheck // the write is checked below
+	err = file.Truncate(sizeBytes)
+	if err != nil {
+		t.Fatalf("size %s: %v", path, err)
+	}
+	table := &gpt.Table{LogicalSectorSize: logicalBlockSize, PhysicalSectorSize: logicalBlockSize, ProtectiveMBR: true, Partitions: []*gpt.Partition{
+		{Index: 1, Start: sectors, End: 17*sectors - 1, Type: gpt.Type(CreatingPartitionType), Name: "meshstor-01-f9ea-pvc-458809c8-9d47", GUID: testCreatingUUID},
+		{Index: 2, Start: 17 * sectors, End: 33*sectors - 1, Type: gpt.Type(testLinuxRAID), Name: "meshstor-02-0b1c-pvc-458809c8-9d47", GUID: testReadyUUID},
+	}}
+	err = table.Write(file, sizeBytes)
+	if err != nil {
+		t.Fatalf("write the GPT to %s: %v", path, err)
+	}
+	region := make([]byte, gptProbeSize)
+	_, err = file.ReadAt(region, 0)
+	if err != nil {
+		t.Fatalf("read the GPT region of %s: %v", path, err)
+	}
+
+	return region
+}
+
+// TestPartitionTableIdentity: the identity of a partition whose blkid failed is
+// taken from its entry in the parent's GPT region only for a CREATING entry
+// that starts where sysfs says the partition starts (sysfs counts 512-byte
+// sectors, the entry logical blocks), and only from a whole table whose
+// checksums hold. The logical block size comes from where the header sits in
+// the region, not from sysfs, whose queue attributes wait out a queue freeze.
+func TestPartitionTableIdentity(t *testing.T) { //nolint:paralleltest,tparallel,funlen // gomonkey patches package-level funcs; one case per table shape
+	creating := blockIdentity{partitionUUID: testCreatingUUID, partitionLabel: "meshstor-01-f9ea-pvc-458809c8-9d47", partitionType: CreatingPartitionType, verdict: blkidTagsFound}
+	header512 := testGPTRegion(t, 512)[512:1024]
+	testCases := []struct {
+		name             string
+		logicalBlockSize int
+		sysfsStart       string
+		change           func(region []byte) []byte
+		wantIdentity     blockIdentity
+		wantFound        bool
+	}{
+		{name: "creating_512", logicalBlockSize: 512, sysfsStart: "2048", wantIdentity: creating, wantFound: true},
+		{name: "creating_4096", logicalBlockSize: 4096, sysfsStart: "2048", wantIdentity: creating, wantFound: true},
+		{name: "ready_entry", logicalBlockSize: 512, sysfsStart: "34816"},
+		{name: "start_in_logical_blocks_is_not_sysfs_start", logicalBlockSize: 4096, sysfsStart: "256"},
+		{name: "no_entry_at_start", logicalBlockSize: 512, sysfsStart: "4096"},
+		{name: "sysfs_start_unreadable", logicalBlockSize: 512, sysfsStart: ""},
+		{name: "entries_checksum_broken", logicalBlockSize: 512, sysfsStart: "2048", change: func(region []byte) []byte {
+			region[2*512+60] = 'X' // a byte of the first entry's name
+
+			return region
+		}},
+		{name: "no_gpt", logicalBlockSize: 512, sysfsStart: "2048", change: func(region []byte) []byte { return make([]byte, len(region)) }},
+		{name: "region_short_of_the_entries", logicalBlockSize: 4096, sysfsStart: "2048", change: func(region []byte) []byte { return region[:16*1024] }},
+		{name: "no_region", logicalBlockSize: 512, sysfsStart: "2048", change: func([]byte) []byte { return nil }},
+		{name: "4096_with_a_512_header_left_at_512", logicalBlockSize: 4096, sysfsStart: "2048", wantIdentity: creating, wantFound: true, change: func(region []byte) []byte {
+			copy(region[512:1024], header512) // go-diskfs does not write bytes 512-4095 of a 4096 drive
+
+			return region
+		}},
+	}
+	for _, testCase := range testCases { //nolint:paralleltest // gomonkey patches package-level funcs
+		t.Run(testCase.name, func(t *testing.T) {
+			region := testGPTRegion(t, testCase.logicalBlockSize)
+			if testCase.change != nil {
+				region = testCase.change(region)
+			}
+			patches := gomonkey.ApplyFunc(GetDeviceLogicalSectorSize, func(deviceName string) uint16 {
+				t.Errorf("logical block size of %s read from sysfs, want it from the GPT region", deviceName)
+
+				return 0
+			})
+			patches.ApplyFunc(readSysfsFile, func(path string) string {
+				if path != filepath.Join(SysfsClassPath, "nvme9n1p1", "start") {
+					t.Errorf("sysfs read %s, want the partition's start", path)
+				}
+
+				return testCase.sysfsStart
+			})
+			defer patches.Reset()
+
+			identity, found := partitionTableIdentity(region, "nvme9n1p1")
+			if identity != testCase.wantIdentity || found != testCase.wantFound {
+				t.Fatalf("partitionTableIdentity() = %+v, %v; want %+v, %v", identity, found, testCase.wantIdentity, testCase.wantFound)
+			}
+		})
+	}
+}
+
+// TestScanStateProbeIdentity_CreatingEntryWhenBlkidFails: blkid on a partition
+// being zeroed waits behind the zero writes and times out, so a local partition
+// whose probe gave no tags is looked up in its parent's GPT, and a CREATING
+// entry names it; anything else stays unreadable, and the GPT is not read for a
+// partition blkid named, a parent whose GPT did not read, or a remote device.
+func TestScanStateProbeIdentity_CreatingEntryWhenBlkidFails(t *testing.T) { //nolint:paralleltest,tparallel // gomonkey patches package-level funcs
+	tagsFound := blockIdentity{fsUUID: "77777801-3f1b-437d-a954-8235423f6c49", partitionUUID: testCreatingUUID, verdict: blkidTagsFound}
+	failed := blockIdentity{verdict: blkidFailed}
+	nothingFound := blockIdentity{verdict: blkidNothingFound}
+	fromTable := blockIdentity{partitionUUID: testCreatingUUID, partitionLabel: "meshstor-01", partitionType: CreatingPartitionType, verdict: blkidTagsFound}
+	testCases := []struct {
+		name            string
+		deviceTransport string
+		blkid           blockIdentity
+		tableFound      bool
+		unreadable      []string
+		wantIdentity    blockIdentity
+		wantUnreadable  bool
+		wantTableReads  []string
+	}{
+		{name: "failed_creating_entry", deviceTransport: TransportNVME, blkid: failed, tableFound: true, wantIdentity: fromTable, wantTableReads: []string{"nvme9n1p1"}},
+		{name: "nothing_found_creating_entry", deviceTransport: TransportNVME, blkid: nothingFound, tableFound: true, wantIdentity: fromTable, wantTableReads: []string{"nvme9n1p1"}},
+		{name: "failed_no_creating_entry", deviceTransport: TransportNVME, blkid: failed, wantIdentity: failed, wantUnreadable: true, wantTableReads: []string{"nvme9n1p1"}},
+		{name: "blkid_tags", deviceTransport: TransportNVME, blkid: tagsFound, tableFound: true, wantIdentity: tagsFound},
+		{name: "parent_gpt_unreadable", deviceTransport: TransportNVME, blkid: failed, tableFound: true, unreadable: []string{"/dev/nvme9n1"}, wantIdentity: blockIdentity{}, wantUnreadable: true},
+		{name: "remote_blkid_failed", deviceTransport: TransportNVMEoF, blkid: failed, tableFound: true, wantIdentity: failed, wantUnreadable: true},
+	}
+	for _, testCase := range testCases { //nolint:paralleltest // gomonkey patches package-level funcs
+		t.Run(testCase.name, func(t *testing.T) {
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+			patchIdentity(patches, testCase.blkid, testCase.unreadable...)
+			var tableReads []string
+			patches.ApplyFunc(partitionTableIdentity, func(gptRegion []byte, partitionName string) (blockIdentity, bool) {
+				if len(gptRegion) != gptProbeSize {
+					t.Errorf("GPT region of %d bytes, want the scan's %d-byte read of the parent", len(gptRegion), gptProbeSize)
+				}
+				tableReads = append(tableReads, partitionName)
+				if !testCase.tableFound {
+					return blockIdentity{}, false
+				}
+
+				return fromTable, true
+			})
+
+			identity, unreadable := newScanState().probeIdentity(t.Context(), testDevicePath, TypePartition, testCase.deviceTransport, "nvme9n1")
+			if identity != testCase.wantIdentity || unreadable != testCase.wantUnreadable {
+				t.Fatalf("probeIdentity() = %+v, unreadable %v; want %+v, unreadable %v", identity, unreadable, testCase.wantIdentity, testCase.wantUnreadable)
+			}
+			if !reflect.DeepEqual(tableReads, testCase.wantTableReads) {
+				t.Fatalf("GPT read for %v, want %v", tableReads, testCase.wantTableReads)
+			}
+		})
+	}
+}
+
+// TestScanStateProbeIdentity_CreatingEntryFromTheScansGPTRead: the entry that
+// names a partition whose blkid failed comes from the parent's GPT region the
+// scan already read (bounded, once per parent), so the fallback opens no
+// device: a drive that slowed after that read cannot stall the scan in it.
+func TestScanStateProbeIdentity_CreatingEntryFromTheScansGPTRead(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
+	region := testGPTRegion(t, 512)
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyFunc(probeBlockIdentity, func(context.Context, string) blockIdentity {
+		return blockIdentity{verdict: blkidFailed}
+	})
+	var mediaReads []string
+	patches.ApplyFunc(readMediaRegion, func(_ context.Context, devicePath string, offset int64, size int) ([]byte, error) {
+		mediaReads = append(mediaReads, fmt.Sprintf("%s@%d+%d", devicePath, offset, size))
+
+		return region[offset : offset+int64(size)], nil
+	})
+	patches.ApplyFunc(GetDeviceLogicalSectorSize, func(deviceName string) uint16 {
+		t.Errorf("logical block size of %s read from sysfs, want it from the GPT region", deviceName)
+
+		return 0
+	})
+	patches.ApplyFunc(readSysfsFile, func(path string) string {
+		if path != filepath.Join(SysfsClassPath, "nvme9n1p1", "start") {
+			return ""
+		}
+
+		return "2048"
+	})
+	patches.ApplyFunc(os.Open, func(name string) (*os.File, error) {
+		if strings.HasPrefix(name, "/dev/") {
+			t.Errorf("os.Open(%s): the fallback must parse the scan's GPT read, not open a device", name)
+
+			return nil, os.ErrNotExist
+		}
+
+		return os.OpenFile(name, os.O_RDONLY, 0) //nolint:gosec // not a device
+	})
+
+	creating := blockIdentity{partitionUUID: testCreatingUUID, partitionLabel: "meshstor-01-f9ea-pvc-458809c8-9d47", partitionType: CreatingPartitionType, verdict: blkidTagsFound}
+	scan := newScanState()
+	for range 2 {
+		identity, unreadable := scan.probeIdentity(t.Context(), testDevicePath, TypePartition, TransportNVME, "nvme9n1")
+		if identity != creating || unreadable {
+			t.Fatalf("probeIdentity() = %+v, unreadable %v; want %+v from the GPT region, readable", identity, unreadable, creating)
+		}
+	}
+	if !reflect.DeepEqual(mediaReads, []string{fmt.Sprintf("/dev/nvme9n1@0+%d", gptProbeSize)}) {
+		t.Fatalf("media read %v, want only the scan's one read of the parent's GPT region", mediaReads)
 	}
 }
 

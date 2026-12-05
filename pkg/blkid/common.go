@@ -4,16 +4,19 @@
 package blkid
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/diskfs/go-diskfs/partition/gpt"
 	"github.com/google/uuid"
 )
 
@@ -41,6 +44,7 @@ const (
 	mediaProbeTimeout     = 10 * time.Second
 	blkidProbeTimeout     = 5 * time.Second
 	blkidExitNotFound     = 2
+	sysfsSectorBytes      = 512 // sysfs counts sizes and starts in 512-byte sectors
 )
 
 //nolint:gochecknoglobals // tunable from tests; bounds the wait for mdadm's read of a member
@@ -164,35 +168,37 @@ func probeBlockIdentity(ctx context.Context, devicePath string) blockIdentity {
 }
 
 // scanState is the bookkeeping of one device scan (ProcessAllDevices or
-// ProcessDependencies): which devices were already emitted, and which parent
-// disks' primary GPT was found readable. The GPT sentinel is probed once per
-// parent per scan, so a hung disk costs one probe timeout for all of its
-// partitions instead of one each, and never carries over to the next scan —
-// the disk may be back.
+// ProcessDependencies): which devices were already emitted, and the primary
+// GPT region each parent disk read back (nil when it did not). The GPT
+// sentinel is probed once per parent per scan, so a hung disk costs one probe
+// timeout for all of its partitions instead of one each, and never carries
+// over to the next scan — the disk may be back.
 type scanState struct {
-	processed           map[string]struct{}
-	gptReadableByParent map[string]bool
+	processed         map[string]struct{}
+	gptRegionByParent map[string][]byte
 }
 
 func newScanState() *scanState {
 	return &scanState{
-		processed:           make(map[string]struct{}),
-		gptReadableByParent: make(map[string]bool),
+		processed:         make(map[string]struct{}),
+		gptRegionByParent: make(map[string][]byte),
 	}
 }
 
 // parentGPTReadable reports whether parentName's primary GPT region could be
 // read off the media this scan (memoized per scan).
 func (scan *scanState) parentGPTReadable(ctx context.Context, parentName string) bool {
-	readable, probed := scan.gptReadableByParent[parentName]
+	region, probed := scan.gptRegionByParent[parentName]
 	if probed {
-		return readable
+		return region != nil
 	}
-	_, err := readMediaRegion(ctx, filepath.Join("/dev", filepath.Base(parentName)), 0, gptProbeSize)
-	readable = err == nil
-	scan.gptReadableByParent[parentName] = readable
+	region, err := readMediaRegion(ctx, filepath.Join("/dev", filepath.Base(parentName)), 0, gptProbeSize)
+	if err != nil {
+		region = nil
+	}
+	scan.gptRegionByParent[parentName] = region
 
-	return readable
+	return region != nil
 }
 
 // probeIdentity establishes the blkid-derived identity of the device at
@@ -213,6 +219,8 @@ func (scan *scanState) parentGPTReadable(ctx context.Context, parentName string)
 //     report means the probe aborted on an I/O error at one of the offsets it
 //     reads (out to 4 MiB in and 1 MiB before the end) — libblkid exits 2 for
 //     that exactly as for no signature (lowprobe_device, misc-utils/blkid.c).
+//     The exception is a partition whose GPT entry is CREATING, named from that
+//     entry in the GPT region read above, with no MDUUID (partitionTableIdentity).
 //   - a remote NVMe-oF namespace's MDUUID is blkid's UUID= off the body (its
 //     PartitionUUID is the sysfs nguid, always known) and a blank one reports
 //     nothing, so a failed blkid is unknown and an empty report is trusted as
@@ -232,8 +240,8 @@ func (scan *scanState) probeIdentity(ctx context.Context, devicePath string, dev
 	}
 
 	// local disk whose GPT did not read this scan: blkid on it would only wait out its own timeout
-	gptReadable, gptProbed := scan.gptReadableByParent[filepath.Base(devicePath)]
-	if !remote && deviceType == TypeDisk && gptProbed && !gptReadable {
+	gptRegion, gptProbed := scan.gptRegionByParent[filepath.Base(devicePath)]
+	if !remote && deviceType == TypeDisk && gptProbed && gptRegion == nil {
 		return blockIdentity{verdict: blkidFailed}, false
 	}
 
@@ -241,6 +249,14 @@ func (scan *scanState) probeIdentity(ctx context.Context, devicePath string, dev
 	identity := probeBlockIdentity(ctx, devicePath)
 	if !remote && deviceType != TypePartition {
 		return identity, false
+	}
+
+	// local partition with no tags: one being zeroed names itself from its GPT entry
+	if !remote && identity.verdict != blkidTagsFound {
+		tableIdentity, found := partitionTableIdentity(scan.gptRegionByParent[parentName], filepath.Base(devicePath))
+		if found {
+			return tableIdentity, false
+		}
 	}
 
 	// local and remote partitions if read or failed
@@ -258,6 +274,48 @@ func (scan *scanState) probeIdentity(ctx context.Context, devicePath string, dev
 
 	return identity, err != nil || hasMDSuperblockMagic(region)
 }
+
+// partitionTableIdentity returns the partition UUID, label and type of
+// partitionName from its entry in gptRegion, the start of the parent that the
+// scan read off the media, when that entry is CREATING: blkid on a partition
+// waits behind its zero writes and times out. Parsing the scan's own read adds
+// no device I/O, so a drive that slowed since cannot stall the scan here. The
+// entry must start where sysfs says the partition starts, and the table's
+// checksums must hold.
+//
+// The header sits one logical block in, so the block size comes from the
+// region, not from sysfs, whose queue attributes wait out a queue freeze. 4096
+// goes first, so a header that an earlier 512 format left at byte 512 of a 4096
+// drive is never parsed; byte 4096 of a 512 drive lies inside its entry array.
+func partitionTableIdentity(gptRegion []byte, partitionName string) (blockIdentity, bool) {
+	partitionStart, err := strconv.ParseUint(readSysfsFile(filepath.Join(SysfsClassPath, partitionName, "start")), 10, 64)
+	if err != nil {
+		return blockIdentity{}, false
+	}
+	for _, logicalBlockSize := range []uint64{4096, sysfsSectorBytes} {
+		table, err := gpt.Read(mediaRegionFile{bytes.NewReader(gptRegion)}, int(logicalBlockSize), int(logicalBlockSize)) //nolint:gosec // 512 or 4096
+		if err != nil {
+			continue
+		}
+		for _, entry := range table.Partitions {
+			if entry.Start*(logicalBlockSize/sysfsSectorBytes) == partitionStart && strings.EqualFold(string(entry.Type), CreatingPartitionType) {
+				return blockIdentity{partitionUUID: strings.ToLower(entry.GUID), partitionLabel: entry.Name, partitionType: CreatingPartitionType, verdict: blkidTagsFound}, true
+			}
+		}
+
+		return blockIdentity{}, false
+	}
+
+	return blockIdentity{}, false
+}
+
+// mediaRegionFile hands bytes read off the media to go-diskfs's GPT parser,
+// which reads them with ReadAt only.
+type mediaRegionFile struct{ *bytes.Reader }
+
+func (mediaRegionFile) Stat() (fs.FileInfo, error) { return nil, errors.ErrUnsupported }
+
+func (mediaRegionFile) Close() error { return nil }
 
 // decodeRAID10 returns the number of data copies (near*far) encoded in an MD
 // RAID10 layout integer, and whether MeshStor's contiguous-set column formula

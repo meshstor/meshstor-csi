@@ -238,8 +238,6 @@ func GetDeviceSize(deviceName string) uint64 {
 		return 0
 	}
 
-	const sysfsSectorBytes = 512
-
 	return sectorCount * sysfsSectorBytes
 }
 
