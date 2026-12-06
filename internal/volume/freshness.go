@@ -204,6 +204,21 @@ func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 					ErrFreshnessFenced, candidate.PartitionUUID, eligible[other].PartitionUUID, columns[idx], examineErrs[other])
 			}
 			witnesses = append(witnesses, fmt.Sprintf("%s events=%d arrayState=%s", eligible[other].PartitionUUID, witness.Events, witness.ArrayState))
+			// An older table is not counted: another top-ranked copy of the column
+			// shows this one's slot missing while this one shows that copy's active,
+			// so this one was last written before it left and its view is stale.
+			older := false
+			for newer := range eligible {
+				if topRanked[newer] && columns[newer] == columns[idx] && readings[newer] != nil {
+					seen := shownAt(witness, readings[newer].GetSuperblockSlot())
+					older = older || (shownAt(readings[newer], witness.GetSuperblockSlot()) == '.' && seen != '.' && seen != 0)
+				}
+			}
+			if older {
+				witnesses[len(witnesses)-1] += " (older table, not counted)"
+
+				continue
+			}
 			if len(witness.ArrayState) != witness.RaidDisks || slot >= len(witness.ArrayState) || witness.ArrayState[slot] != '.' {
 				vouched = true
 			}
@@ -219,4 +234,14 @@ func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 	}
 
 	return argv, nil
+}
+
+// shownAt returns what a copy's Array State shows at a raid slot ('A', 'R' or
+// '.'), or 0 when the table cannot be judged.
+func shownAt(superblock *blkid.MDSuperblock, slot int) byte {
+	if len(superblock.ArrayState) != superblock.RaidDisks || slot < 0 || slot >= len(superblock.ArrayState) {
+		return 0
+	}
+
+	return superblock.ArrayState[slot]
 }

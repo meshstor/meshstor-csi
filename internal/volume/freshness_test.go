@@ -665,6 +665,11 @@ func splitGate(t *testing.T, replicaCount, stripeWidth int, copies []splitCopy) 
 // Without the "names it missing" or the "last" test a copy mdadm needs stays
 // out; without the leave-out, mdadm serves the old side's higher counter.
 //
+// An older table: a top-ranked copy that md failed before the new owner's
+// first superblock write still shows A active. Another top-ranked copy shows
+// that copy's slot missing while it shows the other's active, so its table
+// was written earlier and does not vouch for A.
+//
 //nolint:paralleltest,funlen,maintidx // gomonkey rewrites process-global symbols; one table of shapes
 func TestGateLeavesTheOldSideOfASplitOut(t *testing.T) {
 	foreignMDUUID := "99999901-6223-44a4-9b2a-07d927c803a7"
@@ -945,6 +950,62 @@ func TestGateLeavesTheOldSideOfASplitOut(t *testing.T) {
 				{uuid: "C", generation: 2, column: 1},
 			},
 			wantArgv: []string{"A", "B", "C"},
+		},
+		{
+			name: "older table: C failed before the new owner's first superblock write", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(45, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(10, 1, 3, ".A.")},
+				{uuid: "C", generation: 2, column: 1, superblock: splitMember(1, 2, 3, "AAA")},
+			},
+			wantArgv: []string{"B", "C"},
+		},
+		{
+			name: "older table: B failed as the new owner started", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(45, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(1, 1, 3, "AAA")},
+				{uuid: "C", generation: 2, column: 1, superblock: splitMember(10, 2, 3, "..A")},
+			},
+			wantArgv: []string{"B", "C"},
+		},
+		{
+			name: "two top-ranked copies that show each other missing both count", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "X", generation: 1, column: 1, superblock: splitMember(42, 0, 3, "A..")},
+				{uuid: "U", generation: 2, column: 1, superblock: splitMember(42, 1, 3, "AA.")},
+				{uuid: "W", generation: 2, column: 1, superblock: splitMember(42, 2, 3, "A.A")},
+			},
+			wantArgv: []string{"X", "U", "W"},
+		},
+		{
+			name: "older table: a third copy that both copies of such a pair show missing", replicaCount: 4, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "X", generation: 1, column: 1, superblock: splitMember(42, 0, 4, "A...")},
+				{uuid: "U", generation: 2, column: 1, superblock: splitMember(42, 1, 4, ".A..")},
+				{uuid: "W", generation: 2, column: 1, superblock: splitMember(42, 2, 4, "..A.")},
+				{uuid: "T", generation: 2, column: 1, superblock: splitMember(8, 3, 4, "AAAA")},
+			},
+			wantArgv: []string{"U", "W", "T"},
+		},
+		{
+			name: "a table that cannot be judged is not older and still vouches", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "X", generation: 1, column: 1, superblock: splitMember(42, 0, 3, "A..")},
+				{uuid: "U", generation: 2, column: 1, superblock: splitMember(42, 1, 3, ".A.")},
+				{uuid: "W", generation: 2, column: 1, superblock: &blkid.MDSuperblock{Events: 42, Role: "Active device 2", ArrayState: ".", RaidDisks: 3, Copies: 3}},
+			},
+			wantArgv: []string{"X", "U", "W"},
+		},
+		{
+			name: "raid10: a copy of the other column makes no table older", replicaCount: 2, stripeWidth: 2,
+			copies: []splitCopy{
+				{uuid: "A1", generation: 1, column: 1, superblock: splitMember(44, 0, 2, "A.A.")},
+				{uuid: "A2", generation: 2, column: 2, superblock: splitMember(44, 2, 2, "A.A.")},
+				{uuid: "B1", generation: 2, column: 1, superblock: splitMember(8, 1, 2, "AAAA")},
+				{uuid: "B2", generation: 2, column: 2, superblock: splitMember(8, 3, 2, "AAAA")},
+			},
+			wantArgv: []string{"A1", "A2", "B1", "B2"},
 		},
 	}
 	for _, tt := range tests {
