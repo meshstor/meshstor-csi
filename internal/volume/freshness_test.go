@@ -601,3 +601,371 @@ func TestGateFencesOnUndecidableGeometry(t *testing.T) {
 		t.Fatalf("want a geometry fence, got %v", err)
 	}
 }
+
+// noEntry marks a split-fixture copy the msvol has no entry for.
+const noEntry = -1
+
+// splitCopy is one copy of a split fixture: its msvol rank and recorded
+// column, its reading (nil: the examine fails), and whether it is reachable.
+type splitCopy struct {
+	uuid       string
+	generation int64
+	column     int
+	superblock *blkid.MDSuperblock
+	mdUUID     string
+	absent     bool
+}
+
+// splitMember is the reading of a data-bearing copy in raid slot `slot`.
+func splitMember(events, slot, copies int, arrayState string) *blkid.MDSuperblock {
+	return &blkid.MDSuperblock{
+		Events: events, Role: fmt.Sprintf("Active device %d", slot),
+		ArrayState: arrayState, RaidDisks: len(arrayState), Copies: copies,
+	}
+}
+
+// splitGate builds the CR and the candidates of a split fixture and stubs
+// the examine with the copies' readings.
+func splitGate(t *testing.T, replicaCount, stripeWidth int, copies []splitCopy) (*meshstorv1.MeshStorVolume, []blkid.DeviceInfo) {
+	t.Helper()
+	volumeCR := gateVolumeCR(0, 0)
+	volumeCR.Spec.ReplicaCount = replicaCount
+	volumeCR.Spec.StripeWidth = stripeWidth
+	volumeCR.Status.Partitions = nil
+	readings := make(map[string]blkid.MDSuperblock, len(copies))
+	candidates := make([]blkid.DeviceInfo, 0, len(copies))
+	for idx, fixtureCopy := range copies {
+		if fixtureCopy.generation != noEntry {
+			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+				NodeID: "node-" + fixtureCopy.uuid, NVMEoFNamespaceID: uint32(idx + 1), State: k8s.StateSynced, //nolint:gosec // a handful of fixture copies
+				PartitionUUID: fixtureCopy.uuid, Column: ptrInt(fixtureCopy.column), Generation: ptr64(fixtureCopy.generation),
+			})
+		}
+		if fixtureCopy.superblock != nil {
+			readings[fixtureCopy.uuid] = *fixtureCopy.superblock
+		}
+		if fixtureCopy.absent {
+			continue
+		}
+		candidate := candidateWithUUID(fixtureCopy.uuid)
+		candidate.MDUUID = fixtureCopy.mdUUID
+		candidates = append(candidates, candidate)
+	}
+	patchExamine(t, readings)
+
+	return volumeCR, candidates
+}
+
+// A copy below its column's ceiling that reads as the column's last while
+// every top-ranked copy of the column names its role missing is the old
+// owner's side of a split and stays out of the argv; every other shape keeps
+// the argv whole. A is the old owner's copy, B and C the new owner's;
+// generation 1 is below the ceiling, 2 at it.
+//
+// Without the "names it missing" or the "last" test a copy mdadm needs stays
+// out; without the leave-out, mdadm serves the old side's higher counter.
+//
+//nolint:paralleltest,funlen,maintidx // gomonkey rewrites process-global symbols; one table of shapes
+func TestGateLeavesTheOldSideOfASplitOut(t *testing.T) {
+	foreignMDUUID := "99999901-6223-44a4-9b2a-07d927c803a7"
+	rebuilding := splitMember(42, 0, 2, "A.")
+	rebuilding.RecoveryOffset = true
+	tests := []struct {
+		name         string
+		replicaCount int
+		stripeWidth  int
+		copies       []splitCopy
+		wantArgv     []string
+		wantFenced   bool
+	}{
+		{
+			name: "split rc3: the old owner's copy stays out", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(8, 1, 3, ".AA")},
+				{uuid: "C", generation: 2, column: 1, superblock: splitMember(8, 2, 3, ".AA")},
+			},
+			wantArgv: []string{"B", "C"},
+		},
+		{
+			name: "split rc2", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(44, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(8, 1, 2, ".A")},
+			},
+			wantArgv: []string{"B"},
+		},
+		{
+			name: "split raid10 sw2", replicaCount: 2, stripeWidth: 2,
+			copies: []splitCopy{
+				{uuid: "A1", generation: 1, column: 1, superblock: splitMember(44, 0, 2, "A.A.")},
+				{uuid: "A2", generation: 1, column: 2, superblock: splitMember(44, 2, 2, "A.A.")},
+				{uuid: "B1", generation: 2, column: 1, superblock: splitMember(8, 1, 2, ".A.A")},
+				{uuid: "B2", generation: 2, column: 2, superblock: splitMember(8, 3, 2, ".A.A")},
+			},
+			wantArgv: []string{"B1", "B2"},
+		},
+		{
+			name: "the new owner started but wrote nothing: A kept", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(8, 1, 3, "AAA")},
+				{uuid: "C", generation: 2, column: 1, superblock: splitMember(8, 2, 3, "AAA")},
+			},
+			wantArgv: []string{"A", "B", "C"},
+		},
+		{
+			name: "rank lag: the top-ranked copy names the lagging last copy active", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "Y", generation: 1, column: 1, superblock: splitMember(15, 1, 2, ".A")},
+				{uuid: "X", generation: 2, column: 1, superblock: splitMember(11, 0, 2, "AA")},
+			},
+			wantArgv: []string{"Y", "X"},
+		},
+		{
+			name: "rank lag: the lagging copy is not last", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "N", generation: 1, column: 1, superblock: splitMember(42, 0, 2, "AA")},
+				{uuid: "X", generation: 2, column: 1, superblock: splitMember(42, 1, 2, "RA")},
+			},
+			wantArgv: []string{"N", "X"},
+		},
+		{
+			name: "rank lag sw2: the lagging copies are not last", replicaCount: 2, stripeWidth: 2,
+			copies: []splitCopy{
+				{uuid: "N1", generation: 1, column: 1, superblock: splitMember(42, 0, 2, "AAAA")},
+				{uuid: "N2", generation: 1, column: 2, superblock: splitMember(42, 2, 2, "AAAA")},
+				{uuid: "X1", generation: 2, column: 1, superblock: splitMember(42, 1, 2, "RARA")},
+				{uuid: "X2", generation: 2, column: 2, superblock: splitMember(42, 3, 2, "RARA")},
+			},
+			wantArgv: []string{"N1", "N2", "X1", "X2"},
+		},
+		{
+			name: "rc3: a lagging copy that names another active is not last", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "Q", generation: 1, column: 1, superblock: splitMember(42, 0, 3, "A.A")},
+				{uuid: "P", generation: 2, column: 1, superblock: splitMember(42, 1, 3, ".A.")},
+			},
+			wantArgv: []string{"Q", "P"},
+		},
+		{
+			name: "a third copy that rebuilt X names it active", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "X", generation: 1, column: 1, superblock: splitMember(42, 1, 3, ".A.")},
+				{uuid: "W", generation: 2, column: 1, superblock: splitMember(42, 0, 3, "A.A")},
+				{uuid: "Z", generation: 2, column: 1, superblock: splitMember(42, 2, 3, ".AA")},
+			},
+			wantArgv: []string{"X", "W", "Z"},
+		},
+		{
+			name: "the third copy that rebuilt X is unreachable: X stays out (accepted hole)", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "X", generation: 1, column: 1, superblock: splitMember(42, 1, 3, ".A.")},
+				{uuid: "W", generation: 2, column: 1, superblock: splitMember(42, 0, 3, "A.A")},
+				{uuid: "Z", generation: 2, column: 1, superblock: splitMember(42, 2, 3, ".AA"), absent: true},
+			},
+			wantArgv: []string{"W"},
+		},
+		{
+			name: "rc3: one top-ranked copy names A active", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(8, 1, 3, ".AA")},
+				{uuid: "C", generation: 2, column: 1, superblock: splitMember(8, 2, 3, "AAA")},
+			},
+			wantArgv: []string{"A", "B", "C"},
+		},
+		{
+			name: "sw2: only the split column's copy stays out", replicaCount: 2, stripeWidth: 2,
+			copies: []splitCopy{
+				{uuid: "A1", generation: 1, column: 1, superblock: splitMember(44, 0, 2, "A.AA")},
+				{uuid: "A2", generation: 2, column: 2, superblock: splitMember(42, 2, 2, "AAAA")},
+				{uuid: "B1", generation: 2, column: 1, superblock: splitMember(8, 1, 2, ".AAA")},
+				{uuid: "B2", generation: 2, column: 2, superblock: splitMember(42, 3, 2, "AAAA")},
+			},
+			wantArgv: []string{"A2", "B1", "B2"},
+		},
+		{
+			name: "raid10, column 2 tied: A2 stays and only A1 is left out (mdadm then refuses)", replicaCount: 2, stripeWidth: 2,
+			copies: []splitCopy{
+				{uuid: "A1", generation: 1, column: 1, superblock: splitMember(44, 0, 2, "A.A.")},
+				{uuid: "A2", generation: 2, column: 2, superblock: splitMember(44, 2, 2, "A.A.")},
+				{uuid: "B1", generation: 2, column: 1, superblock: splitMember(8, 1, 2, ".A.A")},
+				{uuid: "B2", generation: 2, column: 2, superblock: splitMember(8, 3, 2, ".A.A")},
+			},
+			wantArgv: []string{"A2", "B1", "B2"},
+		},
+		{
+			name: "below-ceiling spare is not judged", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "S", generation: 1, column: 1, superblock: &blkid.MDSuperblock{Events: 42, Role: "spare", ArrayState: ".A", RaidDisks: 2, Copies: 2}},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantArgv: []string{"S", "B"},
+		},
+		{
+			name: "below-ceiling rebuilding copy is kept", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "R", generation: 1, column: 1, superblock: rebuilding},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantArgv: []string{"R", "B"},
+		},
+		{
+			name: "below-ceiling incomplete replacement is kept", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "I", generation: 1, column: 1, superblock: &blkid.MDSuperblock{
+					Events: 42, Role: "Replacement device 0", ArrayState: "R.", RaidDisks: 2, Copies: 2, RecoveryOffset: true,
+				}},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantArgv: []string{"I", "B"},
+		},
+		{
+			name: "never-run copy is not judged", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "E", generation: 1, column: 1, superblock: &blkid.MDSuperblock{Events: 0, Role: "Active device 0", ArrayState: "A.", RaidDisks: 2, Copies: 2}},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantArgv: []string{"E", "B"},
+		},
+		{
+			name: "copy of another geometry maps to no column", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "G", generation: 1, column: 1, superblock: splitMember(42, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantArgv: []string{"G", "B"},
+		},
+		{
+			name: "a top-ranked copy with a short Array State cannot judge", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(42, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, superblock: &blkid.MDSuperblock{Events: 42, Role: "Active device 1", ArrayState: ".", RaidDisks: 2, Copies: 2}},
+			},
+			wantArgv: []string{"A", "B"},
+		},
+		{
+			name: "a copy whose own role reads missing is undecided", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(42, 0, 2, ".A")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantArgv: []string{"A", "B"},
+		},
+		{
+			name: "an entry-less last copy is judged and stays out", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: noEntry, superblock: splitMember(42, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantArgv: []string{"B"},
+		},
+		{
+			name: "a top-ranked last copy is never judged", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 2, column: 1, superblock: splitMember(42, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantArgv: []string{"A", "B"},
+		},
+		{
+			name: "an unreadable below-ceiling copy fences", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantFenced: true,
+		},
+		{
+			name: "an unreadable entry-less copy fences", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: noEntry},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantFenced: true,
+		},
+		{
+			name: "an unreadable foreign copy is not judged", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: noEntry, mdUUID: foreignMDUUID},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantArgv: []string{"A", "B"},
+		},
+		{
+			name: "an unreadable top-ranked copy stays", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 2, column: 1},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 2, ".A")},
+			},
+			wantArgv: []string{"A", "B"},
+		},
+		{
+			name: "split rc3 with a top-ranked copy unreadable fences", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(8, 1, 3, ".AA")},
+				{uuid: "C", generation: 2, column: 1},
+			},
+			wantFenced: true,
+		},
+		{
+			name: "an unreadable top-ranked copy fences even when another names A active", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(8, 1, 3, "AAA")},
+				{uuid: "C", generation: 2, column: 1},
+			},
+			wantFenced: true,
+		},
+		{
+			name: "a copy of another array at the ceiling vouches for nothing", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(44, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(8, 1, 2, ".A")},
+				{uuid: "F", generation: 2, column: 1, superblock: splitMember(42, 0, 2, "AA"), mdUUID: foreignMDUUID},
+			},
+			wantArgv: []string{"B", "F"},
+		},
+		{
+			name: "the third copy that may name X active is unreadable: fences", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "X", generation: 1, column: 1, superblock: splitMember(42, 1, 3, ".A.")},
+				{uuid: "W", generation: 2, column: 1, superblock: splitMember(42, 0, 3, "A.A")},
+				{uuid: "Z", generation: 2, column: 1},
+			},
+			wantFenced: true,
+		},
+		{
+			name: "an unreadable top-ranked copy where nobody stays out does not fence", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, superblock: splitMember(42, 0, 3, "AAA")},
+				{uuid: "B", generation: 2, column: 1, superblock: splitMember(42, 1, 3, "AAA")},
+				{uuid: "C", generation: 2, column: 1},
+			},
+			wantArgv: []string{"A", "B", "C"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			volumeCR, candidates := splitGate(t, tt.replicaCount, tt.stripeWidth, tt.copies)
+
+			eligible, err := evaluateFreshnessGate(context.Background(), volumeCR, candidates)
+			if tt.wantFenced {
+				if !errors.Is(err, ErrFreshnessFenced) {
+					t.Fatalf("err = %v, want ErrFreshnessFenced", err)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("gate errored: %v", err)
+			}
+			argv := partitionUUIDsOf(eligible)
+			if !slices.Equal(argv, tt.wantArgv) {
+				t.Fatalf("argv = %v, want %v", argv, tt.wantArgv)
+			}
+		})
+	}
+}

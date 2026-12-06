@@ -399,3 +399,26 @@ func TestReassembleMDDeviceFailsClosedWithoutKeys(t *testing.T) {
 		t.Fatalf("self-heal without keys: err = %v, want codes.Unavailable", err)
 	}
 }
+
+// A restage after a takeover: the old owner's local copy ran alone while the
+// top-ranked remote copy ran without it, so mdadm never sees the local path
+// and cannot pick it by its higher events counter.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointLeavesTheOtherSideOfASplitOutOfTheArgv(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 2)
+	record := patchChokepoint(t, volumeCR, nil, nil)
+	record.readings[uuidA] = blkid.MDSuperblock{Events: 44, Role: "Active device 0", ArrayState: "A.", RaidDisks: 2, Copies: 2}
+	record.readings[uuidB] = blkid.MDSuperblock{Events: 8, Role: "Active device 1", ArrayState: ".A", RaidDisks: 2, Copies: 2}
+	remote := candidateWithUUID(uuidB)
+	remote.Name = "nvme1n1"
+
+	_, err := AssembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, "md", "internal",
+		[]blkid.DeviceInfo{candidateWithUUID(uuidA)}, []blkid.DeviceInfo{remote})
+	if err != nil {
+		t.Fatalf("assemble errored: %v", err)
+	}
+	if !slices.Equal(record.argv, []string{"/dev/nvme1n1"}) {
+		t.Fatalf("argv = %v, want only the new owner's copy", record.argv)
+	}
+}

@@ -28,7 +28,8 @@ var ErrFreshnessFenced = errors.New("freshness gate fenced the assembly")
 // candidates (a Deleting entry's candidate is dropped from the witness set AND
 // the argv: a decommission leftover can stay tied at the ceiling until the
 // survivors are bumped past it; so is a quarantined candidate: the reassembly
-// scans keep it, and its export can outlive the move by one prune tick).
+// scans keep it, and its export can outlive the move by one prune tick; and so
+// is the old owner's side of a split, below).
 //
 // Columns are physical on both sides: CR entries bucket by their recorded
 // Column (k8s.ColMaxByColumn); a candidate's column comes from its own MD
@@ -42,13 +43,14 @@ var ErrFreshnessFenced = errors.New("freshness gate fenced the assembly")
 // agrees (or records no column) and is at the column's generation ceiling,
 // whose superblock is this volume's, and whose copy is data-bearing (events
 // counter not empty) and complete (no Recovery Offset). An unreadable
-// superblock witnesses nothing but stays argv-eligible.
+// superblock witnesses nothing; it stays argv-eligible only when top-ranked or
+// of another array, and fences otherwise.
 //
 // Fenced before witnessing: an undecidable spec geometry; an identity-carrying
 // entry ranked without a recorded column; a recorded column outside
 // 1..stripeWidth. The never-formatted bypass is the caller's job.
 //
-//nolint:gocognit,funlen // one fail-closed pipeline: geometry, backstops, exclusion, witnesses, coverage
+//nolint:gocognit,gocyclo,funlen,maintidx // one fail-closed pipeline: geometry, backstops, exclusion, witnesses, coverage, split leave-out
 func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, candidates []blkid.DeviceInfo) ([]blkid.DeviceInfo, error) {
 	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
 	_, _, raidDisks, err := mdraid.DetermineRAIDLevel(volumeCR.Spec.ReplicaCount, stripeWidth)
@@ -100,15 +102,19 @@ func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 	}
 
 	witnessed := make(map[int]bool, stripeWidth)
+	readings := make([]*blkid.MDSuperblock, len(eligible)) // nil: unreadable, examineErrs says why
+	examineErrs := make([]error, len(eligible))
 	for idx := range eligible {
 		candidate := &eligible[idx] // by pointer: the reading is memoized on the DeviceInfo the caller assembles from
 		superblock, examineErr := candidate.ExamineMDSuperblock(ctx)
 		if examineErr != nil {
 			csilog.LogWarningS(ctx, "gate: candidate superblock unreadable; disqualified as witness",
 				"partitionUUID", candidate.PartitionUUID, "error", examineErr.Error())
+			examineErrs[idx] = examineErr
 
 			continue
 		}
+		readings[idx] = &superblock
 		column := superblock.GetSuperblockColumn(raidDisks, copies)
 		if column == blkid.ColumnNone {
 			if superblock.Events > 0 {
@@ -147,5 +153,70 @@ func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 		}
 	}
 
-	return eligible, nil
+	// A copy below its column's ceiling that reads as the column's last while
+	// every top-ranked copy of the column names its role missing ran in another
+	// md array: the old owner's side of a split. mdadm would pick it by its
+	// higher events counter, so it stays out and the split-brain check judges it.
+	columns := make([]int, len(eligible)) // readable: by its superblock; unreadable: by its recorded column
+	topRanked := make([]bool, len(eligible))
+	foreign := make([]bool, len(eligible))
+	for idx, candidate := range eligible {
+		foreign[idx] = candidate.MDUUID != "" && !volumeid.IsMDUUIDMatch(candidate.MDUUID, mdDeviceUUID)
+		entry, known := entryByUUID[candidate.PartitionUUID]
+		columns[idx] = blkid.ColumnNone
+		if readings[idx] != nil {
+			columns[idx] = readings[idx].GetSuperblockColumn(raidDisks, copies)
+		} else if known && entry.Column != nil {
+			columns[idx] = *entry.Column
+		}
+		ceiling, attributed := colMax[columns[idx]]
+		topRanked[idx] = !foreign[idx] && known && attributed && k8s.GenerationValue(entry) == ceiling
+	}
+	argv := make([]blkid.DeviceInfo, 0, len(eligible))
+	for idx, candidate := range eligible {
+		superblock := readings[idx]
+		if foreign[idx] || topRanked[idx] {
+			argv = append(argv, candidate)
+
+			continue
+		}
+		// Unjudged, the assembly loop's second read could hand it to mdadm.
+		if superblock == nil {
+			return nil, fmt.Errorf("%w: candidate %s is unreadable and not top-ranked: %w", ErrFreshnessFenced, candidate.PartitionUUID, examineErrs[idx])
+		}
+		slot := superblock.GetSuperblockSlot()
+		last, decided := superblock.LastOfColumn()
+		if superblock.Events <= 0 || slot < 0 || columns[idx] == blkid.ColumnNone || !last || !decided {
+			argv = append(argv, candidate)
+
+			continue
+		}
+		// Every top-ranked copy of the column must show the slot missing. An
+		// unreadable one fences (it may name the copy active); an undecidable table keeps it.
+		vouched, witnesses := false, []string{}
+		for other := range eligible {
+			if !topRanked[other] || columns[other] != columns[idx] {
+				continue
+			}
+			witness := readings[other]
+			if witness == nil {
+				return nil, fmt.Errorf("%w: judging %s, top-ranked %s of column %d is unreadable: %w",
+					ErrFreshnessFenced, candidate.PartitionUUID, eligible[other].PartitionUUID, columns[idx], examineErrs[other])
+			}
+			witnesses = append(witnesses, fmt.Sprintf("%s events=%d arrayState=%s", eligible[other].PartitionUUID, witness.Events, witness.ArrayState))
+			if len(witness.ArrayState) != witness.RaidDisks || slot >= len(witness.ArrayState) || witness.ArrayState[slot] != '.' {
+				vouched = true
+			}
+		}
+		if vouched || len(witnesses) == 0 {
+			argv = append(argv, candidate)
+
+			continue
+		}
+		csilog.LogWarningS(ctx, "gate: leaving a split copy out of the assemble argv; the split-brain check judges it",
+			"partitionUUID", candidate.PartitionUUID, "events", superblock.Events, "arrayState", superblock.ArrayState,
+			"rank", k8s.GenerationValue(entryByUUID[candidate.PartitionUUID]), "ceiling", colMax[columns[idx]], "witnesses", witnesses)
+	}
+
+	return argv, nil
 }
