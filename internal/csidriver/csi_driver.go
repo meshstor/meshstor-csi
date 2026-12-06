@@ -29,19 +29,26 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 const (
 	// DriverName to be registered.
 	DriverName        = "io.meshstor.csi.mesh"
 	MinimalVolumeSize = 512 * 1024 * 1024 // 512 MiB
+	// roleNode is the role of the driver that runs on every node.
+	roleNode = "node"
 
 	// nodeModuleCheckTimeout bounds the RDMA-link probe performed while
 	// verifying required NVMe-oF kernel modules at node startup.
 	nodeModuleCheckTimeout = 10 * time.Second
+	// startReprobeTimeout bounds the reprobe of the selected drives at node
+	// start, well inside the time the liveness probe gives a start.
+	startReprobeTimeout = 30 * time.Second
 )
 
 type Driver struct {
@@ -116,7 +123,7 @@ func (d *Driver) Run() error {
 	// Fail fast if the node is missing the NVMe-oF kernel modules: crashing
 	// here (before binding the socket or registering with kubelet) keeps a
 	// misconfigured node from advertising a driver it cannot actually serve.
-	if d.role == "node" {
+	if d.role == roleNode {
 		ctx, cancel := context.WithTimeout(context.Background(), nodeModuleCheckTimeout)
 		moduleErr := nvmeof.EnsureRequiredModulesLoaded(ctx)
 		cancel()
@@ -128,6 +135,14 @@ func (d *Driver) Run() error {
 	err := d.initKubeClient()
 	if err != nil {
 		return err
+	}
+
+	// Before the socket is bound, so the retry of a create that a kill cut
+	// finds the partition that create left in the table.
+	if d.role == roleNode {
+		ctx, cancel := context.WithTimeout(devicecache.NewContext(context.Background()), startReprobeTimeout)
+		reprobeSelectedDevices(ctx, d.k8sClient, d.nodeID)
+		cancel()
 	}
 
 	d.node = nodeServer{
@@ -324,4 +339,34 @@ func (d *Driver) initKubeClient() error {
 	d.k8sClient = k8s.NewClient(rawClient)
 
 	return nil
+}
+
+// reprobeSelectedDevices makes the kernel read the partition table of every
+// selected drive again. A driver killed between a table write and its reprobe
+// leaves an entry the kernel does not list, and a retry that does not see it
+// creates a second partition for the same column. A failure only warns.
+func reprobeSelectedDevices(ctx context.Context, k8sClient *k8s.Client, nodeID string) {
+	nodes, err := nodeinfo.ListNodes(ctx, k8sClient, nodeID)
+	if err != nil {
+		csilog.LogWarningS(ctx, "selected drives not reprobed at start: failed to get nodes info", "error", err)
+
+		return
+	}
+	// No size asked: the unlisted entry may have taken its drive's last free space.
+	devices, err := nodes[nodeID].GetSelectedDevices(ctx, 0)
+	if err != nil {
+		csilog.LogWarningS(ctx, "selected drives not reprobed at start: failed to get selected devices", "error", err)
+
+		return
+	}
+	for _, device := range devices {
+		err = goparted.ProbeDevice(ctx, device.Spec.Device)
+		if err != nil {
+			csilog.LogWarningS(ctx, "drive not reprobed at start", "device", device.Spec.Device, "error", err)
+		}
+	}
+	err = goparted.UdevSettle(ctx)
+	if err != nil {
+		csilog.LogWarningS(ctx, "udev did not settle after the reprobe at start", "error", err)
+	}
 }

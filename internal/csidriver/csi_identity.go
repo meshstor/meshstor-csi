@@ -49,7 +49,7 @@ func (d *Driver) GetPluginCapabilities(ctx context.Context, req *csi.GetPluginCa
 
 // Probe returns the health and readiness of the plugin.
 func (d *Driver) Probe(ctx context.Context, req *csi.ProbeRequest) (*csi.ProbeResponse, error) {
-	if d.role == "node" {
+	if d.role == roleNode {
 		select {
 		case d.taskQueue <- func() {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
