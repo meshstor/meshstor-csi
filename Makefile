@@ -42,6 +42,17 @@ SHELL = /usr/bin/env bash -o pipefail
 # beside the code is another repository, and its Go files are not this module's.
 GO_PACKAGES = ./api/... ./cmd/... ./hack/... ./internal/... ./pkg/... ./test/...
 
+# The scratch devices of `sudo make test`: the loop device the root tests
+# partition, and the one md array name the root tests build in each md
+# subsystem. Fixed names, never searched for: another checkout runs its tests
+# at the same time by naming its own, e.g.
+#   sudo make test TEST_DEVICE=/dev/loop778 TEST_MD_DEVICE=md778 TEST_MS_DEVICE=ms778
+TEST_DEVICE ?= /dev/loop777
+TEST_MD_DEVICE ?= md777
+TEST_MS_DEVICE ?= ms777
+# The loop device's backing file.
+TEST_IMAGE = /tmp/meshstor-test-$(notdir $(TEST_DEVICE)).img
+
 .PHONY: all
 all: build
 
@@ -90,17 +101,20 @@ vet: ## Run go vet against code.
 .PHONY: test
 test: sync-kubebuilder-tags manifests generate fmt vet setup-envtest ## Run tests.
 	sysctl -w fs.inotify.max_user_instances=1024
-	mdadm --stop /dev/md777 || :
-	losetup -d /dev/loop777 || :
-	rm -rf /tmp/disk.img /tmp/csi-mount /tmp/csi-staging
-	truncate -s 2G /tmp/disk.img
-	losetup -P /dev/loop777 /tmp/disk.img
-	parted /dev/loop777 mklabel gpt
+	mdadm --stop /dev/$(TEST_MD_DEVICE) || :
+	mdadm --subsys=ms --stop /dev/$(TEST_MS_DEVICE) || :
+	losetup -d $(TEST_DEVICE) || :
+	rm -f $(TEST_IMAGE)
+	truncate -s 2G $(TEST_IMAGE)
+	losetup -P $(TEST_DEVICE) $(TEST_IMAGE)
+	parted $(TEST_DEVICE) mklabel gpt
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
-		TEST_DEVICE=/dev/loop777 go test -count=1 -gcflags="all=-l" $$(go list $(GO_PACKAGES) | grep -v /spec) -coverprofile cover.out
-	mdadm --stop /dev/md777 || :
-	losetup -d /dev/loop777 || :
-	rm -rf /tmp/disk.img /tmp/csi-mount
+		TEST_DEVICE=$(TEST_DEVICE) TEST_MD_DEVICE=$(TEST_MD_DEVICE) TEST_MS_DEVICE=$(TEST_MS_DEVICE) \
+		go test -count=1 -gcflags="all=-l" $$(go list $(GO_PACKAGES) | grep -v /spec) -coverprofile cover.out
+	mdadm --stop /dev/$(TEST_MD_DEVICE) || :
+	mdadm --subsys=ms --stop /dev/$(TEST_MS_DEVICE) || :
+	losetup -d $(TEST_DEVICE) || :
+	rm -f $(TEST_IMAGE)
 
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist

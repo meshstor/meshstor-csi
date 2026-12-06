@@ -501,6 +501,7 @@ func TestZeroSuperblock_ErasesSuperblockBehindStalePageCache(t *testing.T) {
 		t.Skipf("set %s to a block device name or path (e.g. /dev/loop777) to run this test", testDeviceEnv)
 	}
 	testdevice.LockDevice(t, deviceName)
+	mdDeviceName := testdevice.MDDeviceName(t, "md")
 
 	partitionSize := uint64(16 << 20)
 	gap, err := goparted.GetBiggestGap(deviceName)
@@ -519,15 +520,15 @@ func TestZeroSuperblock_ErasesSuperblockBehindStalePageCache(t *testing.T) {
 
 	// A real md superblock, put aside; then the partition reads blank again.
 	// The MeshStor MD UUID keeps udev from assembling it after the stop.
-	output, err := exec.CommandContext(ctx, "mdadm", "--create", "/dev/md241", "--run", "--level=1", "--raid-devices=2", "--metadata=1.2", //nolint:gosec // a partition of the test device
-		"--bitmap=none", "--assume-clean", "--uuid=77777801-0241-4000-8000-000000000241", partitionPath, "missing").CombinedOutput()
+	output, err := exec.CommandContext(ctx, "mdadm", "--create", "/dev/"+mdDeviceName, "--run", "--level=1", "--raid-devices=2", "--metadata=1.2", //nolint:gosec // a partition of the test device
+		"--bitmap=none", "--assume-clean", "--uuid="+testdevice.MDDeviceUUID(mdDeviceName, "77777801-0241-4000-8000-000000000241"), partitionPath, "missing").CombinedOutput()
 	if err != nil {
 		t.Fatalf("mdadm --create on %s: %v: %s", partitionPath, err, output)
 	}
-	t.Cleanup(func() { _ = exec.Command("mdadm", "--stop", "/dev/md241").Run() }) //nolint:noctx // teardown must outlive ctx
-	output, err = exec.CommandContext(ctx, "mdadm", "--stop", "/dev/md241").CombinedOutput()
+	t.Cleanup(func() { _ = exec.Command("mdadm", "--stop", "/dev/"+mdDeviceName).Run() })            //nolint:noctx,gosec // teardown must outlive ctx
+	output, err = exec.CommandContext(ctx, "mdadm", "--stop", "/dev/"+mdDeviceName).CombinedOutput() //nolint:gosec // the test's own md array
 	if err != nil {
-		t.Fatalf("mdadm --stop /dev/md241: %v: %s", err, output)
+		t.Fatalf("mdadm --stop /dev/%s: %v: %s", mdDeviceName, err, output)
 	}
 	superblock := readDirect(t, partitionPath, mdSuperblockOffset)
 	writeDirect(t, partitionPath, mdSuperblockOffset, nil)

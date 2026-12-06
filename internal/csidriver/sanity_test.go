@@ -43,6 +43,7 @@ func TestSanity(t *testing.T) {
 	}
 	deviceEnv := filepath.Base(os.Getenv(testDeviceEnv))
 	testdevice.LockDevice(t, deviceEnv)
+	mdDeviceName := testdevice.MDDeviceName(t, "md")
 
 	// Prepare constants to avoid interference with real workload
 	nodeinfo.AllowedDeviceTypes = []string{blkid.TypeLoop}
@@ -59,10 +60,10 @@ func TestSanity(t *testing.T) {
 	// with no local partition ("not enough nodes to request partitions").
 	loopSectorSize := blkid.GetDeviceLogicalSectorSize(deviceEnv)
 	patches.ApplyFunc(k8s.ParseSectorSize, func(map[string]string) (uint16, error) { return loopSectorSize, nil })
-	// force md777 device path; the matching ResolveSubsystem patch below
-	// keeps the mdadm --subsys flag consistent with the md prefix even on
+	// force the test's own md array name; the matching ResolveSubsystem patch
+	// below keeps the mdadm --subsys flag consistent with the md prefix even on
 	// dev machines where /proc/msstat is present (ms kernel module loaded).
-	patches.ApplyFunc(mdraid.CalculateNextDeviceName, func(string) string { return "md777" })
+	patches.ApplyFunc(mdraid.CalculateNextDeviceName, func(string) string { return mdDeviceName })
 	patches.ApplyFunc(mdraid.ResolveSubsystem, func(string, string) (string, error) { return "md", nil })
 	// force valid volume ID
 	patches.ApplyFunc(volumeid.IsValidVolumeID, func(volumeID string) bool { return true }) //nolint:revive // volumeID is not used, but we need to keep signature same
@@ -78,7 +79,7 @@ func TestSanity(t *testing.T) {
 
 		return newVolumeID[offset:end]
 	})
-	// make loop777 device smaller
+	// make the partitions smaller
 	patches.ApplyFunc(k8s.GetPartitionCapacityBytes, func(*meshstorv1.MeshStorVolume) (uint64, error) { return uint64(512 * 1024 * 1024), nil })
 	// force pod to be managed
 	patches.ApplyFunc(k8s.IsPodManaged, func(*corev1.Pod) bool { return true })
@@ -87,12 +88,15 @@ func TestSanity(t *testing.T) {
 	// The real apiserver enforces RFC 1123 subdomain (lowercase only) for
 	// CR names, so lowercase sanity-generated names before they reach the
 	// driver. In production, PVC names are always lowercase, so this path
-	// is never exercised; it's test-only.
+	// is never exercised; it's test-only. The names carry the test device:
+	// the driver finds a volume's partitions on every disk of the host, so a
+	// checkout testing on another TEST_DEVICE at the same time must not make
+	// partitions of the same volume names.
 	patches.ApplyFunc(sanity.UniqueString, func(prefix string) string {
-		return strings.ToLower(prefix + "-abc12345-12345678")
+		return strings.ToLower(prefix + "-" + deviceEnv + "-12345678")
 	})
 	patches.ApplyFunc(sanity.UniqueStringWithLength, func(prefix string, length int) string {
-		str := strings.ToLower(prefix + "-abc12345-12345678")
+		str := strings.ToLower(prefix + "-" + deviceEnv + "-12345678")
 		if len(str) > length {
 			return str[:length]
 		}
@@ -199,9 +203,13 @@ func TestSanity(t *testing.T) {
 	}()
 	defer driver.Stop()
 
-	// Configure sanity tests
+	// Configure sanity tests: mount under this test's own directory, not
+	// csi-sanity's fixed /tmp/csi-mount and /tmp/csi-staging, which a run on
+	// another TEST_DEVICE at the same time would share.
 	config := sanity.NewTestConfig()
 	config.Address = endpoint
+	config.TargetPath = filepath.Join(tempDirAbsolutePath, "csi-mount")
+	config.StagingPath = filepath.Join(tempDirAbsolutePath, "csi-staging")
 
 	// Run sanity tests
 	sanity.Test(t, config)

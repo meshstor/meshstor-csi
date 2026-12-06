@@ -63,3 +63,25 @@ func TestLockDevice_ExcludesOtherBinariesUntilTestEnds(t *testing.T) {
 		t.Error("device lock stayed held after the locking test finished")
 	}
 }
+
+// Two runs on different array names must not build arrays of one UUID, or
+// mdadm refuses the second assembly ("already active"); each keeps the
+// MeshStor family prefix that stops udev from assembling the arrays.
+func TestMDDeviceUUID_DiffersPerArrayNameAndKeepsThePrefix(t *testing.T) {
+	t.Parallel()
+
+	for _, uuid := range []string{"77777801-dead-beef-0001-000000000001", "77777252:dead0000:00000000:00000001"} {
+		first := MDDeviceUUID("md777", uuid)
+		second := MDDeviceUUID("md778", uuid)
+		other := MDDeviceUUID("ms777", uuid)
+		if first == second || first == other || second == other {
+			t.Fatalf("one UUID for two array names: md777 %s, md778 %s, ms777 %s", first, second, other)
+		}
+		if len(first) != len(uuid) || first[:len(uuid)-8] != uuid[:len(uuid)-8] {
+			t.Fatalf("MDDeviceUUID(md777, %s) = %s: only the last 8 hex digits may change", uuid, first)
+		}
+		if MDDeviceUUID("md777", uuid) != first {
+			t.Fatalf("MDDeviceUUID(md777, %s) is not fixed for one name", uuid)
+		}
+	}
+}

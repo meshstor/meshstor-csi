@@ -17,6 +17,7 @@ import (
 
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/test/testdevice"
 )
 
 const blockBytes = 4096
@@ -249,9 +250,9 @@ func TestRootAddMember_ReAddCopiesWhatOnlyTheReturningMemberWrote(t *testing.T) 
 				memberA := claimPartition(t, 256)
 				memberB := claimPartition(t, 256)
 				memberC := claimPartition(t, 256)
-				mdDeviceName := subsystem + "251"
+				mdDeviceName := testdevice.MDDeviceName(t, subsystem)
 				mdDevicePath := "/dev/" + mdDeviceName
-				err := mdraid.Create(ctx, mdDeviceName, "77777251-dead-beef-0001-000000000001", 3, 1, subsystem, "internal", []string{memberA, memberB, memberC})
+				err := mdraid.Create(ctx, mdDeviceName, testdevice.MDDeviceUUID(mdDeviceName, "77777251-dead-beef-0001-000000000001"), 3, 1, subsystem, "internal", []string{memberA, memberB, memberC})
 				if err != nil {
 					t.Fatalf("create: %v", err)
 				}
@@ -311,9 +312,9 @@ func TestRootAddMember_AddsAnIdleSpareAgain(t *testing.T) {
 			memberA := claimPartition(t, 256)
 			memberB := claimPartition(t, 256)
 			spare := claimPartition(t, 256)
-			mdDeviceName := subsystem + "253"
+			mdDeviceName := testdevice.MDDeviceName(t, subsystem)
 			mdDevicePath := "/dev/" + mdDeviceName
-			err := mdraid.Create(ctx, mdDeviceName, "77777253-dead-beef-0001-000000000001", 2, 1, subsystem, "internal", []string{memberA, memberB})
+			err := mdraid.Create(ctx, mdDeviceName, testdevice.MDDeviceUUID(mdDeviceName, "77777253-dead-beef-0001-000000000001"), 2, 1, subsystem, "internal", []string{memberA, memberB})
 			if err != nil {
 				t.Fatalf("create: %v", err)
 			}
@@ -365,12 +366,12 @@ func TestRootAddMember_ReAddCopiesWhatOnlyTheReturningMembersWroteRaid10(t *test
 			memberB0 := claimPartition(t, 64)
 			memberA1 := claimPartition(t, 64)
 			memberB1 := claimPartition(t, 64)
-			mdDeviceName := subsystem + "252"
+			mdDeviceName := testdevice.MDDeviceName(t, subsystem)
 			mdDevicePath := "/dev/" + mdDeviceName
 			// 8 MiB bitmap chunks so the 128 MiB md array has several.
 			output, err := exec.CommandContext(ctx, "mdadm", "--subsys="+subsystem, "--create", mdDevicePath, "--run", "--level=10", "--layout=n2", "--chunk=64", //nolint:gosec // test devices
 				"--raid-devices=4", "--metadata=1.2", "--homehost=any", "--assume-clean", "--bitmap=internal", "--bitmap-chunk=8M",
-				"--consistency-policy=bitmap", "--uuid=77777252:dead0000:00000000:00000001", memberA0, memberB0, memberA1, memberB1).CombinedOutput()
+				"--consistency-policy=bitmap", "--uuid="+testdevice.MDDeviceUUID(mdDeviceName, "77777252:dead0000:00000000:00000001"), memberA0, memberB0, memberA1, memberB1).CombinedOutput()
 			if err != nil {
 				t.Fatalf("create: %v: %s", err, output)
 			}

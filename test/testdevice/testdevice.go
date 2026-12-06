@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package testdevice prepares the shared scratch block device named by
-// TEST_DEVICE for the tests that partition it.
+// TEST_DEVICE for the tests that partition it, and names the md arrays the
+// root tests build (TEST_MD_DEVICE, TEST_MS_DEVICE).
 package testdevice
 
 import (
 	"fmt"
+	"hash/crc32"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -74,4 +77,48 @@ func LockDeviceProcess(deviceName string) (func(), error) {
 	}
 
 	return func() { _ = file.Close() }, nil
+}
+
+// The environment variables naming the one md array a root test may build in
+// each md subsystem. `make test` sets them, with TEST_DEVICE, from its own
+// variables of the same names.
+const (
+	mdDeviceNameEnvironment = "TEST_MD_DEVICE"
+	msDeviceNameEnvironment = "TEST_MS_DEVICE"
+)
+
+// MDDeviceName returns the name of the md array a root test may build in
+// subsystem ("md" or "ms"), such as "md777", and skips the test when it is not
+// set.
+//
+// The names are fixed, not searched for: a second checkout runs its root tests
+// at the same time by naming its own TEST_DEVICE and arrays. Within one run
+// every root test builds its arrays under this one name, so it holds the
+// TEST_DEVICE lock while an array is assembled and stops it before the next.
+func MDDeviceName(t *testing.T, subsystem string) string {
+	t.Helper()
+
+	environment := mdDeviceNameEnvironment
+	if subsystem == "ms" {
+		environment = msDeviceNameEnvironment
+	}
+	mdDeviceName := os.Getenv(environment)
+	if mdDeviceName == "" {
+		t.Skipf("set %s to an md array name (e.g. %s777; `sudo make test` sets it) to run this test", environment, subsystem)
+	}
+	if !strings.HasPrefix(mdDeviceName, subsystem) {
+		t.Fatalf("%s=%q does not name an array of the %s subsystem", environment, mdDeviceName, subsystem)
+	}
+
+	return mdDeviceName
+}
+
+// MDDeviceUUID returns uuid with its last 8 hex digits taken from
+// mdDeviceName, so the arrays of runs on different names never share a UUID:
+// mdadm refuses to assemble an array whose UUID an active array already has.
+// It keeps every other digit, the MeshStor family prefix included.
+func MDDeviceUUID(mdDeviceName string, uuid string) string {
+	nameDigits := fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(mdDeviceName)))
+
+	return uuid[:len(uuid)-len(nameDigits)] + nameDigits
 }

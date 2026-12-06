@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/meshstor/meshstor-csi/test/testdevice"
 )
 
 const (
@@ -82,7 +84,15 @@ func faultyPartition(t *testing.T, mdMember bool, holeStart int64, holeSectors i
 		"--change-name=1:meshstor-blkid-gap", contentDevicePath)
 	runTool(t, "", "udevadm", "settle")
 	if mdMember {
-		mdDevicePath := fmt.Sprintf("/dev/md/msblkidgap%d", os.Getpid())
+		// The superblock is written through the run's own md array, whose name
+		// the TEST_DEVICE lock guards; the scratch device itself is not used.
+		deviceName := filepath.Base(os.Getenv("TEST_DEVICE"))
+		if deviceName == "" || deviceName == "." {
+			t.Skip("set TEST_DEVICE to a block device (e.g. /dev/loop777) to run this case: its lock guards the md array name")
+		}
+		testdevice.LockDevice(t, deviceName)
+		mdDevicePath := "/dev/" + testdevice.MDDeviceName(t, "md")
+		t.Cleanup(func() { teardownTool("mdadm", "--stop", mdDevicePath) })
 		runTool(t, "", "mdadm", "--create", mdDevicePath, "--run", "--force", "--metadata=1.2",
 			"--level=1", "--raid-devices=2", contentDevicePath+"p1", "missing")
 		runTool(t, "", "mdadm", "--stop", mdDevicePath)

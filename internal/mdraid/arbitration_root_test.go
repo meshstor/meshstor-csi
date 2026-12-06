@@ -17,6 +17,7 @@ import (
 
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/test/testdevice"
 )
 
 // requireRoot skips unless running as root (sudo make test). Loop devices and
@@ -58,52 +59,53 @@ func setSyncSpeedMax(mdDeviceName, value string) {
 //nolint:paralleltest // manipulates global md state
 func TestRootArbitration_ForkedSuperblocksHigherEventsWins(t *testing.T) {
 	requireRoot(t)
+	mdDeviceName := testdevice.MDDeviceName(t, "md")
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
 	loopA := claimPartition(t, 64)
 	loopB := claimPartition(t, 64)
-	arrayUUID := "77777801-dead-beef-0001-000000000001"
+	arrayUUID := testdevice.MDDeviceUUID(mdDeviceName, "77777801-dead-beef-0001-000000000001")
 
 	// Create a 2-member RAID1, let both members share history.
-	err := mdraid.Create(ctx, "md201", arrayUUID, 2, 1, "md", "internal", []string{loopA, loopB})
+	err := mdraid.Create(ctx, mdDeviceName, arrayUUID, 2, 1, "md", "internal", []string{loopA, loopB})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	t.Cleanup(func() { stopArray("md201") })
+	t.Cleanup(func() { stopArray(mdDeviceName) })
 	// Fork: remove B, write to the array (bumps A's events), stop; then
 	// assemble B standalone (bumps B's events on its own timeline), write,
 	// stop. Both now claim the same array with divergent histories.
-	err = mdraid.FailMember(ctx, "md201", filepath.Base(loopB))
+	err = mdraid.FailMember(ctx, mdDeviceName, filepath.Base(loopB))
 	if err != nil {
 		t.Fatalf("fail B: %v", err)
 	}
-	err = mdraid.RemoveMember(ctx, "md201", filepath.Base(loopB))
+	err = mdraid.RemoveMember(ctx, mdDeviceName, filepath.Base(loopB))
 	if err != nil {
 		t.Fatalf("remove B: %v", err)
 	}
-	f, err := os.OpenFile("/dev/md201", os.O_WRONLY, 0)
+	f, err := os.OpenFile("/dev/"+mdDeviceName, os.O_WRONLY, 0) //nolint:gosec // the test's own md array
 	if err != nil {
 		t.Fatalf("open md: %v", err)
 	}
 	_, _ = f.WriteString(strings.Repeat("A-side divergence\n", 1024))
 	_ = f.Close()
-	stopArray("md201")
+	stopArray(mdDeviceName)
 
-	err = mdraid.Assemble(ctx, "md202", []string{loopB})
+	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopB})
 	if err == nil {
-		t.Cleanup(func() { stopArray("md202") })
-		fB, errB := os.OpenFile("/dev/md202", os.O_WRONLY, 0)
+		t.Cleanup(func() { stopArray(mdDeviceName) })
+		fB, errB := os.OpenFile("/dev/"+mdDeviceName, os.O_WRONLY, 0) //nolint:gosec // the test's own md array
 		if errB == nil {
 			_, _ = fB.WriteString(strings.Repeat("B-side divergence\n", 512))
 			_ = fB.Close()
 		}
-		stopArray("md202")
+		stopArray(mdDeviceName)
 	}
 
 	// The arbitration: assemble with BOTH listed.
-	err = mdraid.Assemble(ctx, "md203", []string{loopA, loopB})
-	t.Cleanup(func() { stopArray("md203") })
+	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopA, loopB})
+	t.Cleanup(func() { stopArray(mdDeviceName) })
 	examineA := mdadmExamine(t, loopA)
 	examineB := mdadmExamine(t, loopB)
 	t.Logf("assemble err: %v\nA events section:\n%s\nB events section:\n%s",
@@ -111,7 +113,7 @@ func TestRootArbitration_ForkedSuperblocksHigherEventsWins(t *testing.T) {
 	// PIN: record observed behavior. Expected: the array starts (or
 	// aborts cleanly) and is NEVER half-merged. Fail loudly if both members
 	// were accepted as concurrently active with divergent events.
-	detail, _ := exec.CommandContext(ctx, "mdadm", "--detail", "/dev/md203").CombinedOutput()
+	detail, _ := exec.CommandContext(ctx, "mdadm", "--detail", "/dev/"+mdDeviceName).CombinedOutput() //nolint:gosec // the test's own md array
 	activeCount := strings.Count(string(detail), "active sync")
 	if err == nil && activeCount == 2 {
 		t.Fatalf("DESIGN DEPENDENCY BROKEN: mdadm merged two divergent members as active sync:\n%s", detail)
@@ -138,50 +140,51 @@ func grepLine(s, substr string) string {
 //nolint:paralleltest,funlen // manipulates global md state; sequential two-form recovery scenario
 func TestRootArbitration_InterruptedRecoveryCarriesRecoveryOffset(t *testing.T) {
 	requireRoot(t)
+	mdDeviceName := testdevice.MDDeviceName(t, "md")
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
 	loopA := claimPartition(t, 256)
 	loopB := claimPartition(t, 256)
-	arrayUUID := "77777801-dead-beef-0002-000000000002"
+	arrayUUID := testdevice.MDDeviceUUID(mdDeviceName, "77777801-dead-beef-0002-000000000002")
 
-	err := mdraid.Create(ctx, "md211", arrayUUID, 2, 1, "md", "internal", []string{loopA, loopB})
+	err := mdraid.Create(ctx, mdDeviceName, arrayUUID, 2, 1, "md", "internal", []string{loopA, loopB})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	t.Cleanup(func() { stopArray("md211") })
+	t.Cleanup(func() { stopArray(mdDeviceName) })
 	// Throttle THIS array's resync so the recovery window is catchable. The
 	// global /proc/sys/dev/raid/speed_limit_max sysctl is absent on the fork
 	// host, so we cap the per-array sync_speed_max instead.
-	setSyncSpeedMax("md211", "1000")
+	setSyncSpeedMax(mdDeviceName, "1000")
 
 	// Form 1 — full recovery: fail+remove B, dirty A, re-add B blank-ish via
 	// --add (full rebuild), stop mid-recovery.
-	err = mdraid.FailMember(ctx, "md211", filepath.Base(loopB))
+	err = mdraid.FailMember(ctx, mdDeviceName, filepath.Base(loopB))
 	if err != nil {
 		t.Fatalf("fail B: %v", err)
 	}
-	err = mdraid.RemoveMember(ctx, "md211", filepath.Base(loopB))
+	err = mdraid.RemoveMember(ctx, mdDeviceName, filepath.Base(loopB))
 	if err != nil {
 		t.Fatalf("remove B: %v", err)
 	}
 	_ = exec.CommandContext(ctx, "mdadm", "--zero-superblock", loopB).Run() //nolint:gosec // test-only wipe of a loop device
-	fA, err := os.OpenFile("/dev/md211", os.O_WRONLY, 0)
+	fA, err := os.OpenFile("/dev/"+mdDeviceName, os.O_WRONLY, 0)            //nolint:gosec // the test's own md array
 	if err != nil {
 		t.Fatalf("open md: %v", err)
 	}
 	_, _ = fA.WriteString(strings.Repeat("dirty\n", 4096))
 	_ = fA.Close()
-	err = mdraid.AddMember(ctx, "md211", loopB, false, -1)
+	err = mdraid.AddMember(ctx, mdDeviceName, loopB, false, -1)
 	if err != nil {
 		t.Fatalf("add B: %v", err)
 	}
 	time.Sleep(2 * time.Second) // let recovery start under throttle
-	memberState, _ := os.ReadFile(fmt.Sprintf("/sys/block/md211/md/dev-%s/state", filepath.Base(loopB)))
+	memberState, _ := os.ReadFile(fmt.Sprintf("/sys/block/%s/md/dev-%s/state", mdDeviceName, filepath.Base(loopB)))
 	if strings.Contains(string(memberState), "in_sync") {
 		t.Fatalf("BUMP-SIDE ASSUMPTION BROKEN: member reports in_sync mid full recovery: %q", memberState)
 	}
-	stopArray("md211")
+	stopArray(mdDeviceName)
 	examineB := mdadmExamine(t, loopB)
 	if !strings.Contains(examineB, "Recovery Offset") {
 		t.Fatalf("GATE-SIDE ASSUMPTION BROKEN (full recovery): no Recovery Offset in --examine:\n%s", examineB)
@@ -189,20 +192,20 @@ func TestRootArbitration_InterruptedRecoveryCarriesRecoveryOffset(t *testing.T) 
 
 	// Form 2 — bitmap catch-up: reassemble, complete sync, fail+remove B,
 	// dirty A a little, --re-add B (bitmap catch-up), stop mid catch-up.
-	err = mdraid.Assemble(ctx, "md211", []string{loopA, loopB})
+	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopA, loopB})
 	if err != nil {
 		t.Fatalf("reassemble: %v", err)
 	}
-	waitIdle(t, "md211", 120*time.Second)
-	err = mdraid.FailMember(ctx, "md211", filepath.Base(loopB))
+	waitIdle(t, mdDeviceName, 120*time.Second)
+	err = mdraid.FailMember(ctx, mdDeviceName, filepath.Base(loopB))
 	if err != nil {
 		t.Fatalf("fail B (2): %v", err)
 	}
-	err = mdraid.RemoveMember(ctx, "md211", filepath.Base(loopB))
+	err = mdraid.RemoveMember(ctx, mdDeviceName, filepath.Base(loopB))
 	if err != nil {
 		t.Fatalf("remove B (2): %v", err)
 	}
-	fA2, err := os.OpenFile("/dev/md211", os.O_WRONLY, 0)
+	fA2, err := os.OpenFile("/dev/"+mdDeviceName, os.O_WRONLY, 0) //nolint:gosec // the test's own md array
 	if err != nil {
 		t.Fatalf("open md (2): %v", err)
 	}
@@ -211,14 +214,14 @@ func TestRootArbitration_InterruptedRecoveryCarriesRecoveryOffset(t *testing.T) 
 	// Tighten the throttle before the re-add so the catch-up is reliably still
 	// running when the 1s observation window closes (a dirty 128 MiB bitmap
 	// chunk at 500 KB/s needs minutes).
-	setSyncSpeedMax("md211", "500")
-	err = mdraid.AddMember(ctx, "md211", loopB, true, -1) // --re-add
+	setSyncSpeedMax(mdDeviceName, "500")
+	err = mdraid.AddMember(ctx, mdDeviceName, loopB, true, -1) // --re-add
 	if err != nil {
 		t.Fatalf("re-add B: %v", err)
 	}
 	time.Sleep(1 * time.Second)
-	memberState2, _ := os.ReadFile(fmt.Sprintf("/sys/block/md211/md/dev-%s/state", filepath.Base(loopB)))
-	stopArray("md211")
+	memberState2, _ := os.ReadFile(fmt.Sprintf("/sys/block/%s/md/dev-%s/state", mdDeviceName, filepath.Base(loopB)))
+	stopArray(mdDeviceName)
 	examineB2 := mdadmExamine(t, loopB)
 	t.Logf("bitmap catch-up: member state %q; Recovery Offset present: %v",
 		strings.TrimSpace(string(memberState2)), strings.Contains(examineB2, "Recovery Offset"))
@@ -259,27 +262,28 @@ func waitIdle(t *testing.T, mdDeviceName string, timeout time.Duration) {
 //nolint:paralleltest // manipulates global md state
 func TestRootArbitration_BadListedDeviceAbortsAssembly(t *testing.T) {
 	requireRoot(t)
+	mdDeviceName := testdevice.MDDeviceName(t, "md")
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
 	loopA := claimPartition(t, 64)
 	loopB := claimPartition(t, 64)
-	arrayUUID := "77777801-dead-beef-0003-000000000003"
+	arrayUUID := testdevice.MDDeviceUUID(mdDeviceName, "77777801-dead-beef-0003-000000000003")
 
-	err := mdraid.Create(ctx, "md221", arrayUUID, 2, 1, "md", "internal", []string{loopA, loopB})
+	err := mdraid.Create(ctx, mdDeviceName, arrayUUID, 2, 1, "md", "internal", []string{loopA, loopB})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	stopArray("md221")
+	stopArray(mdDeviceName)
 	_ = exec.CommandContext(ctx, "mdadm", "--zero-superblock", loopB).Run() //nolint:gosec // test-only wipe of a loop device
 
-	err = mdraid.Assemble(ctx, "md222", []string{loopA, loopB})
-	t.Cleanup(func() { stopArray("md222") })
+	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopA, loopB})
+	t.Cleanup(func() { stopArray(mdDeviceName) })
 	if err == nil {
 		t.Fatalf("DESIGN DEPENDENCY BROKEN: assemble with a blank listed member succeeded — " +
 			"the gate→assemble gap is no longer covered by mdadm abort")
 	}
-	_, statErr := os.Stat("/dev/md222")
+	_, statErr := os.Stat("/dev/" + mdDeviceName)
 	if statErr == nil {
 		t.Fatal("DESIGN DEPENDENCY BROKEN: partial array node exists after aborted assembly")
 	}
@@ -293,6 +297,7 @@ func TestRootArbitration_BadListedDeviceAbortsAssembly(t *testing.T) {
 // anything else: the parser's accept-set is then wrong.
 func TestArbitrateExamineDeviceRoleAndGeometry(t *testing.T) { //nolint:paralleltest // real mdadm state
 	requireRoot(t)
+	mdDeviceName := testdevice.MDDeviceName(t, "md")
 
 	// raid1 (the sw=1 class, incl. the flagship 1c1d geometry).
 	loopA := claimPartition(t, 64)
@@ -300,13 +305,13 @@ func TestArbitrateExamineDeviceRoleAndGeometry(t *testing.T) { //nolint:parallel
 	out, err := exec.Command("mdadm", //nolint:gosec,noctx // root arbitration test
 		"--create", "--run", "--force", "--level=1", "--raid-devices=2",
 		"--metadata=1.2", "--homehost=any", "--assume-clean",
-		"/dev/md231", loopA, loopB).CombinedOutput()
+		"/dev/"+mdDeviceName, loopA, loopB).CombinedOutput()
 	if err != nil {
 		t.Fatalf("raid1 create: %v: %s", err, out)
 	}
-	t.Cleanup(func() { stopArray("md231") })
+	t.Cleanup(func() { stopArray(mdDeviceName) })
 
-	stopArray("md231")
+	stopArray(mdDeviceName)
 	examine1 := mdadmExamine(t, loopA)
 	if !strings.Contains(examine1, "Device Role : Active device 0") {
 		t.Fatalf("raid1 member lacks 'Device Role : Active device 0':\n%s", examine1)
@@ -323,19 +328,19 @@ func TestArbitrateExamineDeviceRoleAndGeometry(t *testing.T) { //nolint:parallel
 	spare := claimPartition(t, 64)
 	create10 := append([]string{
 		"--create", "--run", "--force", "--level=10", "--raid-devices=4",
-		"--layout=n2", "--metadata=1.2", "--homehost=any", "--assume-clean", "/dev/md232",
+		"--layout=n2", "--metadata=1.2", "--homehost=any", "--assume-clean", "/dev/" + mdDeviceName,
 	}, loops...)
 	out, err = exec.Command("mdadm", create10...).CombinedOutput() //nolint:gosec,noctx // root arbitration test
 	if err != nil {
 		t.Fatalf("raid10 create: %v: %s", err, out)
 	}
-	t.Cleanup(func() { stopArray("md232") })
-	out, err = exec.Command("mdadm", "--manage", "/dev/md232", "--add", spare).CombinedOutput() //nolint:gosec,noctx // root arbitration test
+	t.Cleanup(func() { stopArray(mdDeviceName) })
+	out, err = exec.Command("mdadm", "--manage", "/dev/"+mdDeviceName, "--add", spare).CombinedOutput() //nolint:gosec,noctx // root arbitration test
 	if err != nil {
 		t.Fatalf("raid10 add spare: %v: %s", err, out)
 	}
 
-	stopArray("md232")
+	stopArray(mdDeviceName)
 	examine10 := mdadmExamine(t, loops[2])
 	if !strings.Contains(examine10, "Device Role : Active device 2") {
 		t.Fatalf("raid10 member 2 lacks 'Device Role : Active device 2':\n%s", examine10)
@@ -366,6 +371,7 @@ func TestArbitrateExamineDeviceRoleAndGeometry(t *testing.T) { //nolint:parallel
 // other difference.
 func TestArbitrateExamineReplacementRoleForm(t *testing.T) { //nolint:paralleltest // real mdadm state
 	requireRoot(t)
+	mdDeviceName := testdevice.MDDeviceName(t, "md")
 
 	loopA := claimPartition(t, 256)
 	loopB := claimPartition(t, 256)
@@ -373,24 +379,24 @@ func TestArbitrateExamineReplacementRoleForm(t *testing.T) { //nolint:parallelte
 	out, err := exec.Command("mdadm", //nolint:gosec,noctx // root arbitration test
 		"--create", "--run", "--force", "--level=1", "--raid-devices=2",
 		"--metadata=1.2", "--homehost=any", "--assume-clean",
-		"/dev/md233", loopA, loopB).CombinedOutput()
+		"/dev/"+mdDeviceName, loopA, loopB).CombinedOutput()
 	if err != nil {
 		t.Fatalf("create: %v: %s", err, out)
 	}
-	t.Cleanup(func() { stopArray("md233") })
+	t.Cleanup(func() { stopArray(mdDeviceName) })
 
-	setSyncSpeedMax("md233", "500")                                                              // the copy must NOT finish before the stop (helper takes no *testing.T)
-	out, err = exec.Command("mdadm", "--manage", "/dev/md233", "--add", target).CombinedOutput() //nolint:gosec,noctx // root arbitration test
+	setSyncSpeedMax(mdDeviceName, "500")                                                                 // the copy must NOT finish before the stop (helper takes no *testing.T)
+	out, err = exec.Command("mdadm", "--manage", "/dev/"+mdDeviceName, "--add", target).CombinedOutput() //nolint:gosec,noctx // root arbitration test
 	if err != nil {
 		t.Fatalf("add: %v: %s", err, out)
 	}
-	out, err = exec.Command("mdadm", "--manage", "/dev/md233", //nolint:gosec,noctx // root arbitration test
+	out, err = exec.Command("mdadm", "--manage", "/dev/"+mdDeviceName, //nolint:gosec,noctx // root arbitration test
 		"--replace", loopA, "--with", target).CombinedOutput()
 	if err != nil {
 		t.Fatalf("replace: %v: %s", err, out)
 	}
 	time.Sleep(2 * time.Second) // let the throttled copy START
-	stopArray("md233")
+	stopArray(mdDeviceName)
 
 	examineTarget := mdadmExamine(t, target)
 	if !strings.Contains(examineTarget, "Device Role : Replacement device 0") {
@@ -407,23 +413,24 @@ func TestArbitrateExamineReplacementRoleForm(t *testing.T) { //nolint:parallelte
 //nolint:paralleltest,funlen // manipulates global md state; one scenario in three steps
 func TestRootLook_ProvesALiveMDArrayAndRefusesABrokenOne(t *testing.T) {
 	requireRoot(t)
+	mdDeviceName := testdevice.MDDeviceName(t, "md")
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
 	partitionA := claimPartition(t, 256)
 	partitionB := claimPartition(t, 256)
 
-	err := mdraid.Create(ctx, "md231", "77777801-dead-beef-0009-000000000009", 2, 1, "md", "internal", []string{partitionA, partitionB})
+	err := mdraid.Create(ctx, mdDeviceName, testdevice.MDDeviceUUID(mdDeviceName, "77777801-dead-beef-0009-000000000009"), 2, 1, "md", "internal", []string{partitionA, partitionB})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	t.Cleanup(func() { stopArray("md231") })
+	t.Cleanup(func() { stopArray(mdDeviceName) })
 
-	if !blkid.IsMDDeviceProvenNotBroken(ctx, "md231") {
+	if !blkid.IsMDDeviceProvenNotBroken(ctx, mdDeviceName) {
 		t.Fatal("idle md array: look is false, want true")
 	}
 
-	mdFile, err := os.OpenFile("/dev/md231", os.O_WRONLY|syscall.O_DSYNC, 0)
+	mdFile, err := os.OpenFile("/dev/"+mdDeviceName, os.O_WRONLY|syscall.O_DSYNC, 0) //nolint:gosec // the test's own md array
 	if err != nil {
 		t.Fatalf("open md: %v", err)
 	}
@@ -449,7 +456,7 @@ func TestRootLook_ProvesALiveMDArrayAndRefusesABrokenOne(t *testing.T) {
 	unclean := false
 	stateDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(stateDeadline) {
-		state, readErr := os.ReadFile("/sys/block/md231/md/array_state")
+		state, readErr := os.ReadFile("/sys/block/" + mdDeviceName + "/md/array_state") //nolint:gosec // the test's own md array
 		if readErr == nil && strings.TrimSpace(string(state)) != "clean" {
 			unclean = true
 			break
@@ -461,27 +468,27 @@ func TestRootLook_ProvesALiveMDArrayAndRefusesABrokenOne(t *testing.T) {
 		<-writerDone
 		t.Fatal("array_state still reads clean 5 s after the writes began")
 	}
-	writtenProof := blkid.IsMDDeviceProvenNotBroken(ctx, "md231")
+	writtenProof := blkid.IsMDDeviceProvenNotBroken(ctx, mdDeviceName)
 	close(stopWriting)
 	<-writerDone
 	if !writtenProof {
 		t.Fatal("md array under writes: look is false, want true")
 	}
 
-	err = mdraid.FailMember(ctx, "md231", filepath.Base(partitionB))
+	err = mdraid.FailMember(ctx, mdDeviceName, filepath.Base(partitionB))
 	if err != nil {
 		t.Fatalf("fail B: %v", err)
 	}
-	err = mdraid.RemoveMember(ctx, "md231", filepath.Base(partitionB))
+	err = mdraid.RemoveMember(ctx, mdDeviceName, filepath.Base(partitionB))
 	if err != nil {
 		t.Fatalf("remove B: %v", err)
 	}
 	// The write answers EBUSY for the last member and sets md's broken flag.
-	_ = os.WriteFile("/sys/block/md231/md/dev-"+filepath.Base(partitionA)+"/state", []byte("faulty"), 0o600) //nolint:gosec // existing sysfs attribute, mode ignored
+	_ = os.WriteFile("/sys/block/"+mdDeviceName+"/md/dev-"+filepath.Base(partitionA)+"/state", []byte("faulty"), 0o600) //nolint:gosec // existing sysfs attribute, mode ignored
 	lastState := ""
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		state, readErr := os.ReadFile("/sys/block/md231/md/array_state")
+		state, readErr := os.ReadFile("/sys/block/" + mdDeviceName + "/md/array_state") //nolint:gosec // the test's own md array
 		if readErr == nil {
 			lastState = strings.TrimSpace(string(state))
 		}
@@ -494,10 +501,10 @@ func TestRootLook_ProvesALiveMDArrayAndRefusesABrokenOne(t *testing.T) {
 		t.Fatalf("array_state reads %q 5 s after the last member failed, want broken", lastState)
 	}
 
-	if blkid.IsMDDeviceProvenNotBroken(ctx, "md231") {
+	if blkid.IsMDDeviceProvenNotBroken(ctx, mdDeviceName) {
 		t.Error("broken md array: look is true, want false")
 	}
-	err = mdraid.AddMember(ctx, "md231", partitionB, false, -1)
+	err = mdraid.AddMember(ctx, mdDeviceName, partitionB, false, -1)
 	if !errors.Is(err, mdraid.ErrMDArrayNotProven) {
 		t.Errorf("add into a broken md array: got %v, want ErrMDArrayNotProven", err)
 	}
