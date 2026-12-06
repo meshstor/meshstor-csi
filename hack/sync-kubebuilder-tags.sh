@@ -6,7 +6,9 @@ set -euo pipefail
  
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
  
-files=$(find "${SCRIPT_DIR}/.." -type f -name "*.go")
+# Only the module's own Go code: the repository root also holds docs/ and
+# .worktrees/, whose files are not this checkout's to rewrite.
+files=$(find "${SCRIPT_DIR}"/../{api,cmd,hack,internal,pkg,test} -type f -name "*.go")
  
 for file in $files; do
     # Collect rbac tags after the import line

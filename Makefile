@@ -38,6 +38,10 @@ CONTAINER_TOOL ?= docker
 SHELL = /usr/bin/env bash -o pipefail
 .SHELLFLAGS = -ec
 
+# The directories that hold this module's Go code. Not ./...: a docs/ checkout
+# beside the code is another repository, and its Go files are not this module's.
+GO_PACKAGES = ./api/... ./cmd/... ./hack/... ./internal/... ./pkg/... ./test/...
+
 .PHONY: all
 all: build
 
@@ -65,23 +69,23 @@ manifests: controller-gen ## Generate ClusterRole and CustomResourceDefinition o
 	CGO_ENABLED=0 $(CONTROLLER_GEN) \
 	  rbac:roleName=meshstor-csi-node,fileName=clusterrole-node.yaml \
 	  crd \
-	  paths="./..." \
+	  $(addprefix paths=,$(GO_PACKAGES)) \
 	  output:crd:artifacts:config=config/crd \
 	  output:rbac:artifacts:config=config/rbac
 	$(MAKE) helm-sync
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
-	CGO_ENABLED=0 $(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./..."
+	CGO_ENABLED=0 $(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" $(addprefix paths=,$(GO_PACKAGES))
 
 .PHONY: fmt
 fmt: shfmt ## Run go fmt against code.
-	go fmt ./...
+	go fmt $(GO_PACKAGES)
 	$(SHFMT) --binary-next-line --list --write ./test/e2e/*.sh
 
 .PHONY: vet
 vet: ## Run go vet against code.
-	go vet ./...
+	go vet $(GO_PACKAGES)
 
 .PHONY: test
 test: sync-kubebuilder-tags manifests generate fmt vet setup-envtest ## Run tests.
@@ -93,7 +97,7 @@ test: sync-kubebuilder-tags manifests generate fmt vet setup-envtest ## Run test
 	losetup -P /dev/loop777 /tmp/disk.img
 	parted /dev/loop777 mklabel gpt
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
-		TEST_DEVICE=/dev/loop777 go test -count=1 -gcflags="all=-l" $$(go list ./... | grep -v /spec) -coverprofile cover.out
+		TEST_DEVICE=/dev/loop777 go test -count=1 -gcflags="all=-l" $$(go list $(GO_PACKAGES) | grep -v /spec) -coverprofile cover.out
 	mdadm --stop /dev/md777 || :
 	losetup -d /dev/loop777 || :
 	rm -rf /tmp/disk.img /tmp/csi-mount
@@ -112,11 +116,11 @@ cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
 
 .PHONY: lint
 lint: go-licenses copywrite golangci-lint ## Run golangci-lint linter
-	$(GO_LICENSES) check --include_tests ./... \
+	$(GO_LICENSES) check --include_tests $(GO_PACKAGES) \
 		--allowed_licenses Apache-2.0,MIT,BSD-3-Clause,BSD-2-Clause,ISC \
 		--ignore github.com/modern-go/reflect2,github.com/klauspost/compress,github.com/pierrec/lz4,golang.org/x/sys/unix,github.com/agiledragon/gomonkey/v2,github.com/cespare/xxhash/v2
 	$(COPYWRITE) headers
-	$(GOLANGCI_LINT) run
+	$(GOLANGCI_LINT) run $(GO_PACKAGES)
 
 .PHONY: sync-kubebuilder-tags
 sync-kubebuilder-tags: ## Sync file-level kubebuilder RBAC tags from function-level annotations.
