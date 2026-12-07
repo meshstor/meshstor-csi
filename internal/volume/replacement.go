@@ -724,8 +724,10 @@ func matchExpansionMember(
 // entry's node, judged by isJoinableFreshPartition. OLD is the member of
 // NEW's own column that FindFaultyOrSlowestPartition picks for NEW. A column
 // that still syncs a member or positions a faulty one, a NEW smaller than the
-// array's members, a NEW whose node already holds the column and an OLD with
-// no entry to mark are skipped.
+// array's members, a NEW whose node already holds the column, a NEW for a full
+// column whose node lacks a column of the volume (k8s.FullCopyNodes; a pin
+// into a free slot is not held to it) and an OLD with no entry to mark are
+// skipped.
 //
 // It reports true only when the array changed: a --replace started, or a pin
 // left the partition held by the array. A failed mdadm call is logged and
@@ -862,10 +864,11 @@ func initiateReplaceMember(
 
 			continue
 		}
-		// Full copy per node: a --replace evicts a member, and a fresh copy from
-		// a node lacking a column (k8s.FullCopyNodes) would evict one from a
-		// node holding every column, leaving two nodes with part of the volume
-		// each. It waits until its node's other columns are on their way.
+		// Full copy per node: a fresh copy from a node lacking a column
+		// (k8s.FullCopyNodes) leaves that node holding part of the volume, and
+		// the member its --replace evicts can belong to a node holding every
+		// column, which then holds part of it too. It waits until its node's
+		// other columns are on their way.
 		if !fullCopyNodes[owner] {
 			csilog.LogInfoS(ctx, "not joining: the fresh copy's node lacks a column of this volume, and a --replace would leave two nodes holding part of it each",
 				"partition", niceName, "node", owner, "column", yy)
@@ -1304,7 +1307,9 @@ func findRevivableHostOrphan(
 // it is neither zeroed nor written here. At replicaCount 1 the join pins such
 // a copy earlier in the Probe, and the revive takes the one it did not seat.
 // At any replicaCount a fresh orphan smaller than the array can never join,
-// so it is retired (StateDeleting) instead.
+// so it is retired (StateDeleting) instead. On a host lacking a column of the
+// volume nothing is found (findRevivableHostOrphan), so nothing is zeroed,
+// pinned, written or retired.
 //
 // Data safety: the array holds its full in-sync complement (caller's gate), so the
 // orphan is surplus and zeroing it cannot lose data; redundancy never drops below
@@ -1439,7 +1444,9 @@ func zeroAndPinPartition(ctx context.Context, k8sClient SplitBrainClient, volume
 // synced. It branches by node: a remote orphan is retired (StateDeleting), while
 // an orphan on the workload host is revived in place (reviveHostLocalOrphan) to
 // re-establish locality after a round-trip migration; only a fresh host orphan
-// smaller than the array, which can never join, is retired. Such orphans arise when a
+// smaller than the array, which can never join, is retired. A host orphan is
+// neither revived nor retired while the host lacks a column of the volume
+// (findRevivableHostOrphan). Such orphans arise when a
 // workload migrates between nodes and the new local partition auto-fills the slot
 // of the disconnected previous host, leaving the old CR entry with no kernel
 // representation.
