@@ -913,6 +913,12 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	err = n.k8sClient.UpdateVolumePartitionStatesByMDName(ctx, volumeCR, n.nodeID, mdDevice.Name)
 	if err != nil {
 		csilog.LogWarningS(ctx, fmt.Sprintf("failed to update volume CR partition states by MD name: %v", err))
+	} else {
+		// Reached only after the states were written, so only on the owner of a serving md array.
+		err = volume.ExpireCreatedPartitions(ctx, n.k8sClient, &n.volumeLock, volumeCR, n.nodeID, *mdDevice)
+		if err != nil {
+			csilog.LogWarningS(ctx, fmt.Sprintf("failed to retire never-joined partitions: %v", err))
+		}
 	}
 
 	return &csi.NodeGetVolumeStatsResponse{
