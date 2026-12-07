@@ -966,3 +966,54 @@ func TestIsAwaitedRemotePartition(t *testing.T) {
 		})
 	}
 }
+
+// A connected partition the wait does not wait for (a Replacing leftover, or
+// one on a node that is not Ready) must not stand in for an awaited partition
+// still missing: the wait matches partitions, it does not count them.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestWaitForPartitionsConnected_AnUnawaitedPartitionDoesNotStandInForAMissingOne(t *testing.T) {
+	const uuidLeftover = "77777701-eeee-44a4-9b2a-07d927c803a7"
+	testCases := []struct {
+		name          string
+		leftoverState string
+		leftoverReady bool
+	}{
+		{name: "replacing leftover on a Ready node", leftoverState: k8s.StateReplacing, leftoverReady: true},
+		{name: "synced partition on a node that is not Ready", leftoverState: k8s.StateSynced, leftoverReady: false},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR := gateVolumeCR(1, 1)
+			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+				NodeID: "node-leftover", NVMEoFNamespaceID: 3, State: testCase.leftoverState, PartitionUUID: uuidLeftover,
+			})
+			leftover := candidateWithUUID(uuidLeftover)
+			patches := gomonkey.NewPatches()
+			patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+			patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
+			connectCalls := 0
+			patches.ApplyFunc(ConnectRemotePartitions,
+				func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
+				) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+					connectCalls++
+					if connectCalls < 3 {
+						return nil, []blkid.DeviceInfo{leftover}, nil
+					}
+
+					return nil, []blkid.DeviceInfo{leftover, candidateWithUUID(uuidB)}, nil
+				})
+			t.Cleanup(patches.Reset)
+
+			nodes := map[string]nodeinfo.NodeInfo{"node-other": {Ready: true}, "node-leftover": {Ready: testCase.leftoverReady}}
+			_, nonEmpty, gotCR := WaitForPartitionsConnected(context.Background(), &fakeVolumeGetter{volume: volumeCR}, volumeCR.Name, "node-this",
+				nodes, testAuthenticationSecret, nil, PartitionConnectionTimeout)
+			if gotCR == nil {
+				t.Fatal("expected non-nil CR")
+			}
+			if !slices.ContainsFunc(nonEmpty, func(device blkid.DeviceInfo) bool { return device.PartitionUUID == uuidB }) {
+				t.Fatalf("nonEmpty = %v, want the awaited remote partition: the wait returned after %d polls, counting the leftover in its place", nonEmpty, connectCalls)
+			}
+		})
+	}
+}

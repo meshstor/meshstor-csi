@@ -197,24 +197,33 @@ func WaitForPartitionsConnected(
 		// A member of a new array still zeroing connects once its node has
 		// zeroed and exported it, so a zero that ends within the wait joins
 		// this Stage; one its node stopped stamping is not arriving.
+		// A member counts as connected only by its own partition: a listed
+		// Replacing leftover or partition of a node that is not Ready never
+		// stands in for one still missing.
 		awaitsZeroing := volumeCR.Spec.FormattedAt.IsZero()
 		now := time.Now()
-		waitedRemoteCount := 0
-		mountableRemoteCount := 0
+		connectedUUIDs := make(map[string]bool, len(emptyPartitions)+len(nonEmptyPartitions))
+		for _, partition := range slices.Concat(emptyPartitions, nonEmptyPartitions) {
+			connectedUUIDs[partition.PartitionUUID] = true
+		}
+		missingCount := 0
+		missingMountableCount := 0
 		for _, partition := range volumeCR.Status.Partitions {
 			if !isComingRemotePartition(partition, volumeCR, localNodeID, nodes, now) {
 				continue
 			}
-			waitedRemoteCount++
-			if slices.Contains(k8s.MountablePartitionStates, partition.State) {
-				mountableRemoteCount++
-			}
 			if isPartitionRequestedAfter(partition, requestedAt) {
 				requestedAt = partition.UpdatedAt.Time
 			}
+			if connectedUUIDs[partition.PartitionUUID] {
+				continue
+			}
+			missingCount++
+			if slices.Contains(k8s.MountablePartitionStates, partition.State) {
+				missingMountableCount++
+			}
 		}
-		connectedCount := len(emptyPartitions) + len(nonEmptyPartitions)
-		if connectedCount < waitedRemoteCount {
+		if missingCount > 0 {
 			waitedForLocalZeroing = false
 			// A new array gives a remote copy still requested or zeroing the
 			// timeout from the later of this node's copy being zeroed and its
@@ -225,7 +234,7 @@ func WaitForPartitionsConnected(
 			// node without a zeroed copy to count from.
 			zeroedAt := localCopyZeroedAt(volumeCR, localPartitions, localNodeID, now)
 			remoteTimeIsUp := !zeroedAt.IsZero() && now.Sub(zeroedAt) >= PartitionConnectionTimeout && now.Sub(requestedAt) >= PartitionConnectionTimeout
-			if awaitsZeroing && connectedCount >= mountableRemoteCount && remoteTimeIsUp {
+			if awaitsZeroing && missingMountableCount == 0 && remoteTimeIsUp {
 				csilog.LogWarningS(ctx, "remote partitions still not zeroed a timeout after the local ones, proceeding with available partitions")
 
 				return emptyPartitions, nonEmptyPartitions, volumeCR
