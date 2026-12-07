@@ -297,6 +297,8 @@ func TestAddPartitionsToMDDevice_HoldsPinnedAddsWhileSyncing(t *testing.T) {
 	view := stagedArrayView(remote)
 	view[0].MDAction = "resync"
 	fixture := patchSeat(t, view, nil, nil)
+	patches := gomonkey.ApplyFuncReturn(blkid.GetMDDeviceAction, mdraid.MDActionResync)
+	t.Cleanup(patches.Reset)
 
 	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, nil, []blkid.DeviceInfo{remote})
 	if err != nil {
@@ -304,6 +306,36 @@ func TestAddPartitionsToMDDevice_HoldsPinnedAddsWhileSyncing(t *testing.T) {
 	}
 	if len(fixture.adds) != 0 {
 		t.Fatalf("partition was added into a syncing array: adds=%+v", fixture.adds)
+	}
+}
+
+// TestAddPartitionsToMDDevice_ReAddsDuringAResync: an md array started
+// without a partition after an unclean stop resyncs at once. md keeps a
+// re-added partition out of any slot until the resync ends and then catches
+// it up by bitmap, so the stale local partition goes back by re-add instead
+// of a wipe, while the fresh pin waits for a later call.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddPartitionsToMDDevice_ReAddsDuringAResync(t *testing.T) {
+	stale := blkid.DeviceInfo{Name: "nvme1n1p1", PartitionUUID: column1UUID, MDUUID: addTestMDUUID}
+	remote := blkid.DeviceInfo{Name: "nvme2n1", PartitionUUID: column2UUID}
+	readings := map[string]blkid.MDSuperblock{
+		"nvme1n1p1": {Events: 42, Role: "Active device 1", RaidDisks: 4, Copies: 2, RecoveryOffset: true, FeatureMap: 0x83},
+	}
+	view := stagedArrayView(stale, remote)
+	view[0].MDAction = mdraid.MDActionResync
+	fixture := patchSeat(t, view, nil, readings)
+	patches := gomonkey.ApplyFuncReturn(blkid.GetMDDeviceAction, mdraid.MDActionResync)
+	t.Cleanup(patches.Reset)
+
+	err := volume.AddPartitionsToMDDevice(context.Background(), addTestNodeID, addTestMDUUID, addTestMDName, 1, []blkid.DeviceInfo{stale}, []blkid.DeviceInfo{remote})
+	if err != nil {
+		t.Fatalf("AddPartitionsToMDDevice() returned error: %v", err)
+	}
+
+	want := []addCall{{path: "/dev/nvme1n1p1", reAdd: true, slot: -1}}
+	if !slices.Equal(fixture.adds, want) {
+		t.Fatalf("adds = %+v, want %+v (the cut catch-up re-added, the fresh pin left for a later call)", fixture.adds, want)
 	}
 }
 

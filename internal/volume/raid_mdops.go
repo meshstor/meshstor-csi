@@ -249,14 +249,6 @@ func AddPartitionsToMDDevice(
 
 		return nil
 	}
-	holed := LowestMissingSlot(mdDevice, mdDevice.MDRaidDisks) >= 0
-	// mdadm pins only into a frozen array. A resync cannot be frozen, so wait
-	// for it; a recovery can (it is paused around the pin and then resumes).
-	if holed && mdraid.IsDeviceSyncInProgress(mdDevice) && mdDevice.MDAction != mdraid.MDActionRecover {
-		csilog.LogInfoS(ctx, "array is syncing; not pinning partitions into it this call", "mdDevice", mdDeviceName, "syncAction", mdDevice.MDAction)
-
-		return nil
-	}
 	stripeWidth := mdDevice.MDRaidDisks / mdDevice.MDCopies
 	survivors := presentColumnsCount(mdDevice, deviceByName, stripeWidth)
 	syncing := syncingColumns(mdDevice)
@@ -361,11 +353,12 @@ func AddPartitionsToMDDevice(
 
 			continue
 		}
-		// A re-add above resyncs the chunks it merged first, and mdadm pins
-		// only into an idle or recovering md array.
+		// mdadm pins only into an idle or recovering md array: a resync, run
+		// after an unclean stop or owed by a re-add above for the chunks it
+		// merged, holds every pin, while the re-add itself goes ahead.
 		syncAction := blkid.GetMDDeviceAction(mdDeviceName)
 		if syncAction != "" && syncAction != mdraid.MDActionIdle && syncAction != mdraid.MDActionRecover {
-			csilog.LogInfoS(ctx, "array started syncing; not pinning partitions into it this call", "partition", niceName, "mdDevice", mdDeviceName, "syncAction", syncAction)
+			csilog.LogInfoS(ctx, "array is syncing; not pinning partitions into it this call", "partition", niceName, "mdDevice", mdDeviceName, "syncAction", syncAction)
 
 			continue
 		}
