@@ -952,8 +952,8 @@ func (c *Client) RequestVolumePartitions(
 	planned := slices.Clone(volumeCR.Status.Partitions)
 	// Only the entries this stage builds are written. The other nodes' entries
 	// are theirs: the intent manager is named after the entry, not the writer,
-	// so re-applying the stage-start copy would put back what a node wrote in
-	// between, such as the size a provider grew during a resize.
+	// so re-applying the Stage's earlier copy would put back what a node wrote
+	// since, such as the size a provider grew during a resize.
 	toApply := make([]meshstorv1.MeshStorVolumePartition, 0, len(localPartitions))
 	if len(localPartitions) > 0 {
 		nsids, err := resolveLocalPartitionNSIDs(volumeCR, nodeID, localPartitions)
@@ -1021,7 +1021,7 @@ func (c *Client) RequestVolumePartitions(
 
 	// A stage during a PVC resize must not erase PhaseExpanding: it records
 	// that the md/XFS grow is still owed. Requested is display-only, nothing
-	// reads it. The phase here is the stage-start read, so NodeExpandVolume
+	// reads it. The phase here is the Stage's earlier read, so NodeExpandVolume
 	// re-asserts Expanding when it finds the array short of target.
 	if volumeCR.Status.Phase != PhaseExpanding {
 		err := c.UpdateVolumePhase(ctx, volumeCR.Name, PhaseRequested)

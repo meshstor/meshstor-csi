@@ -264,6 +264,11 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			csilog.LogErrorS(ctx, err, "failed to assemble MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to assemble MD device: %v", err)
 		}
+		volumeCR, err = n.k8sClient.GetVolume(ctx, req.GetVolumeId())
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to read volume CR after assembling MD device")
+			return nil, status.Errorf(codes.Unavailable, "Failed to read volume CR after assembling MD device: %v", err)
+		}
 	}
 
 	// A local partition outside the md array just assembled may hold writes the md array
