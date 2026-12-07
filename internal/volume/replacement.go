@@ -1245,12 +1245,22 @@ func isReclaimableOrphan(partition *meshstorv1.MeshStorVolumePartition, memberMi
 // kernel member, and whose column (YY, decoded from the PartitionUUID) has no
 // in-array local member. This preserves per-node fault isolation: a column must never have
 // two replicas on the same node. Returns nil when none qualifies.
+//
+// Nothing is revived while the host lacks a column of the volume
+// (k8s.FullCopyNodes): the revived partition would --replace a member of a
+// node holding every column, leaving two nodes with part of the volume each.
+// The orphan's entry stays as it is: a Missing one becomes Deleting once the
+// member-missing timeout passes, and its erase runs the split-brain check
+// first (HoldSplitBrainCopy).
 func findRevivableHostOrphan(
 	volumeCR *meshstorv1.MeshStorVolume,
 	mdDevice blkid.DeviceInfo,
 	deviceByName map[string]blkid.DeviceInfo,
 	localNodeID string,
 ) *meshstorv1.MeshStorVolumePartition {
+	if !k8s.FullCopyNodes(volumeCR, localNodeID, time.Now())[localNodeID] {
+		return nil
+	}
 	memberMissingTimeout := k8s.GetMemberMissingTimeout(volumeCR)
 	for i := range volumeCR.Status.Partitions {
 		partition := &volumeCR.Status.Partitions[i]

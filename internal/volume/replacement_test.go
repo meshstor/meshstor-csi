@@ -2860,6 +2860,12 @@ func reviveScenario(stripeWidth int) (*meshstorv1.MeshStorVolume, blkid.DeviceIn
 		{NodeID: testNodeB, NVMEoFNamespaceID: 1, PartitionUUID: "uuid-b", State: k8s.StateSynced},
 		{NodeID: testNodeC, NVMEoFNamespaceID: 1, PartitionUUID: testHostOrphanUUID, State: k8s.StateMissing},
 	}
+	// The host holds a partition of every other column, so it holds a full copy.
+	for column := 2; column <= stripeWidth; column++ {
+		volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+			NodeID: testNodeC, PartitionUUID: fmt.Sprintf("777777%02d-c0c0-44a4-9b2a-07d927c803a7", column), State: k8s.StateSynced,
+		})
+	}
 	// A FULL, healthy array (every kernel slot positioned by a REMOTE member):
 	// the revived orphan is added as an idle spare for the follow-on --replace.
 	mdDevice, deviceByName := fullHealthyArray(2*stripeWidth, "uuid-a", "uuid-b")
@@ -2947,6 +2953,77 @@ func TestReviveHostLocalOrphan_RevivesWideStripeOrphan(t *testing.T) {
 	}
 	if updatedUUID != testHostOrphanUUID || updatedState != k8s.StateCreated {
 		t.Fatalf("expected %s→%s, got %q→%q", testHostOrphanUUID, k8s.StateCreated, updatedUUID, updatedState)
+	}
+}
+
+// The revival wipes a stale local partition so that the join can --replace a
+// member with it. On a host lacking a column that --replace would evict a
+// member of a node holding every column, so nothing is wiped, pinned or
+// written: the orphan's entry stays as it is.
+//
+//nolint:funlen,paralleltest // table of host entries; gomonkey patches global functions
+func TestReviveHostLocalOrphan_SkipsWhileTheHostLacksAColumn(t *testing.T) {
+	// column2State is the host's column-2 entry's state; empty drops the entry.
+	testCases := []struct {
+		name         string
+		column2State string
+	}{
+		{name: "column 2 deleting", column2State: k8s.StateDeleting},
+		{name: "column 2 want replacement", column2State: k8s.StateWantReplacement},
+		{name: "column 2 gone"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			ctx := context.Background()
+			k8sClient := &k8s.Client{}
+			volumeCR, mdDevice, deviceByName := reviveScenario(2)
+			volumeCR.Status.Partitions = volumeCR.Status.Partitions[:3]
+			if testCase.column2State != "" {
+				volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+					NodeID: testNodeC, PartitionUUID: "77777702-c0c0-44a4-9b2a-07d927c803a7", State: testCase.column2State,
+				})
+			}
+
+			var calls []string
+			patches := gomonkey.NewPatches()
+			t.Cleanup(patches.Reset)
+			patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+				func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+					return []blkid.DeviceInfo{
+						{Name: "nvme2n1p3", ParentName: testDevice2n1, PartitionUUID: testHostOrphanUUID},
+					}, nil
+				})
+			patchSplitBrainHold(t, nil, false)
+			patches.ApplyFunc(goparted.ZeroSuperblock,
+				func(_ context.Context, partitionName string, _ string) error {
+					calls = append(calls, "zero "+partitionName)
+
+					return nil
+				})
+			patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+			patchJoinMedia(t, map[string]blkid.MDSuperblock{"nvme2n1p3": dataBearingOrphan})
+			patches.ApplyFunc(AddPartitionsToMDDevice,
+				func(_ context.Context, _ string, _ string, _ string, _ int, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) error {
+					calls = append(calls, "add")
+
+					return nil
+				})
+			patches.ApplyMethodFunc(k8sClient, "RequestVolumePartitionStateUpdate",
+				func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+					calls = append(calls, partitionUUID+"="+state)
+
+					return nil
+				})
+
+			orphan := findRevivableHostOrphan(volumeCR, mdDevice, deviceByName, testNodeC)
+			if orphan != nil {
+				t.Fatalf("findRevivableHostOrphan() = %s; want none while the host holds no partition of column 2", orphan.PartitionUUID)
+			}
+			acted, err := reviveHostLocalOrphan(ctx, k8sClient, volumeCR, mdDevice, deviceByName, testNodeC)
+			if acted || err != nil || len(calls) != 0 {
+				t.Fatalf("reviveHostLocalOrphan() = %v, %v, calls %v; want nothing wiped, pinned or written", acted, err, calls)
+			}
+		})
 	}
 }
 
