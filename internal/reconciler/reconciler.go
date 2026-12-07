@@ -1015,80 +1015,37 @@ func requestMissingPartitionsForVolume(
 		}
 	}
 
-	// Step 2: Count active partitions (not Deleting, not Replacing, not
-	// WantReplacement: a member marked for eviction is a copy on its way out,
-	// and a member the expiry above marked has nothing else of its node
-	// Deleting — the mark itself must open the deficit its replacement fills)
-	activePerNode := make(map[string]map[int]string, 0)
-	requestsPerNode := make(map[string]int, 0)
+	// Step 2: Find a replacement in progress, and the other nodes whose copy
+	// is not arriving: a request no longer credited (k8s.IsCreditedRequest),
+	// or a partition still being zeroed that its node stopped stamping. Such a
+	// partition opens the deficit like an expired request, and its node gives
+	// it up (ExpireStaleCreatingPartitions).
+	cutoff := now.Add(-requestedTimeout)
 	var expiredRequestNodes []string
 	hasReplacing := false
 	for _, partition := range volumeCR.Status.Partitions {
-		if partition.State == k8s.StateDeleting || partition.State == k8s.StateWantReplacement {
-			continue
-		}
 		if partition.State == k8s.StateReplacing {
 			hasReplacing = true
 			continue
 		}
-		// A copy still being zeroed on another node counts only while that
-		// node keeps stamping it. One it stopped stamping is not arriving: it
-		// opens the deficit like an expired request, and its node gives the
-		// partition up (ExpireStaleCreatingPartitions).
-		if partition.NodeID != localNodeID && k8s.IsStaleCreating(partition, now.Add(-requestedTimeout)) {
-			if !slices.Contains(expiredRequestNodes, partition.NodeID) {
-				expiredRequestNodes = append(expiredRequestNodes, partition.NodeID)
-			}
-
+		if partition.NodeID == localNodeID || slices.Contains(expiredRequestNodes, partition.NodeID) {
 			continue
 		}
-		if partition.State == k8s.StateRequested {
-			credited := partition.NodeID != localNodeID && partition.UpdatedAt != nil &&
-				now.Sub(partition.UpdatedAt.Time) < requestedTimeout
-			if credited {
-				requestsPerNode[partition.NodeID]++
-				if activePerNode[partition.NodeID] == nil {
-					activePerNode[partition.NodeID] = make(map[int]string) // visit it in Step 3 so the credit applies
-				}
-			}
-			if !credited && partition.NodeID != localNodeID && !slices.Contains(expiredRequestNodes, partition.NodeID) {
-				expiredRequestNodes = append(expiredRequestNodes, partition.NodeID)
-			}
+		uncreditedRequest := partition.State == k8s.StateRequested && !k8s.IsCreditedRequest(partition, localNodeID, cutoff)
+		if uncreditedRequest || k8s.IsStaleCreating(partition, cutoff) {
+			expiredRequestNodes = append(expiredRequestNodes, partition.NodeID)
 		}
-
-		// An entry without a parsable UUID holds no member to count. A
-		// Requested one is counted above instead, as a credit toward its
-		// node's copy, but only for another node and only while younger than
-		// memberRequestedTimeout: the owner's own requests can be filled only
-		// by a future NodeStage, and a node that never carves must not be
-		// waited on forever. Any other such entry is broken and ignored.
-		yy, yyOK := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
-		if !yyOK {
-			continue
-		}
-		if activePerNode[partition.NodeID] == nil {
-			activePerNode[partition.NodeID] = make(map[int]string)
-		}
-		activePerNode[partition.NodeID][yy] = partition.State
 	}
 
-	// Step 3: Compute deficit
+	// Step 3: Compute deficit. k8s.FullCopyNodes counts no Deleting, Replacing
+	// or WantReplacement entry: a member marked for eviction is a copy on its
+	// way out, and a member the expiry above marked has nothing else of its
+	// node Deleting, so the mark itself must open the deficit its replacement
+	// fills.
 	nodesWithFullCopy := 0
 	deficitNode := make(map[string]bool, 0)
-	for nodeID := range activePerNode {
-		missing := 0
-		// YY (PartitionUUIDSeq) is 1-based: a complete copy holds one member for
-		// every column yy in [1, stripeWidth]. A node is a full copy only
-		// when it covers all of them.
-		for yy := 1; yy <= volumeCR.Spec.StripeWidth; yy++ {
-			_, found := activePerNode[nodeID][yy]
-			if !found {
-				missing++
-			}
-		}
-
-		missing -= requestsPerNode[nodeID]
-		if missing <= 0 {
+	for nodeID, fullCopy := range k8s.FullCopyNodes(volumeCR, localNodeID, now) {
+		if fullCopy {
 			nodesWithFullCopy++
 			continue
 		}

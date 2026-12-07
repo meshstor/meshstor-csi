@@ -4,6 +4,7 @@
 package k8s_test
 
 import (
+	"maps"
 	"testing"
 	"time"
 
@@ -649,6 +650,168 @@ func TestIsPendingRequest(t *testing.T) {
 			got := k8s.IsPendingRequest(testCase.partition, "node-a")
 			if got != testCase.expected {
 				t.Fatalf("IsPendingRequest(%+v) = %v, want %v", testCase.partition, got, testCase.expected)
+			}
+		})
+	}
+}
+
+func TestIsCreditedRequest(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	cutoff := now.Add(-5 * time.Minute)
+	minuteAgo := &metav1.Time{Time: now.Add(-time.Minute)}
+	tenMinutesAgo := &metav1.Time{Time: now.Add(-10 * time.Minute)}
+	testCases := []struct {
+		name      string
+		partition meshstorv1.MeshStorVolumePartition
+		expected  bool
+	}{
+		{"remote_stamped_a_minute_ago", meshstorv1.MeshStorVolumePartition{NodeID: "node-b", State: k8s.StateRequested, UpdatedAt: minuteAgo}, true},
+		{"remote_stamped_before_cutoff", meshstorv1.MeshStorVolumePartition{NodeID: "node-b", State: k8s.StateRequested, UpdatedAt: tenMinutesAgo}, false},
+		{"remote_without_stamp", meshstorv1.MeshStorVolumePartition{NodeID: "node-b", State: k8s.StateRequested}, false},
+		{"local", meshstorv1.MeshStorVolumePartition{NodeID: "node-a", State: k8s.StateRequested, UpdatedAt: minuteAgo}, false},
+		{"not_requested", meshstorv1.MeshStorVolumePartition{NodeID: "node-b", State: k8s.StateCreated, UpdatedAt: minuteAgo}, false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := k8s.IsCreditedRequest(testCase.partition, "node-a", cutoff)
+			if got != testCase.expected {
+				t.Fatalf("IsCreditedRequest(%+v) = %v, want %v", testCase.partition, got, testCase.expected)
+			}
+		})
+	}
+}
+
+//nolint:funlen // table-driven test
+func TestFullCopyNodes(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	minuteAgo := &metav1.Time{Time: now.Add(-time.Minute)}
+	tenMinutesAgo := &metav1.Time{Time: now.Add(-10 * time.Minute)}
+	// entry names a partition of nodeID in column 01 or 02; tag (4 hex digits) tells two of a node apart.
+	entry := func(nodeID, column, tag, state string) meshstorv1.MeshStorVolumePartition {
+		return meshstorv1.MeshStorVolumePartition{NodeID: nodeID, PartitionUUID: "777777" + column + "-" + tag + "-44a4-9b2a-07d927c803a7", State: state}
+	}
+	stamped := func(partition meshstorv1.MeshStorVolumePartition, updatedAt *metav1.Time) meshstorv1.MeshStorVolumePartition {
+		partition.UpdatedAt = updatedAt
+
+		return partition
+	}
+	request := func(nodeID string, updatedAt *metav1.Time) meshstorv1.MeshStorVolumePartition {
+		return meshstorv1.MeshStorVolumePartition{NodeID: nodeID, State: k8s.StateRequested, UpdatedAt: updatedAt}
+	}
+	testCases := []struct {
+		name        string
+		stripeWidth int
+		partitions  []meshstorv1.MeshStorVolumePartition
+		expected    map[string]bool
+	}{
+		{
+			name:        "every_column_synced",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-b", "01", "bbbb", k8s.StateSynced), entry("node-b", "02", "bbbb", k8s.StateSynced)},
+			expected:    map[string]bool{"node-b": true},
+		},
+		{
+			name:        "missing_beside_deleting",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-a", "01", "aaaa", k8s.StateMissing), entry("node-a", "02", "aaaa", k8s.StateDeleting)},
+			expected:    map[string]bool{"node-a": false},
+		},
+		{
+			name:        "both_missing",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-a", "01", "aaaa", k8s.StateMissing), entry("node-a", "02", "aaaa", k8s.StateMissing)},
+			expected:    map[string]bool{"node-a": true},
+		},
+		{
+			name:        "replaced_states_do_not_count",
+			stripeWidth: 2,
+			partitions: []meshstorv1.MeshStorVolumePartition{
+				entry("node-b", "01", "bbbb", k8s.StateSynced), entry("node-b", "02", "bbbb", k8s.StateWantReplacement),
+				entry("node-c", "01", "cccc", k8s.StateSynced), entry("node-c", "02", "cccc", k8s.StateReplacing),
+			},
+			expected: map[string]bool{"node-b": false, "node-c": false},
+		},
+		{
+			name:        "doubled_column",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-b", "01", "bbbb", k8s.StateSynced), entry("node-b", "01", "bb11", k8s.StateCreated)},
+			expected:    map[string]bool{"node-b": false},
+		},
+		{
+			name:        "credited_request",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-d", "01", "dddd", k8s.StateCreated), request("node-d", minuteAgo)},
+			expected:    map[string]bool{"node-d": true},
+		},
+		{
+			name:        "expired_request",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-d", "01", "dddd", k8s.StateCreated), request("node-d", tenMinutesAgo)},
+			expected:    map[string]bool{"node-d": false},
+		},
+		{
+			name:        "request_alone",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{request("node-e", minuteAgo), request("node-e", minuteAgo)},
+			expected:    map[string]bool{"node-e": true},
+		},
+		{
+			name:        "local_request_never_credited",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-a", "01", "aaaa", k8s.StateCreated), request("node-a", minuteAgo)},
+			expected:    map[string]bool{"node-a": false},
+		},
+		{
+			name:        "stale_creating_remote",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-d", "01", "dddd", k8s.StateSynced), stamped(entry("node-d", "02", "dddd", k8s.StateCreating), tenMinutesAgo)},
+			expected:    map[string]bool{"node-d": false},
+		},
+		{
+			name:        "creating",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-d", "01", "dddd", k8s.StateSynced), stamped(entry("node-d", "02", "dddd", k8s.StateCreating), minuteAgo)},
+			expected:    map[string]bool{"node-d": true},
+		},
+		{
+			name:        "stale_creating_local_counts",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-a", "01", "aaaa", k8s.StateSynced), stamped(entry("node-a", "02", "aaaa", k8s.StateCreating), tenMinutesAgo)},
+			expected:    map[string]bool{"node-a": true},
+		},
+		{
+			name:        "stripe_width_1",
+			stripeWidth: 1,
+			partitions:  []meshstorv1.MeshStorVolumePartition{entry("node-a", "01", "aaaa", k8s.StateMissing)},
+			expected:    map[string]bool{"node-a": true},
+		},
+		{
+			name:        "unparsable_uuid",
+			stripeWidth: 2,
+			partitions:  []meshstorv1.MeshStorVolumePartition{{NodeID: "node-b", PartitionUUID: "uuid-b", State: k8s.StateSynced}},
+			expected:    map[string]bool{},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			volumeCR := &meshstorv1.MeshStorVolume{}
+			volumeCR.Spec.StripeWidth = testCase.stripeWidth
+			volumeCR.Spec.MemberRequestedTimeout = 300
+			volumeCR.Status.Partitions = testCase.partitions
+
+			got := k8s.FullCopyNodes(volumeCR, "node-a", now)
+			if !maps.Equal(got, testCase.expected) {
+				t.Fatalf("FullCopyNodes() = %v, want %v", got, testCase.expected)
 			}
 		})
 	}

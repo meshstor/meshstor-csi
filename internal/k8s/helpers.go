@@ -18,6 +18,7 @@ import (
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
@@ -198,6 +199,61 @@ func IsExpiredRequest(partition meshstorv1.MeshStorVolumePartition, nodeID strin
 // an entry is never stale.
 func IsStaleCreating(partition meshstorv1.MeshStorVolumePartition, cutoff time.Time) bool {
 	return partition.State == StateCreating && partition.UpdatedAt != nil && !partition.UpdatedAt.After(cutoff)
+}
+
+// IsCreditedRequest reports whether the entry is a Requested entry the volume owner localNodeID counts
+// toward its node's copy: another node's, stamped after cutoff (now minus memberRequestedTimeout). The
+// owner's own requests can be filled only by a future NodeStage, and a node that never carves must not
+// be waited on forever, so neither gets a credit. A nil UpdatedAt has no age and gets none either.
+func IsCreditedRequest(partition meshstorv1.MeshStorVolumePartition, localNodeID string, cutoff time.Time) bool {
+	return partition.State == StateRequested && partition.NodeID != localNodeID && partition.UpdatedAt != nil && partition.UpdatedAt.After(cutoff)
+}
+
+// FullCopyNodes maps each node of the volume to whether it holds a full copy, as the volume owner
+// localNodeID sees it: a partition of every column (the YY of its PartitionUUID, 1 to stripeWidth),
+// each credited request (IsCreditedRequest) standing in for one missing column. Nothing is counted
+// for an entry on its way out (ReplacedPartitionStates), for another node's partition whose zeroing
+// stopped stamping it (IsStaleCreating), or for an entry whose UUID names no column. The keys are the
+// nodes with a counted entry or a credited request; a node that is not a key holds no full copy.
+func FullCopyNodes(volumeCR *meshstorv1.MeshStorVolume, localNodeID string, now time.Time) map[string]bool {
+	cutoff := now.Add(-GetMemberRequestedTimeout(volumeCR))
+	columnsPerNode := make(map[string]map[int]bool)
+	requestsPerNode := make(map[string]int)
+	for _, partition := range volumeCR.Status.Partitions {
+		if slices.Contains(ReplacedPartitionStates, partition.State) {
+			continue
+		}
+		if partition.NodeID != localNodeID && IsStaleCreating(partition, cutoff) {
+			continue
+		}
+		if IsCreditedRequest(partition, localNodeID, cutoff) {
+			requestsPerNode[partition.NodeID]++
+			if columnsPerNode[partition.NodeID] == nil {
+				columnsPerNode[partition.NodeID] = make(map[int]bool)
+			}
+		}
+		column, decoded := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
+		if !decoded {
+			continue
+		}
+		if columnsPerNode[partition.NodeID] == nil {
+			columnsPerNode[partition.NodeID] = make(map[int]bool)
+		}
+		columnsPerNode[partition.NodeID][column] = true
+	}
+
+	fullCopyNodes := make(map[string]bool, len(columnsPerNode))
+	for nodeID, columns := range columnsPerNode {
+		missing := 0
+		for column := 1; column <= volumeCR.Spec.StripeWidth; column++ {
+			if !columns[column] {
+				missing++
+			}
+		}
+		fullCopyNodes[nodeID] = missing <= requestsPerNode[nodeID]
+	}
+
+	return fullCopyNodes
 }
 
 // IsAnotherNodesLiveVolume reports whether the volume has an owner other than nodeID and is not being
