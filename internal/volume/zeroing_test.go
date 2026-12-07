@@ -1616,7 +1616,7 @@ func TestPendingZeroingMembers(t *testing.T) {
 		remoteNodeID        = "node-remote"
 		remotePartitionUUID = "77777701-ffff-437d-a954-8235423f6c49"
 		justNow             = 10 * time.Second
-		pastTheWait         = 61 * time.Second
+		pastTheWait         = 91 * time.Second
 		longAgo             = 2 * time.Minute
 	)
 	now := time.Now()
@@ -1689,7 +1689,7 @@ func TestPendingZeroingMembers(t *testing.T) {
 			want:            1,
 		},
 		{
-			name:            "remote copy still zeroing, local copy zeroed 61 s ago",
+			name:            "remote copy still zeroing, local copy zeroed 91 s ago",
 			localPartitions: []blkid.DeviceInfo{ready},
 			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, pastTheWait), remoteSlot(k8s.StateCreating, justNow)},
 			nodes:           readyNodes,
@@ -1728,7 +1728,7 @@ func TestPendingZeroingMembers(t *testing.T) {
 			want:            0,
 		},
 		{
-			name:            "remote copy zeroed but not connected, local copy zeroed 61 s ago",
+			name:            "remote copy zeroed but not connected, local copy zeroed 91 s ago",
 			localPartitions: []blkid.DeviceInfo{ready},
 			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, pastTheWait), remoteSlot(k8s.StateCreated, justNow)},
 			nodes:           readyNodes,
@@ -1750,14 +1750,14 @@ func TestPendingZeroingMembers(t *testing.T) {
 			want:            1,
 		},
 		{
-			name:            "remote slot Requested 61 s ago, local copy zeroed 10 s ago",
+			name:            "remote slot Requested 91 s ago, local copy zeroed 10 s ago",
 			localPartitions: []blkid.DeviceInfo{ready},
 			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, justNow), remoteSlot(k8s.StateRequested, pastTheWait)},
 			nodes:           readyNodes,
 			want:            1,
 		},
 		{
-			name:            "remote slot Requested 61 s ago, local copy zeroed two minutes ago",
+			name:            "remote slot Requested 91 s ago, local copy zeroed two minutes ago",
 			localPartitions: []blkid.DeviceInfo{ready},
 			slots:           []meshstorv1.MeshStorVolumePartition{localSlot(ready, k8s.StateCreated, longAgo), remoteSlot(k8s.StateRequested, pastTheWait)},
 			nodes:           readyNodes,

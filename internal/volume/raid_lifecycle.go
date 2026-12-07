@@ -620,7 +620,7 @@ func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID strin
 	// denied or mid-rotation fails on its own with the API server
 	// reachable, and stopping the array only to refuse the reconnect
 	// afterwards would leave it down until the keys return.
-	keys, err := k8sClient.GetNVMeoFAuthenticationKeys(ctx, authenticationSecret)
+	_, err := k8sClient.GetNVMeoFAuthenticationKeys(ctx, authenticationSecret)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "NVMe-oF authentication keys unavailable")
 		return "", status.Errorf(codes.Unavailable, "NVMe-oF authentication keys unavailable: %v", err)
@@ -651,19 +651,22 @@ func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID strin
 		return "", status.Errorf(codes.Unavailable, "Failed to get nodes info: %v", err)
 	}
 
-	_, nonEmptyPartitions, err := ConnectRemotePartitions(ctx, []meshstorv1.MeshStorVolume{*volumeCR}, nodeID, nodes, keys)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to connect remote partitions")
-		return "", status.Errorf(codes.Unavailable, "Failed to connect remote partitions: %v", err)
-	}
-
-	// Step 4: assemble MD device
 	localPartitions, err := volumeid.FindPartitionsByVolumeID(ctx, volumeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to find partitions by volume ID")
 		return "", status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
 	}
 
+	// A connected node's namespaces turn into block devices only after nvme
+	// connect returns, so one scan can miss a partition holding the last
+	// writes: poll as NodeStageVolume does, for the self-heal's own timeout.
+	_, nonEmptyPartitions, connectedCR := WaitForPartitionsConnected(ctx, k8sClient, volumeID, nodeID, nodes, authenticationSecret, localPartitions, selfHealConnectionTimeout)
+	if connectedCR == nil {
+		csilog.LogErrorS(ctx, nil, "failed to connect remote partitions")
+		return "", status.Errorf(codes.Unavailable, "Failed to connect remote partitions")
+	}
+
+	// Step 4: assemble MD device
 	mdDeviceName, err := AssembleMDDevice(
 		ctx,
 		k8sClient,

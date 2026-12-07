@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -133,7 +134,7 @@ func patchStageRemoteOnlyRetry(t *testing.T, formattedAt *metav1.Time, mountPath
 			return false, nil
 		})
 	patches.ApplyFunc(volume.WaitForPartitionsConnected,
-		func(_ context.Context, _ volume.K8sVolumeGetter, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ types.NamespacedName, _ []blkid.DeviceInfo,
+		func(_ context.Context, _ volume.K8sVolumeGetter, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ types.NamespacedName, _ []blkid.DeviceInfo, _ time.Duration,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
 			*order = append(*order, "wait")
 			if arrayRuns {

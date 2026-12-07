@@ -664,7 +664,7 @@ func WithoutCreating(partitions []blkid.DeviceInfo) []blkid.DeviceInfo {
 // starts on this node's copy, and the remote copies on their way
 // (isComingRemotePartition) that are not among connectedPartitions, matched
 // by partition UUID. A remote copy holds the create until
-// partitionConnectionTimeout after this node's copy was zeroed
+// PartitionConnectionTimeout after this node's copy was zeroed
 // (localCopyZeroedAt), and a Requested one until that long after its request
 // when that came later. Past that the array is created without it, and it
 // joins the running array once it is zeroed and exported. On a node that
@@ -700,7 +700,7 @@ func PendingZeroingMembers(
 		if isPartitionRequestedAfter(slot, waitedSince) {
 			waitedSince = slot.UpdatedAt.Time
 		}
-		if now.Sub(waitedSince) < partitionConnectionTimeout {
+		if now.Sub(waitedSince) < PartitionConnectionTimeout {
 			pendingCount++
 		}
 	}

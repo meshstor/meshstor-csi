@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"google.golang.org/grpc/codes"
@@ -72,7 +73,7 @@ func patchStageRestagePath(t *testing.T, recordErr error) *[]string {
 			return false, nil
 		})
 	patches.ApplyFunc(volume.WaitForPartitionsConnected,
-		func(_ context.Context, _ volume.K8sVolumeGetter, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ types.NamespacedName,
+		func(_ context.Context, _ volume.K8sVolumeGetter, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ types.NamespacedName, _ []blkid.DeviceInfo, _ time.Duration,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
 			return nil, []blkid.DeviceInfo{remotePartition}, volumeCR
 		})

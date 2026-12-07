@@ -25,7 +25,15 @@ import (
 
 //nolint:gochecknoglobals // tunable from tests; see transport_test.go
 var (
-	partitionConnectionTimeout      = 60 * time.Second
+	// PartitionConnectionTimeout is NodeStageVolume's wait: room for a remote
+	// partition to be zeroed and exported after an owner change.
+	PartitionConnectionTimeout = 90 * time.Second
+	// selfHealConnectionTimeout is the NodePublishVolume self-heal's wait: it
+	// only waits for the namespaces of nodes that already export to this one.
+	// The last namespace of an import read at most 8 s after nvme connect
+	// returned (kernel 7.0, 1024 namespaces next to 30 imports of 68), and the
+	// wait lists it within about 18 s.
+	selfHealConnectionTimeout       = 30 * time.Second
 	partitionConnectionPollInterval = 1 * time.Second
 	staleDisconnectSettleTime       = 1 * time.Second
 )
@@ -117,15 +125,15 @@ func ConnectRemotePartitions(
 }
 
 // WaitForPartitionsConnected polls until every remote member on a Ready node
-// is connected via NVMe-oF, or partitionConnectionTimeout (60s)
-// elapses. On a new array (no Spec.FormattedAt) it also waits for a member
-// that is still zeroing: a remote Creating slot its node still stamps, like
-// a Requested one, and a local partition of localPartitions whose zeroing
-// worker is still registered; a slot the node stopped stamping
-// (k8s.IsStaleCreating) is not coming and is left out. On a new array whose
-// local copy is zeroed it also returns once the only members missing are
-// remote copies still requested or zeroing that have had the timeout from the
-// later of that moment and their request, the time the create gate
+// is connected via NVMe-oF, or timeout elapses. On a new array (no
+// Spec.FormattedAt) it also waits for a member that is still zeroing: a remote
+// Creating slot its node still stamps, like a Requested one, and a local
+// partition of localPartitions whose zeroing worker is still registered; a
+// slot the node stopped stamping (k8s.IsStaleCreating) is not coming and is
+// left out. On a new array whose local copy is zeroed it also returns once the
+// only members missing are remote copies still requested or zeroing that have
+// had PartitionConnectionTimeout from the later of that moment and their
+// request, the time the create gate
 // (PendingZeroingMembers) holds the create for them. The wait is advisory:
 // AssembleMDDevice's gate judges freshness, and the create gate refuses on a
 // local partition still CREATING when read again after the wait, and on a
@@ -145,9 +153,10 @@ func WaitForPartitionsConnected(
 	nodes map[string]nodeinfo.NodeInfo,
 	authenticationSecret types.NamespacedName,
 	localPartitions []blkid.DeviceInfo,
+	timeout time.Duration,
 ) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
 	csilog.LogInfoS(ctx, "waiting for partitions to connect or finish zeroing")
-	deadline := time.Now().Add(partitionConnectionTimeout)
+	deadline := time.Now().Add(timeout)
 	// The latest request among the copies waited for. It is kept across the
 	// polls: the node that carves a requested copy stamps the slot anew.
 	var requestedAt time.Time
@@ -215,7 +224,7 @@ func WaitForPartitionsConnected(
 			// deadline: its node exports it within a reconcile pass. So does a
 			// node without a zeroed copy to count from.
 			zeroedAt := localCopyZeroedAt(volumeCR, localPartitions, localNodeID, now)
-			remoteTimeIsUp := !zeroedAt.IsZero() && now.Sub(zeroedAt) >= partitionConnectionTimeout && now.Sub(requestedAt) >= partitionConnectionTimeout
+			remoteTimeIsUp := !zeroedAt.IsZero() && now.Sub(zeroedAt) >= PartitionConnectionTimeout && now.Sub(requestedAt) >= PartitionConnectionTimeout
 			if awaitsZeroing && connectedCount >= mountableRemoteCount && remoteTimeIsUp {
 				csilog.LogWarningS(ctx, "remote partitions still not zeroed a timeout after the local ones, proceeding with available partitions")
 

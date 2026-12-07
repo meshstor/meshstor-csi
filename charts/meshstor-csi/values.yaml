@@ -418,7 +418,7 @@ storageClasses:
       # spurious rebuilds.
       memberMissingTimeout: "900"
       # -- Seconds a requested copy may stay uncarved on its node before the
-      # owner asks another node for it. Minimum 120, above NodeStage's 60 s
+      # owner asks another node for it. Minimum 120, above NodeStage's 90 s
       # wait.
       memberRequestedTimeout: "300"
       # -- Logical block size (bytes) every array member must report: `"512"`

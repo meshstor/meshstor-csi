@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"google.golang.org/grpc/codes"
@@ -455,5 +456,121 @@ func TestChokepointLeavesACopyWhoseSlotWasReusedOutOfTheArgv(t *testing.T) {
 	}
 	if !slices.Equal(record.argv, []string{"/dev/nvme3n1", "/dev/nvme2n1"}) {
 		t.Fatalf("argv = %v, want only the new owner's copies", record.argv)
+	}
+}
+
+// selfHealSplitFixture is the self-heal story at stripeWidth 1: node-this owns
+// the volume and holds no partition; part-A on node-A was failed first, so its
+// superblock still reads both slots active (events 4), while part-B on node-B
+// recorded part-A faulty (events 5) and holds the last writes. The examine stub
+// reads both; the returned devices are their imports, part-A then part-B.
+func selfHealSplitFixture(t *testing.T) (*meshstorv1.MeshStorVolume, *chokepointRecord, []blkid.DeviceInfo) {
+	t.Helper()
+	volumeCR := gateVolumeCR(1, 1)
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Status.Partitions[0].NodeID = "node-A"
+	volumeCR.Status.Partitions[0].Slot = ptrInt(0)
+	volumeCR.Status.Partitions[1].NodeID = "node-B"
+	volumeCR.Status.Partitions[1].Slot = ptrInt(1)
+	record := patchChokepoint(t, volumeCR, nil, nil)
+	record.readings[uuidA] = *splitMember(4, 0, 2, "AA")
+	record.readings[uuidB] = *splitMember(5, 1, 2, ".A")
+	partitionA := candidateWithUUID(uuidA)
+	partitionA.Name = "nvme3n1"
+	partitionB := candidateWithUUID(uuidB)
+	partitionB.Name = "nvme4n1"
+	patches := gomonkey.ApplyFunc(nodeinfo.ListNodes,
+		func(_ context.Context, _ *k8s.Client, _ string) (map[string]nodeinfo.NodeInfo, error) {
+			return map[string]nodeinfo.NodeInfo{"node-A": {Ready: true}, "node-B": {Ready: true}}, nil
+		})
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) { return nil, nil })
+	patches.ApplyFunc(time.Sleep, func(_ time.Duration) {})
+	t.Cleanup(patches.Reset)
+
+	return volumeCR, record, []blkid.DeviceInfo{partitionA, partitionB}
+}
+
+// The NodePublish self-heal connects node-A and node-B, but part-B's block
+// device appears only after the first scan: the self-heal must scan again and
+// hand part-B to mdadm, instead of starting from part-A alone and losing
+// part-B's last writes.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReassembleMDDevice_WaitsForAPartitionThatAppearsLate(t *testing.T) {
+	volumeCR, record, imports := selfHealSplitFixture(t)
+	partitionA, partitionB := imports[0], imports[1]
+	connectCalls := 0
+	patches := gomonkey.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			connectCalls++
+			if connectCalls == 1 {
+				return nil, []blkid.DeviceInfo{partitionA}, nil
+			}
+
+			return nil, []blkid.DeviceInfo{partitionA, partitionB}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	if err != nil {
+		t.Fatalf("self-heal errored: %v", err)
+	}
+	if !slices.Contains(record.argv, "/dev/nvme4n1") {
+		t.Fatalf("assemble argv = %v, want part-B (/dev/nvme4n1) in it: the self-heal scanned once and missed the partition that appeared late", record.argv)
+	}
+}
+
+// part-B never appears although node-B is Ready: the self-heal waits only its
+// own timeout, not NodeStageVolume's, then starts from what it has.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols and the package timeouts
+func TestReassembleMDDevice_StopsWaitingAtItsOwnTimeout(t *testing.T) {
+	volumeCR, record, imports := selfHealSplitFixture(t)
+	partitionA := imports[0]
+	origSelfHeal, origStage := selfHealConnectionTimeout, PartitionConnectionTimeout
+	selfHealConnectionTimeout, PartitionConnectionTimeout = 50*time.Millisecond, time.Hour
+	t.Cleanup(func() { selfHealConnectionTimeout, PartitionConnectionTimeout = origSelfHeal, origStage })
+	patches := gomonkey.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			return nil, []blkid.DeviceInfo{partitionA}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	start := time.Now()
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	if waited := time.Since(start); waited > 10*time.Second {
+		t.Fatalf("the self-heal waited %v: it used NodeStageVolume's timeout, not its own", waited)
+	}
+	if err != nil {
+		t.Fatalf("self-heal errored: %v", err)
+	}
+	if !slices.Equal(record.argv, []string{"/dev/nvme3n1"}) {
+		t.Fatalf("assemble argv = %v, want [/dev/nvme3n1]: past its timeout the self-heal starts from the partitions it found", record.argv)
+	}
+}
+
+// A NodePublishVolume call cancelled during the wait assembles nothing and
+// answers Unavailable, so kubelet retries.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReassembleMDDevice_CancelledWaitAssemblesNothing(t *testing.T) {
+	volumeCR, record, imports := selfHealSplitFixture(t)
+	partitionA := imports[0]
+	ctx, cancel := context.WithCancel(context.Background())
+	patches := gomonkey.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			cancel()
+
+			return nil, []blkid.DeviceInfo{partitionA}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	_, err := ReassembleMDDevice(ctx, &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("cancelled self-heal: err = %v, want codes.Unavailable", err)
+	}
+	if record.assembled {
+		t.Fatal("a cancelled self-heal assembled the md array")
 	}
 }

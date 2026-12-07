@@ -153,7 +153,7 @@ func patchStageZeroing(t *testing.T, volumeCRs []*meshstorv1.MeshStorVolume, loc
 func patchStageConnectionWait(t *testing.T, calls *stageZeroingCalls, connected []blkid.DeviceInfo) {
 	t.Helper()
 	patches := gomonkey.ApplyFunc(volume.WaitForPartitionsConnected,
-		func(ctx context.Context, k8sClient volume.K8sVolumeGetter, volumeID string, _ string, _ map[string]nodeinfo.NodeInfo, _ types.NamespacedName, _ []blkid.DeviceInfo,
+		func(ctx context.Context, k8sClient volume.K8sVolumeGetter, volumeID string, _ string, _ map[string]nodeinfo.NodeInfo, _ types.NamespacedName, _ []blkid.DeviceInfo, _ time.Duration,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
 			calls.waited++
 			volumeCR, err := k8sClient.GetVolume(ctx, volumeID)
@@ -182,7 +182,7 @@ func patchStageRemoteCopies(t *testing.T, calls *stageZeroingCalls, volumeCR *me
 	remoteCopy := blkid.DeviceInfo{Name: "nvme5n1", PartitionUUID: stageRemotePartUUID}
 
 	patches := gomonkey.ApplyFunc(volume.WaitForPartitionsConnected,
-		func(_ context.Context, _ volume.K8sVolumeGetter, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ types.NamespacedName, _ []blkid.DeviceInfo,
+		func(_ context.Context, _ volume.K8sVolumeGetter, _ string, _ string, _ map[string]nodeinfo.NodeInfo, _ types.NamespacedName, _ []blkid.DeviceInfo, _ time.Duration,
 		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, *meshstorv1.MeshStorVolume) {
 			calls.waited++
 
@@ -429,7 +429,7 @@ func TestStageCreatesWithoutARemoteStillZeroingAfterTheWait(t *testing.T) {
 	ready := stageLocalPartition("nvme0n1p1", stagePartUUID, stageLinuxRAIDType)
 	// A third copy, ready on another node, is mountable, so the wait runs.
 	readyCopy := meshstorv1.MeshStorVolumePartition{NodeID: "node-third", NVMEoFNamespaceID: 3, State: k8s.StateCreated, PartitionUUID: "33333333-0000-437d-a954-8235423f6c49"}
-	volumeCR := stageZeroingCR(stageZeroedLocalSlot(stagePartUUID, 1, 61*time.Second), stageRemoteSlot(2, k8s.StateCreating, time.Minute), readyCopy)
+	volumeCR := stageZeroingCR(stageZeroedLocalSlot(stagePartUUID, 1, 91*time.Second), stageRemoteSlot(2, k8s.StateCreating, time.Minute), readyCopy)
 	volumeCR.Spec.ReplicaCount = 3
 	order, calls := patchStageZeroing(t, []*meshstorv1.MeshStorVolume{volumeCR}, []blkid.DeviceInfo{ready})
 	patchStageConnectionWait(t, calls, []blkid.DeviceInfo{{Name: "nvme6n1", PartitionUUID: readyCopy.PartitionUUID}})
@@ -475,14 +475,14 @@ func TestStageCreatesWithALocalThatZeroedDuringTheWait(t *testing.T) {
 	}
 }
 
-// A remote slot still Requested a minute after it was asked for belongs to a
+// A remote slot still Requested 91 s after it was asked for belongs to a
 // node that is not working on it: the array is created without it, as before
 // zeroing existed.
 //
 //nolint:paralleltest // gomonkey patches process-global state
 func TestStageCreatesWithoutARequestedSlotPastTheTimeout(t *testing.T) {
 	ready := stageLocalPartition("nvme0n1p1", stagePartUUID, stageLinuxRAIDType)
-	requested := stageRemoteSlot(2, k8s.StateRequested, 61*time.Second)
+	requested := stageRemoteSlot(2, k8s.StateRequested, 91*time.Second)
 	requested.PartitionUUID = ""
 	volumeCR := stageZeroingCR(stageLocalSlot(stagePartUUID, 1, k8s.StateCreated), requested)
 	order, _ := patchStageZeroing(t, []*meshstorv1.MeshStorVolume{volumeCR}, []blkid.DeviceInfo{ready})

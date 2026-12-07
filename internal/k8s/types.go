@@ -87,7 +87,7 @@ const (
 
 	MemberRequestedTimeoutContextKey   = "memberRequestedTimeout"
 	MemberRequestedTimeoutDefaultValue = 300 // seconds (5 minutes)
-	MemberRequestedTimeoutMinimumValue = 120 // seconds (2 minutes), above NodeStage's 60 s wait
+	MemberRequestedTimeoutMinimumValue = 120 // seconds (2 minutes), above NodeStage's 90 s wait
 
 	SubsystemContextKey    = "subsystem"
 	SubsystemDefaultValue  = "auto"
