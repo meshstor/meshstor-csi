@@ -1,7 +1,7 @@
 // Copyright 2026 Mykola Marzhan
 // SPDX-License-Identifier: Apache-2.0
 
-package blkid //nolint:testpackage // tests unexported mdDeviceMembersFromDir
+package blkid //nolint:testpackage // tests unexported getDeviceInfo
 
 import (
 	"context"
@@ -47,7 +47,7 @@ func TestMDDeviceMembersFromDir_SlotsAreArraySide(t *testing.T) {
 	}
 	stageMember(t, mdDir, "nvme2n1p1", "spare", "none")
 
-	states, slots := mdDeviceMembersFromDir(mdDir)
+	states, slots := MDDeviceMembersFromDir(mdDir)
 
 	if states["nvme0n1p1"] != "in_sync" || states["nvme1n1"] != MDMemberStateMissing || states["nvme2n1p1"] != MDMemberStateIdleSpare {
 		t.Fatalf("states = %v", states)
@@ -82,7 +82,7 @@ func TestMDDeviceMembersFromDir_ReplacementSharesSlot(t *testing.T) {
 	stageMember(t, mdDir, "nvme3n1", "spare,replacement", "0")
 	stageMember(t, mdDir, "nvme4n1", "spare,replacement", "none")
 
-	states, slots := mdDeviceMembersFromDir(mdDir)
+	states, slots := MDDeviceMembersFromDir(mdDir)
 
 	if states["nvme3n1"] != "spare,replacement" || states["nvme4n1"] != "spare,replacement" {
 		t.Fatalf("states = %v, want both replacements to keep their raw state", states)
@@ -113,12 +113,12 @@ func TestMDDeviceMembersFromDir_SkipsNonMembers(t *testing.T) {
 	}
 	writeMemberFile(t, filepath.Join(mdDir, "dev-stateless"), "slot", "1")
 
-	states, slots := mdDeviceMembersFromDir(mdDir)
+	states, slots := MDDeviceMembersFromDir(mdDir)
 	if len(states) != 1 || len(slots) != 1 || slots["nvme0n1p1"] != 0 {
 		t.Fatalf("states = %v, slots = %v, want only nvme0n1p1 at slot 0", states, slots)
 	}
 
-	states, slots = mdDeviceMembersFromDir(filepath.Join(mdDir, "does-not-exist"))
+	states, slots = MDDeviceMembersFromDir(filepath.Join(mdDir, "does-not-exist"))
 	if states == nil || slots == nil || len(states) != 0 || len(slots) != 0 {
 		t.Fatalf("unreadable md dir: states = %v, slots = %v, want empty non-nil maps", states, slots)
 	}
@@ -143,7 +143,7 @@ func TestGetDeviceInfo_MDMemberSlots(t *testing.T) { //nolint:paralleltest // go
 	patches.ApplyFunc(getDeviceTransport, func(string) string { return TransportNVME })
 	patches.ApplyFunc(getMDDeviceUUID, func(context.Context, string) string { return "77777901-3f1b-437d-a954-8235423f6c49" })
 	var readDirs []string
-	patches.ApplyFunc(mdDeviceMembersFromDir, func(mdDir string) (map[string]string, map[string]int) {
+	patches.ApplyFunc(MDDeviceMembersFromDir, func(mdDir string) (map[string]string, map[string]int) {
 		readDirs = append(readDirs, mdDir)
 
 		return map[string]string{"nvme0n1p1": "in_sync", "nvme1n1": MDMemberStateMissing, "nvme2n1p1": MDMemberStateIdleSpare},

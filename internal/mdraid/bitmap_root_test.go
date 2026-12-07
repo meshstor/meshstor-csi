@@ -407,6 +407,7 @@ func TestRootAddMember_ReAddCopiesWhatOnlyTheReturningMembersWroteRaid10(t *test
 					t.Fatalf("re-add %s: %v", member, err)
 				}
 				waitMemberInSync(t, mdDeviceName, member)
+				waitSyncIdle(t, mdDeviceName) // the next merge is refused until then
 			}
 			mismatch := mismatchAfterCheck(t, mdDeviceName)
 			got := []string{copyAt(t, memberA0, 50<<20), copyAt(t, memberB0, 50<<20), copyAt(t, memberA1, 50<<20), copyAt(t, memberB1, 50<<20)}
@@ -417,4 +418,202 @@ func TestRootAddMember_ReAddCopiesWhatOnlyTheReturningMembersWroteRaid10(t *test
 			}
 		})
 	}
+}
+
+// A merge leaves a resync owed, and a raid10 resync takes a member still being
+// rebuilt as its source. While md rebuilds C, the re-add of A is refused and
+// the md array's bitmap stays as it was; once the md array is idle the same
+// call goes through and the catch-up copies what only A wrote.
+//
+//nolint:funlen,gocognit,paralleltest // one real-md sequence, a check per step; manipulates global md state
+func TestRootAddMember_ReAddWaitsForARunningRebuild(t *testing.T) {
+	requireRoot(t)
+	for _, subsystem := range rootSubsystems() {
+		t.Run(subsystem, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+			defer cancel()
+
+			memberA := claimPartition(t, 256)
+			memberB := claimPartition(t, 256)
+			memberC := claimPartition(t, 256)
+			mdDeviceName := testdevice.MDDeviceName(t, subsystem)
+			mdDevicePath := "/dev/" + mdDeviceName
+			err := mdraid.Create(ctx, mdDeviceName, testdevice.MDDeviceUUID(mdDeviceName, "77777254-dead-beef-0001-000000000001"), 3, 1, subsystem, "internal", []string{memberA, memberB, memberC})
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			t.Cleanup(func() { stopSubsysArray(mdDeviceName) })
+			requireBitmapExport(t, memberA)
+			resyncCopies(t, mdDeviceName)
+			writeBlock(t, mdDevicePath, 200<<20, "BEFORE")
+			stopSubsysArray(mdDeviceName)
+
+			// A runs on alone and dirties bitmap chunk 1; B and C then run without A.
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA})
+			if err != nil {
+				t.Fatalf("assemble the old owner's md array: %v", err)
+			}
+			writeBlock(t, mdDevicePath, 200<<20, "OLDPOD")
+			stopSubsysArray(mdDeviceName)
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberB, memberC})
+			if err != nil {
+				t.Fatalf("assemble the new owner's md array: %v", err)
+			}
+			bumpEventsPast(t, mdDevicePath, memberB, memberA)
+
+			// C leaves and returns blank: a full rebuild, held slow.
+			err = mdraid.FailMember(ctx, mdDeviceName, filepath.Base(memberC))
+			if err != nil {
+				t.Fatalf("fail C: %v", err)
+			}
+			err = mdraid.RemoveMember(ctx, mdDeviceName, filepath.Base(memberC))
+			if err != nil {
+				t.Fatalf("remove C: %v", err)
+			}
+			_ = exec.CommandContext(ctx, "mdadm", "--zero-superblock", memberC).Run()                       //nolint:gosec // test-only wipe of a loop device
+			_ = os.WriteFile(mdraid.MDAttributePath(mdDeviceName, "sync_speed_max"), []byte("1000"), 0o600) //nolint:gosec // existing sysfs attribute, mode ignored
+			err = mdraid.AddMember(ctx, mdDeviceName, memberC, false, -1)
+			if err != nil {
+				t.Fatalf("add C: %v", err)
+			}
+			syncAction := ""
+			for range 40 {
+				action, _ := os.ReadFile(mdraid.MDAttributePath(mdDeviceName, "sync_action")) //nolint:gosec // test-only sysfs read
+				syncAction = strings.TrimSpace(string(action))
+				if syncAction == mdraid.MDActionRecover {
+					break
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			if syncAction != mdraid.MDActionRecover {
+				t.Fatalf("sync_action %q after the add of C, want recover", syncAction)
+			}
+
+			before, err := mdraid.ExamineBitmapExport(ctx, mdDeviceName, memberB, true)
+			if err != nil {
+				t.Fatalf("read the md array's bitmap: %v", err)
+			}
+			err = mdraid.AddMember(ctx, mdDeviceName, memberA, true, -1)
+			if err == nil || !strings.Contains(err.Error(), "sync_action") {
+				t.Fatalf("re-add of A during the rebuild of C: error %v, want a refusal that names sync_action", err)
+			}
+			after, err := mdraid.ExamineBitmapExport(ctx, mdDeviceName, memberB, true)
+			if err != nil || after.DirtyChunks != before.DirtyChunks {
+				t.Fatalf("the md array's dirty chunks after the refused re-add: %q (%v), want %q as before", after.DirtyChunks, err, before.DirtyChunks)
+			}
+
+			_ = os.WriteFile(mdraid.MDAttributePath(mdDeviceName, "sync_speed_max"), []byte("200000"), 0o600) //nolint:gosec // existing sysfs attribute, mode ignored
+			waitMemberInSync(t, mdDeviceName, memberC)
+			waitSyncIdle(t, mdDeviceName)
+			err = mdraid.AddMember(ctx, mdDeviceName, memberA, true, -1)
+			if err != nil {
+				t.Fatalf("re-add of A into the idle md array: %v", err)
+			}
+			waitMemberInSync(t, mdDeviceName, memberA)
+			mismatch := mismatchAfterCheck(t, mdDeviceName)
+			gotA, gotB := copyAt(t, memberA, 200<<20), copyAt(t, memberB, 200<<20)
+			if mismatch != "0" || gotA != "BEFORE" || gotB != "BEFORE" {
+				t.Fatalf("after the re-add: mismatch_cnt %s, A at 200 MiB %q, B %q; want 0 and BEFORE on both; %s",
+					mismatch, gotA, gotB, diffCopies(t, mdDeviceName, memberA, memberB))
+			}
+		})
+	}
+}
+
+// An md array started without a partition resyncs at once (here forced with
+// --update=resync, as an unclean stop does). The re-add of A merges A's own
+// marks during that resync; md keeps A out of every slot until the resync
+// ends, then catches it up by bitmap, so A holds what B holds where only A
+// wrote, and md's check finds no mismatch.
+//
+//nolint:funlen,gocognit,paralleltest // one real-md sequence, a check per step; manipulates global md state
+func TestRootAddMember_ReAddDuringAStartUpResync(t *testing.T) {
+	requireRoot(t)
+	for _, subsystem := range rootSubsystems() {
+		t.Run(subsystem, func(t *testing.T) {
+			const base = "PRESYNC"
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+			defer cancel()
+
+			memberA := claimPartition(t, 256)
+			memberB := claimPartition(t, 256)
+			memberC := claimPartition(t, 256)
+			mdDeviceName := testdevice.MDDeviceName(t, subsystem)
+			mdDevicePath := "/dev/" + mdDeviceName
+			err := mdraid.Create(ctx, mdDeviceName, testdevice.MDDeviceUUID(mdDeviceName, "77777255-dead-beef-0001-000000000001"), 3, 1, subsystem, "internal", []string{memberA, memberB, memberC})
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			t.Cleanup(func() { stopSubsysArray(mdDeviceName) })
+			requireBitmapExport(t, memberA)
+			resyncCopies(t, mdDeviceName)
+			// 128 MiB bitmap chunks: 1 MiB is chunk 0, 200 MiB chunk 1.
+			writeBlock(t, mdDevicePath, 200<<20, base)
+			stopSubsysArray(mdDeviceName)
+
+			// A runs on alone and dirties chunk 1; B and C then run without A,
+			// dirty chunk 0 and stop cleanly with more events than A.
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA})
+			if err != nil {
+				t.Fatalf("assemble the old owner's md array: %v", err)
+			}
+			writeBlock(t, mdDevicePath, 200<<20, "OLDPOD")
+			stopSubsysArray(mdDeviceName)
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberB, memberC})
+			if err != nil {
+				t.Fatalf("assemble the new owner's md array: %v", err)
+			}
+			bumpEventsPast(t, mdDevicePath, memberB, memberA)
+			stopSubsysArray(mdDeviceName)
+
+			// Started read-only, so the resync is held slow from its first block.
+			mdadm := func(args ...string) {
+				t.Helper()
+				output, err := exec.CommandContext(ctx, "mdadm", append([]string{"--subsys=" + subsystem}, args...)...).CombinedOutput() //nolint:gosec // test devices
+				if err != nil {
+					t.Fatalf("mdadm %v: %v: %s", args, err, output)
+				}
+			}
+			mdadm("--assemble", "--run", "--readonly", "--update=resync", mdDevicePath, memberB, memberC)
+			_ = os.WriteFile(mdraid.MDAttributePath(mdDeviceName, "sync_speed_max"), []byte("1000"), 0o600) //nolint:gosec // existing sysfs attribute, mode ignored
+			mdadm("--readwrite", mdDevicePath)
+			syncAction := ""
+			for range 40 {
+				syncAction = readSysfsText(mdraid.MDAttributePath(mdDeviceName, "sync_action"))
+				if syncAction == mdraid.MDActionResync {
+					break
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			if syncAction != mdraid.MDActionResync {
+				t.Fatalf("sync_action %q after the start, want resync", syncAction)
+			}
+
+			err = mdraid.AddMember(ctx, mdDeviceName, memberA, true, -1)
+			if err != nil {
+				t.Fatalf("re-add of A during the resync: %v", err)
+			}
+			time.Sleep(500 * time.Millisecond)
+			slot := readSysfsText(mdraid.MDAttributePath(mdDeviceName, "dev-"+filepath.Base(memberA)+"/slot"))
+			syncAction = readSysfsText(mdraid.MDAttributePath(mdDeviceName, "sync_action"))
+			if syncAction != mdraid.MDActionResync || slot != "none" {
+				t.Fatalf("0.5 s after the re-add: sync_action %q, A's slot %q; want resync and none (md seats A only once the resync ends)", syncAction, slot)
+			}
+
+			_ = os.WriteFile(mdraid.MDAttributePath(mdDeviceName, "sync_speed_max"), []byte("200000"), 0o600) //nolint:gosec // existing sysfs attribute, mode ignored
+			waitMemberInSync(t, mdDeviceName, memberA)
+			mismatch := mismatchAfterCheck(t, mdDeviceName)
+			gotA, gotB := copyAt(t, memberA, 200<<20), copyAt(t, memberB, 200<<20)
+			if mismatch != "0" || gotA != base || gotB != base {
+				t.Fatalf("after the re-add: mismatch_cnt %s, A at 200 MiB %q, B %q; want 0 and %s on both; %s",
+					mismatch, gotA, gotB, base, diffCopies(t, mdDeviceName, memberA, memberB))
+			}
+		})
+	}
+}
+
+func readSysfsText(path string) string {
+	text, _ := os.ReadFile(path) //nolint:gosec // test-only sysfs read
+
+	return strings.TrimSpace(string(text))
 }

@@ -848,7 +848,7 @@ func GetMDDeviceSyncedPercent(mdDeviceName string) float64 {
 	return 100 * done / total
 }
 
-// mdDeviceMembersFromDir reads an MD array's members from its sysfs md
+// MDDeviceMembersFromDir reads an MD array's members from its sysfs md
 // directory in one pass, returning name → effective state
 // (readMemberStateAndSlot) and name → kernel slot for every POSITIONED member.
 // Slots come from the array side on purpose: a member whose block device is not
@@ -860,7 +860,7 @@ func GetMDDeviceSyncedPercent(mdDeviceName string) float64 {
 // no slot entry. The slot map is not injective — an in-progress replacement
 // shares its primary's slot — so it is an occupancy set, not a slot → member
 // index. Both maps are empty (non-nil) when the directory is unreadable.
-func mdDeviceMembersFromDir(mdDir string) (map[string]string, map[string]int) {
+func MDDeviceMembersFromDir(mdDir string) (map[string]string, map[string]int) {
 	mdMembers := make(map[string]string)
 	mdMemberSlots := make(map[string]int)
 	entries, err := os.ReadDir(mdDir)
@@ -959,7 +959,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		mdUUID = getMDDeviceUUID(ctx, deviceName)
 		// fsUUID = fsUUID
 		mdDir := filepath.Join(SysfsClassPath, filepath.Base(deviceName), MDSysfsSubdir(deviceName))
-		mdMembers, mdMemberSlots = mdDeviceMembersFromDir(mdDir)
+		mdMembers, mdMemberSlots = MDDeviceMembersFromDir(mdDir)
 		mdAction = GetMDDeviceAction(deviceName)
 		mdRaidDisks, mdCopies, _ = mdArrayGeometryFromDir(mdDir)
 	} else {

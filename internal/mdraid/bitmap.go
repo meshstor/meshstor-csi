@@ -33,6 +33,7 @@ var (
 	errBitmapMismatch    = errors.New("partition bitmap does not fit the md array's bitmap")
 	errNoInSyncMember    = errors.New("md array has no in-sync member to read its bitmap from")
 	errBitmapNotMerged   = errors.New("md array bitmap does not hold the chunks of the returning partition")
+	errMDArrayNotSettled = errors.New("md array is syncing or holds a member that is not in sync")
 	errWrongMemberBitmap = errors.New("member bitmap is not the md array's")
 )
 
@@ -353,6 +354,23 @@ func mergeMemberBitmap(ctx context.Context, mdDeviceName string, partitionPath s
 		csilog.LogInfoS(ctx, "the returning partition wrote nothing on its own; nothing to merge", "partition", partitionPath, "mdDevice", mdDeviceName)
 
 		return nil
+	}
+	// The write leaves a resync owed, and a raid10 resync takes a member still
+	// being rebuilt as its source: every member must be in sync or failed, or
+	// the re-add waits for a later call. A resync over such members reads none
+	// that is being rebuilt, and md seats no partition until it ends. Once a
+	// resync is owed sync_action reads resync during a rebuild too, so only the
+	// members can tell.
+	syncActionPath := MDAttributePath(mdDeviceName, "sync_action")
+	syncAction := readSysfsLine(syncActionPath)
+	if syncAction != MDActionIdle && syncAction != MDActionResync {
+		return fmt.Errorf("%w: %s reads sync_action %q", errMDArrayNotSettled, mdDeviceName, syncAction)
+	}
+	liveMembers, _ := blkid.MDDeviceMembersFromDir(filepath.Dir(syncActionPath))
+	for name, state := range liveMembers {
+		if !HasMemberStateFlag(state, MemberStateInSync) && !IsMemberFaulty(state) {
+			return fmt.Errorf("%w: member %s of %s reads %q", errMDArrayNotSettled, name, mdDeviceName, state)
+		}
 	}
 	err = SetBitmapBits(MDAttributePath(mdDeviceName, "bitmap_set_bits"), chunks)
 	if err != nil {

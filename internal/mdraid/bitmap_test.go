@@ -4,6 +4,7 @@
 package mdraid //nolint:testpackage // tests unexported parseBitmapExport, splitChunkList and mergeMemberBitmap
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -175,8 +176,12 @@ func TestSetBitmapBits_WritesEveryPieceAndCreatesNothing(t *testing.T) {
 
 // mergeFixture fakes the reads mergeMemberBitmap makes: the md array's bitmap
 // type, the partition's superblock, the scan's md array and members, both
-// bitmap exports and the sysfs write; it keeps the log messages.
+// bitmap exports and the sysfs write; it keeps the log messages. Right before
+// the write sysfs gives syncAction ("" stands for idle) and liveMembers (nil
+// stands for members).
 type mergeFixture struct {
+	syncAction      string
+	liveMembers     map[string]string
 	bitmapType      string
 	superblock      blkid.MDSuperblock
 	superblockErr   error
@@ -193,14 +198,28 @@ type mergeFixture struct {
 	logged          []string
 }
 
+//nolint:funlen // one fake per read mergeMemberBitmap makes
 func (fixture *mergeFixture) patch(t *testing.T) *gomonkey.Patches {
 	t.Helper()
 	patches := gomonkey.ApplyFunc(readSysfsLine, func(path string) string {
 		if path == MDAttributePath("md127", "bitmap_type") {
 			return fixture.bitmapType
 		}
+		if path == MDAttributePath("md127", "sync_action") {
+			return cmp.Or(fixture.syncAction, MDActionIdle)
+		}
 
 		return ""
+	})
+	patches.ApplyFunc(blkid.MDDeviceMembersFromDir, func(mdDir string) (map[string]string, map[string]int) {
+		if mdDir != "/sys/class/block/md127/md" {
+			t.Errorf("member states read from %q, want the md array's own directory", mdDir)
+		}
+		if fixture.liveMembers != nil {
+			return fixture.liveMembers, nil
+		}
+
+		return fixture.members, nil
 	})
 	patches.ApplyMethod(reflect.TypeFor[*blkid.DeviceInfo](), "ExamineMDSuperblock",
 		func(_ *blkid.DeviceInfo, _ context.Context) (blkid.MDSuperblock, error) {
@@ -247,7 +266,7 @@ func (fixture *mergeFixture) patch(t *testing.T) *gomonkey.Patches {
 	return patches
 }
 
-//nolint:funlen,paralleltest // table of fixtures; gomonkey patches are process-wide
+//nolint:funlen,maintidx,paralleltest // table of fixtures; gomonkey patches are process-wide
 func TestMergeMemberBitmap(t *testing.T) {
 	const arrayUUID = "77777061:61614000:80000000:00000061"
 	const chunk = 128 << 20
@@ -376,6 +395,93 @@ func TestMergeMemberBitmap(t *testing.T) {
 			fixture:      mergeFixture{superblock: ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("6-5")},
 			wantErr:      true,
 			wantExported: []string{partitionRead, memberRead},
+		},
+		{
+			name: "a rebuild that runs refuses and writes nothing",
+			fixture: mergeFixture{
+				syncAction: "recover", liveMembers: map[string]string{"nvme10n1": "in_sync", "nvme1n1p3": "in_sync", "nvme3n1": "spare"},
+				superblock: ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("2 5-6"),
+			},
+			wantErr:      true,
+			wantExported: []string{partitionRead, memberRead},
+		},
+		{
+			// md seats the returning partition only once the resync ends.
+			name:         "a resync over members all in sync writes",
+			fixture:      mergeFixture{syncAction: "resync", superblock: ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("2 5-6"), readBack: bitmap("0 2 5-7")},
+			wantWritten:  []string{written},
+			wantExported: []string{partitionRead, memberRead, memberRead},
+			wantLogged:   []string{merged},
+		},
+		{
+			// Once a resync is owed, sync_action reads resync while md rebuilds a seated member.
+			name: "a resync with a seated member not in sync refuses and writes nothing",
+			fixture: mergeFixture{
+				syncAction: "resync", liveMembers: map[string]string{"nvme10n1": "in_sync", "nvme1n1p3": "in_sync", "nvme3n1": "spare"},
+				superblock: ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("2 5-6"),
+			},
+			wantErr:      true,
+			wantExported: []string{partitionRead, memberRead},
+		},
+		{
+			name:         "a check that runs refuses and writes nothing",
+			fixture:      mergeFixture{syncAction: "check", superblock: ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("2 5-6")},
+			wantErr:      true,
+			wantExported: []string{partitionRead, memberRead},
+		},
+		{
+			name:         "a frozen md array refuses and writes nothing",
+			fixture:      mergeFixture{syncAction: "frozen", superblock: ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("2 5-6")},
+			wantErr:      true,
+			wantExported: []string{partitionRead, memberRead},
+		},
+		{
+			// md has seated the member and not yet started its rebuild.
+			name: "an idle md array with a seated member not in sync refuses and writes nothing",
+			fixture: mergeFixture{
+				liveMembers: map[string]string{"nvme10n1": "in_sync", "nvme1n1p3": "in_sync", "nvme3n1": "spare"},
+				superblock:  ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("2 5-6"),
+			},
+			wantErr:      true,
+			wantExported: []string{partitionRead, memberRead},
+		},
+		{
+			// md seats a waiting spare into the returning partition's free slot at any moment.
+			name: "an idle md array with a member in no slot refuses and writes nothing",
+			fixture: mergeFixture{
+				liveMembers: map[string]string{"nvme10n1": "in_sync", "nvme1n1p3": "in_sync", "nvme3n1": blkid.MDMemberStateIdleSpare},
+				superblock:  ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("2 5-6"),
+			},
+			wantErr:      true,
+			wantExported: []string{partitionRead, memberRead},
+		},
+		{
+			name: "a member added since the scan is seen and refuses",
+			fixture: mergeFixture{
+				liveMembers: map[string]string{"nvme10n1": "in_sync", "nvme1n1p3": "in_sync", "nvme2n1": "faulty", "nvme4n1": "spare,replacement"},
+				superblock:  ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("2 5-6"),
+			},
+			wantErr:      true,
+			wantExported: []string{partitionRead, memberRead},
+		},
+		{
+			name: "a failed member and one whose device is gone do not hold the merge",
+			fixture: mergeFixture{
+				liveMembers: map[string]string{"nvme10n1": "in_sync,write_mostly", "nvme1n1p3": "in_sync", "nvme2n1": "faulty", "nvme6n1": blkid.MDMemberStateMissing},
+				superblock:  ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap("2 5-6"), readBack: bitmap("0 2 5-7"),
+			},
+			wantWritten:  []string{written},
+			wantExported: []string{partitionRead, memberRead, memberRead},
+			wantLogged:   []string{merged},
+		},
+		{
+			name: "a partition with nothing to merge is not held by a rebuild",
+			fixture: mergeFixture{
+				syncAction: "recover", liveMembers: map[string]string{"nvme1n1p3": "in_sync", "nvme3n1": "spare"},
+				superblock: ran, members: inSync, remote: remote, arrayExport: bitmap("0"), partitionExport: bitmap(""),
+			},
+			wantExported: []string{partitionRead, memberRead},
+			wantLogged:   []string{clean},
 		},
 		{
 			name:         "dirty chunks are written and read back from a local in-sync member",
