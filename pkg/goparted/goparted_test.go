@@ -109,7 +109,10 @@ func TestGrowPartition(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cleanupCancel()
-		err := goparted.RemovePartition(cleanupCtx, partition)
+		// The refused grows below close the drive without a settle; a udev
+		// before systemd 259 then re-reads the table and briefly drops the
+		// partition node RemovePartition opens.
+		err := errors.Join(goparted.UdevSettle(cleanupCtx), goparted.RemovePartition(cleanupCtx, partition))
 		if err != nil {
 			t.Fatalf("cleanup RemovePartition(%q): %v", partition.Name, err)
 		}
