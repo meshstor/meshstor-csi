@@ -5,6 +5,7 @@ package k8s_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -214,5 +215,73 @@ func TestEnvtest_RequestVolumePartitionsKeepsNSIDsDuringExpansionWindow(t *testi
 	}
 	if byNSID[2] != spareUUID {
 		t.Errorf("nsid 2 must still hold the spare: got %q, want %q", byNSID[2], spareUUID)
+	}
+}
+
+// A shortfall records the stage's own partition against the real API server and
+// leaves the other node's entry alone: the apply writes node-a's list-map key
+// only, and no Requested entry is written for a node that was only planned.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestEnvtest_RequestVolumePartitionsShortfallKeepsOtherNodesEntry(t *testing.T) {
+	const (
+		nodeBUUID = "77777701-bbbb-44a4-9b2a-07d927c803a7"
+		nodeAUUID = "77777701-aaaa-44a4-9b2a-07d927c803a7"
+	)
+	tests := []struct {
+		name           string
+		volumeName     string
+		availableNodes []string
+		replicaCount   int
+	}{
+		{name: "no free node", volumeName: "pvc-short-none", replicaCount: 3},
+		{name: "one free node, still short", volumeName: "pvc-short-one", availableNodes: []string{"node-c"}, replicaCount: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			cli := testenv.Start(t)
+			meshstor := k8s.NewClient(cli)
+			seedNSIDVolume(t, cli, tt.volumeName, []meshstorv1.MeshStorVolumePartition{{
+				NodeID: "node-b", NVMEoFNamespaceID: 1, PartitionUUID: nodeBUUID,
+				State: k8s.StateSynced, Size: *resource.NewQuantity(oneGiB, resource.BinarySI),
+			}})
+			latest, err := meshstor.GetVolume(ctx, tt.volumeName)
+			if err != nil {
+				t.Fatalf("get: %v", err)
+			}
+
+			local := []blkid.DeviceInfo{{PartitionUUID: nodeAUUID, Size: oneGiB}}
+			count, err := meshstor.RequestVolumePartitions(ctx, latest, "node-a", tt.availableNodes, local, tt.replicaCount, 1)
+			if !errors.Is(err, k8s.ErrNotEnoughNodesToRequestPartitions) {
+				t.Fatalf("err = %v, want ErrNotEnoughNodesToRequestPartitions", err)
+			}
+			if count != 0 {
+				t.Errorf("count = %d, want 0", count)
+			}
+
+			var got meshstorv1.MeshStorVolume
+			err = cli.Get(ctx, client.ObjectKey{Name: tt.volumeName}, &got)
+			if err != nil {
+				t.Fatalf("get after: %v", err)
+			}
+			byNode := make(map[string]meshstorv1.MeshStorVolumePartition, len(got.Status.Partitions))
+			for _, entry := range got.Status.Partitions {
+				if entry.State == k8s.StateRequested {
+					t.Errorf("a Requested entry was written: %+v", entry)
+				}
+				byNode[entry.NodeID] = entry
+			}
+			if len(got.Status.Partitions) != 2 {
+				t.Fatalf("want node-a and node-b entries, got %+v", got.Status.Partitions)
+			}
+			nodeB := byNode["node-b"]
+			if nodeB.NVMEoFNamespaceID != 1 || nodeB.PartitionUUID != nodeBUUID || nodeB.State != k8s.StateSynced {
+				t.Errorf("node-b's entry changed: %+v", nodeB)
+			}
+			if byNode["node-a"].PartitionUUID != nodeAUUID {
+				t.Errorf("node-a's own entry not recorded: %+v", byNode["node-a"])
+			}
+		})
 	}
 }

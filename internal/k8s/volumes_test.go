@@ -804,6 +804,32 @@ func TestRequestVolumePartitions_NotEnoughNodesReturnsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "not enough nodes")
 }
 
+// TestRequestVolumePartitions_ShortfallRecordsOnlyTheLocalEntries pins that a
+// shortfall with no local partition applies nothing and writes no request.
+func TestRequestVolumePartitions_ShortfallRecordsOnlyTheLocalEntries(t *testing.T) {
+	t.Parallel()
+	const nodeBUUID = "77777701-bbbb-44a4-9b2a-07d927c803a7"
+	nodeBEntry := meshstorv1.MeshStorVolumePartition{
+		NodeID: "node-b", NVMEoFNamespaceID: 1, PartitionUUID: nodeBUUID, State: k8s.StateSynced,
+		Size: *resource.NewQuantity(1<<30, resource.BinarySI),
+	}
+	vol := makeVolume(nodeBEntry)
+	vol.Spec.ReplicaCount = 3
+	vol.Spec.StripeWidth = 1
+	vol.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+	cli := newFakeClientWithVolume(t, vol)
+
+	count, err := cli.RequestVolumePartitions(context.Background(), vol, testNodeA, nil, nil, 3, 1)
+	require.ErrorIs(t, err, k8s.ErrNotEnoughNodesToRequestPartitions)
+	assert.Zero(t, count)
+
+	stored := getVolume(t, cli).Status.Partitions
+	require.Len(t, stored, 1)
+	assert.Equal(t, "node-b", stored[0].NodeID)
+	assert.Equal(t, nodeBUUID, stored[0].PartitionUUID)
+	assert.Equal(t, k8s.StateSynced, stored[0].State)
+}
+
 // TestRequestVolumePartitions_MisalignedPlanRequestsWholeCopies pins that the
 // last picked node gets a whole copy (stripeWidth entries) even when the plan
 // has fewer slots left, so no node ends up holding a partial copy.

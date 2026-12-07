@@ -42,7 +42,7 @@ import (
 )
 
 var (
-	errNotEnoughNodesToRequestPartitions = errors.New("not enough nodes to request partitions")
+	ErrNotEnoughNodesToRequestPartitions = errors.New("not enough nodes to request partitions")
 	errNoFreeNVMEoFNamespaceID           = errors.New("no free NVMe-oF namespace ID left in the volume's pool")
 	errNVMEoFNamespaceIDPoolTooSmall     = errors.New("NVMe-oF namespace ID pool is smaller than stripeWidth")
 )
@@ -927,7 +927,7 @@ func (c *Client) UpdateVolumeLocalPartition(
 // the intent field manager, then patches Status.Phase via MergeFrom.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 //
-//nolint:funlen // it is just long, not complex
+//nolint:funlen,gocognit // one linear plan-then-apply pass, split steps would share all its locals
 func (c *Client) RequestVolumePartitions(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -1009,7 +1009,19 @@ func (c *Client) RequestVolumePartitions(
 	}
 
 	if len(planned) < totalPartitions {
-		return 0, fmt.Errorf("%w: have %d partitions, need %d", errNotEnoughNodesToRequestPartitions, len(planned), totalPartitions)
+		// The md array may already serve every column, and the stage that carved
+		// these partitions may go on to add them, so its own entries are recorded.
+		for _, partition := range toApply {
+			if partition.NodeID != nodeID {
+				continue
+			}
+			err := c.ApplyVolumeIntentPartition(ctx, volumeCR.Name, partition)
+			if err != nil {
+				return 0, fmt.Errorf("apply partition for node %s nsid %d: %w", partition.NodeID, partition.NVMEoFNamespaceID, err)
+			}
+		}
+
+		return 0, fmt.Errorf("%w: have %d partitions, need %d", ErrNotEnoughNodesToRequestPartitions, len(planned), totalPartitions)
 	}
 
 	for _, partition := range toApply {
