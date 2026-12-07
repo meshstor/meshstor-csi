@@ -425,6 +425,9 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			csilog.LogErrorS(ctx, err, "failed to add partitions to MD device")
 			return nil, status.Errorf(codes.Unavailable, "Failed to add partitions to MD device: %v", err)
 		}
+		// The add pins nothing while the md array resyncs: a local partition left
+		// out for a copy md cut short is wiped, so that the join step pins it.
+		volume.WipeCutCopies(ctx, n.k8sClient, volumeCR, n.nodeID, mdDeviceName, mdDeviceUUID, volume.WithoutCreating(localPartitions))
 	}
 
 	if volumeCR.Spec.FormattedAt.IsZero() {

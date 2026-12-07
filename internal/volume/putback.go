@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
@@ -107,4 +109,50 @@ func wipeReturningPartition(ctx context.Context, localNodeID string, mdDeviceNam
 	}
 
 	return nil
+}
+
+// WipeCutCopies wipes each local partition outside the md array whose copy md
+// cut short and then records it Created, so the join step pins it as a fresh
+// copy instead of its Missing entry expiring. Created follows a blank reading
+// only: a Created entry over an unwiped superblock would never be taken.
+func WipeCutCopies(
+	ctx context.Context,
+	k8sClient *k8s.Client,
+	volumeCR *meshstorv1.MeshStorVolume,
+	localNodeID string,
+	mdDeviceName string,
+	mdDeviceUUID string,
+	localPartitions []blkid.DeviceInfo,
+) {
+	devicecache.Invalidate(ctx)
+	deviceByName, err := deviceInfoByName(ctx)
+	if err != nil {
+		csilog.LogWarningS(ctx, "devices unreadable; a partition whose copy md cut short is not wiped", "err", err.Error())
+
+		return
+	}
+	for idx := range localPartitions {
+		partition := &localPartitions[idx]
+		live, found := deviceByName[partition.Name]
+		if !found || live.PartitionUUID != partition.PartitionUUID || len(live.Holders) > 0 {
+			continue
+		}
+		superblock, _ := live.ExamineMDSuperblock(ctx) // an error reads as EventsUnknown
+		column, decoded := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
+		cutCopy := superblock.IsCutFirstRebuild() || superblock.IsCutCatchUp()
+		if !cutCopy || !decoded {
+			continue
+		}
+		niceName := nvmeof.NicePartitionName(*partition, localNodeID)
+		err = wipeReturningPartition(ctx, localNodeID, mdDeviceName, mdDeviceUUID, partition, column)
+		if err != nil {
+			csilog.LogWarningS(ctx, "partition whose copy md cut short is not wiped", "partition", niceName, "err", err.Error())
+
+			continue
+		}
+		err = k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, partition.PartitionUUID, k8s.StateCreated)
+		if err != nil {
+			csilog.LogWarningS(ctx, "wiped partition is not recorded Created; the join step takes it while its entry reads Missing", "partition", niceName, "err", err.Error())
+		}
+	}
 }

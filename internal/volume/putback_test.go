@@ -6,13 +6,16 @@ package volume //nolint:testpackage // tests unexported choosePutBackWay and wip
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
+	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
@@ -288,5 +291,70 @@ func TestWipeReturningPartition_FailsWhenTheSuperblockDoesNotReadBlank(t *testin
 	}
 	if len(fixture.zeroed) != 1 {
 		t.Fatalf("zeroed = %v, want one wipe", fixture.zeroed)
+	}
+}
+
+// A local partition whose copy md cut short, which the add left out, is wiped
+// and only then recorded Created, so the join step pins it as a fresh copy and
+// its entry does not expire. A complete partition may hold writes, and a
+// seated one is the md array's.
+//
+//nolint:paralleltest,funlen // gomonkey rewrites process-global symbols; a table of cases
+func TestWipeCutCopies(t *testing.T) {
+	cutFirstRebuild := blkid.MDSuperblock{Events: 100, Role: "Active device 1", RecoveryOffset: true, FeatureMap: 0x3}
+	tests := []struct {
+		name        string
+		mutate      func(fixture *wipeFixture)
+		wantWipes   int
+		wantCreated bool
+	}{
+		{name: "a first rebuild cut short outside the md array", wantWipes: 1, wantCreated: true},
+		{name: "a catch-up cut short outside the md array", mutate: func(fixture *wipeFixture) {
+			fixture.readings["nvme0n1p3"] = blkid.MDSuperblock{Events: 100, Role: "Active device 1", RecoveryOffset: true, FeatureMap: 0x83}
+		}, wantWipes: 1, wantCreated: true},
+		{name: "a complete partition", mutate: func(fixture *wipeFixture) {
+			fixture.readings["nvme0n1p3"] = putBackFullReading()
+		}},
+		{name: "a first rebuild the add seated", mutate: func(fixture *wipeFixture) {
+			fixture.devices[3].Holders = []string{putBackMDName}
+			fixture.holders["nvme0n1p3"] = []string{putBackMDName}
+		}},
+		{name: "a wipe the guards refuse", mutate: func(fixture *wipeFixture) {
+			fixture.devices[0].MDMembers["nvme0n1p1"] = mdraid.MemberStateSpare
+		}},
+		{name: "a superblock that does not read blank after the wipe", mutate: func(fixture *wipeFixture) {
+			fixture.rereads["nvme0n1p3"] = cutFirstRebuild
+		}, wantWipes: 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newWipeFixture(t)
+			fixture.readings["nvme0n1p3"] = cutFirstRebuild
+			if test.mutate != nil {
+				test.mutate(fixture)
+			}
+			var created []string // per state write: the partition UUID, the state and the wipes done by then
+			patches := gomonkey.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate",
+				func(_ context.Context, _ *meshstorv1.MeshStorVolume, partitionUUID string, state string) error {
+					created = append(created, fmt.Sprintf("%s %s after %d wipes", partitionUUID, state, len(fixture.zeroed)))
+
+					return nil
+				})
+			t.Cleanup(patches.Reset)
+			localPartitions := slices.Clone(fixture.devices[1:])
+
+			WipeCutCopies(context.Background(), &k8s.Client{}, &meshstorv1.MeshStorVolume{}, "ms-01-02", putBackMDName, putBackMDUUID, localPartitions)
+
+			if len(fixture.zeroed) != test.wantWipes {
+				t.Fatalf("zeroed = %v, want %d wipes", fixture.zeroed, test.wantWipes)
+			}
+			var want []string
+			if test.wantCreated {
+				want = []string{putBackNewUUID + " " + k8s.StateCreated + " after 1 wipes"}
+			}
+			if !slices.Equal(created, want) {
+				t.Fatalf("state writes %q, want %q", created, want)
+			}
+		})
 	}
 }
