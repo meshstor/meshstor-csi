@@ -309,6 +309,7 @@ func TestInitiateReplaceMember_NeverPicksAMemberSeatedOutsideTheColumn(t *testin
 		{NodeID: testNodeB, PartitionUUID: testColumn2BUUID, State: k8s.StateSynced},
 		{NodeID: testNodeC, PartitionUUID: testJoinColumn2CUUID, State: k8s.StateSynced},
 		{NodeID: testNodeD, PartitionUUID: testJoinColumn2DUUID, State: k8s.StateCreated},
+		{NodeID: testNodeD, PartitionUUID: testJoinColumn1DUUID, State: k8s.StateCreating},
 	}
 	recorder := recordReplaceMember(t, deviceByName)
 	patchJoinMedia(t, nil)
@@ -964,6 +965,78 @@ func TestInitiateReplaceMember_EvictsFromThePartialNodeFirst(t *testing.T) {
 			if !acted || recorder.oldMember != testCase.wantOld || recorder.newMember != "d2" || recorder.states[testColumn2BUUID] != k8s.StateReplacing {
 				t.Fatalf("acted=%v, --replace %q --with %q, states %v; want --replace %s --with d2 and b2 Replacing",
 					acted, recorder.oldMember, recorder.newMember, recorder.states, testCase.wantOld)
+			}
+		})
+	}
+}
+
+// A --replace takes a fresh partition only from a node that holds a partition
+// of every column, a credited request or a partition still being zeroed
+// counting for one: from any other node it would evict a member of a node
+// holding every column and leave two nodes with part of the volume each.
+// node-d's d1 joins column 1 only while node-d's column 2 is on its way.
+//
+//nolint:funlen,paralleltest // table of join cases; gomonkey patches global functions
+func TestInitiateReplaceMember_JoinsOnlyFromANodeHoldingEveryColumn(t *testing.T) {
+	now := &metav1.Time{Time: time.Now()}
+	hourAgo := &metav1.Time{Time: time.Now().Add(-time.Hour)}
+	testCases := []struct {
+		name     string
+		column2  []meshstorv1.MeshStorVolumePartition
+		wantJoin bool
+	}{
+		{name: "created", column2: []meshstorv1.MeshStorVolumePartition{{NodeID: testNodeD, PartitionUUID: testJoinColumn2DUUID, State: k8s.StateCreated}}, wantJoin: true},
+		{name: "creating", column2: []meshstorv1.MeshStorVolumePartition{{NodeID: testNodeD, PartitionUUID: testJoinColumn2DUUID, State: k8s.StateCreating, UpdatedAt: now}}, wantJoin: true},
+		{name: "credited request", column2: []meshstorv1.MeshStorVolumePartition{{NodeID: testNodeD, State: k8s.StateRequested, UpdatedAt: now}}, wantJoin: true},
+		{name: "deleting", column2: []meshstorv1.MeshStorVolumePartition{{NodeID: testNodeD, PartitionUUID: testJoinColumn2DUUID, State: k8s.StateDeleting}}},
+		{name: "want replacement", column2: []meshstorv1.MeshStorVolumePartition{{NodeID: testNodeD, PartitionUUID: testJoinColumn2DUUID, State: k8s.StateWantReplacement}}},
+		{name: "expired request", column2: []meshstorv1.MeshStorVolumePartition{{NodeID: testNodeD, State: k8s.StateRequested, UpdatedAt: hourAgo}}},
+		{name: "none"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			freshD1 := remoteMember("d1", testNodeD, testJoinColumn1DUUID, -1, blkid.ColumnNone, "")
+			freshD1.Holders = nil // a non-member
+			freshD1.Size = testColumnSize
+			deviceByName := deviceMap(
+				remoteMember("b1", testNodeB, testColumn1BUUID, 0, 1, mdraid.MemberStateInSync),
+				remoteMember("c1", testNodeC, testColumn1CUUID, 1, 1, mdraid.MemberStateInSync),
+				remoteMember("b2", testNodeB, testColumn2BUUID, 2, 2, mdraid.MemberStateInSync),
+				remoteMember("c2", testNodeC, testJoinColumn2CUUID, 3, 2, mdraid.MemberStateInSync),
+				freshD1,
+			)
+			mdDevice := blkid.DeviceInfo{
+				Name: testMDName, MDAction: "idle", MDState: "active", MDRaidDisks: 4, MDCopies: 2, Size: 2 * testColumnSize,
+				MDMembers: map[string]string{
+					"b1": mdraid.MemberStateInSync, "c1": mdraid.MemberStateInSync, "b2": mdraid.MemberStateInSync, "c2": mdraid.MemberStateInSync,
+				},
+				MDMemberSlots: map[string]int{"b1": 0, "c1": 1, "b2": 2, "c2": 3},
+			}
+			volumeCR := replaceVolumeCR()
+			volumeCR.Spec.StripeWidth = 2
+			volumeCR.Status.Partitions = append([]meshstorv1.MeshStorVolumePartition{
+				{NodeID: testNodeB, PartitionUUID: testColumn1BUUID, State: k8s.StateWantReplacement},
+				{NodeID: testNodeC, PartitionUUID: testColumn1CUUID, State: k8s.StateSynced},
+				{NodeID: testNodeB, PartitionUUID: testColumn2BUUID, State: k8s.StateSynced},
+				{NodeID: testNodeC, PartitionUUID: testJoinColumn2CUUID, State: k8s.StateSynced},
+				{NodeID: testNodeD, PartitionUUID: testJoinColumn1DUUID, State: k8s.StateCreated},
+			}, testCase.column2...)
+			recorder := recordReplaceMember(t, deviceByName)
+			patchJoinMedia(t, nil)
+
+			acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+			if err != nil {
+				t.Fatalf("initiateReplaceMember() err = %v", err)
+			}
+			if !testCase.wantJoin {
+				if acted || recorder.oldMember != "" || len(recorder.states) != 0 {
+					t.Fatalf("acted=%v, --replace %q --with %q, states %v; want no --replace: node-d holds no partition of column 2", acted, recorder.oldMember, recorder.newMember, recorder.states)
+				}
+
+				return
+			}
+			if !acted || recorder.oldMember != "b1" || recorder.newMember != "d1" || recorder.states[testColumn1BUUID] != k8s.StateReplacing {
+				t.Fatalf("acted=%v, --replace %q --with %q, states %v; want --replace b1 --with d1 and b1 Replacing", acted, recorder.oldMember, recorder.newMember, recorder.states)
 			}
 		})
 	}

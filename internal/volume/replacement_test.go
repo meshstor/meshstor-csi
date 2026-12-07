@@ -617,6 +617,7 @@ func TestInitiateReplaceMember_NoCrossColumnReplace(t *testing.T) {
 		{NodeID: testNodeB, PartitionUUID: yy2member, State: k8s.StateWantReplacement},
 		{NodeID: "local-node", PartitionUUID: yy2local, State: k8s.StateSynced},
 		{NodeID: "node-d", PartitionUUID: yy1spare, State: k8s.StateCreated},
+		{NodeID: "node-d", PartitionUUID: "77777702-bbbb-44a4-9b2a-07d927c803a7", State: k8s.StateCreating},
 	}
 
 	// The fresh copy is for column 1. Both nodes hold a whole copy, so the only
@@ -667,6 +668,7 @@ func TestInitiateReplaceMember_SameColumnReplaces(t *testing.T) {
 		{NodeID: testNodeC, PartitionUUID: yy1good, State: k8s.StateSynced},
 		{NodeID: testNodeB, PartitionUUID: yy1bad, State: k8s.StateWantReplacement},
 		{NodeID: "local-node", PartitionUUID: yy1spare, State: k8s.StateCreated},
+		{NodeID: "local-node", PartitionUUID: "77777702-bbbb-44a4-9b2a-07d927c803a7", State: k8s.StateCreating},
 	}
 
 	mdDevice := blkid.DeviceInfo{

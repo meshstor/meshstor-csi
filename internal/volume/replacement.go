@@ -765,6 +765,7 @@ func initiateReplaceMember(
 	syncing := syncingColumns(mdDevice)
 	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeCR.Name)
 	singleCopy := volumeCR.Spec.ReplicaCount == 1 //nolint:mnd // replicaCount 1 takes the fail+remove path, 2+ take --replace
+	fullCopyNodes := k8s.FullCopyNodes(volumeCR, localNodeID, time.Now())
 
 	deviceNames := slices.Sorted(maps.Keys(deviceByName))
 	for _, entry := range volumeCR.Status.Partitions {
@@ -858,6 +859,16 @@ func initiateReplaceMember(
 		// still syncing.
 		if singleCopy {
 			csilog.LogInfoS(ctx, "not joining: the column is full, and replicaCount 1 fills it through fail+remove, not --replace", "partition", niceName, "column", yy)
+
+			continue
+		}
+		// Full copy per node: a --replace evicts a member, and a fresh copy from
+		// a node lacking a column (k8s.FullCopyNodes) would evict one from a
+		// node holding every column, leaving two nodes with part of the volume
+		// each. It waits until its node's other columns are on their way.
+		if !fullCopyNodes[owner] {
+			csilog.LogInfoS(ctx, "not joining: the fresh copy's node lacks a column of this volume, and a --replace would leave two nodes holding part of it each",
+				"partition", niceName, "node", owner, "column", yy)
 
 			continue
 		}
