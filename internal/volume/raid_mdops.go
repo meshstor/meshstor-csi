@@ -958,7 +958,7 @@ func StopUnservedMDDevicesForVolume(ctx context.Context, k8sClient *k8s.Client, 
 	return nil
 }
 
-//nolint:funlen,gocognit // one fail-closed sequence: owner, re-verify, gate, assemble, bump
+//nolint:funlen,gocognit,gocyclo,maintidx // one fail-closed sequence: owner, re-verify, gate, assemble, bump, replacement marks
 func AssembleMDDevice(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -1082,6 +1082,60 @@ func AssembleMDDevice(
 		}
 
 		return "", fmt.Errorf("assembly recorded no freshness bump: %w", err)
+	}
+
+	// The bump marks Missing every mounted partition the md array does not hold, but not
+	// one marked for replacement: mark it here, before a fresh partition can be seated
+	// into its slot and vouch for it at a later start.
+	latest, err := k8sClient.GetVolume(ctx, volumeID)
+	var mdDevice blkid.DeviceInfo
+	var deviceByName map[string]blkid.DeviceInfo
+	for index := 0; err == nil && index < len(latest.Status.Partitions); index++ {
+		entry := latest.Status.Partitions[index]
+		if entry.State != k8s.StateWantReplacement && entry.State != k8s.StateReplacing {
+			continue
+		}
+		if deviceByName == nil {
+			devicecache.Invalidate(ctx)
+			devices, err = devicecache.GetDevices(ctx)
+			if err != nil {
+				break
+			}
+			mdIndex := slices.IndexFunc(devices, func(device blkid.DeviceInfo) bool { return device.Name == mdDeviceName })
+			if mdIndex < 0 {
+				err = fmt.Errorf("%w: %s is not in the device scan", ErrMDDeviceNotFound, mdDeviceName)
+
+				break
+			}
+			mdDevice = devices[mdIndex]
+			deviceByName = make(map[string]blkid.DeviceInfo, len(devices))
+			for _, device := range devices {
+				deviceByName[device.Name] = device
+			}
+		}
+		member, _ := findMDMemberForEntry(latest, mdDevice, deviceByName, entry)
+		if member != nil {
+			continue
+		}
+		unidentified := unidentifiedMDMembers(mdDevice.MDMembers, deviceByName)
+		if entry.NodeID == localNodeID && len(unidentified) > 0 {
+			csilog.LogWarningS(ctx, "keeping the replacement mark: a local member's identity is unreadable, it may be this partition",
+				"partition", nvmeof.NiceMeshstorPartitionName(entry), "unidentifiedMembers", unidentified)
+
+			continue
+		}
+		csilog.LogWarningS(ctx, "the md array started without a partition marked for replacement; marking it Missing",
+			"partition", nvmeof.NiceMeshstorPartitionName(entry), "state", entry.State)
+		err = k8sClient.RequestVolumePartitionStateUpdate(ctx, latest, entry.PartitionUUID, k8s.StateMissing)
+	}
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "could not mark a partition marked for replacement Missing; stopping the freshly assembled array", "mdDeviceName", mdDeviceName)
+		stopErr := mdraid.Stop(ctx, mdDeviceName)
+		if stopErr != nil {
+			csilog.LogErrorS(ctx, stopErr, "failed to stop MD device after the mark failure", "mdDeviceName", mdDeviceName)
+		}
+
+		return "", fmt.Errorf("assembly could not mark a partition marked for replacement Missing: %w", err)
 	}
 
 	return mdDeviceName, nil

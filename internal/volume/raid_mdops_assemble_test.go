@@ -5,11 +5,13 @@ package volume_test
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"github.com/samber/lo"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -176,5 +178,151 @@ func TestAssembleMDDevice_SkipsSpareRoleMember(t *testing.T) {
 	}
 	if !slices.Contains(*assembledPaths, "/dev/nvme0n1p1") {
 		t.Errorf("the in_sync local member was not assembled: assembled=%v", *assembledPaths)
+	}
+}
+
+// errAPIRefused stands for an API server that refuses the driver's writes.
+var errAPIRefused = errors.New("api refused")
+
+// TestAssembleMDDevice_MarksAbsentReplacedPartitionsMissing: the start's bump
+// marks Missing every mounted partition the md array does not hold, but not one
+// marked for replacement. The start marks that one itself, so a fresh partition
+// later seated into its slot vouches for nothing at a later start. A local
+// partition is left alone while a local member's identity is unreadable, as it
+// may be that member; a failed mark or rescan stops the md array.
+//
+//nolint:paralleltest,funlen // gomonkey rewrites process-global symbols; one table of start outcomes
+func TestAssembleMDDevice_MarksAbsentReplacedPartitionsMissing(t *testing.T) {
+	remoteMember := blkid.DeviceInfo{Name: "nvme1c0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVMEoF, PartitionUUID: "uuid-b", Slot: 1}
+	heldMarked := blkid.DeviceInfo{Name: "nvme2c0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVMEoF, PartitionUUID: "uuid-a", Slot: 0}
+	unreadableLocal := blkid.DeviceInfo{Name: "nvme0n1p1", DeviceType: blkid.TypePartition, Slot: 0}
+	tests := []struct {
+		name      string
+		entries   []meshstorv1.MeshStorVolumePartition
+		members   []blkid.DeviceInfo
+		markErr   error
+		scanErr   error
+		wantMarks []string
+		wantScans int
+		wantErr   bool
+	}{
+		{
+			name: "partitions marked for replacement or being replaced that the md array does not hold are marked Missing, after one rescan",
+			entries: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "ms-01-01", PartitionUUID: "uuid-a", State: k8s.StateWantReplacement},
+				{NodeID: "ms-01-02", PartitionUUID: "uuid-b", State: k8s.StateSynced},
+				{NodeID: "ms-01-04", PartitionUUID: "uuid-c", State: k8s.StateReplacing},
+			},
+			members:   []blkid.DeviceInfo{remoteMember},
+			wantMarks: []string{"uuid-a", "uuid-c"},
+			wantScans: 1,
+		},
+		{
+			name: "a partition marked for replacement that the md array holds keeps its mark",
+			entries: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "ms-01-01", PartitionUUID: "uuid-a", State: k8s.StateWantReplacement},
+				{NodeID: "ms-01-02", PartitionUUID: "uuid-b", State: k8s.StateSynced},
+			},
+			members:   []blkid.DeviceInfo{heldMarked, remoteMember},
+			wantScans: 1,
+		},
+		{
+			name: "a start with no partition marked for replacement does not rescan",
+			entries: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "ms-01-02", PartitionUUID: "uuid-b", State: k8s.StateSynced},
+				{NodeID: "ms-01-01", PartitionUUID: "uuid-a", State: k8s.StateMissing},
+			},
+			members: []blkid.DeviceInfo{remoteMember},
+		},
+		{
+			name: "a local partition being replaced keeps its mark while a local member's identity is unreadable",
+			entries: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "ms-01-03", PartitionUUID: "uuid-x", State: k8s.StateReplacing, Slot: lo.ToPtr(0)},
+				{NodeID: "ms-01-03", PartitionUUID: "uuid-y", State: k8s.StateSyncing, Slot: lo.ToPtr(0)},
+				{NodeID: "ms-01-02", PartitionUUID: "uuid-b", State: k8s.StateSynced, Slot: lo.ToPtr(1)},
+			},
+			members:   []blkid.DeviceInfo{unreadableLocal, remoteMember},
+			wantScans: 1,
+		},
+		{
+			name: "a remote partition marked for replacement is marked Missing while a local member's identity is unreadable",
+			entries: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "ms-01-01", PartitionUUID: "uuid-a", State: k8s.StateWantReplacement, Slot: lo.ToPtr(0)},
+				{NodeID: "ms-01-02", PartitionUUID: "uuid-b", State: k8s.StateSynced, Slot: lo.ToPtr(1)},
+			},
+			members:   []blkid.DeviceInfo{unreadableLocal, remoteMember},
+			wantMarks: []string{"uuid-a"},
+			wantScans: 1,
+		},
+		{
+			name: "a failed mark stops the md array",
+			entries: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "ms-01-01", PartitionUUID: "uuid-a", State: k8s.StateWantReplacement},
+			},
+			members:   []blkid.DeviceInfo{remoteMember},
+			markErr:   errAPIRefused,
+			wantMarks: []string{"uuid-a"},
+			wantScans: 1,
+			wantErr:   true,
+		},
+		{
+			name: "a failed rescan stops the md array",
+			entries: []meshstorv1.MeshStorVolumePartition{
+				{NodeID: "ms-01-01", PartitionUUID: "uuid-a", State: k8s.StateWantReplacement},
+			},
+			members:   []blkid.DeviceInfo{remoteMember},
+			scanErr:   errAPIRefused,
+			wantScans: 1,
+			wantErr:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assembleSuperblocks(t, map[string]blkid.MDSuperblock{"nvme1c0n1p1": inSyncMember()})
+			patches := gomonkey.NewPatches()
+			t.Cleanup(patches.Reset)
+			patches.ApplyMethodFunc(&k8s.Client{}, "GetVolume", func(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) {
+				volumeCR := &meshstorv1.MeshStorVolume{}
+				volumeCR.Status.NodeName = "ms-01-03"
+				volumeCR.Status.Partitions = slices.Clone(tt.entries)
+
+				return volumeCR, nil
+			})
+			mdDevice := blkid.DeviceInfo{Name: "md101", MDMembers: map[string]string{}}
+			for _, member := range tt.members {
+				mdDevice.MDMembers[member.Name] = "in_sync"
+			}
+			scans := 0
+			patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) { scans++ })
+			patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+				if scans > 0 && tt.scanErr != nil {
+					return nil, tt.scanErr
+				}
+
+				return append(slices.Clone(tt.members), mdDevice), nil
+			})
+			var marks []string
+			patches.ApplyMethodFunc(&k8s.Client{}, "RequestVolumePartitionStateUpdate", func(_ context.Context, _ *meshstorv1.MeshStorVolume, uuid string, state string) error {
+				if state == k8s.StateMissing {
+					marks = append(marks, uuid)
+				}
+
+				return tt.markErr
+			})
+			stopped := false
+			patches.ApplyFunc(mdraid.Stop, func(_ context.Context, _ string) error { stopped = true; return nil })
+
+			_, err := volume.AssembleMDDevice(context.Background(), &k8s.Client{}, "ms-01-03", "vol", "md", "internal",
+				nil, []blkid.DeviceInfo{{Name: "nvme1c0n1p1", MDUUID: testAssembleMDUUID}})
+			if (err != nil) != tt.wantErr || stopped != tt.wantErr {
+				t.Fatalf("err = %v, stopped = %t, want error and stop = %t", err, stopped, tt.wantErr)
+			}
+			if !slices.Equal(marks, tt.wantMarks) {
+				t.Errorf("marked Missing %v, want %v", marks, tt.wantMarks)
+			}
+			if scans != tt.wantScans {
+				t.Errorf("rescanned %d times, want %d", scans, tt.wantScans)
+			}
+		})
 	}
 }
