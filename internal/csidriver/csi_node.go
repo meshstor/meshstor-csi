@@ -362,6 +362,13 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	csilog.LogInfoS(ctx, "ranked remote nodes for partition placement", "rankedNodeIDs", rankedNodeIDs)
 
 	requestedPartitionCount, err := n.k8sClient.RequestVolumePartitions(ctx, volumeCR, n.nodeID, rankedNodeIDs, localPartitions, replicaCount, stripeWidth)
+	// A restage with no free node mounts the md array it assembled; the bumps
+	// refuse one where a column lacks an in_sync member. The reconciler asks
+	// for a group once a node frees up.
+	if errors.Is(err, k8s.ErrNotEnoughNodesToRequestPartitions) && !volumeCR.Spec.FormattedAt.IsZero() && mdDeviceName != "" {
+		csilog.LogWarningS(ctx, "no node is free for a new group; staging the md array, which serves every column", "error", err.Error())
+		err = nil
+	}
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to request volume CR partitions")
 		return nil, status.Errorf(codes.Unavailable, "Failed to request volume CR partitions: %v", err)
