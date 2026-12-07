@@ -145,6 +145,12 @@ func dropEntryBehindTheKernel(t *testing.T, deviceName string, partition *blkid.
 	if err != nil {
 		t.Fatalf("close %s: %v", deviceName, err)
 	}
+	// A udev before systemd 259 answers that close with its own re-read of
+	// the table: let it meet the caller's hold too.
+	err = UdevSettle(t.Context())
+	if err != nil {
+		t.Fatalf("settle after writing the table of %s: %v", deviceName, err)
+	}
 }
 
 // TestCreatePartition_RefusesARangeTheKernelStillServes stages a partition
