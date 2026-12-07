@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -87,6 +88,7 @@ func TestExpireCreatedPartitions(t *testing.T) {
 		entries     []meshstorv1.MeshStorVolumePartition
 		devices     []blkid.DeviceInfo
 		liveHolders map[string][]string // by device name: holders the live read shows, beyond the members'
+		liveMembers map[string]string   // by device name: the live md member state when it differs from the scan's; "" = left
 		examineErr  []string            // device names whose examine fails
 		owner       string
 		notServing  bool
@@ -226,6 +228,19 @@ func TestExpireCreatedPartitions(t *testing.T) {
 			name: "sw2: the write of c2 fails", stripeWidth: 2, entries: []meshstorv1.MeshStorVolumePartition{c1Old, c2Old},
 			devices: []blkid.DeviceInfo{c1Copy}, failWriteOf: c2, want: []string{}, wantErr: "conflict",
 		},
+		{
+			name: "sw2: c2 joined after the scan, missing from the scan", stripeWidth: 2, entries: []meshstorv1.MeshStorVolumePartition{c1Old, c2Old},
+			devices: []blkid.DeviceInfo{c1Copy}, liveMembers: map[string]string{"c2": mdraid.MemberStateInSync}, want: []string{},
+		},
+		{name: "c1 old, no device, b1 left the md array after the scan", entries: one(c1Old), liveMembers: map[string]string{"b1": ""}, want: []string{}},
+		{
+			name: "c1 old, no device, b1's device went after the scan", entries: one(c1Old),
+			liveMembers: map[string]string{"b1": blkid.MDMemberStateMissing}, want: []string{},
+		},
+		{
+			name: "c1 old, no device, a member's device gone before the scan", entries: one(c1Old),
+			liveMembers: map[string]string{"x9": blkid.MDMemberStateMissing}, want: []string{c1 + "=Deleting"},
+		},
 	}
 	for _, testRow := range rows {
 		t.Run(testRow.name, func(t *testing.T) {
@@ -272,6 +287,19 @@ func TestExpireCreatedPartitions(t *testing.T) {
 			maps.Copy(holders, testRow.liveHolders)
 			patches := gomonkey.ApplyFunc(blkid.GetDeviceHolders, func(name string, _ bool) []string { return holders[name] })
 			t.Cleanup(patches.Reset)
+			liveMembers := make(map[string]string, len(devices))
+			for _, device := range devices {
+				if slices.Contains(device.Holders, testMDName) {
+					liveMembers[device.Name] = mdraid.MemberStateInSync
+				}
+			}
+			maps.Copy(liveMembers, testRow.liveMembers)
+			maps.DeleteFunc(liveMembers, func(_ string, state string) bool { return state == "" })
+			patches.ApplyFunc(blkid.MDDeviceMembersFromDir, func(mdDir string) (map[string]string, map[string]int) {
+				require.Equal(t, filepath.Join(blkid.SysfsClassPath, testMDName, "md"), mdDir)
+
+				return liveMembers, map[string]int{}
+			})
 			patches.ApplyMethod(reflect.TypeFor[*blkid.DeviceInfo](), "ExamineMDSuperblock",
 				func(device *blkid.DeviceInfo, _ context.Context) (blkid.MDSuperblock, error) {
 					if slices.Contains(testRow.examineErr, device.Name) {

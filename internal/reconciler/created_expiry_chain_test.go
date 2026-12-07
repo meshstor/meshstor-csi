@@ -50,6 +50,7 @@ func TestCreatedExpiry_OpensTheDeficitForAFreeNode(t *testing.T) {
 	rec := recordRequestWrites(t, k8sClient, testNodeC, testNodeD)
 	patches := gomonkey.ApplyFunc(blkid.GetDeviceHolders, func(_ string, _ bool) []string { return nil })
 	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(blkid.MDDeviceMembersFromDir, func(string) (map[string]string, map[string]int) { return map[string]string{}, map[string]int{} })
 	patches.ApplyMethod(reflect.TypeFor[*blkid.DeviceInfo](), "ExamineMDSuperblock",
 		func(_ *blkid.DeviceInfo, _ context.Context) (blkid.MDSuperblock, error) {
 			return blkid.MDSuperblock{Events: blkid.EventsNone}, nil

@@ -5,6 +5,8 @@ package volume
 
 import (
 	"context"
+	"maps"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -55,6 +57,23 @@ func ExpireCreatedPartitions(
 	devices, err := devicecache.GetDevices(ctx)
 	if err != nil {
 		return err
+	}
+	// The scan predates the lock: a member that joined or left since leaves it stale, so wait for the next call.
+	var scanMembers []string
+	for _, device := range devices {
+		if slices.Contains(device.Holders, mdDevice.Name) {
+			scanMembers = append(scanMembers, device.Name)
+		}
+	}
+	slices.Sort(scanMembers)
+	liveMembers, _ := blkid.MDDeviceMembersFromDir(filepath.Join(blkid.SysfsClassPath, mdDevice.Name, blkid.MDSysfsSubdir(mdDevice.Name)))
+	maps.DeleteFunc(liveMembers, func(_ string, state string) bool { return state == blkid.MDMemberStateMissing })
+	liveNames := slices.Sorted(maps.Keys(liveMembers))
+	if !slices.Equal(scanMembers, liveNames) {
+		csilog.LogInfoS(ctx, "the md array's members changed since the scan; retiring nothing this call",
+			"mdDevice", mdDevice.Name, "scanMembers", scanMembers, "liveMembers", liveNames)
+
+		return nil
 	}
 	ownHeld := slices.ContainsFunc(devices, func(device blkid.DeviceInfo) bool {
 		return IsUnidentifiedLocalPartition(device) && slices.Contains(device.Holders, mdDevice.Name)
