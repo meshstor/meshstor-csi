@@ -422,3 +422,38 @@ func TestChokepointLeavesTheOtherSideOfASplitOutOfTheArgv(t *testing.T) {
 		t.Fatalf("argv = %v, want only the new owner's copy", record.argv)
 	}
 }
+
+// A restage after the new owner seated a copy into the old owner's slot: every
+// table reads that slot active again, and the old owner's local copy, Missing
+// since the new owner's md array started without it, still never reaches mdadm.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestChokepointLeavesACopyWhoseSlotWasReusedOutOfTheArgv(t *testing.T) {
+	uuidL := "77777701-1111-44a4-9b2a-07d927c803a7"
+	volumeCR := gateVolumeCR(1, 2)
+	volumeCR.Spec.ReplicaCount = 2
+	volumeCR.Status.Partitions[0].State = k8s.StateMissing
+	volumeCR.Status.Partitions[0].Slot = ptrInt(0)
+	volumeCR.Status.Partitions[1].Slot = ptrInt(1)
+	volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+		NodeID: "node-new", NVMEoFNamespaceID: 3, State: k8s.StateSynced,
+		PartitionUUID: uuidL, Column: ptrInt(1), Slot: ptrInt(0), Generation: ptr64(2),
+	})
+	record := patchChokepoint(t, volumeCR, nil, nil)
+	record.readings[uuidA] = *splitMember(42, 0, 2, "A.")
+	record.readings[uuidB] = *splitMember(21, 1, 2, "AA")
+	record.readings[uuidL] = *splitMember(21, 0, 2, "AA")
+	survivor := candidateWithUUID(uuidB)
+	survivor.Name = "nvme3n1"
+	seated := candidateWithUUID(uuidL)
+	seated.Name = "nvme2n1"
+
+	_, err := AssembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, "md", "internal",
+		[]blkid.DeviceInfo{candidateWithUUID(uuidA)}, []blkid.DeviceInfo{survivor, seated})
+	if err != nil {
+		t.Fatalf("assemble errored: %v", err)
+	}
+	if !slices.Equal(record.argv, []string{"/dev/nvme3n1", "/dev/nvme2n1"}) {
+		t.Fatalf("argv = %v, want only the new owner's copies", record.argv)
+	}
+}

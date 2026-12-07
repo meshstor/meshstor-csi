@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/samber/lo"
 
@@ -221,6 +222,26 @@ func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 			}
 			if len(witness.ArrayState) != witness.RaidDisks || slot >= len(witness.ArrayState) || witness.ArrayState[slot] != '.' {
 				vouched = true
+			}
+		}
+		// A Missing entry's copy was outside an owner's md array. Once another
+		// copy may hold its slot, a table that shows the slot active no longer
+		// names this copy, so nothing vouches for it. A copy last observed in
+		// place holds its recorded slot; any other with a partition may have
+		// been seated since the last observed snapshot, anywhere in its column.
+		entry, known := entryByUUID[candidate.PartitionUUID]
+		if !known || entry.State == k8s.StateMissing {
+			for _, other := range volumeCR.Status.Partitions {
+				if other.PartitionUUID == candidate.PartitionUUID || other.State == k8s.StateDeleting || other.State == k8s.StateRequested {
+					continue
+				}
+				inPlace := slices.Contains([]string{k8s.StateSyncing, k8s.StateSynced, k8s.StateWantReplacement, k8s.StateReplacing}, other.State)
+				if (inPlace && other.Slot != nil && *other.Slot != slot) || (!inPlace && other.Column != nil && *other.Column != columns[idx]) {
+					continue
+				}
+				vouched = false
+				csilog.LogWarningS(ctx, "gate: another copy may hold this copy's slot; a table that shows the slot active does not vouch for it",
+					"partitionUUID", candidate.PartitionUUID, "slot", slot, "slotHolder", other.PartitionUUID, "slotHolderState", other.State)
 			}
 		}
 		if vouched || len(witnesses) == 0 {

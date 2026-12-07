@@ -614,6 +614,8 @@ type splitCopy struct {
 	superblock *blkid.MDSuperblock
 	mdUUID     string
 	absent     bool
+	state      string // the entry's state; "": Synced
+	slot       *int   // the entry's recorded slot; nil: never observed positioned
 }
 
 // splitMember is the reading of a data-bearing copy in raid slot `slot`.
@@ -640,6 +642,15 @@ func splitGate(t *testing.T, replicaCount, stripeWidth int, copies []splitCopy) 
 				NodeID: "node-" + fixtureCopy.uuid, NVMEoFNamespaceID: uint32(idx + 1), State: k8s.StateSynced, //nolint:gosec // a handful of fixture copies
 				PartitionUUID: fixtureCopy.uuid, Column: ptrInt(fixtureCopy.column), Generation: ptr64(fixtureCopy.generation),
 			})
+			entry := &volumeCR.Status.Partitions[len(volumeCR.Status.Partitions)-1]
+			entry.Slot = fixtureCopy.slot
+			if fixtureCopy.state != "" {
+				entry.State = fixtureCopy.state
+			}
+			// An entry never observed positioned records no column either.
+			if fixtureCopy.column < 1 {
+				entry.Column = nil
+			}
 		}
 		if fixtureCopy.superblock != nil {
 			readings[fixtureCopy.uuid] = *fixtureCopy.superblock
@@ -670,11 +681,21 @@ func splitGate(t *testing.T, replicaCount, stripeWidth int, copies []splitCopy) 
 // that copy's slot missing while it shows the other's active, so its table
 // was written earlier and does not vouch for A.
 //
+// A reused slot: once the new owner seats a copy L into A's slot, every table
+// shows that slot active again. A's entry is Missing since the new owner's md
+// array started without it, so "active" there vouches for A only while no
+// other entry may hold the slot: one observed in place at it, or one that is
+// not in place by the msvol and may have been seated since the last snapshot.
+//
 //nolint:paralleltest,funlen,maintidx // gomonkey rewrites process-global symbols; one table of shapes
 func TestGateLeavesTheOldSideOfASplitOut(t *testing.T) {
 	foreignMDUUID := "99999901-6223-44a4-9b2a-07d927c803a7"
 	rebuilding := splitMember(42, 0, 2, "A.")
 	rebuilding.RecoveryOffset = true
+	seatedL := splitMember(6, 0, 2, "AA")
+	seatedL.RecoveryOffset = true
+	repinnedC := splitMember(38, 0, 3, "AA.")
+	repinnedC.RecoveryOffset = true
 	tests := []struct {
 		name         string
 		replicaCount int
@@ -1006,6 +1027,192 @@ func TestGateLeavesTheOldSideOfASplitOut(t *testing.T) {
 				{uuid: "B2", generation: 2, column: 2, superblock: splitMember(8, 3, 2, "AAAA")},
 			},
 			wantArgv: []string{"A1", "A2", "B1", "B2"},
+		},
+		{
+			name: "reused slot rc2: the copy seated into A's slot does not vouch for A", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(42, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(21, 1, 2, "AA")},
+				{uuid: "L", generation: 2, column: 1, slot: ptrInt(0), superblock: splitMember(21, 0, 2, "AA")},
+			},
+			wantArgv: []string{"B", "L"},
+		},
+		{
+			name: "reused slot: L still rebuilds", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(43, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(6, 1, 2, "AA")},
+				{uuid: "L", generation: 0, column: 1, state: k8s.StateSyncing, slot: ptrInt(0), superblock: seatedL},
+			},
+			wantArgv: []string{"B", "L"},
+		},
+		{
+			name: "reused slot: L was seated and never observed, so its entry records no slot", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(43, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(6, 1, 2, "AA")},
+				{uuid: "L", generation: 0, state: k8s.StateCreated, superblock: seatedL},
+			},
+			wantArgv: []string{"B", "L"},
+		},
+		{
+			name: "reused slot rc3", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(38, 1, 3, "AAA")},
+				{uuid: "C", generation: 2, column: 1, slot: ptrInt(2), superblock: splitMember(38, 2, 3, "AAA")},
+				{uuid: "L", generation: 2, column: 1, slot: ptrInt(0), superblock: splitMember(38, 0, 3, "AAA")},
+			},
+			wantArgv: []string{"B", "C", "L"},
+		},
+		{
+			name: "reused slot: L then ran alone below the ceiling and B still vouches for L", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(42, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(21, 1, 2, "AA")},
+				{uuid: "L", generation: 1, column: 1, slot: ptrInt(0), superblock: splitMember(25, 0, 2, "A.")},
+			},
+			wantArgv: []string{"B", "L"},
+		},
+		{
+			name: "reused slot raid10: one column refilled, the other not yet", replicaCount: 2, stripeWidth: 2,
+			copies: []splitCopy{
+				{uuid: "A1", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(44, 0, 2, "A.A.")},
+				{uuid: "A2", generation: 1, column: 2, state: k8s.StateMissing, slot: ptrInt(2), superblock: splitMember(44, 2, 2, "A.A.")},
+				{uuid: "B1", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(28, 1, 2, "AA.A")},
+				{uuid: "B2", generation: 2, column: 2, slot: ptrInt(3), superblock: splitMember(28, 3, 2, "AA.A")},
+				{uuid: "N1", generation: 2, column: 1, slot: ptrInt(0), superblock: splitMember(28, 0, 2, "AA.A")},
+			},
+			wantArgv: []string{"B1", "B2", "N1"},
+		},
+		{
+			name: "reused slot: an entry-less A", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: noEntry, superblock: splitMember(42, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(21, 1, 2, "AA")},
+				{uuid: "L", generation: 2, column: 1, slot: ptrInt(0), superblock: splitMember(21, 0, 2, "AA")},
+			},
+			wantArgv: []string{"B", "L"},
+		},
+		{
+			name: "A is Missing and no other entry records its slot: the vouch counts", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(8, 1, 3, "AAA")},
+				{uuid: "C", generation: 2, column: 1, slot: ptrInt(2), superblock: splitMember(8, 2, 3, "AAA")},
+			},
+			wantArgv: []string{"A", "B", "C"},
+		},
+		{
+			name: "raid10: a slot recorded in the other column is not A1's", replicaCount: 2, stripeWidth: 2,
+			copies: []splitCopy{
+				{uuid: "A1", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(44, 0, 2, "A.AA")},
+				{uuid: "A2", generation: 2, column: 2, slot: ptrInt(2), superblock: splitMember(8, 2, 2, "AAAA")},
+				{uuid: "B1", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(8, 1, 2, "AAAA")},
+				{uuid: "B2", generation: 2, column: 2, slot: ptrInt(3), superblock: splitMember(8, 3, 2, "AAAA")},
+			},
+			wantArgv: []string{"A1", "A2", "B1", "B2"},
+		},
+		{
+			name: "an entry that is Deleting or Requested holds no slot", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(42, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(21, 1, 2, "AA")},
+				{uuid: "D", generation: 0, column: 1, state: k8s.StateDeleting, slot: ptrInt(0), absent: true},
+				{uuid: "Q", generation: 0, state: k8s.StateRequested, absent: true},
+			},
+			wantArgv: []string{"A", "B"},
+		},
+		{
+			name: "reused slot: L reads Syncing and no snapshot recorded its slot yet", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(43, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(6, 1, 2, "AA")},
+				{uuid: "L", generation: 0, state: k8s.StateSyncing, superblock: seatedL},
+			},
+			wantArgv: []string{"B", "L"},
+		},
+		{
+			name: "reused slot: L was never observed, then ran alone: it is not Missing, so B still vouches for it", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(42, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(21, 1, 2, "AA")},
+				{uuid: "L", generation: 0, state: k8s.StateCreated, superblock: splitMember(25, 0, 2, "A.")},
+			},
+			wantArgv: []string{"B", "L"},
+		},
+		{
+			name: "reused slot: L was seated while its entry still reads Creating", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(43, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(6, 1, 2, "AA")},
+				{uuid: "L", generation: 0, state: k8s.StateCreating, superblock: seatedL},
+			},
+			wantArgv: []string{"B", "L"},
+		},
+		{
+			name: "reused slot: a returning copy pinned into A's slot still reads Missing at its old slot", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(38, 1, 3, "AA.")},
+				{uuid: "C", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(2), superblock: repinnedC},
+			},
+			wantArgv: []string{"B", "C"},
+		},
+		{
+			name: "reused slot: a failed copy pinned into A's slot still reads Faulty at its old slot", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(38, 1, 3, "AA.")},
+				{uuid: "C", generation: 1, column: 1, state: k8s.StateFaulty, slot: ptrInt(2), superblock: repinnedC},
+			},
+			wantArgv: []string{"B", "C"},
+		},
+		{
+			name: "reused slot: an idle spare md may have activated still reads Spare at its old slot", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(38, 1, 3, "AA.")},
+				{uuid: "C", generation: 1, column: 1, state: k8s.StateIdleSpare, slot: ptrInt(2), superblock: repinnedC},
+			},
+			wantArgv: []string{"B", "C"},
+		},
+		{
+			name: "a copy being replaced that is recorded at another slot holds none of A's", replicaCount: 3, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(44, 0, 3, "A..")},
+				{uuid: "B", generation: 2, column: 1, state: k8s.StateWantReplacement, slot: ptrInt(1), superblock: splitMember(8, 1, 3, "AAA")},
+				{uuid: "C", generation: 2, column: 1, state: k8s.StateReplacing, slot: ptrInt(2), superblock: splitMember(8, 2, 3, "AAA")},
+			},
+			wantArgv: []string{"A", "B", "C"},
+		},
+		{
+			name: "raid10: a Missing copy of the other column holds none of A1's slots", replicaCount: 2, stripeWidth: 2,
+			copies: []splitCopy{
+				{uuid: "A1", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(44, 0, 2, "A.A.")},
+				{uuid: "A2", generation: 1, column: 2, state: k8s.StateMissing, slot: ptrInt(2), superblock: splitMember(44, 2, 2, "A.A.")},
+				{uuid: "B1", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(8, 1, 2, "AAAA")},
+				{uuid: "B2", generation: 2, column: 2, slot: ptrInt(3), superblock: splitMember(8, 3, 2, "AAAA")},
+			},
+			wantArgv: []string{"A1", "A2", "B1", "B2"},
+		},
+		{
+			name: "reused slot: a table that cannot be judged does not vouch either", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateMissing, slot: ptrInt(0), superblock: splitMember(42, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: &blkid.MDSuperblock{Events: 21, Role: "Active device 1", ArrayState: ".", RaidDisks: 2, Copies: 2}},
+				{uuid: "L", generation: 2, column: 1, slot: ptrInt(0), superblock: splitMember(21, 0, 2, "AA")},
+			},
+			wantArgv: []string{"B", "L"},
+		},
+		{
+			name: "A marked for replacement is not Missing: the gate keeps the vouch", replicaCount: 2, stripeWidth: 1,
+			copies: []splitCopy{
+				{uuid: "A", generation: 1, column: 1, state: k8s.StateWantReplacement, slot: ptrInt(0), superblock: splitMember(42, 0, 2, "A.")},
+				{uuid: "B", generation: 2, column: 1, slot: ptrInt(1), superblock: splitMember(21, 1, 2, "AA")},
+				{uuid: "L", generation: 2, column: 1, slot: ptrInt(0), superblock: splitMember(21, 0, 2, "AA")},
+			},
+			wantArgv: []string{"A", "B", "L"},
 		},
 	}
 	for _, tt := range tests {
