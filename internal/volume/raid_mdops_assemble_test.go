@@ -8,6 +8,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -324,5 +325,50 @@ func TestAssembleMDDevice_MarksAbsentReplacedPartitionsMissing(t *testing.T) {
 				t.Errorf("rescanned %d times, want %d", scans, tt.wantScans)
 			}
 		})
+	}
+}
+
+// md with a bad-block log fails single blocks of a member and still calls it
+// in sync, so the driver's partitions carry none. One that does, handed to
+// mdadm, fails the assembly, named, before mdadm runs.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAssembleMDDevice_BadBlockLogFailsTheAssembly(t *testing.T) {
+	withLog := inSyncMember()
+	withLog.Role, withLog.BadBlockLog = "Active device 1", true
+	assembledPaths := assembleSuperblocks(t, map[string]blkid.MDSuperblock{"nvme0n1p1": inSyncMember(), "nvme1c0n1p1": withLog})
+
+	localPartitions := []blkid.DeviceInfo{{Name: "nvme0n1p1", MDUUID: testAssembleMDUUID}}
+	nonEmptyPartitions := []blkid.DeviceInfo{{Name: "nvme1c0n1p1", MDUUID: testAssembleMDUUID}}
+	_, err := volume.AssembleMDDevice(context.Background(), &k8s.Client{}, "ms-01-03", "vol", "md", "internal", localPartitions, nonEmptyPartitions)
+	if !errors.Is(err, volume.ErrBadBlockLog) || !strings.Contains(err.Error(), "nvme1c0n1p1") {
+		t.Errorf("AssembleMDDevice() error = %v, want ErrBadBlockLog naming nvme1c0n1p1", err)
+	}
+	if len(*assembledPaths) != 0 {
+		t.Errorf("mdadm --assemble was handed %v, want no call", *assembledPaths)
+	}
+}
+
+// Only a partition that goes to mdadm is checked for a log: a spare-role one
+// and the destination of an interrupted replacement carry a log and the
+// assembly goes on without them.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAssembleMDDevice_LeftOutPartitionWithALogDoesNotFail(t *testing.T) {
+	spareWithLog := blkid.MDSuperblock{Events: 42, Role: "spare", RaidDisks: 2, Copies: 2, BadBlockLog: true}
+	replacementWithLog := incompleteReplacement()
+	replacementWithLog.BadBlockLog = true
+	assembledPaths := assembleSuperblocks(t, map[string]blkid.MDSuperblock{
+		"nvme0n1p1": inSyncMember(), "nvme1c0n1p1": spareWithLog, "nvme2c0n1p1": replacementWithLog,
+	})
+
+	localPartitions := []blkid.DeviceInfo{{Name: "nvme0n1p1", MDUUID: testAssembleMDUUID}}
+	nonEmptyPartitions := []blkid.DeviceInfo{{Name: "nvme1c0n1p1", MDUUID: testAssembleMDUUID}, {Name: "nvme2c0n1p1", MDUUID: testAssembleMDUUID}}
+	_, err := volume.AssembleMDDevice(context.Background(), &k8s.Client{}, "ms-01-03", "vol", "md", "internal", localPartitions, nonEmptyPartitions)
+	if err != nil {
+		t.Fatalf("AssembleMDDevice() returned error: %v", err)
+	}
+	if !slices.Equal(*assembledPaths, []string{"/dev/nvme0n1p1"}) {
+		t.Errorf("mdadm --assemble was handed %v, want only /dev/nvme0n1p1", *assembledPaths)
 	}
 }

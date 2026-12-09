@@ -1063,6 +1063,11 @@ func AssembleMDDevice(
 
 			continue
 		}
+		// md with a bad-block log fails single blocks of a member and keeps it
+		// in sync; the driver's members carry none.
+		if superblock.BadBlockLog {
+			return "", fmt.Errorf("%w: %s", ErrBadBlockLog, nvmeof.NicePartitionName(*partition, localNodeID))
+		}
 		handedEvents = max(handedEvents, superblock.Events)
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 		allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(*partition, localNodeID))
