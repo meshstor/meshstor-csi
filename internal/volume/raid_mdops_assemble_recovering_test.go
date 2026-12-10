@@ -5,7 +5,6 @@ package volume_test
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"slices"
 	"testing"
@@ -100,6 +99,15 @@ func TestAssembleMDDevice_LeavesOutAPartitionStillBeingRebuilt(t *testing.T) {
 			},
 			wantPaths: []string{"/dev/nvme1c0n1p1"},
 		},
+		{
+			// md keeps writing the superblock of the partition being rebuilt
+			// while a stall on the complete one keeps the md array broken.
+			name: "raid1, the partition being rebuilt is two events ahead",
+			readings: map[string]blkid.MDSuperblock{
+				"nvme0n1p1": rebuilding("0", 44, 2, featureFirstRebuild), "nvme1c0n1p1": member("1", 42, 2),
+			},
+			wantPaths: []string{"/dev/nvme1c0n1p1"},
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -143,30 +151,6 @@ func TestAssembleMDDevice_StartsNothingFromOnlyAPartitionStillBeingRebuilt(t *te
 	}
 	if len(*assembledPaths) != 0 {
 		t.Errorf("mdadm --assemble was handed %v, want no call", *assembledPaths)
-	}
-}
-
-// mdadm starts no member two or more events behind the newest one it is
-// handed. Next to the partition being rebuilt, a complete partition that far
-// behind was refused, and the md array stayed down; left alone it would start
-// and could serve a stale copy. The left-out partition's events counter keeps
-// that vote: the assembly is refused.
-//
-//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestAssembleMDDevice_RefusesWhenTheLeftOutPartitionIsTwoEventsAhead(t *testing.T) {
-	assembledPaths := assembleSuperblocks(t, map[string]blkid.MDSuperblock{
-		"nvme0n1p1":   rebuilding("0", 44, 2, featureFirstRebuild),
-		"nvme1c0n1p1": member("1", 42, 2),
-	})
-
-	localPartitions := []blkid.DeviceInfo{{Name: "nvme0n1p1", MDUUID: testAssembleMDUUID}}
-	nonEmptyPartitions := []blkid.DeviceInfo{{Name: "nvme1c0n1p1", MDUUID: testAssembleMDUUID}}
-	_, err := volume.AssembleMDDevice(context.Background(), &k8s.Client{}, "ms-01-03", "vol", "md", "internal", localPartitions, nonEmptyPartitions)
-	if !errors.Is(err, volume.ErrFreshnessFenced) {
-		t.Errorf("AssembleMDDevice() error = %v, want ErrFreshnessFenced", err)
-	}
-	if len(*assembledPaths) != 0 {
-		t.Errorf("mdadm --assemble was handed %v, want no call: the complete partition is two events behind the one left out", *assembledPaths)
 	}
 }
 

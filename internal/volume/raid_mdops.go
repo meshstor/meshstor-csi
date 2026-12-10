@@ -1027,7 +1027,6 @@ func AssembleMDDevice(
 		}
 	}
 
-	handedEvents, leftOutEvents := 0, 0
 	allPartitionPaths := make([]string, 0, len(eligible))
 	allPartitionUUIDs := make([]string, 0, len(eligible))
 	for idx := range eligible {
@@ -1057,7 +1056,6 @@ func AssembleMDDevice(
 		// takes it as the source in the lower slot and overwrites the complete
 		// one. The add after the assembly wipes or re-adds it.
 		if superblock.RecoveryOffset {
-			leftOutEvents = max(leftOutEvents, superblock.Events)
 			csilog.LogWarningS(ctx, "skipping assembly of a partition whose rebuild did not finish; it returns through the add",
 				"partition", nvmeof.NicePartitionName(*partition, localNodeID), "events", superblock.Events)
 
@@ -1068,19 +1066,12 @@ func AssembleMDDevice(
 		if superblock.BadBlockLog {
 			return "", fmt.Errorf("%w: %s", ErrBadBlockLog, nvmeof.NicePartitionName(*partition, localNodeID))
 		}
-		handedEvents = max(handedEvents, superblock.Events)
 		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
 		allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(*partition, localNodeID))
 	}
 	if len(allPartitionPaths) == 0 {
 		return "", fmt.Errorf("%w: no partitions to assemble", volumeid.ErrInvalidVolumeID)
 	}
-	// mdadm starts no member two events behind the newest one it is handed. The
-	// left-out partition keeps that vote, so a stale copy does not start alone.
-	if leftOutEvents > handedEvents+1 {
-		return "", fmt.Errorf("%w: a partition still being rebuilt is at events %d, the newest complete one at %d", ErrFreshnessFenced, leftOutEvents, handedEvents)
-	}
-
 	// Hold mdNameMutex across allocate+assemble for the same reason as
 	// CreateMDDevice: the allocated name is not reserved until mdadm registers
 	// the array in /sys/block.
