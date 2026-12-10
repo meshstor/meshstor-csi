@@ -37,6 +37,7 @@ const (
 type assembleCall struct {
 	mdDeviceName string
 	paths        []string
+	force        bool
 }
 
 // rankedFixture is what the ranked assembly tests read back: the CR each
@@ -63,8 +64,8 @@ func patchRankedAssembly(t *testing.T, volumeCR *meshstorv1.MeshStorVolume, read
 
 		return fmt.Sprintf("md%d", mdDeviceNumber)
 	})
-	patches.ApplyFunc(mdraid.Assemble, func(_ context.Context, mdDeviceName string, partitionPaths []string) error {
-		fixture.calls = append(fixture.calls, assembleCall{mdDeviceName: mdDeviceName, paths: slices.Clone(partitionPaths)})
+	patches.ApplyFunc(mdraid.Assemble, func(_ context.Context, mdDeviceName string, partitionPaths []string, force bool) error {
+		fixture.calls = append(fixture.calls, assembleCall{mdDeviceName: mdDeviceName, paths: slices.Clone(partitionPaths), force: force})
 
 		return nil
 	})
@@ -158,7 +159,7 @@ func assembleFrom(candidates []blkid.DeviceInfo) (string, error) {
 func assertCalls(t *testing.T, got []assembleCall, want ...assembleCall) {
 	t.Helper()
 	if !slices.EqualFunc(got, want, func(gotCall, wantCall assembleCall) bool {
-		return gotCall.mdDeviceName == wantCall.mdDeviceName && slices.Equal(gotCall.paths, wantCall.paths)
+		return gotCall.mdDeviceName == wantCall.mdDeviceName && gotCall.force == wantCall.force && slices.Equal(gotCall.paths, wantCall.paths)
 	}) {
 		t.Fatalf("mdadm --assemble calls = %+v, want %+v", got, want)
 	}

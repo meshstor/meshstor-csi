@@ -160,7 +160,7 @@ func TestAssembleMDDevice_ConcurrentCallsGetUniqueNames(t *testing.T) {
 		return blkid.MDSuperblock{Events: 42, Role: "Active device 0"}, nil
 	})
 	patches.ApplyFunc(mdraid.CalculateNextDeviceName, nextNameFromRegistry(&regMu, materialized))
-	patches.ApplyFunc(mdraid.Assemble, func(_ context.Context, deviceName string, _ []string) error {
+	patches.ApplyFunc(mdraid.Assemble, func(_ context.Context, deviceName string, _ []string, _ bool) error {
 		time.Sleep(50 * time.Millisecond)
 		regMu.Lock()
 		materialized[deviceName] = true

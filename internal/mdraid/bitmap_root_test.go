@@ -266,14 +266,14 @@ func TestRootAddMember_ReAddCopiesWhatOnlyTheReturningMemberWrote(t *testing.T) 
 
 				// The old owner runs on alone; B's and C's superblocks stay as they
 				// were, so the two assemble together afterwards.
-				err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA})
+				err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA}, false)
 				if err != nil {
 					t.Fatalf("assemble the old owner's md array: %v", err)
 				}
 				writeBlock(t, mdDevicePath, 200<<20, "OLDPOD")
 				stopSubsysArray(mdDeviceName)
 
-				err = mdraid.Assemble(ctx, mdDeviceName, []string{memberB, memberC})
+				err = mdraid.Assemble(ctx, mdDeviceName, []string{memberB, memberC}, false)
 				if err != nil {
 					t.Fatalf("assemble the new owner's md array: %v", err)
 				}
@@ -386,7 +386,7 @@ func TestRootAddMember_ReAddCopiesWhatOnlyTheReturningMembersWroteRaid10(t *test
 			stopSubsysArray(mdDeviceName)
 
 			// A0+A1 run on alone; B0's and B1's superblocks stay as they were.
-			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA0, memberA1})
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA0, memberA1}, false)
 			if err != nil {
 				t.Fatalf("assemble the old owner's md array: %v", err)
 			}
@@ -394,7 +394,7 @@ func TestRootAddMember_ReAddCopiesWhatOnlyTheReturningMembersWroteRaid10(t *test
 			writeBlock(t, mdDevicePath, 100<<20+64<<10, "OLDPODC2")
 			stopSubsysArray(mdDeviceName)
 
-			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberB0, memberB1})
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberB0, memberB1}, false)
 			if err != nil {
 				t.Fatalf("assemble the new owner's md array: %v", err)
 			}
@@ -449,13 +449,13 @@ func TestRootAddMember_ReAddWaitsForARunningRebuild(t *testing.T) {
 			stopSubsysArray(mdDeviceName)
 
 			// A runs on alone and dirties bitmap chunk 1; B and C then run without A.
-			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA})
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA}, false)
 			if err != nil {
 				t.Fatalf("assemble the old owner's md array: %v", err)
 			}
 			writeBlock(t, mdDevicePath, 200<<20, "OLDPOD")
 			stopSubsysArray(mdDeviceName)
-			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberB, memberC})
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberB, memberC}, false)
 			if err != nil {
 				t.Fatalf("assemble the new owner's md array: %v", err)
 			}
@@ -553,13 +553,13 @@ func TestRootAddMember_ReAddDuringAStartUpResync(t *testing.T) {
 
 			// A runs on alone and dirties chunk 1; B and C then run without A,
 			// dirty chunk 0 and stop cleanly with more events than A.
-			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA})
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberA}, false)
 			if err != nil {
 				t.Fatalf("assemble the old owner's md array: %v", err)
 			}
 			writeBlock(t, mdDevicePath, 200<<20, "OLDPOD")
 			stopSubsysArray(mdDeviceName)
-			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberB, memberC})
+			err = mdraid.Assemble(ctx, mdDeviceName, []string{memberB, memberC}, false)
 			if err != nil {
 				t.Fatalf("assemble the new owner's md array: %v", err)
 			}

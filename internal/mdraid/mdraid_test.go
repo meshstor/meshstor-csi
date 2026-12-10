@@ -204,3 +204,18 @@ func TestAddMemberAndReplaceMemberRefuseAnMDArrayThatIsNotProven(t *testing.T) {
 		t.Errorf("asked %v, want %v", asked, want)
 	}
 }
+
+func TestBuildAssembleArgs_Force(t *testing.T) {
+	t.Parallel()
+
+	plain := []string{"mdadm", "--subsys=ms", "--verbose", "--assemble", "--run", "/dev/ms0", "/dev/nvme1n1p1", "/dev/nvme2n1p1"}
+	forced := []string{"mdadm", "--subsys=ms", "--verbose", "--assemble", "--run", "--force", "/dev/ms0", "/dev/nvme1n1p1", "/dev/nvme2n1p1"}
+	partitions := []string{"/dev/nvme1n1p1", "/dev/nvme2n1p1"}
+
+	if got := buildAssembleArgs("ms0", partitions, false); !slices.Equal(got, plain) {
+		t.Fatalf("plain = %v, want %v", got, plain)
+	}
+	if got := buildAssembleArgs("ms0", partitions, true); !slices.Equal(got, forced) {
+		t.Fatalf("forced = %v, want %v", got, forced)
+	}
+}

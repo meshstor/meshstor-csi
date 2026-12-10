@@ -59,7 +59,7 @@ func patchChokepoint(t *testing.T, volumeCR *meshstorv1.MeshStorVolume, liveDevi
 	patches.ApplyFunc(devicecache.GetDevices,
 		func(_ context.Context) ([]blkid.DeviceInfo, error) { return liveDevices, nil })
 	patches.ApplyFunc(mdraid.Assemble,
-		func(_ context.Context, _ string, paths []string) error {
+		func(_ context.Context, _ string, paths []string, _ bool) error {
 			record.assembled = true
 			record.argv = slices.Clone(paths) // the caller's backing array may live on its stack
 

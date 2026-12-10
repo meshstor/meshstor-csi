@@ -181,14 +181,12 @@ func buildCreateArgs(deviceName, uuid string, replicaCount, stripeWidth int, sub
 }
 
 // Assemble runs `mdadm --assemble --run` to reassemble an existing RAID device
-// from the given partitions.
-func Assemble(ctx context.Context, deviceName string, partitionPaths []string) error {
-	mdDevicePath := filepath.Join("/dev", deviceName)
-	commandArgs := make([]string, 0, 5+1+len(partitionPaths)) //nolint:mnd // mdadm CLI arguments plus device plus partitions
-	commandArgs = append(commandArgs, "mdadm", "--subsys="+subsysFromDeviceName(deviceName), "--verbose", "--assemble", "--run")
-	commandArgs = append(commandArgs, mdDevicePath)
-	commandArgs = append(commandArgs, partitionPaths...)
-
+// from the given partitions. force adds `--force`, for the one raid10 start
+// that the plain run refuses.
+//
+//nolint:revive // yes, force is control flag
+func Assemble(ctx context.Context, deviceName string, partitionPaths []string, force bool) error {
+	commandArgs := buildAssembleArgs(deviceName, partitionPaths, force)
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -197,6 +195,22 @@ func Assemble(ctx context.Context, deviceName string, partitionPaths []string) e
 	devicecache.Invalidate(ctx)
 
 	return nil
+}
+
+// buildAssembleArgs constructs the argv for `mdadm --assemble`; force puts
+// `--force` right after `--run`.
+//
+//nolint:revive // yes, force is control flag
+func buildAssembleArgs(deviceName string, partitionPaths []string, force bool) []string {
+	mdDevicePath := filepath.Join("/dev", deviceName)
+	commandArgs := make([]string, 0, 6+1+len(partitionPaths)) //nolint:mnd // mdadm CLI arguments plus device plus partitions
+	commandArgs = append(commandArgs, "mdadm", "--subsys="+subsysFromDeviceName(deviceName), "--verbose", "--assemble", "--run")
+	if force {
+		commandArgs = append(commandArgs, "--force")
+	}
+	commandArgs = append(commandArgs, mdDevicePath)
+
+	return append(commandArgs, partitionPaths...)
 }
 
 // Stop runs `mdadm --stop` to deactivate an MD device.

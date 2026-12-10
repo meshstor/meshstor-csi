@@ -92,7 +92,7 @@ func TestRootArbitration_ForkedSuperblocksHigherEventsWins(t *testing.T) {
 	_ = f.Close()
 	stopArray(mdDeviceName)
 
-	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopB})
+	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopB}, false)
 	if err == nil {
 		t.Cleanup(func() { stopArray(mdDeviceName) })
 		fB, errB := os.OpenFile("/dev/"+mdDeviceName, os.O_WRONLY, 0) //nolint:gosec // the test's own md array
@@ -104,7 +104,7 @@ func TestRootArbitration_ForkedSuperblocksHigherEventsWins(t *testing.T) {
 	}
 
 	// The arbitration: assemble with BOTH listed.
-	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopA, loopB})
+	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopA, loopB}, false)
 	t.Cleanup(func() { stopArray(mdDeviceName) })
 	examineA := mdadmExamine(t, loopA)
 	examineB := mdadmExamine(t, loopB)
@@ -192,7 +192,7 @@ func TestRootArbitration_InterruptedRecoveryCarriesRecoveryOffset(t *testing.T) 
 
 	// Form 2 — bitmap catch-up: reassemble, complete sync, fail+remove B,
 	// dirty A a little, --re-add B (bitmap catch-up), stop mid catch-up.
-	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopA, loopB})
+	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopA, loopB}, false)
 	if err != nil {
 		t.Fatalf("reassemble: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestRootArbitration_BadListedDeviceAbortsAssembly(t *testing.T) {
 	stopArray(mdDeviceName)
 	_ = exec.CommandContext(ctx, "mdadm", "--zero-superblock", loopB).Run() //nolint:gosec // test-only wipe of a loop device
 
-	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopA, loopB})
+	err = mdraid.Assemble(ctx, mdDeviceName, []string{loopA, loopB}, false)
 	t.Cleanup(func() { stopArray(mdDeviceName) })
 	if err == nil {
 		t.Fatalf("DESIGN DEPENDENCY BROKEN: assemble with a blank listed member succeeded — " +

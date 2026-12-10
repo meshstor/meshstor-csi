@@ -1077,7 +1077,7 @@ func AssembleMDDevice(
 	// the array in /sys/block.
 	mdNameMutex.Lock()
 	mdDeviceName := mdraid.CalculateNextDeviceName(chosenSubsystem)
-	err = mdraid.Assemble(ctx, mdDeviceName, allPartitionPaths)
+	err = mdraid.Assemble(ctx, mdDeviceName, allPartitionPaths, false)
 	mdNameMutex.Unlock()
 	if err != nil {
 		return "", err

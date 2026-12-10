@@ -58,7 +58,7 @@ func assembleSuperblocks(t *testing.T, readings map[string]blkid.MDSuperblock) *
 		})
 
 	var assembledPaths []string
-	patches.ApplyFunc(mdraid.Assemble, func(_ context.Context, _ string, partitionPaths []string) error {
+	patches.ApplyFunc(mdraid.Assemble, func(_ context.Context, _ string, partitionPaths []string, _ bool) error {
 		assembledPaths = append(assembledPaths, partitionPaths...)
 
 		return nil
