@@ -655,7 +655,7 @@ func (n *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 // target_path it provides. Per-pod readonly is applied here (the bind itself is
 // remounted read-only), not at Stage.
 //
-//nolint:funlen // self-heal block is documented; splitting hurts readability
+//nolint:funlen,gocognit,nestif // the self-heal block is one documented sequence; splitting hurts readability
 func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
 	wrappedErr := n.validateNodePublishVolumeRequest(req)
 	if wrappedErr != nil {
@@ -742,6 +742,32 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 			csilog.LogErrorS(ctx, healErr, "failed to re-assemble MD device for self-heal")
 			return nil, healErr
 		}
+		// As NodeStageVolume does after its assembly: this node's partitions the
+		// md array started without go back into it, and one whose copy md cut
+		// short is wiped for the join step. The revival takes a local partition
+		// whose superblock still names a slot only once all partitions are in sync.
+		volumeCR, getErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
+		if getErr != nil {
+			csilog.LogErrorS(ctx, getErr, "failed to read volume CR after the self-heal assembly")
+			return nil, status.Errorf(codes.Unavailable, "Failed to read volume CR after the self-heal assembly: %v", getErr)
+		}
+		localPartitions, findErr := volumeid.FindPartitionsByVolumeID(ctx, req.GetVolumeId())
+		if findErr != nil {
+			csilog.LogErrorS(ctx, findErr, "failed to find partitions by volume ID after the self-heal assembly")
+			return nil, status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", findErr)
+		}
+		localPartitions, _ = volume.FilterFreshLocalPartitions(ctx, localPartitions, volumeCR, n.nodeID)
+		// A partition that may hold writes the md array lacks is quarantined, not added.
+		localPartitions = lo.Reject(volume.WithoutCreating(localPartitions), func(partition blkid.DeviceInfo, _ int) bool {
+			return volume.HoldSplitBrainCopy(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, &partition)
+		})
+		mdDeviceUUID := volumeid.GetMDDeviceUUID(req.GetVolumeId())
+		addErr := volume.AddPartitionsToMDDevice(ctx, n.nodeID, mdDeviceUUID, mdDeviceName, volumeCR.Spec.ReplicaCount, localPartitions, nil)
+		if addErr != nil {
+			csilog.LogErrorS(ctx, addErr, "failed to add partitions to MD device after the self-heal assembly")
+			return nil, status.Errorf(codes.Unavailable, "Failed to add partitions to MD device: %v", addErr)
+		}
+		volume.WipeCutCopies(ctx, n.k8sClient, volumeCR, n.nodeID, mdDeviceName, mdDeviceUUID, localPartitions)
 		mkErr := os.MkdirAll(req.GetStagingTargetPath(), 0o750) //nolint:mnd // expected directory permission
 		if mkErr != nil {
 			csilog.LogErrorS(ctx, mkErr, "failed to create staging target path during self-heal")
