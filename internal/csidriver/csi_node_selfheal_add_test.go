@@ -132,10 +132,11 @@ func publishSelfHeal(t *testing.T) error {
 }
 
 // NodePublishVolume's self-heal assembles the md array without a local
-// partition md was still rebuilding, and no reconcile step returns a local
-// partition whose superblock names a slot. As in NodeStageVolume, the add and
-// the wipe of cut copies follow the assembly, before the mount, at every
-// replicaCount. A Deleting partition and one still being zeroed are not offered.
+// partition md was still rebuilding, and from replicaCount 2 no reconcile step
+// returns a local partition whose superblock names a slot. As in
+// NodeStageVolume, the add and the wipe of cut copies follow the assembly,
+// before the mount, at every replicaCount. A Deleting partition and one still
+// being zeroed are not offered.
 //
 //nolint:paralleltest // gomonkey patches process-global state
 func TestPublishSelfHeal_ReturnsLocalPartitionsAfterTheAssembly(t *testing.T) {
@@ -173,16 +174,20 @@ func TestPublishSelfHeal_SplitBrainPartitionIsNeitherAddedNorWiped(t *testing.T)
 	}
 }
 
+// A failed add does not fail the publish: a retry would stop and assemble the
+// md array again and meet the same refusal. Cut copies are still wiped for the
+// join step, and the md array is mounted without what the add did not take.
+//
 //nolint:paralleltest // gomonkey patches process-global state
-func TestPublishSelfHeal_AddErrorIsUnavailable(t *testing.T) {
+func TestPublishSelfHeal_AddErrorStillWipesAndMounts(t *testing.T) {
 	fixture := patchPublishSelfHeal(t, 2)
 	fixture.addErr = errHealAdd
 	err := publishSelfHeal(t)
-	if status.Code(err) != codes.Unavailable {
-		t.Fatalf("err = %v, want Unavailable", err)
+	if err != nil {
+		t.Fatalf("publish failed: %v", err)
 	}
-	if slices.Contains(fixture.steps, "wipe") || slices.Contains(fixture.steps, "mount") {
-		t.Fatalf("steps = %v, want neither a wipe nor a mount after a failed add", fixture.steps)
+	if !slices.Equal(fixture.steps, []string{"assemble", "add", "wipe", "mount"}) {
+		t.Fatalf("steps = %v, want assemble, add, wipe, mount", fixture.steps)
 	}
 }
 

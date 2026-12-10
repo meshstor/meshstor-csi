@@ -763,9 +763,10 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		})
 		mdDeviceUUID := volumeid.GetMDDeviceUUID(req.GetVolumeId())
 		addErr := volume.AddPartitionsToMDDevice(ctx, n.nodeID, mdDeviceUUID, mdDeviceName, volumeCR.Spec.ReplicaCount, localPartitions, nil)
+		// The md array serves without what the add did not take, and the join
+		// step pins a blank partition later: a retry would only restart it.
 		if addErr != nil {
-			csilog.LogErrorS(ctx, addErr, "failed to add partitions to MD device after the self-heal assembly")
-			return nil, status.Errorf(codes.Unavailable, "Failed to add partitions to MD device: %v", addErr)
+			csilog.LogWarningS(ctx, "self-heal add failed; mounting without the partitions it did not add", "mdDeviceName", mdDeviceName, "error", addErr.Error())
 		}
 		volume.WipeCutCopies(ctx, n.k8sClient, volumeCR, n.nodeID, mdDeviceName, mdDeviceUUID, localPartitions)
 		mkErr := os.MkdirAll(req.GetStagingTargetPath(), 0o750) //nolint:mnd // expected directory permission
