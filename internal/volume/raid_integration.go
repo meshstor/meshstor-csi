@@ -129,7 +129,7 @@ func ClassifyMDDevices(ctx context.Context, devices []blkid.DeviceInfo) (map[str
 // healthy MD devices or queues them for assembly. Returns a map of volume IDs
 // to partitions that need new MD device assembly.
 //
-//nolint:funlen // one routing decision per partition: no array, full array, stale start (reassemble or judge), re-add
+//nolint:funlen,gocognit // one routing decision per partition: no array, full array, stale start (reassemble or judge), re-add
 func IntegrateNonEmptyPartitions(
 	ctx context.Context,
 	k8sClient SplitBrainClient,
@@ -166,8 +166,14 @@ func IntegrateNonEmptyPartitions(
 		}
 		// A member with more events than the running array marks the array as a
 		// stale start (udev auto-assembly of the first member the kernel saw);
-		// neither mdadm nor the kernel compares events on a hot-add.
-		behind, err := runningArrayIsBehind(volCtx, &partition, mdDevice)
+		// neither mdadm nor the kernel compares events on a hot-add. A member md
+		// was still rebuilding holds no complete copy, and a stall on its column's
+		// complete member leaves it ahead: its lead marks nothing.
+		superblock, _ := partition.ExamineMDSuperblock(volCtx) // an error reads as EventsUnknown, judged below
+		behind := false
+		if !superblock.RecoveryOffset {
+			behind, err = runningArrayIsBehind(volCtx, &partition, mdDevice)
+		}
 		if err != nil {
 			csilog.LogErrorS(volCtx, err, "failed to compare events with the MD device; not adding",
 				"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))

@@ -100,6 +100,32 @@ func TestIntegrateNonEmptyPartitionsQueuesAFresherMemberForGatedReassembly(t *te
 	}
 }
 
+// A stall on the column's complete member leaves the member md was still
+// rebuilding ahead of the md array started from the complete one. It holds no
+// complete copy, so it is re-added (the re-add wipes a cut copy before its
+// pin), neither held out nor queued for a reassembly.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestIntegrateNonEmptyPartitionsReAddsARebuildingMemberAhead(t *testing.T) {
+	for _, featureMap := range []uint64{0x3, 0x83} { // first rebuild, cut catch-up
+		t.Run(fmt.Sprintf("feature map %#x", featureMap), func(t *testing.T) {
+			volumeCR := mirrorVolumeCR()
+			added := patchIntegration(t)
+			rebuilding := memberWithEvents(105)
+			rebuilding.RecoveryOffset, rebuilding.FeatureMap = true, featureMap
+			patchExamine(t, map[string]blkid.MDSuperblock{uuidA: memberWithEvents(100), uuidB: rebuilding})
+
+			assemble := integrateReconnectedRemote(&volumelock.Map{}, volumeCR)
+			if len(*added) != 1 || (*added)[0].PartitionUUID != uuidB {
+				t.Fatalf("added = %+v, want the remote partition being rebuilt", *added)
+			}
+			if len(assemble) != 0 {
+				t.Fatalf("assemble = %v, want nothing queued", assemble)
+			}
+		})
+	}
+}
+
 // Unreadable or unknown events on either side fail closed: no re-add, no
 // reassembly, the next tick retries. An unknown counter is a sentinel below
 // every real one, so the comparison must not treat it as "behind".
