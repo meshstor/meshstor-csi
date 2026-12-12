@@ -705,11 +705,15 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 	// Self-heal: pre-stage/publish-split, the old NodePublishVolume rebuilt
 	// the MD itself via FindOrAssembleMDDevice + MountMDDevice and the volume
-	// recovered without kubelet involvement. Kubelet does NOT re-call
-	// NodeStageVolume between pods unless NodeUnstageVolume fires first
-	// (which it doesn't under default RollingUpdate maxSurge=1), so the new
-	// thin-bind-mount Publish would otherwise livelock the recovery flow:
-	// every freshly-scheduled pod would inherit a dead MD via the bind-mount.
+	// recovered without kubelet involvement. Kubelet calls NodeStageVolume
+	// again only after NodeUnstageVolume, and it unstages only once no pod
+	// on the node wants the volume. A Deployment's ReplicaSet creates the
+	// new pod as soon as the old one is terminating, so the volume never
+	// leaves kubelet's wanted list and the new pod gets NodePublishVolume
+	// alone; a StatefulSet's new pod comes only after the old one is gone
+	// and is usually staged again. Without this the thin-bind-mount Publish
+	// would livelock the recovery flow: every freshly-scheduled pod would
+	// inherit a dead MD via the bind-mount.
 	//
 	// Two trigger conditions, both restoring pre-split semantics:
 	//   1. staging is not mounted — probe-driven cleanup tore it down.
@@ -718,11 +722,12 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	//      MD is the regression: the pod can't read or write, so kubelet
 	//      thinks Publish succeeded but the workload fails immediately.
 	//
-	// FindOrAssembleMDDevice's nested AssembleMDDevice tears down any pre-
-	// existing MD (UnmountMDDevice walks every mount of the device including
-	// per-pod bind targets) before re-creating from the reconnected
-	// partitions, so the previously-attached pods see EIO, kubelet fails
-	// them, and only the new pod's bind-mount targets the healthy MD.
+	// ReassembleMDDevice stops any md array of the volume first
+	// (StopMDDevicesForVolume's UnmountMDDevice walks every mount of the
+	// device including per-pod bind targets) before assembling from the
+	// reconnected partitions, so the previously-attached pods see EIO,
+	// kubelet fails them, and only the new pod's bind-mount targets the
+	// healthy MD.
 	stagingDevice, err := volume.IsMountedTargetPath(req.GetStagingTargetPath())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to inspect staging target path")
