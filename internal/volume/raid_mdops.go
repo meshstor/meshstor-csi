@@ -1027,8 +1027,8 @@ func AssembleMDDevice(
 		}
 	}
 
-	allPartitionPaths := make([]string, 0, len(eligible))
-	allPartitionUUIDs := make([]string, 0, len(eligible))
+	assembled := make([]blkid.DeviceInfo, 0, len(eligible))
+	superblocks := make([]blkid.MDSuperblock, 0, len(eligible))
 	for idx := range eligible {
 		partition := &eligible[idx] // by pointer: the gate memoized its reading on the element
 		if partition.MDUUID != "" && !volumeid.IsMDUUIDMatch(partition.MDUUID, mdDeviceUUID) {
@@ -1066,23 +1066,43 @@ func AssembleMDDevice(
 		if superblock.BadBlockLog {
 			return "", fmt.Errorf("%w: %s", ErrBadBlockLog, nvmeof.NicePartitionName(*partition, localNodeID))
 		}
-		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", partition.Name))
-		allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(*partition, localNodeID))
+		assembled = append(assembled, *partition)
+		superblocks = append(superblocks, superblock)
 	}
-	if len(allPartitionPaths) == 0 {
+	if len(assembled) == 0 {
 		return "", fmt.Errorf("%w: no partitions to assemble", volumeid.ErrInvalidVolumeID)
+	}
+	// md does not start a raid10 whose columns stopped two or more events apart,
+	// though the last partition of the older column holds all its writes. Such a
+	// start gets --force, from partitions proven to hold them, or stays refused.
+	force, notForced := false, "the volume is not a formatted raid10"
+	if formatted && volumeCR.Spec.StripeWidth > 1 {
+		assembled, force, notForced = assemblyPartitions(ctx, volumeCR, assembled, superblocks)
+	}
+	allPartitionPaths := make([]string, 0, len(assembled))
+	allPartitionUUIDs := make([]string, 0, len(assembled))
+	for idx := range assembled {
+		allPartitionPaths = append(allPartitionPaths, filepath.Join("/dev", assembled[idx].Name))
+		allPartitionUUIDs = append(allPartitionUUIDs, nvmeof.NicePartitionName(assembled[idx], localNodeID))
+	}
+	if force {
+		csilog.LogWarningS(ctx, "a column stopped two or more events before the newest superblock; starting the md array with --force", "partitions", allPartitionUUIDs)
 	}
 	// Hold mdNameMutex across allocate+assemble for the same reason as
 	// CreateMDDevice: the allocated name is not reserved until mdadm registers
 	// the array in /sys/block.
 	mdNameMutex.Lock()
 	mdDeviceName := mdraid.CalculateNextDeviceName(chosenSubsystem)
-	err = mdraid.Assemble(ctx, mdDeviceName, allPartitionPaths, false)
+	err = mdraid.Assemble(ctx, mdDeviceName, allPartitionPaths, force)
 	mdNameMutex.Unlock()
 	if err != nil {
+		if !force {
+			csilog.LogWarningS(ctx, "the md array did not start, and --force was not tried", "partitions", allPartitionUUIDs, "reason", notForced)
+		}
+
 		return "", err
 	}
-	csilog.LogInfoS(ctx, "assembled MD device", "partitions", allPartitionUUIDs)
+	csilog.LogInfoS(ctx, "assembled MD device", "partitions", allPartitionUUIDs, "forced", force)
 
 	err = k8sClient.BumpObservedGenerations(ctx, volumeID, localNodeID, mdDeviceName, true)
 	if err != nil {

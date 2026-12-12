@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/samber/lo"
 
@@ -255,6 +256,129 @@ func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 	}
 
 	return argv, nil
+}
+
+// assemblyPartitions returns the partitions a formatted raid10 volume's md
+// array starts from and whether mdadm gets --force for them; without --force
+// it says why not, for the log of a start that md then refuses.
+//
+// md never fails the last in-sync partition of a column: it calls the md
+// array broken and goes on writing the superblocks it still reaches. That
+// partition ends two or more events behind and a plain start kicks it, though
+// it holds every write its column acknowledged; --force raises its counter.
+// The image's mdadm gives it the newest superblock's list and clean mark in
+// the same write, so md still resyncs an md array that stopped unclean.
+//
+//nolint:gocognit,gocyclo,funlen // one fail-closed sequence: the readings, the partition left out, each column that stopped early, the agreement
+func assemblyPartitions(
+	ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, partitions []blkid.DeviceInfo, superblocks []blkid.MDSuperblock,
+) ([]blkid.DeviceInfo, bool, string) {
+	stripeWidth := volumeCR.Spec.StripeWidth
+	_, _, raidDisks, err := mdraid.DetermineRAIDLevel(volumeCR.Spec.ReplicaCount, stripeWidth)
+	if err != nil {
+		return partitions, false, err.Error()
+	}
+	copies := raidDisks / stripeWidth
+	slots := make([]int, len(partitions))
+	columns := make([]int, len(partitions))
+	columnNewest := make(map[int]int, stripeWidth)
+	newest, replacing := 0, false
+	for idx := range partitions {
+		slots[idx], columns[idx] = superblocks[idx].GetSuperblockSlot(), superblocks[idx].GetSuperblockColumn(raidDisks, copies)
+		if columns[idx] == blkid.ColumnNone {
+			return partitions, false, fmt.Sprintf("partition %s maps to no column of the volume", partitions[idx].PartitionUUID)
+		}
+		newest = max(newest, superblocks[idx].Events)
+		columnNewest[columns[idx]] = max(columnNewest[columns[idx]], superblocks[idx].Events)
+		replacing = replacing || strings.Contains(superblocks[idx].ArrayState, "R")
+	}
+
+	plain := make([]blkid.DeviceInfo, 0, len(partitions))
+	chosen := make([]int, 0, len(partitions))
+	chosenInColumn := make(map[int]int, stripeWidth)
+	current := make(map[int]bool, stripeWidth) // columns with a chosen partition within one event of the newest
+	for idx := range partitions {
+		events, column := superblocks[idx].Events, columns[idx]
+		failed := false
+		for other := range partitions {
+			failed = failed || (superblocks[other].Events == newest && shownAt(&superblocks[other], slots[idx]) == '.')
+		}
+		// A partition one event behind that md failed lacks writes, yet the kernel
+		// takes its role from the one superblock mdadm adds last: one raised by an
+		// mdadm other than the image's keeps its older list, which shows it active.
+		if failed && events == newest-1 {
+			csilog.LogWarningS(ctx, "leaving out a partition one event behind that a newest superblock shows failed",
+				"partitionUUID", partitions[idx].PartitionUUID, "events", events, "newestEvents", newest)
+
+			continue
+		}
+		plain = append(plain, partitions[idx])
+		// --force raises every older partition it is handed. It gets the ones a
+		// plain start keeps and, of a column that stopped early, the newest that
+		// no newest superblock shows failed.
+		if events == newest || (!failed && events >= min(columnNewest[column], newest-1)) {
+			chosen = append(chosen, idx)
+			chosenInColumn[column]++
+			current[column] = current[column] || events >= newest-1
+		}
+	}
+
+	colMax := k8s.ColMaxByColumn(volumeCR.Status.Partitions)
+	stoppedEarly := false
+	for column := 1; column <= stripeWidth; column++ {
+		if current[column] {
+			continue
+		}
+		stoppedEarly = true
+		if chosenInColumn[column] != 1 {
+			return plain, false, fmt.Sprintf("column %d stopped at events %d, the newest superblock is at %d: %d of its newest partitions at hand are not shown failed, want one",
+				column, columnNewest[column], newest, chosenInColumn[column])
+		}
+		idx := chosen[slices.IndexFunc(chosen, func(idx int) bool { return columns[idx] == column })]
+		// md keeps a partition whose superblock write failed only while it is its
+		// column's last in-sync one: with another one seated in the column, this
+		// partition may be an earlier holder of its slot.
+		for other := range partitions {
+			if superblocks[other].Events != newest {
+				continue
+			}
+			for slot := (column - 1) * copies; slot < column*copies; slot++ {
+				if slot != slots[idx] && shownAt(&superblocks[other], slot) != '.' {
+					return plain, false, fmt.Sprintf("column %d stopped at events %d, the newest superblock is at %d and shows a partition seated in slot %d beside %s",
+						column, columnNewest[column], newest, slot, partitions[idx].PartitionUUID)
+				}
+			}
+		}
+		// A superblock does not name the partition that holds a slot. The msvol
+		// ranks a column's partitions above one the column ran without, so the
+		// top rank says no other partition took this one's slot since.
+		entry, _ := lo.Find(volumeCR.Status.Partitions, func(entry meshstorv1.MeshStorVolumePartition) bool {
+			return entry.PartitionUUID != "" && entry.PartitionUUID == partitions[idx].PartitionUUID
+		})
+		if entry.Column == nil || *entry.Column != column || k8s.GenerationValue(entry) != colMax[column] { // no entry: no recorded column
+			return plain, false, fmt.Sprintf("column %d stopped at events %d, the newest superblock is at %d: the msvol does not rank %s at the top of the column",
+				column, columnNewest[column], newest, partitions[idx].PartitionUUID)
+		}
+	}
+	if !stoppedEarly {
+		return plain, false, "no column stopped two or more events before the newest superblock"
+	}
+	// A partition replaced while it lagged reads active in a newer superblock
+	// through its replacement.
+	if replacing {
+		return plain, false, "a superblock shows a replacement in flight"
+	}
+	// Partitions of one history of the md array show each other active: one that
+	// shows another failed ran without it, the other side of a split.
+	for _, idx := range chosen {
+		for _, other := range chosen {
+			if shownAt(&superblocks[idx], slots[other]) != 'A' {
+				return plain, false, fmt.Sprintf("partition %s does not show partition %s active", partitions[idx].PartitionUUID, partitions[other].PartitionUUID)
+			}
+		}
+	}
+
+	return lo.Map(chosen, func(idx int, _ int) blkid.DeviceInfo { return partitions[idx] }), true, ""
 }
 
 // shownAt returns what a copy's Array State shows at a raid slot ('A', 'R' or
