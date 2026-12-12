@@ -80,12 +80,27 @@ check() {
 	fi
 }
 
-# remote_ctrls NODE IP prints "<ctrl>:<state>" for every NVMe-oF controller
-# on NODE that connects to IP, one per line.
+# remote_ctrls NODE IP prints "<ctrl>:<state>:<id>" for every NVMe-oF
+# controller on NODE that connects to IP, one per line. <id> is the inode of
+# the controller's sysfs directory: the kernel gives a new controller a new
+# one, also when it reuses the name. rc 1 when NODE could not be read.
 remote_ctrls() {
 	exec_on_csi_pod "$1" sh -c 'for d in /sys/class/nvme/nvme*; do
-		grep -q "traddr=$1," "$d/address" 2>/dev/null && echo "$(basename "$d"):$(cat "$d/state" 2>/dev/null)"
-	done; true' _ "$2" 2>/dev/null || true
+		grep -q "traddr=$1," "$d/address" 2>/dev/null && echo "$(basename "$d"):$(cat "$d/state" 2>/dev/null):$(stat -L -c %i "$d" 2>/dev/null)"
+	done; true' _ "$2" 2>/dev/null
+}
+
+# ctrls_lost NODE IP IDS: rc 0 when NODE was read and none of the controllers
+# IDS (ids from remote_ctrls) is left. A controller to IP with another id does
+# not count: the driver connects a new one as soon as the old one is gone,
+# while the path is still down.
+ctrls_lost() {
+	local now
+	now=$(remote_ctrls "$1" "$2") || return 1
+	! printf '%s\n' "${now}" | awk -F: -v ids="$3" '
+		BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+		$3 in want { f = 1 }
+		END { exit !f }'
 }
 
 # stall_in_pod NODE IP SECS drops the NVMe-oF port to IP for SECS seconds in a
@@ -198,7 +213,7 @@ wait_writes_after_stall() {
 # cannot produce the window (reason logged), rc 1 = a failed assertion.
 run_stall_case() {
 	local kind="$1" wl vol_name original target n pod
-	local ip md_name md_dir ctrls ctrl p1 p2 rate remaining window need
+	local ip md_name md_dir ctrls ctrl ctrl_ids lost p1 p2 rate remaining window need
 	local kato loss_tmo bound t0 waited states elapsed read_rc
 	local stall_pod new_pod stall_epoch stall_secs broken broken_file csi_pod left_out no_break
 	local acked_before acked_stall acked_after volume_file acked_all acked_count missing missing_count missing_list
@@ -245,9 +260,11 @@ run_stall_case() {
 
 	# Measure the rebuild rate and the keep-alive and loss times.
 	ip=$(kubectl get node "${original}" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
-	ctrls=$(remote_ctrls "${target}" "${ip}")
+	ctrls=$(remote_ctrls "${target}" "${ip}") || ctrls=""
 	ctrl=$(echo "${ctrls}" | head -n 1 | cut -d: -f1)
 	[ -z "${ctrl}" ] && die "${wl}: ${target} has no NVMe-oF controller to ${original} (${ip})"
+	ctrl_ids=$(echo "${ctrls}" | cut -d: -f3 | grep . | paste -sd' ' -) || ctrl_ids=""
+	[ -z "${ctrl_ids}" ] && die "${wl}: cannot read the sysfs ids of ${target}'s controllers to ${original} (${ctrls})"
 	kato=$(ctrl_attr "${target}" "${ctrl}" kato)
 	loss_tmo=$(ctrl_attr "${target}" "${ctrl}" ctrl_loss_tmo)
 	case "${loss_tmo}" in
@@ -304,25 +321,30 @@ run_stall_case() {
 		_stall_node=""
 		stall_secs="${STALL_SHORT_SECS}"
 		log "Stalled ${target} -> ${original} for ${STALL_SHORT_SECS}s"
-		if [ -z "$(remote_ctrls "${target}" "${ip}")" ]; then
+		if ctrls_lost "${target}" "${ip}" "${ctrl_ids}"; then
 			log "SKIP case ${kind}: controller was lost by a ${STALL_SHORT_SECS}s stall (ctrl_loss_tmo ${loss_tmo}s, kato ${kato}s); no stall short of a loss"
 			return 2
 		fi
 	else
 		simulate_network_partition "${target}" "${original}"
 		t0=$(date +%s)
+		lost=false
 		while [ "${waited}" -lt "${CTRL_WAIT_CAP}" ]; do
-			[ -z "$(remote_ctrls "${target}" "${ip}")" ] && break
+			if ctrls_lost "${target}" "${ip}" "${ctrl_ids}"; then
+				lost=true
+				break
+			fi
 			sleep 1
 			waited=$(($(date +%s) - t0))
 		done
-		if [ -n "$(remote_ctrls "${target}" "${ip}")" ]; then
+		waited=$(($(date +%s) - t0))
+		if [ "${lost}" = false ]; then
 			restore_network "${target}" "${original}"
 			_stall_node=""
-			log "SKIP case ${kind}: controller still present after ${waited}s (ctrl_loss_tmo ${loss_tmo}s)"
+			log "SKIP case ${kind}: controller ${ctrl} (id ${ctrl_ids}) still present after ${waited}s (ctrl_loss_tmo ${loss_tmo}s)"
 			return 2
 		fi
-		log "Controller lost after ${waited}s; restoring the path"
+		log "Controller ${ctrl} (id ${ctrl_ids}) lost after ${waited}s; restoring the path"
 		sleep 5
 		restore_network "${target}" "${original}"
 		_stall_node=""
