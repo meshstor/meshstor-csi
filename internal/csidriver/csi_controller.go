@@ -120,6 +120,12 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse sector size: %v", err)
 	}
 
+	stableWrites, err := k8s.ParseStableWrites(req.GetParameters())
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to parse stable writes")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse stable writes: %v", err)
+	}
+
 	capacityRange := req.GetCapacityRange()
 	if capacityRange == nil {
 		csilog.LogErrorS(ctx, nil, "CapacityRange cannot be empty")
@@ -167,7 +173,7 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 			return nil, err
 		}
 
-		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth, memberMissingTimeout, memberRequestedTimeout, subsystem, bitmap, sectorSize)
+		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth, memberMissingTimeout, memberRequestedTimeout, subsystem, bitmap, sectorSize, stableWrites)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create volume CR")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)

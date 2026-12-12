@@ -493,7 +493,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	mountFlags := req.GetVolumeCapability().GetMount().GetMountFlags()
 	fsType := req.GetVolumeCapability().GetMount().GetFsType()
-	err = volume.MountMDDevice(ctx, mdDeviceName, req.GetStagingTargetPath(), fsType, false, mountFlags)
+	err = volume.MountMDDevice(ctx, mdDeviceName, req.GetStagingTargetPath(), fsType, false, mountFlags, volumeCR.Spec.StableWrites)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to mount MD device at staging target path")
 		return nil, err
@@ -781,7 +781,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		}
 		mountFlags := req.GetVolumeCapability().GetMount().GetMountFlags()
 		fsType := req.GetVolumeCapability().GetMount().GetFsType()
-		mountErr := volume.MountMDDevice(ctx, mdDeviceName, req.GetStagingTargetPath(), fsType, false, mountFlags)
+		mountErr := volume.MountMDDevice(ctx, mdDeviceName, req.GetStagingTargetPath(), fsType, false, mountFlags, volumeCR.Spec.StableWrites)
 		if mountErr != nil {
 			csilog.LogErrorS(ctx, mountErr, "failed to remount staging target path during self-heal")
 			return nil, mountErr

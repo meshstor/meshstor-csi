@@ -757,6 +757,10 @@
                 "description": "Logical block size (bytes) every array member must report: `\"512\"` or `\"4096\"` (default `\"4096\"`, immutable after creation). All members of a volume share this size, so provisioning needs at least `replicaCount` nodes whose drives report it; on all-512-byte hardware set `\"512\"` or volumes fail to provision with \"not enough nodes\".",
                 "type": "string"
               },
+              "stableWrites": {
+                "description": "Keep data from changing while the kernel writes it to the mirrored partitions one after another: `\"true\"` or `\"false\"` (default `\"false\"`, stored in the volume at creation). With `\"false\"`, a program that changes its data during the write can leave the partitions different, with no error reported. `\"true\"` prevents that: for writes through the page cache on every kernel, for direct I/O only from kernel 7.0 on, where it costs one extra memory copy per direct read and write.",
+                "type": "string"
+              },
               "stripeWidth": {
                 "description": "Stripe width across remote partitions. `\"1\"` disables striping; higher values stripe each replica across multiple remote drives.",
                 "type": "string"

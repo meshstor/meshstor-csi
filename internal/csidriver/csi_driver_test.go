@@ -1127,6 +1127,61 @@ func TestCreateVolume_RequiresFullPerPartitionSize(t *testing.T) {
 	}
 }
 
+// The volume CR stores the StorageClass's stableWrites, off when the class names
+// none, and a value that is not a bool is refused before anything is created.
+func TestCreateVolume_StoresStableWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	controller := newControllerWithObjects(t,
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-b"}},
+		deviceCR("node-a-nvme0n1", "node-a", "8Gi"),
+		deviceCR("node-b-nvme0n1", "node-b", "8Gi"),
+	)
+	for _, tt := range []struct {
+		value    string // empty: the class does not name the parameter
+		wantCode codes.Code
+		want     bool
+	}{
+		{value: "", want: false},
+		{value: "true", want: true},
+		{value: "false", want: false},
+		{value: "garbage", wantCode: codes.InvalidArgument},
+	} {
+		parameters := map[string]string{k8s.SectorSizeContextKey: "512"}
+		if tt.value != "" {
+			parameters[k8s.StableWritesContextKey] = tt.value
+		}
+		volumeName := "vol-stable-writes-" + tt.value
+		_, err := controller.CreateVolume(ctx, &csi.CreateVolumeRequest{
+			Name: volumeName,
+			VolumeCapabilities: []*csi.VolumeCapability{{
+				AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+				AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"}},
+			}},
+			CapacityRange: &csi.CapacityRange{RequiredBytes: 1 << 30},
+			Parameters:    parameters,
+		})
+		if status.Code(err) != tt.wantCode {
+			t.Fatalf("stableWrites=%q: got %v, want %v", tt.value, err, tt.wantCode)
+		}
+		volumeCR, err := controller.k8sClient.GetVolume(ctx, volumeName)
+		if tt.wantCode != codes.OK {
+			if status.Code(err) != codes.NotFound {
+				t.Fatalf("stableWrites=%q: a refused create must not leave a volume CR, got: %v", tt.value, err)
+			}
+
+			continue
+		}
+		if err != nil {
+			t.Fatalf("stableWrites=%q: %v", tt.value, err)
+		}
+		if volumeCR.Spec.StableWrites != tt.want {
+			t.Fatalf("stableWrites=%q: spec.stableWrites = %v, want %v", tt.value, volumeCR.Spec.StableWrites, tt.want)
+		}
+	}
+}
+
 // Every drive has room for the 10Gi copy, but a 10% reserve of a 100Gi drive
 // leaves only 5Gi for a remote copy. The owner's local copy may use its
 // reserve; the second copy is remote and no node can take it, so the create

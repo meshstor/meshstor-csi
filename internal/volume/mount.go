@@ -6,6 +6,7 @@ package volume
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 	mountutils "k8s.io/mount-utils"
 
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
@@ -37,6 +39,11 @@ const FilesystemTypeXFS = "xfs"
 var listMountPoints = func() ([]mountutils.MountPoint, error) {
 	return mountutils.New("").List()
 }
+
+// sysfsBlockPath is the directory that holds the sysfs directory of every array of the node.
+//
+//nolint:gochecknoglobals // make path configurable for testing
+var sysfsBlockPath = blkid.SysfsBlockPath
 
 func IsMountedDevice(mdDeviceName string) (string, error) {
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)
@@ -207,11 +214,15 @@ func BuildMountOptions(readonly bool, mountFlags []string) []string {
 
 // MountMDDevice mounts /dev/<mdDeviceName> at targetPath with the XFS options
 // produced by BuildMountOptions. It is idempotent: if the exact (device, path)
-// pair is already mounted, it returns nil without taking action.
+// pair is already mounted, it returns nil without taking action. stableWrites
+// is the volume's spec.stableWrites; without the setting it asks for, the mount
+// is refused.
 //
 // NodeStageVolume passes staging_target_path; the previous signature took a
 // *csi.NodePublishVolumeRequest, which Stage does not have.
-func MountMDDevice(ctx context.Context, mdDeviceName string, targetPath string, fsType string, readonly bool, mountFlags []string) error {
+//
+//nolint:revive // stableWrites is the volume's setting, not a control flag
+func MountMDDevice(ctx context.Context, mdDeviceName string, targetPath string, fsType string, readonly bool, mountFlags []string, stableWrites bool) error {
 	mounted, wrappedErr := IsMountedDeviceAndPath(mdDeviceName, targetPath)
 	if wrappedErr != nil {
 		return wrappedErr
@@ -225,6 +236,16 @@ func MountMDDevice(ctx context.Context, mdDeviceName string, targetPath string, 
 	// libblkid autodetection.
 	if fsType == "" {
 		fsType = FilesystemTypeXFS
+	}
+
+	// XFS reads stable_writes only at mount, and md starts an array without it
+	// unless a member needs it. For that member's sake off is never written.
+	if stableWrites {
+		stableWritesPath := filepath.Join(sysfsBlockPath, mdDeviceName, "queue", "stable_writes")
+		err := os.WriteFile(stableWritesPath, []byte("1"), 0o644) //nolint:gosec,mnd // a sysfs attribute, never created
+		if err != nil {
+			return status.Errorf(codes.Internal, "Failed to set stable_writes of device %s: %v", mdDeviceName, err)
+		}
 	}
 
 	mdDevicePath := filepath.Join("/dev", mdDeviceName)

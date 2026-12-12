@@ -310,6 +310,7 @@ func TestStageStartsOnRemoteCopiesWhileLocalZeroes(t *testing.T) {
 	creating := stageLocalPartition("nvme0n1p1", stagePartUUID, blkid.CreatingPartitionType)
 	volumeCR := stageZeroingCR(stageRemoteSlot(2, k8s.StateSynced, time.Hour))
 	volumeCR.Spec.FormattedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+	volumeCR.Spec.StableWrites = true
 	order, calls := patchStageZeroing(t, []*meshstorv1.MeshStorVolume{volumeCR}, nil)
 	assembled, added := patchStageRemoteCopies(t, calls, volumeCR)
 	mounted := ""
@@ -318,7 +319,10 @@ func TestStageStartsOnRemoteCopiesWhileLocalZeroes(t *testing.T) {
 			return []blkid.DeviceInfo{creating}, nil
 		})
 	patches.ApplyFunc(volume.MountMDDevice,
-		func(_ context.Context, mdDeviceName string, _ string, _ string, _ bool, _ []string) error {
+		func(_ context.Context, mdDeviceName string, _ string, _ string, _ bool, _ []string, stableWrites bool) error {
+			if !stableWrites {
+				t.Error("the stage mount dropped the volume's stableWrites")
+			}
 			mounted = mdDeviceName
 
 			return nil

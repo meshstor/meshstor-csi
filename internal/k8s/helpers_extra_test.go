@@ -4,6 +4,7 @@
 package k8s_test
 
 import (
+	"errors"
 	"maps"
 	"testing"
 	"time"
@@ -512,6 +513,35 @@ func TestParseVolumeContextString_Bitmap(t *testing.T) {
 		_, err = k8s.ParseVolumeContextString(map[string]string{k8s.BitmapContextKey: bad}, k8s.BitmapContextKey)
 		if err == nil {
 			t.Fatalf("value %q: expected error, got nil", bad)
+		}
+	}
+}
+
+func TestParseStableWrites(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name          string
+		volumeContext map[string]string
+		want          bool
+	}{
+		{"absent", map[string]string{}, false},
+		{"true", map[string]string{k8s.StableWritesContextKey: "true"}, true},
+		{"false", map[string]string{k8s.StableWritesContextKey: "false"}, false},
+	} {
+		got, err := k8s.ParseStableWrites(tt.volumeContext)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tt.name, err)
+		}
+		if got != tt.want {
+			t.Fatalf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
+	}
+
+	for _, bad := range []string{"", "on", "yes", "garbage"} {
+		_, err := k8s.ParseStableWrites(map[string]string{k8s.StableWritesContextKey: bad})
+		if !errors.Is(err, k8s.ErrInvalidVolumeValue) {
+			t.Fatalf("value %q: got %v, want ErrInvalidVolumeValue", bad, err)
 		}
 	}
 }

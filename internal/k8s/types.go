@@ -96,6 +96,9 @@ const (
 	SectorSizeContextKey   = "sectorSize"
 	SectorSizeDefaultValue = 4096 // bytes; logical_block_size when StorageClass omits sectorSize
 
+	StableWritesContextKey   = "stableWrites"
+	StableWritesDefaultValue = false // from kernel 7.0 on it copies every direct read and write in memory
+
 	// ClaimNameContextKey and ClaimNamespaceContextKey name the claim a
 	// CreateVolume provisions; csi-provisioner --extra-create-metadata adds
 	// them to the parameters.

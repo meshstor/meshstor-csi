@@ -355,6 +355,22 @@ func ParseSectorSize(volumeContext map[string]string) (uint16, error) {
 	return uint16(parsed), nil //nolint:gosec // value is constrained to {512,4096}
 }
 
+// ParseStableWrites returns the StorageClass stableWrites. An absent key
+// returns StableWritesDefaultValue. A value that is not a bool is rejected.
+func ParseStableWrites(volumeContext map[string]string) (bool, error) {
+	value, ok := volumeContext[StableWritesContextKey]
+	if !ok {
+		return StableWritesDefaultValue, nil
+	}
+
+	stableWrites, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%w: %s=%q: %w", ErrInvalidVolumeValue, StableWritesContextKey, value, err)
+	}
+
+	return stableWrites, nil
+}
+
 // EffectiveSubsystem returns Spec.Subsystem, coercing legacy empty CRs
 // (created before the field existed) to SubsystemDefaultValue. Never
 // returns an empty string.

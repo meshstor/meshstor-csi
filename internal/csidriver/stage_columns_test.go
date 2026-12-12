@@ -134,7 +134,7 @@ func patchStageCreatePath(t *testing.T, bump func(volumeCR *meshstorv1.MeshStorV
 			return nil
 		})
 	patches.ApplyFunc(volume.MountMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []string) error { return nil })
+		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []string, _ bool) error { return nil })
 	t.Cleanup(patches.Reset)
 
 	return order

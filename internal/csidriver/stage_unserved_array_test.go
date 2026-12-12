@@ -192,7 +192,7 @@ func patchStageRemoteOnlyRetry(t *testing.T, formattedAt *metav1.Time, mountPath
 			return nil
 		})
 	patches.ApplyFunc(volume.MountMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []string) error {
+		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []string, _ bool) error {
 			*order = append(*order, "mount")
 
 			return nil

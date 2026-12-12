@@ -53,7 +53,7 @@ var (
 type Volumes interface {
 	CreateVolume(
 		ctx context.Context, volumeID string, capacityBytes int64, replicaCount int, stripeWidth int,
-		memberMissingTimeout int, memberRequestedTimeout int, subsystem string, bitmap string, sectorSize uint16,
+		memberMissingTimeout int, memberRequestedTimeout int, subsystem string, bitmap string, sectorSize uint16, stableWrites bool,
 	) error
 	GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error)
 	DeleteVolume(ctx context.Context, name string) error
@@ -94,6 +94,7 @@ func (c *Client) CreateVolume(
 	subsystem string,
 	bitmap string,
 	sectorSize uint16,
+	stableWrites bool,
 ) error {
 	c.createVolumeMutex.Lock()
 	defer c.createVolumeMutex.Unlock()
@@ -123,6 +124,7 @@ func (c *Client) CreateVolume(
 			Subsystem:              subsystem,
 			Bitmap:                 bitmap,
 			SectorSize:             sectorSize,
+			StableWrites:           stableWrites,
 		},
 		Status: meshstorv1.MeshStorVolumeStatus{
 			Phase:      PhaseNew,

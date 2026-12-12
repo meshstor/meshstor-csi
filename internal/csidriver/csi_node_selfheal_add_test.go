@@ -56,6 +56,7 @@ func patchPublishSelfHeal(t *testing.T, replicaCount int) *selfHealFixture {
 	volumeCR := &meshstorv1.MeshStorVolume{}
 	volumeCR.Spec.ReplicaCount = replicaCount
 	volumeCR.Spec.StripeWidth = 1
+	volumeCR.Spec.StableWrites = true
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: stageNodeID, State: k8s.StateSynced, PartitionUUID: healLiveUUID},
 		{NodeID: stageNodeID, State: k8s.StateDeleting, PartitionUUID: healDeletingUUID},
@@ -109,7 +110,10 @@ func patchPublishSelfHeal(t *testing.T, replicaCount int) *selfHealFixture {
 			fixture.steps = append(fixture.steps, "wipe")
 			fixture.wiped = partitionUUIDs(local)
 		})
-	patches.ApplyFunc(volume.MountMDDevice, func(context.Context, string, string, string, bool, []string) error {
+	patches.ApplyFunc(volume.MountMDDevice, func(_ context.Context, _ string, _ string, _ string, _ bool, _ []string, stableWrites bool) error {
+		if !stableWrites {
+			t.Error("the self-heal mount dropped the volume's stableWrites")
+		}
 		fixture.steps = append(fixture.steps, "mount")
 
 		return nil

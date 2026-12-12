@@ -124,3 +124,9 @@ tests:
       - equal:
           path: parameters.memberRequestedTimeout
           value: "600"
+
+  - it: stableWrites is off in every default StorageClass
+    asserts:
+      - equal:
+          path: parameters.stableWrites
+          value: "false"

@@ -5,10 +5,14 @@ package volume //nolint:testpackage // tests unexported functions
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	mountutils "k8s.io/mount-utils"
 )
 
@@ -353,6 +357,98 @@ func TestBindMount_LeavesOneMountAtTarget(t *testing.T) {
 				t.Fatalf("mount options %v, want ro=%v", targetMounts[0].Opts, testCase.readonly)
 			}
 		})
+	}
+}
+
+// withFakeSysfsBlockPath points the block sysfs directory at an empty one for the test.
+func withFakeSysfsBlockPath(t *testing.T) {
+	t.Helper()
+	prev := sysfsBlockPath
+	sysfsBlockPath = t.TempDir()
+	t.Cleanup(func() { sysfsBlockPath = prev })
+}
+
+// stableWritesMounter records what queue/stable_writes held when the mount came.
+type stableWritesMounter struct {
+	*mountutils.FakeMounter
+
+	stableWritesPath    string
+	stableWritesAtMount string
+}
+
+func (m *stableWritesMounter) Mount(source string, target string, fsType string, options []string) error {
+	data, err := os.ReadFile(m.stableWritesPath)
+	if err != nil {
+		return err
+	}
+	m.stableWritesAtMount = string(data)
+
+	return m.FakeMounter.Mount(source, target, fsType, options)
+}
+
+// XFS reads queue/stable_writes once, at mount, and md starts every array with
+// it off: a value set after the mount protects nothing. With the option off the
+// array keeps what the kernel chose.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestMountMDDevice_SetsStableWritesBeforeTheMount(t *testing.T) {
+	testCases := []struct {
+		name         string
+		stableWrites bool
+		want         string
+	}{
+		{name: "on", stableWrites: true, want: "1"},
+		{name: "off", stableWrites: false, want: "0"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			withFakeMountPoints(t, nil)
+			withFakeSysfsBlockPath(t)
+			stableWritesPath := filepath.Join(sysfsBlockPath, "md100", "queue", "stable_writes")
+			err := os.MkdirAll(filepath.Dir(stableWritesPath), 0o750)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = os.WriteFile(stableWritesPath, []byte("0"), 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mounter := &stableWritesMounter{FakeMounter: mountutils.NewFakeMounter(nil), stableWritesPath: stableWritesPath}
+			patches := gomonkey.ApplyFunc(mountutils.New, func(string) mountutils.Interface { return mounter })
+			t.Cleanup(patches.Reset)
+
+			err = MountMDDevice(context.Background(), "md100", "/staging/v1", "", false, nil, testCase.stableWrites)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(mounter.MountPoints) != 1 {
+				t.Fatalf("expected one mount, got %v", mounter.MountPoints)
+			}
+			if mounter.stableWritesAtMount != testCase.want {
+				t.Fatalf("stable_writes was %q at the mount, want %q", mounter.stableWritesAtMount, testCase.want)
+			}
+		})
+	}
+}
+
+// Mounted without the setting the volume asks for, the partitions of a mirror
+// could differ with no error anywhere, so a failed write refuses the mount.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestMountMDDevice_RefusesTheMountWithoutStableWrites(t *testing.T) {
+	withFakeMountPoints(t, nil)
+	withFakeSysfsBlockPath(t)
+	fakeMounter := mountutils.NewFakeMounter(nil)
+	patches := gomonkey.ApplyFunc(mountutils.New, func(string) mountutils.Interface { return fakeMounter })
+	t.Cleanup(patches.Reset)
+
+	err := MountMDDevice(context.Background(), "md100", "/staging/v1", "", false, nil, true)
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("got %v, want Internal", err)
+	}
+	if len(fakeMounter.MountPoints) != 0 {
+		t.Fatalf("mounted without stable_writes: %v", fakeMounter.MountPoints)
 	}
 }
 

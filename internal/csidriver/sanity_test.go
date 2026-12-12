@@ -60,6 +60,8 @@ func TestSanity(t *testing.T) {
 	// with no local partition ("not enough nodes to request partitions").
 	loopSectorSize := blkid.GetDeviceLogicalSectorSize(deviceEnv)
 	patches.ApplyFunc(k8s.ParseSectorSize, func(map[string]string) (uint16, error) { return loopSectorSize, nil })
+	// turn the option on: a stable_writes the real md array refuses fails the stage
+	patches.ApplyFunc(k8s.ParseStableWrites, func(map[string]string) (bool, error) { return true, nil })
 	// force the test's own md array name; the matching ResolveSubsystem patch
 	// below keeps the mdadm --subsys flag consistent with the md prefix even on
 	// dev machines where /proc/msstat is present (ms kernel module loaded).

@@ -440,6 +440,14 @@ storageClasses:
       # `"lockless"` is not recommended: the stability of the lockless bitmap (llbitmap) is not
       # yet proven in real production environments.
       bitmap: "internal"
+      # -- Keep data from changing while the kernel writes it to the mirrored
+      # partitions one after another: `"true"` or `"false"` (default `"false"`,
+      # stored in the volume at creation). With `"false"`, a program that
+      # changes its data during the write can leave the partitions different,
+      # with no error reported. `"true"` prevents that: for writes through the
+      # page cache on every kernel, for direct I/O only from kernel 7.0 on,
+      # where it costs one extra memory copy per direct read and write.
+      stableWrites: "false"
   - name: meshstor-local-storage
     isDefault: false
     reclaimPolicy: Delete
@@ -456,6 +464,7 @@ storageClasses:
       sectorSize: "4096"
       subsystem: "auto"
       bitmap: "internal"
+      stableWrites: "false"
 
 # `helm test` resources for end-to-end smoke testing.
 tests:

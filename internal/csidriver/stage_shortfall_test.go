@@ -109,7 +109,7 @@ func patchStageShortfallPath(t *testing.T, formatted bool, requestErr error, rec
 			return recordErr
 		})
 	patches.ApplyFunc(volume.MountMDDevice,
-		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []string) error { return nil })
+		func(_ context.Context, _ string, _ string, _ string, _ bool, _ []string, _ bool) error { return nil })
 	t.Cleanup(patches.Reset)
 
 	return order

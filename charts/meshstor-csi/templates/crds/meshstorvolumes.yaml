@@ -128,6 +128,22 @@ spec:
                   so member/volume comparisons need no conversion. 0 on legacy/manual CRs
                   means "unconstrained".
                 type: integer
+              stableWrites:
+                description: |-
+                  StableWrites keeps the mirror's partitions identical if a program changes
+                  data in memory at the exact moment that data is being saved to disk. It
+                  makes direct I/O slower, and protects it only on kernel 7.0 or newer.
+
+                  Recommended for KubeVirt virtual machines, QuestDB and Qdrant.
+                  Not needed, as far as we know, for the programs below (no issue was found
+                  in their latest versions with default settings):
+                  PostgreSQL, MySQL, MariaDB (InnoDB), MongoDB, SQL Server, CockroachDB, TiKV,
+                  FoundationDB, Cassandra, ScyllaDB, CouchDB, Neo4j, Redis, Valkey, Memcached,
+                  etcd, ZooKeeper, RocksDB, Elasticsearch, OpenSearch, ClickHouse,
+                  InfluxDB Core, VictoriaMetrics, VictoriaLogs, Milvus, Pulsar, MinIO, Kafka,
+                  RabbitMQ, NATS JetStream, SQLite, Aerospike, Prometheus, Loki, Tempo,
+                  Weaviate, SeaweedFS.
+                type: boolean
               stripeWidth:
                 type: integer
               subsystem:
