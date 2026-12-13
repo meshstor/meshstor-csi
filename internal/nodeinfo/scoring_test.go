@@ -582,7 +582,7 @@ func TestCheckCapacity(t *testing.T) {
 
 	tests := []struct {
 		name              string
-		reserveLabel      string
+		reserveValue      string
 		drives            []drive
 		replicaCount      int
 		stripeWidth       int
@@ -593,28 +593,28 @@ func TestCheckCapacity(t *testing.T) {
 	}{
 		{
 			name:         "remote copy that keeps the reserve is admitted",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 354 * gib, keepRemoteReserve: true, owner: "a",
 			wantErr: codes.OK,
 		},
 		{
 			name:         "remote copy that would eat the reserve is refused",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 355 * gib, keepRemoteReserve: true, owner: "a",
 			wantErr: codes.FailedPrecondition,
 		},
 		{
 			name:         "without keepRemoteReserve the reserve does not apply",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 355 * gib, keepRemoteReserve: false,
 			wantErr: codes.OK,
 		},
 		{
 			name:         "drives fuller than the reserve admit no remote copy at all",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives: []drive{
 				{node: "a", size: "100Gi", free: "9Gi", sectorSize: 4096},
 				{node: "b", size: "100Gi", free: "9Gi", sectorSize: 4096},
@@ -625,21 +625,21 @@ func TestCheckCapacity(t *testing.T) {
 		},
 		{
 			name:         "an owner with room needs replicaCount-1 other nodes keeping their reserve",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       oneKeeper,
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "a",
 			wantErr: codes.OK,
 		},
 		{
 			name:         "an owner keeping its reserve takes no remote copy",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       oneKeeper,
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "b",
 			wantErr: codes.FailedPrecondition,
 		},
 		{
 			name:         "an owner without room needs replicaCount other nodes keeping their reserve",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives: []drive{
 				{node: "a", size: "100Gi", free: "50Gi", sectorSize: 4096},
 				{node: "b", size: "100Gi", free: "15Gi", sectorSize: 4096},
@@ -650,7 +650,7 @@ func TestCheckCapacity(t *testing.T) {
 		},
 		{
 			name:         "an owner without room is admitted when replicaCount other nodes keep their reserve",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives: []drive{
 				{node: "a", size: "100Gi", free: "50Gi", sectorSize: 4096},
 				{node: "b", size: "100Gi", free: "50Gi", sectorSize: 4096},
@@ -661,42 +661,42 @@ func TestCheckCapacity(t *testing.T) {
 		},
 		{
 			name:         "an owner without drives needs replicaCount other nodes keeping their reserve",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       oneKeeper,
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "compute",
 			wantErr: codes.FailedPrecondition,
 		},
 		{
 			name:         "an unknown owner needs replicaCount nodes keeping their reserve",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       oneKeeper,
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true,
 			wantErr: codes.FailedPrecondition,
 		},
 		{
 			name:         "an unknown owner is admitted when replicaCount nodes keep their reserve",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 354 * gib, keepRemoteReserve: true,
 			wantErr: codes.OK,
 		},
 		{
 			name:         "replicaCount 3 needs two other nodes keeping their reserve",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       oneKeeper,
 			replicaCount: 3, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "a",
 			wantErr: codes.FailedPrecondition,
 		},
 		{
 			name:         "replicaCount nodes with room are needed even when the reserve holds",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       []drive{{node: "a", size: "100Gi", free: "50Gi", sectorSize: 4096}},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "a",
 			wantErr: codes.FailedPrecondition,
 		},
 		{
 			name:         "a node counts only with stripeWidth drives keeping the reserve",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives: []drive{
 				{node: "a", size: "100Gi", free: "50Gi", sectorSize: 4096},
 				{node: "a", size: "100Gi", free: "15Gi", sectorSize: 4096},
@@ -708,7 +708,7 @@ func TestCheckCapacity(t *testing.T) {
 		},
 		{
 			name:         "a node counts only with stripeWidth drives that hold the partition",
-			reserveLabel: "0",
+			reserveValue: "0",
 			drives: []drive{
 				{node: "a", size: "100Gi", free: "768Mi", sectorSize: 4096},
 				{node: "a", size: "100Gi", free: "768Mi", sectorSize: 4096},
@@ -720,7 +720,7 @@ func TestCheckCapacity(t *testing.T) {
 		},
 		{
 			name:         "drives of another sector size do not count",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives: []drive{
 				{node: "a", size: "100Gi", free: "50Gi", sectorSize: 512},
 				{node: "b", size: "100Gi", free: "50Gi", sectorSize: 512},
@@ -730,7 +730,7 @@ func TestCheckCapacity(t *testing.T) {
 		},
 		{
 			name:         "drives of an unknown sector size do not count",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives: []drive{
 				{node: "a", size: "100Gi", free: "50Gi", sectorSize: 0},
 				{node: "b", size: "100Gi", free: "50Gi", sectorSize: 0},
@@ -740,21 +740,21 @@ func TestCheckCapacity(t *testing.T) {
 		},
 		{
 			name:         "a reserve label of 0 disables the reserve",
-			reserveLabel: "0",
+			reserveValue: "0",
 			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 399 * gib, keepRemoteReserve: true, owner: "a",
 			wantErr: codes.OK,
 		},
 		{
 			name:         "a single-copy volume whose owner has room has no remote copy",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       []drive{sn7100("a")},
 			replicaCount: 1, stripeWidth: 1, capacityBytes: 399 * gib, keepRemoteReserve: true, owner: "a",
 			wantErr: codes.OK,
 		},
 		{
 			name:         "a single-copy volume whose owner lacks room needs a node keeping its reserve",
-			reserveLabel: "10",
+			reserveValue: "10",
 			drives:       []drive{sn7100("a"), sn7100("b")},
 			replicaCount: 1, stripeWidth: 1, capacityBytes: 399 * gib, keepRemoteReserve: true, owner: "compute",
 			wantErr: codes.FailedPrecondition,
@@ -784,8 +784,8 @@ func TestCheckCapacity(t *testing.T) {
 				}
 				nodeNames[nodeDrive.node] = true
 				builder = builder.WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{
-					Name:   nodeDrive.node,
-					Labels: map[string]string{k8s.RelocationReservePercentLabelKey: tt.reserveLabel},
+					Name:        nodeDrive.node,
+					Annotations: map[string]string{k8s.RelocationReservePercentAnnotationKey: tt.reserveValue},
 				}})
 			}
 			cli := k8s.NewClient(builder.Build())

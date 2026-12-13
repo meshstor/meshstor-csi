@@ -16,11 +16,12 @@ import (
 const TickInterval = 10 * time.Second
 
 const (
-	SelectedBlockDevicesLabelKey     = "meshstor.io/selected-block-devices"
-	NodeLabelPrefix                  = "meshstor.io/node-"
-	AddressTCPLabelKey               = "meshstor.io/nvme-over-tcp-address"
-	AddressRDMALabelKey              = "meshstor.io/nvme-over-rdma-address"
-	RelocationReservePercentLabelKey = "meshstor.io/relocation-reserve-percent"
+	SelectedBlockDevicesLabelKey = "meshstor.io/selected-block-devices"
+	NodeLabelPrefix              = "meshstor.io/node-"
+	AddressTCPLabelKey           = "meshstor.io/nvme-over-tcp-address"
+	AddressRDMALabelKey          = "meshstor.io/nvme-over-rdma-address"
+	// RelocationReservePercentAnnotationKey names the node annotation that sets the node's own relocation reserve.
+	RelocationReservePercentAnnotationKey = "meshstor.io/relocation-reserve-percent"
 	// RebuildSpeedLimitAnnotationKey names the node annotation that sets the node's own rebuild speed limit.
 	RebuildSpeedLimitAnnotationKey = "meshstor.io/rebuild-speed-limit"
 )

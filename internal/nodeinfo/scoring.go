@@ -248,7 +248,7 @@ func CheckCapacity(ctx context.Context, k8sClient *k8s.Client, replicaCount int,
 			return status.Errorf(codes.Unavailable, "Failed to list nodes: %v", err)
 		}
 		for _, node := range nodes {
-			reservePercentByNode[node.GetName()] = resolveRelocationReservePercent(ctx, node.GetLabels(), defaultRelocationReservePercent, node.GetName())
+			reservePercentByNode[node.GetName()] = resolveRelocationReservePercent(ctx, node.GetAnnotations(), defaultRelocationReservePercent, node.GetName())
 		}
 	}
 

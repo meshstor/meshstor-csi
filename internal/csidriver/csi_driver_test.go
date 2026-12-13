@@ -1194,8 +1194,8 @@ func TestCreateVolume_RefusesRemoteCopiesThatEatTheRelocationReserve(t *testing.
 	for _, node := range nodes {
 		objects = append(objects,
 			&corev1.Node{ObjectMeta: metav1.ObjectMeta{
-				Name:   node,
-				Labels: map[string]string{k8s.RelocationReservePercentLabelKey: "10"},
+				Name:        node,
+				Annotations: map[string]string{k8s.RelocationReservePercentAnnotationKey: "10"},
 			}},
 			&meshstorv1.MeshStorNodeDevice{
 				ObjectMeta: metav1.ObjectMeta{Name: node + "-nvme0n1"},
@@ -1264,8 +1264,8 @@ func TestCreateVolume_CountsRemoteCopiesOffTheSelectedNode(t *testing.T) {
 			for node, free := range freeByNode {
 				objects = append(objects,
 					&corev1.Node{ObjectMeta: metav1.ObjectMeta{
-						Name:   node,
-						Labels: map[string]string{k8s.RelocationReservePercentLabelKey: "10"},
+						Name:        node,
+						Annotations: map[string]string{k8s.RelocationReservePercentAnnotationKey: "10"},
 					}},
 					&meshstorv1.MeshStorNodeDevice{
 						ObjectMeta: metav1.ObjectMeta{Name: node + "-nvme0n1"},

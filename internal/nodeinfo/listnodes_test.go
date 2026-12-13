@@ -170,3 +170,34 @@ func TestListNodes_LocalNodeWithoutTheAnnotationGetsTheDefaultRebuildSettings(t 
 	require.Equal(t, uint64(400000000), localNode.RebuildSpeedLimit, "a node without the annotation gets the cluster default")
 	require.Equal(t, uint(4), localNode.RebuildSyncDepth)
 }
+
+// The relocation reserve of a node is its annotation: the node listing carries
+// it for the local node and for a remote one, and so does the single-node lookup.
+//
+//nolint:paralleltest // mutates package-level state, must run sequentially
+func TestListNodes_RelocationReserveFromTheNodeAnnotation(t *testing.T) {
+	nodeinfo.SetDefaultRelocationReservePercent(10)
+	t.Cleanup(func() { nodeinfo.SetDefaultRelocationReservePercent(0) })
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, meshstorv1.AddToScheme(scheme))
+
+	// No node has an address, so the probe of the local node's interfaces has
+	// nothing to look up and cannot fail on the test host.
+	annotations := map[string]string{k8s.RelocationReservePercentAnnotationKey: "30"}
+	local := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "local", Annotations: annotations}}
+	remote := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "remote", Annotations: annotations}}
+	plain := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "plain"}}
+	cli := k8s.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(local, remote, plain).Build())
+
+	result, err := nodeinfo.ListNodes(context.Background(), cli, "local")
+	require.NoError(t, err)
+	require.Equal(t, uint8(30), result["local"].RelocationReservePercent)
+	require.Equal(t, uint8(30), result["remote"].RelocationReservePercent)
+	require.Equal(t, uint8(10), result["plain"].RelocationReservePercent, "a node without the annotation gets the cluster default")
+
+	localNode, err := nodeinfo.GetLocalNode(context.Background(), cli, "local")
+	require.NoError(t, err)
+	require.Equal(t, uint8(30), localNode.RelocationReservePercent)
+}

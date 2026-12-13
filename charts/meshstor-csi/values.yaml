@@ -19,7 +19,7 @@ commonAnnotations: {}
 # -- Cluster-wide default for the relocation reserve. Each node keeps roughly
 # this percent of its raw capacity free so a failed node's RAID-10 replicas
 # can be relocated to survivors. Set to 0 to disable the gate. Per-node
-# overrides via the `meshstor.io/relocation-reserve-percent` label.
+# overrides via the `meshstor.io/relocation-reserve-percent` annotation.
 defaultRelocationReservePercent: 10
 
 # @schema type: [integer, string]

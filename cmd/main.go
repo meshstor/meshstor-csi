@@ -41,7 +41,7 @@ func main() {
 	defaultRelocationReservePercent := flag.Uint(
 		"default-relocation-reserve-percent",
 		defaultRelocationReserve,
-		"Default minimum free-space percent reserved for relocation. Per-node label "+
+		"Default minimum free-space percent reserved for relocation. Per-node annotation "+
 			"meshstor.io/relocation-reserve-percent overrides this. 0 disables the gate.",
 	)
 	defaultRebuildSpeedLimit := flag.String(

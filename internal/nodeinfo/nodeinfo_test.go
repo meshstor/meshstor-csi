@@ -133,51 +133,51 @@ func TestResolveRelocationReservePercent(t *testing.T) {
 
 	tests := []struct {
 		name           string
-		labels         map[string]string
+		annotations    map[string]string
 		clusterDefault uint8
 		want           uint8
 	}{
-		{name: "label_absent_falls_back_to_default", labels: nil, clusterDefault: 10, want: 10},
-		{name: "empty_labels_falls_back_to_default", labels: map[string]string{}, clusterDefault: 25, want: 25},
+		{name: "annotation_absent_falls_back_to_default", annotations: nil, clusterDefault: 10, want: 10},
+		{name: "empty_annotations_falls_back_to_default", annotations: map[string]string{}, clusterDefault: 25, want: 25},
 		{
-			name:           "label_overrides_default",
-			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "30"},
+			name:           "annotation_overrides_default",
+			annotations:    map[string]string{"meshstor.io/relocation-reserve-percent": "30"},
 			clusterDefault: 10,
 			want:           30,
 		},
 		{
-			name:           "label_zero_disables_for_this_node",
-			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "0"},
+			name:           "annotation_zero_disables_for_this_node",
+			annotations:    map[string]string{"meshstor.io/relocation-reserve-percent": "0"},
 			clusterDefault: 10,
 			want:           0,
 		},
 		{
-			name:           "label_at_max_accepted",
-			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "100"},
+			name:           "annotation_at_max_accepted",
+			annotations:    map[string]string{"meshstor.io/relocation-reserve-percent": "100"},
 			clusterDefault: 10,
 			want:           100,
 		},
 		{
-			name:           "label_above_max_falls_back_to_default",
-			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "150"},
+			name:           "annotation_above_max_falls_back_to_default",
+			annotations:    map[string]string{"meshstor.io/relocation-reserve-percent": "150"},
 			clusterDefault: 10,
 			want:           10,
 		},
 		{
-			name:           "label_negative_falls_back_to_default",
-			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "-5"},
+			name:           "annotation_negative_falls_back_to_default",
+			annotations:    map[string]string{"meshstor.io/relocation-reserve-percent": "-5"},
 			clusterDefault: 10,
 			want:           10,
 		},
 		{
-			name:           "label_garbage_falls_back_to_default",
-			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": "abc"},
+			name:           "annotation_garbage_falls_back_to_default",
+			annotations:    map[string]string{"meshstor.io/relocation-reserve-percent": "abc"},
 			clusterDefault: 10,
 			want:           10,
 		},
 		{
-			name:           "label_empty_string_falls_back_to_default",
-			labels:         map[string]string{"meshstor.io/relocation-reserve-percent": ""},
+			name:           "annotation_empty_string_falls_back_to_default",
+			annotations:    map[string]string{"meshstor.io/relocation-reserve-percent": ""},
 			clusterDefault: 10,
 			want:           10,
 		},
@@ -188,7 +188,7 @@ func TestResolveRelocationReservePercent(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := resolveRelocationReservePercent(ctx, tt.labels, tt.clusterDefault, "test-node")
+			got := resolveRelocationReservePercent(ctx, tt.annotations, tt.clusterDefault, "test-node")
 			if got != tt.want {
 				t.Fatalf("resolveRelocationReservePercent = %d, want %d", got, tt.want)
 			}
