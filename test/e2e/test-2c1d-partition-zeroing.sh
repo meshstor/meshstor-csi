@@ -248,24 +248,24 @@ zeroing_fastest_sample() {
 # (CheckCapacity with the owner unknown): REPLICA_COUNT nodes that each
 # place it on STRIPE_WIDTH drives while every such drive keeps its
 # relocation reserve. A drive's reserve is the node's
-# meshstor.io/relocation-reserve-percent label, else the controller's
+# meshstor.io/relocation-reserve-percent annotation, else the controller's
 # --default-relocation-reserve-percent (10 when the flag is absent), as a
 # percent of the drive's raw size. Prints 0 when no node qualifies.
 largest_fitting_partition_bytes() {
-	local sector="${SECTOR_SIZE:-${DRIVER_DEFAULT_SECTOR_SIZE}}" default_percent labels drive_sector node free size
+	local sector="${SECTOR_SIZE:-${DRIVER_DEFAULT_SECTOR_SIZE}}" default_percent annotations drive_sector node free size
 	local percent free_bytes size_bytes bytes rows=""
 	default_percent=$(kubectl get statefulset -n "${CSI_NAMESPACE}" "${STS_NAME}" -o jsonpath='{.spec.template.spec.containers[*].args}' 2>/dev/null \
 		| grep -o -e '--default-relocation-reserve-percent=[0-9]*' | head -n 1 | cut -d= -f2 || true)
 	default_percent="${default_percent:-10}"
 	[ "$((10#${default_percent}))" -le 100 ] || default_percent=100
-	labels=$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.labels.meshstor\.io/relocation-reserve-percent}{"\n"}{end}' 2>/dev/null || true)
+	annotations=$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.annotations.meshstor\.io/relocation-reserve-percent}{"\n"}{end}' 2>/dev/null || true)
 	while read -r drive_sector node free size; do
 		if [ "${drive_sector}" != "${sector}" ] || [ -z "${free}" ]; then
 			continue
 		fi
 		free_bytes=$(parse_human_size "${free}") || continue
 		size_bytes=$(parse_human_size "${size:-0}") || size_bytes=0
-		percent=$(printf '%s\n' "${labels}" | awk -v node="${node}" '$1 == node { print $2 }')
+		percent=$(printf '%s\n' "${annotations}" | awk -v node="${node}" '$1 == node { print $2 }')
 		case "${percent}" in
 		'' | *[!0-9]*) percent="${default_percent}" ;;
 		esac

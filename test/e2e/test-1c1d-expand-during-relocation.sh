@@ -383,7 +383,7 @@ if seen=$(wait_resize_in_array "${new_node}" "${md}" "${relocated_uuid}" "$(pars
 else
 	log "No sign of the resize in the array on ${new_node} after 240s"
 fi
-restore_rebuild_limit || die "cannot put the rebuild speed limit label back on ${new_node}"
+restore_rebuild_limit || die "cannot put the rebuild speed limit annotation back on ${new_node}"
 exec_on_csi_pod "${new_node}" sh -c "echo system > /sys/block/${md}/${sub}/sync_speed_max" || true
 log "Released the rebuild throttle on ${new_node}"
 verify_resize "during" "3Gi" "${old_node}" "${new_node}" "${state_before}" "before during" "${relocated_uuid}" "${want_path}"

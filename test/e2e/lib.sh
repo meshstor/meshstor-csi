@@ -968,7 +968,7 @@ assert_shared_volume_healed() {
 }
 
 # on_test_exit is the standard EXIT trap handler installed by init_test. It:
-#   1. puts back a rebuild speed limit label save_rebuild_limit recorded
+#   1. puts back a rebuild speed limit annotation save_rebuild_limit recorded
 #   2. runs the test's registered cleanup function (${_TEST_CLEANUP_FN})
 #   3. runs the post-test shared-volume auto-heal guard (orchestrated mode)
 #   4. calls stop_log_collection, which also asserts no CSI restarts
@@ -3312,62 +3312,62 @@ restore_selected_block_devices_label() {
 	log "WARNING: timed out waiting for ${node} MSNDs to repopulate after label restore (count=${count})"
 }
 
-# The node whose meshstor.io/rebuild-speed-limit label save_rebuild_limit
-# recorded, and the label's value then (empty: the node had none).
+# The node whose meshstor.io/rebuild-speed-limit annotation save_rebuild_limit
+# recorded, and the annotation's value then (empty: the node had none).
 _SAVED_REBUILD_LIMIT_NODE=""
 _SAVED_REBUILD_LIMIT=""
 
-# save_rebuild_limit records node's meshstor.io/rebuild-speed-limit label, so
-# restore_rebuild_limit, which on_test_exit runs too, puts it back however the
-# test ends. Call it before the test first changes the label. One node at a
-# time; rc 1 when the label cannot be read.
+# save_rebuild_limit records node's meshstor.io/rebuild-speed-limit annotation,
+# so restore_rebuild_limit, which on_test_exit runs too, puts it back however
+# the test ends. Call it before the test first changes the annotation. One node
+# at a time; rc 1 when the annotation cannot be read.
 save_rebuild_limit() {
 	local node="$1"
 	_SAVED_REBUILD_LIMIT=$(kubectl get node "${node}" \
-		-o jsonpath='{.metadata.labels.meshstor\.io/rebuild-speed-limit}') || return 1
+		-o jsonpath='{.metadata.annotations.meshstor\.io/rebuild-speed-limit}') || return 1
 	_SAVED_REBUILD_LIMIT_NODE="${node}"
 }
 
-# hold_rebuild_limit saves node's label and sets it to the smallest rebuild
-# speed limit, 1Ki, which the node driver raises to each array's
-# sync_speed_min and writes on every reconcile tick, so a rebuild on that node
-# crawls at md's floor until restore_rebuild_limit. A sync_speed_max written by
-# hand lasts only until the next tick. Call it before the array reaches the
-# node, so a tick that read the old limit has ended by then. rc 1 when the
-# label cannot be read or set.
+# hold_rebuild_limit saves node's annotation and sets it to the smallest
+# rebuild speed limit, 8Ki (bits per second), which the node driver raises to
+# each array's sync_speed_min and writes on every reconcile tick, so a rebuild
+# on that node crawls at md's floor until restore_rebuild_limit. A
+# sync_speed_max written by hand lasts only until the next tick. Call it before
+# the array reaches the node, so a tick that read the old limit has ended by
+# then. rc 1 when the annotation cannot be read or set.
 hold_rebuild_limit() {
 	local node="$1"
 	save_rebuild_limit "${node}" || return 1
-	kubectl label node "${node}" meshstor.io/rebuild-speed-limit=1Ki --overwrite >/dev/null || return 1
+	kubectl annotate node "${node}" meshstor.io/rebuild-speed-limit=8Ki --overwrite >/dev/null || return 1
 }
 
-# restore_rebuild_limit puts the saved node's label back to its saved value. A
-# node left at 1Ki makes every later rebuild there crawl, and every later test
-# that waits for one time out, so it tries for about ten seconds and, when it
-# gives up, logs the command that fixes the node and returns 1. A no-op when
-# nothing is saved or the label already has its saved value, so a test can
-# call it on release and on_test_exit again.
+# restore_rebuild_limit puts the saved node's annotation back to its saved
+# value. A node left at 8Ki makes every later rebuild there crawl, and every
+# later test that waits for one time out, so it tries for about ten seconds
+# and, when it gives up, logs the command that fixes the node and returns 1. A
+# no-op when nothing is saved or the annotation already has its saved value, so
+# a test can call it on release and on_test_exit again.
 restore_rebuild_limit() {
 	[ -z "${_SAVED_REBUILD_LIMIT_NODE}" ] && return 0
 	local node="${_SAVED_REBUILD_LIMIT_NODE}" current tries=0
-	local -a label_args=(meshstor.io/rebuild-speed-limit-)
+	local -a annotate_args=(meshstor.io/rebuild-speed-limit-)
 	if [ -n "${_SAVED_REBUILD_LIMIT}" ]; then
-		label_args=("meshstor.io/rebuild-speed-limit=${_SAVED_REBUILD_LIMIT}" --overwrite)
+		annotate_args=("meshstor.io/rebuild-speed-limit=${_SAVED_REBUILD_LIMIT}" --overwrite)
 	fi
 	while [ "${tries}" -lt 5 ]; do
-		if current=$(kubectl get node "${node}" -o jsonpath='{.metadata.labels.meshstor\.io/rebuild-speed-limit}') \
+		if current=$(kubectl get node "${node}" -o jsonpath='{.metadata.annotations.meshstor\.io/rebuild-speed-limit}') \
 			&& [ "${current}" = "${_SAVED_REBUILD_LIMIT}" ]; then
 			_SAVED_REBUILD_LIMIT_NODE=""
 			return 0
 		fi
-		if kubectl label node "${node}" "${label_args[@]}" >/dev/null; then
+		if kubectl annotate node "${node}" "${annotate_args[@]}" >/dev/null; then
 			_SAVED_REBUILD_LIMIT_NODE=""
 			return 0
 		fi
 		tries=$((tries + 1))
 		sleep 2
 	done
-	log "ERROR: cannot put the meshstor.io/rebuild-speed-limit label of ${node} back to '${_SAVED_REBUILD_LIMIT}'; rebuilds on ${node} crawl at md's floor until someone runs: kubectl label node ${node} ${label_args[*]}"
+	log "ERROR: cannot put the meshstor.io/rebuild-speed-limit annotation of ${node} back to '${_SAVED_REBUILD_LIMIT}'; rebuilds on ${node} crawl at md's floor until someone runs: kubectl annotate node ${node} ${annotate_args[*]}"
 	return 1
 }
 

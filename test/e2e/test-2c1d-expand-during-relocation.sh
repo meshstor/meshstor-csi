@@ -214,7 +214,7 @@ done
 	|| die "the hold did not keep the ${md} rebuild running on ${target} (sync_action=${action:-unreadable}), so the resize would not land mid-rebuild"
 resize_pvc "${pvc}" "3Gi"
 sleep 90
-restore_rebuild_limit || die "cannot put the rebuild speed limit label back on ${target}"
+restore_rebuild_limit || die "cannot put the rebuild speed limit annotation back on ${target}"
 exec_on_csi_pod "${target}" sh -c "echo system > /sys/block/${md}/${sub}/sync_speed_max" || true
 log "Released the rebuild throttle on ${target}"
 verify_resize "during" "3Gi"
