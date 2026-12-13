@@ -21,7 +21,8 @@ const (
 	AddressTCPLabelKey               = "meshstor.io/nvme-over-tcp-address"
 	AddressRDMALabelKey              = "meshstor.io/nvme-over-rdma-address"
 	RelocationReservePercentLabelKey = "meshstor.io/relocation-reserve-percent"
-	RebuildSpeedLimitLabelKey        = "meshstor.io/rebuild-speed-limit"
+	// RebuildSpeedLimitAnnotationKey names the node annotation that sets the node's own rebuild speed limit.
+	RebuildSpeedLimitAnnotationKey = "meshstor.io/rebuild-speed-limit"
 )
 
 const (

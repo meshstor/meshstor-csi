@@ -31,8 +31,9 @@ const (
 	syncSpeedMaxKnob = "sync_speed_max"
 	syncDepthKnob    = "sync_io_depth"
 
-	// syncSpeedUnit is the unit md counts sync speed in: KiB per second.
-	syncSpeedUnit = 1024
+	// syncSpeedUnit is the unit md counts sync speed in, KiB per second, in the
+	// bits per second the node's rebuild speed limit is given in.
+	syncSpeedUnit = 8 * 1024
 
 	// maxSyncKnobValue is the largest number md can show for a sync knob: it
 	// prints the knob as a signed 32-bit integer. A larger number would never
@@ -114,7 +115,7 @@ func ApplyRebuildThrottle(ctx context.Context, localNode nodeinfo.NodeInfo) {
 		changed := applySyncKnob(ctx, device.Name, mdSysfsPath, syncSpeedMaxKnob, syncSpeedMax)
 		// A limit below the floor leaves the array syncing at the floor. That can
 		// be intended, but it is also where a limit typed in md's own unit, KiB
-		// per second, ends up, because the setting is in bytes per second. The
+		// per second, ends up, because the setting is in bits per second. The
 		// warning goes out only on a tick that writes the knob, so a settled node
 		// still logs nothing per tick.
 		if changed && speedLimit < syncSpeedMin {

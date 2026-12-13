@@ -41,7 +41,7 @@ const (
 	// throttleTestNoKnob stands for a knob file that is not there.
 	throttleTestNoKnob = "(no file)"
 
-	throttleTestSpeedLimit       = 400000000
+	throttleTestSpeedLimit       = 3200000000
 	throttleTestSpeedLimitKnob   = "390625"
 	throttleTestSyncDepth        = 4
 	throttleTestSyncDepthKnob    = "4"
@@ -120,7 +120,7 @@ func TestApplyRebuildThrottle(t *testing.T) {
 			name:       "raid10 array under md",
 			deviceName: "md127", deviceType: blkid.TypeMD10, directory: "md127/md",
 			speedLimit: 1000000000, syncDepth: throttleTestSyncDepth,
-			wantSpeedMax: "976562", wantDepth: throttleTestSyncDepthKnob,
+			wantSpeedMax: "122070", wantDepth: throttleTestSyncDepthKnob,
 		},
 		{
 			name:           "zero hands both knobs back",

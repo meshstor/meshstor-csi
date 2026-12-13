@@ -46,9 +46,9 @@ func main() {
 	)
 	defaultRebuildSpeedLimit := flag.String(
 		"default-rebuild-speed-limit",
-		"400M",
-		"Default average speed md may sync each MeshStor array at, as a quantity in bytes per second (400M, 1Gi). "+
-			"Per-node label meshstor.io/rebuild-speed-limit overrides this. 0 leaves md's own limit.",
+		"3Gi",
+		"Default average speed md may sync each MeshStor array at, as a quantity in bits per second (3Gi is 384 MiB/s). "+
+			"Per-node annotation meshstor.io/rebuild-speed-limit overrides this. 0 leaves md's own limit.",
 	)
 	const defaultRebuildSyncDepth uint = 4
 	rebuildSyncDepth := flag.Uint(

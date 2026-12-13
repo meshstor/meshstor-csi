@@ -227,7 +227,7 @@ func TestParseRebuildSpeedLimit(t *testing.T) {
 		"1500Mi": 1572864000,
 		"1.5G":   1500000000,
 		"4e+08":  400000000,
-		"1Ki":    1024,
+		"8Ki":    8192,
 		"0":      0,
 		// the largest limit that reads back as what was typed
 		"9223372036854775807": 9223372036854775807,
@@ -245,11 +245,12 @@ func TestParseRebuildSpeedLimit(t *testing.T) {
 		})
 	}
 
-	// 400m is a valid quantity (0.4 bytes per second) one key away from 400M.
-	// The last four are valid quantities past int64, one for each way such a
-	// quantity reads back: as 0, as a negative number, wrapped to a small
-	// number (this one to 1024), and capped at exactly the largest int64.
-	invalid := []string{"", "abc", "400MB", "-400M", "-1", "400m", "0.5", "1023", "10E", "9223372036854775808", "18446744073709552640", "8Ei"}
+	// 400m is a valid quantity (0.4 bits per second) one key away from 400M.
+	// 8191 is one bit per second under 1 KiB per second, the smallest speed md
+	// counts. The last four are valid quantities past int64, one for each way
+	// such a quantity reads back: as 0, as a negative number, wrapped to a small
+	// number (this one to 8192), and capped at exactly the largest int64.
+	invalid := []string{"", "abc", "400MB", "-400M", "-1", "400m", "0.5", "1Ki", "8191", "10E", "9223372036854775808", "18446744073709559808", "8Ei"}
 	for _, raw := range invalid {
 		t.Run("invalid_"+raw, func(t *testing.T) {
 			t.Parallel()
@@ -267,18 +268,18 @@ func TestResolveRebuildSpeedLimit(t *testing.T) {
 	const clusterDefault uint64 = 400000000
 
 	tests := []struct {
-		name   string
-		labels map[string]string
-		want   uint64
+		name        string
+		annotations map[string]string
+		want        uint64
 	}{
-		{name: "nil_labels_fall_back_to_default", labels: nil, want: clusterDefault},
-		{name: "label_absent_falls_back_to_default", labels: map[string]string{k8s.RelocationReservePercentLabelKey: "30"}, want: clusterDefault},
-		{name: "label_empty_string_falls_back_to_default", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: ""}, want: clusterDefault},
-		{name: "label_overrides_default", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: "1G"}, want: 1000000000},
-		{name: "label_zero_leaves_the_limit_to_md_for_this_node", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: "0"}, want: 0},
-		{name: "label_garbage_falls_back_to_default", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: "abc"}, want: clusterDefault},
-		{name: "label_negative_falls_back_to_default", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: "-1"}, want: clusterDefault},
-		{name: "label_milli_suffix_falls_back_to_default", labels: map[string]string{k8s.RebuildSpeedLimitLabelKey: "400m"}, want: clusterDefault},
+		{name: "nil_annotations_fall_back_to_default", annotations: nil, want: clusterDefault},
+		{name: "annotation_absent_falls_back_to_default", annotations: map[string]string{"meshstor.io/relocation-reserve-percent": "30"}, want: clusterDefault},
+		{name: "annotation_empty_string_falls_back_to_default", annotations: map[string]string{k8s.RebuildSpeedLimitAnnotationKey: ""}, want: clusterDefault},
+		{name: "annotation_overrides_default", annotations: map[string]string{k8s.RebuildSpeedLimitAnnotationKey: "1G"}, want: 1000000000},
+		{name: "annotation_zero_leaves_the_limit_to_md_for_this_node", annotations: map[string]string{k8s.RebuildSpeedLimitAnnotationKey: "0"}, want: 0},
+		{name: "annotation_garbage_falls_back_to_default", annotations: map[string]string{k8s.RebuildSpeedLimitAnnotationKey: "abc"}, want: clusterDefault},
+		{name: "annotation_negative_falls_back_to_default", annotations: map[string]string{k8s.RebuildSpeedLimitAnnotationKey: "-1"}, want: clusterDefault},
+		{name: "annotation_milli_suffix_falls_back_to_default", annotations: map[string]string{k8s.RebuildSpeedLimitAnnotationKey: "400m"}, want: clusterDefault},
 	}
 
 	ctx := context.Background()
@@ -286,7 +287,7 @@ func TestResolveRebuildSpeedLimit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := resolveRebuildSpeedLimit(ctx, tt.labels, clusterDefault, "test-node")
+			got := resolveRebuildSpeedLimit(ctx, tt.annotations, clusterDefault, "test-node")
 			if got != tt.want {
 				t.Fatalf("resolveRebuildSpeedLimit = %d, want %d", got, tt.want)
 			}

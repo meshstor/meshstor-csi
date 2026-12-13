@@ -45,7 +45,7 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
-          content: --default-rebuild-speed-limit=400M
+          content: --default-rebuild-speed-limit=3Gi
       - contains:
           path: spec.template.spec.containers[0].args
           content: --rebuild-sync-io-depth=4

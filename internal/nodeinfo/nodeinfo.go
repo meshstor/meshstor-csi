@@ -35,7 +35,7 @@ type NodeInfo struct {
 	PreSelectedDevices       []meshstorv1.MeshStorNodeDevice
 
 	// RebuildSpeedLimit is the average speed md may sync each array of the node
-	// at, in bytes per second; 0 leaves md's own limit. Set for the local node
+	// at, in bits per second; 0 leaves md's own limit. Set for the local node
 	// only.
 	RebuildSpeedLimit uint64
 	// RebuildSyncDepth is the md sync_io_depth of each array of the node; 0
@@ -99,11 +99,11 @@ func resolveRelocationReservePercent(ctx context.Context, labels map[string]stri
 	return uint8(parsed)
 }
 
-// minRebuildSpeedLimit is the smallest non-zero limit, in bytes per second: md
+// minRebuildSpeedLimit is the smallest non-zero limit, in bits per second: md
 // counts sync speed in KiB per second.
-const minRebuildSpeedLimit = 1024
+const minRebuildSpeedLimit = 8 * 1024
 
-var errRebuildSpeedLimitOutOfRange = errors.New("must be 0, or at least 1Ki (md counts in KiB per second) and less than 8Ei")
+var errRebuildSpeedLimitOutOfRange = errors.New("must be 0, or at least 8Ki (md counts in KiB per second) and less than 8Ei")
 
 //nolint:gochecknoglobals // package-level default is set once at startup from cmd/main.go
 var defaultRebuildSpeedLimit uint64
@@ -112,11 +112,11 @@ var defaultRebuildSpeedLimit uint64
 var rebuildSyncDepth uint
 
 // SetDefaultRebuildSpeedLimit stores the cluster-wide default rebuild speed
-// limit, in bytes per second, that ListNodes/GetLocalNode give the local node
-// when it has no meshstor.io/rebuild-speed-limit label. 0 leaves md's own
+// limit, in bits per second, that ListNodes/GetLocalNode give the local node
+// when it has no meshstor.io/rebuild-speed-limit annotation. 0 leaves md's own
 // limit. Call once at startup after CLI flags are parsed.
-func SetDefaultRebuildSpeedLimit(bytesPerSecond uint64) {
-	defaultRebuildSpeedLimit = bytesPerSecond
+func SetDefaultRebuildSpeedLimit(bitsPerSecond uint64) {
+	defaultRebuildSpeedLimit = bitsPerSecond
 }
 
 // SetRebuildSyncDepth stores the md sync_io_depth that ListNodes/GetLocalNode
@@ -126,10 +126,11 @@ func SetRebuildSyncDepth(depth uint) {
 	rebuildSyncDepth = depth
 }
 
-// ParseRebuildSpeedLimit reads a rebuild speed limit, a quantity in bytes per
-// second (400M, 1Gi). 0 means "leave md's own limit". Three kinds of limit are
+// ParseRebuildSpeedLimit reads a rebuild speed limit, a quantity in bits per
+// second (3Gi, 400M), the unit of the kubernetes.io/ingress-bandwidth pod
+// annotation. 0 means "leave md's own limit". Three kinds of limit are
 // refused: a negative one; a non-zero one under 1 KiB/s, which md could only
-// round to nothing (this is what stops 400m, 0.4 bytes per second and one key
+// round to nothing (this is what stops 400m, 0.4 bits per second and one key
 // away from 400M); and one past int64, which does not read back as what was
 // typed.
 func ParseRebuildSpeedLimit(raw string) (uint64, error) {
@@ -151,38 +152,38 @@ func ParseRebuildSpeedLimit(raw string) (uint64, error) {
 		return 0, errRebuildSpeedLimitOutOfRange
 	}
 
-	bytesPerSecond := quantity.Value()
-	if quantity.Sign() < 0 || bytesPerSecond < minRebuildSpeedLimit {
+	bitsPerSecond := quantity.Value()
+	if quantity.Sign() < 0 || bitsPerSecond < minRebuildSpeedLimit {
 		return 0, errRebuildSpeedLimitOutOfRange
 	}
 
-	return uint64(bytesPerSecond), nil //nolint:gosec // at least minRebuildSpeedLimit, so not negative
+	return uint64(bitsPerSecond), nil //nolint:gosec // at least minRebuildSpeedLimit, so not negative
 }
 
 // resolveRebuildSpeedLimit returns the effective rebuild speed limit of a
-// node, in bytes per second. A meshstor.io/rebuild-speed-limit label that
+// node, in bits per second. A meshstor.io/rebuild-speed-limit annotation that
 // ParseRebuildSpeedLimit accepts wins; otherwise the cluster default is used.
 // A refused value logs a warning so operators can spot the typo without the
 // node silently syncing at another speed.
-func resolveRebuildSpeedLimit(ctx context.Context, labels map[string]string, clusterDefault uint64, nodeName string) uint64 {
-	raw, ok := labels[k8s.RebuildSpeedLimitLabelKey]
+func resolveRebuildSpeedLimit(ctx context.Context, annotations map[string]string, clusterDefault uint64, nodeName string) uint64 {
+	raw, ok := annotations[k8s.RebuildSpeedLimitAnnotationKey]
 	if !ok || raw == "" {
 		return clusterDefault
 	}
 
-	bytesPerSecond, err := ParseRebuildSpeedLimit(raw)
+	bitsPerSecond, err := ParseRebuildSpeedLimit(raw)
 	if err != nil {
-		csilog.LogWarningS(ctx, "invalid rebuild-speed-limit label (want 0, or a quantity in bytes per second of at least 1Ki and less than 8Ei), using cluster default",
+		csilog.LogWarningS(ctx, "invalid rebuild-speed-limit annotation (want 0, or a quantity in bits per second of at least 8Ki and less than 8Ei), using cluster default",
 			"nodeID", nodeName,
-			"labelKey", k8s.RebuildSpeedLimitLabelKey,
-			"labelValue", raw,
+			"annotationKey", k8s.RebuildSpeedLimitAnnotationKey,
+			"annotationValue", raw,
 			"clusterDefault", clusterDefault,
 		)
 
 		return clusterDefault
 	}
 
-	return bytesPerSecond
+	return bitsPerSecond
 }
 
 // DriverAliveThreshold bounds how recent an MSND.Status.UpdatedAt must
@@ -318,9 +319,9 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 			// the "any" wildcard) so GetSelectedDevices can re-probe local disks.
 			nodeInfo.PreSelectedDevices = labelSelectedDevices(node)
 			// Each node needs only its own rebuild settings, and resolving the
-			// label for the local node alone keeps one node's typo out of every
-			// other node's log.
-			nodeInfo.RebuildSpeedLimit = resolveRebuildSpeedLimit(ctx, node.GetLabels(), defaultRebuildSpeedLimit, node.GetName())
+			// annotation for the local node alone keeps one node's typo out of
+			// every other node's log.
+			nodeInfo.RebuildSpeedLimit = resolveRebuildSpeedLimit(ctx, node.GetAnnotations(), defaultRebuildSpeedLimit, node.GetName())
 			nodeInfo.RebuildSyncDepth = rebuildSyncDepth
 		} else {
 			// Remote node: the published CR set IS the node's selected drives
@@ -377,7 +378,7 @@ func GetLocalNode(ctx context.Context, k8sClient *k8s.Client, localNodeID string
 	nodeInfo.Unschedulable = node.Spec.Unschedulable
 	nodeInfo.RelocationReservePercent = resolveRelocationReservePercent(
 		ctx, node.GetLabels(), defaultRelocationReservePercent, node.GetName())
-	nodeInfo.RebuildSpeedLimit = resolveRebuildSpeedLimit(ctx, node.GetLabels(), defaultRebuildSpeedLimit, node.GetName())
+	nodeInfo.RebuildSpeedLimit = resolveRebuildSpeedLimit(ctx, node.GetAnnotations(), defaultRebuildSpeedLimit, node.GetName())
 	nodeInfo.RebuildSyncDepth = rebuildSyncDepth
 	// Local: the driver that would populate MSND.Status is this process.
 	// Ignore driverAlive and trust k8s Ready alone.

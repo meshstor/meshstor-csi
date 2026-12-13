@@ -101,7 +101,7 @@ func TestListNodes_ByIDLabelRemoteUsesAllCRs(t *testing.T) {
 }
 
 // Each node needs only its own rebuild settings: ListNodes carries them on the
-// local node and leaves every remote node at zero, whatever its label says.
+// local node and leaves every remote node at zero, whatever its annotation says.
 //
 //nolint:paralleltest // mutates package-level state, must run sequentially
 func TestListNodes_RebuildSettingsOnTheLocalNodeOnly(t *testing.T) {
@@ -118,18 +118,18 @@ func TestListNodes_RebuildSettingsOnTheLocalNodeOnly(t *testing.T) {
 
 	// Neither node has an address, so the probe of the local node's interfaces
 	// has nothing to look up and cannot fail on the test host.
-	labels := map[string]string{k8s.RebuildSpeedLimitLabelKey: "1G"}
-	local := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "local", Labels: labels}}
-	remote := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "remote", Labels: labels}}
+	annotations := map[string]string{k8s.RebuildSpeedLimitAnnotationKey: "1G"}
+	local := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "local", Annotations: annotations}}
+	remote := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "remote", Annotations: annotations}}
 	cli := k8s.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(local, remote).Build())
 
 	result, err := nodeinfo.ListNodes(context.Background(), cli, "local")
 	require.NoError(t, err)
 	require.Contains(t, result, "local")
 	require.Contains(t, result, "remote")
-	require.Equal(t, uint64(1000000000), result["local"].RebuildSpeedLimit, "the label overrides the default on the local node")
+	require.Equal(t, uint64(1000000000), result["local"].RebuildSpeedLimit, "the annotation overrides the default on the local node")
 	require.Equal(t, uint(4), result["local"].RebuildSyncDepth)
-	require.Zero(t, result["remote"].RebuildSpeedLimit, "a remote node's label is not resolved")
+	require.Zero(t, result["remote"].RebuildSpeedLimit, "a remote node's annotation is not resolved")
 	require.Zero(t, result["remote"].RebuildSyncDepth)
 
 	localNode, err := nodeinfo.GetLocalNode(context.Background(), cli, "local")
@@ -138,11 +138,11 @@ func TestListNodes_RebuildSettingsOnTheLocalNodeOnly(t *testing.T) {
 	require.Equal(t, uint(4), localNode.RebuildSyncDepth)
 }
 
-// A node without the label is the common case: as the local node it gets the
+// A node without the annotation is the common case: as the local node it gets the
 // cluster default, from the node listing and from the single-node lookup alike.
 //
 //nolint:paralleltest // mutates package-level state, must run sequentially
-func TestListNodes_LocalNodeWithoutTheLabelGetsTheDefaultRebuildSettings(t *testing.T) {
+func TestListNodes_LocalNodeWithoutTheAnnotationGetsTheDefaultRebuildSettings(t *testing.T) {
 	nodeinfo.SetDefaultRebuildSpeedLimit(400000000)
 	nodeinfo.SetRebuildSyncDepth(4)
 	t.Cleanup(func() {
@@ -162,11 +162,11 @@ func TestListNodes_LocalNodeWithoutTheLabelGetsTheDefaultRebuildSettings(t *test
 	result, err := nodeinfo.ListNodes(context.Background(), cli, "local")
 	require.NoError(t, err)
 	require.Contains(t, result, "local")
-	require.Equal(t, uint64(400000000), result["local"].RebuildSpeedLimit, "a node without the label gets the cluster default")
+	require.Equal(t, uint64(400000000), result["local"].RebuildSpeedLimit, "a node without the annotation gets the cluster default")
 	require.Equal(t, uint(4), result["local"].RebuildSyncDepth)
 
 	localNode, err := nodeinfo.GetLocalNode(context.Background(), cli, "local")
 	require.NoError(t, err)
-	require.Equal(t, uint64(400000000), localNode.RebuildSpeedLimit, "a node without the label gets the cluster default")
+	require.Equal(t, uint64(400000000), localNode.RebuildSpeedLimit, "a node without the annotation gets the cluster default")
 	require.Equal(t, uint(4), localNode.RebuildSyncDepth)
 }
