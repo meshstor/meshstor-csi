@@ -2632,6 +2632,24 @@ find_volume_md_on_node() {
 	done" 2>/dev/null
 }
 
+# md_stable_writes NODE VOLUME echoes two values: queue/stable_writes of the
+# volume's MD array on NODE, then 1 when any member device reports 1 (else 0).
+# md copies the flag from its members when the array starts, so an array on a
+# drive that reports 1 shows 1 without the StorageClass option. A partition has
+# no queue of its own; its disk's is read. Empty when the array is not on NODE.
+md_stable_writes() {
+	local node="$1" vol_name="$2" md_name
+	md_name=$(find_volume_md_on_node "${node}" "${vol_name}") || md_name=""
+	[ -n "${md_name}" ] || return 0
+	exec_on_csi_pod "${node}" sh -c "member=0
+		for slave in /sys/block/${md_name}/slaves/*; do
+			dev=\$(readlink -f \"\$slave\")
+			[ -d \"\$dev/queue\" ] || dev=\$(dirname \"\$dev\")
+			[ \"\$(cat \"\$dev/queue/stable_writes\")\" = 1 ] && member=1
+		done
+		echo \"\$(cat /sys/block/${md_name}/queue/stable_writes) \${member}\"" 2>/dev/null
+}
+
 # resolve_md_member_device echoes the kernel device name (e.g. nvme3n1) of the MD
 # member of array <md_name> on <node> that backs partition <partition_uuid>.
 # It only considers CURRENT holders of the array (/sys/block/<md>/<sub>/dev-*,
@@ -2923,12 +2941,13 @@ delete_pvc() {
 	kubectl delete pvc "${name}" -n "${TEST_NAMESPACE}" --ignore-not-found 2>/dev/null || true
 }
 
-# create_storageclass creates a StorageClass with custom parameters.
+# create_storageclass creates a StorageClass with custom parameters. Arguments
+# 4 to 8 may be empty, which counts as omitted.
 create_storageclass() {
 	local name="$1" replica_count="$2" stripe_width="${3:-1}"
 	local subsystem="${4:-${SUBSYSTEM:-}}" bitmap="${5:-${BITMAP:-}}" sector_size="${6:-${SECTOR_SIZE:-}}"
-	local member_missing_timeout="${7:-${MEMBER_MISSING_TIMEOUT:-}}"
-	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width}, subsystem=${subsystem:-<default>}, bitmap=${bitmap:-<default>}, sector_size=${sector_size:-<default>}, member_missing_timeout=${member_missing_timeout:-<default>})"
+	local member_missing_timeout="${7:-${MEMBER_MISSING_TIMEOUT:-}}" stable_writes="${8:-}"
+	log "Creating StorageClass ${name} (replica_count=${replica_count}, stripe_width=${stripe_width}, subsystem=${subsystem:-<default>}, bitmap=${bitmap:-<default>}, sector_size=${sector_size:-<default>}, member_missing_timeout=${member_missing_timeout:-<default>}, stable_writes=${stable_writes:-<default>})"
 	# StorageClass parameters are immutable, so kubectl apply over a stale
 	# same-named SC left by an interrupted run fails with "updates to parameters
 	# are forbidden". Delete first; the SC is test-owned and created before the
@@ -2954,6 +2973,7 @@ EOF
 		[ -n "${bitmap}" ] && printf '  bitmap: "%s"\n' "${bitmap}"
 		[ -n "${sector_size}" ] && printf '  sectorSize: "%s"\n' "${sector_size}"
 		[ -n "${member_missing_timeout}" ] && printf '  memberMissingTimeout: "%s"\n' "${member_missing_timeout}"
+		[ -n "${stable_writes}" ] && printf '  stableWrites: "%s"\n' "${stable_writes}"
 	} | kubectl apply -f -
 }
 
