@@ -16,6 +16,7 @@ make helm-test
 make docker-push
 kubectl delete ns meshstor || :
 helm uninstall --namespace meshstor meshstor || :
+kubectl delete storageclass -l app.kubernetes.io/instance=meshstor,app.kubernetes.io/name=meshstor-csi || :
 for node in $(kubectl get nodes -o jsonpath='{.items[*].status.addresses[?(@.type=="InternalIP")].address}'); do
   ssh "$node" sudo crictl rmi ghcr.io/meshstor/meshstor-csi:edge || :
 done
