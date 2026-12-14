@@ -30,9 +30,10 @@ rules:
 - apiGroups: [""]
   resources: [persistentvolumes]
   verbs: [list, watch, create, patch, delete]
+# The sidecars' event recorder patches an event it repeats (count, last timestamp).
 - apiGroups: [""]
   resources: [events]
-  verbs: [create]
+  verbs: [create, patch]
 - apiGroups: [storage.k8s.io]
   resources: [storageclasses]
   verbs: [list, watch]

@@ -57,6 +57,16 @@ tests:
           path: spec.template.spec.serviceAccountName
           value: custom-controller-sa
 
+  - it: controller ClusterRole may patch events, as the sidecars do for a repeated event
+    template: clusterrole.yaml
+    asserts:
+      - documentIndex: 1
+        equal: { path: metadata.name, value: meshstor-csi-controller }
+      - documentIndex: 1
+        contains:
+          path: rules
+          content: { apiGroups: [""], resources: [events], verbs: [create, patch] }
+
   - it: controller Role may create secrets and get the auth Secret
     template: role.yaml
     asserts:
