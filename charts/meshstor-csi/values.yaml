@@ -26,11 +26,12 @@ defaultRelocationReservePercent: 10
 # -- Cluster-wide default for the rebuild speed limit: the average speed, as a
 # quantity in bits per second (`3Gi` is 384 MiB/s), the unit of the
 # `kubernetes.io/ingress-bandwidth` pod annotation, at which md may rebuild,
-# resync or scrub each MeshStor array of a node. md enforces it as an average
-# over about 30 seconds, not as a steady rate. A bare number is bits per
-# second, not the KiB per second md's own speed limits use. Set to 0 to leave
-# md's own limit. Per-node overrides via the `meshstor.io/rebuild-speed-limit`
-# annotation.
+# resync or scrub each MeshStor array of a node. The default is about a third
+# of the speed of a 10 Gbit/s storage link; raise it on a faster storage
+# network. md enforces it as an average over about 30 seconds, not as a steady
+# rate. A bare number is bits per second, not the KiB per second md's own
+# speed limits use. Set to 0 to leave md's own limit. Per-node overrides via
+# the `meshstor.io/rebuild-speed-limit` annotation.
 defaultRebuildSpeedLimit: 3Gi
 
 # @schema minimum: 0
