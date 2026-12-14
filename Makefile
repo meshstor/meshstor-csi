@@ -52,6 +52,9 @@ TEST_MD_DEVICE ?= md777
 TEST_MS_DEVICE ?= ms777
 # The loop device's backing file.
 TEST_IMAGE = /tmp/meshstor-test-$(notdir $(TEST_DEVICE)).img
+# The go test run shared by `sudo make test` and `make test-nonroot`.
+GO_TEST = KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
+	go test -count=1 -gcflags="all=-l" $$(go list $(GO_PACKAGES) | grep -v /spec) -coverprofile cover.out
 
 .PHONY: all
 all: build
@@ -108,13 +111,16 @@ test: sync-kubebuilder-tags manifests generate fmt vet setup-envtest ## Run test
 	truncate -s 2G $(TEST_IMAGE)
 	losetup -P $(TEST_DEVICE) $(TEST_IMAGE)
 	parted $(TEST_DEVICE) mklabel gpt
-	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
-		TEST_DEVICE=$(TEST_DEVICE) TEST_MD_DEVICE=$(TEST_MD_DEVICE) TEST_MS_DEVICE=$(TEST_MS_DEVICE) \
-		go test -count=1 -gcflags="all=-l" $$(go list $(GO_PACKAGES) | grep -v /spec) -coverprofile cover.out
+	TEST_DEVICE=$(TEST_DEVICE) TEST_MD_DEVICE=$(TEST_MD_DEVICE) TEST_MS_DEVICE=$(TEST_MS_DEVICE) $(GO_TEST)
 	mdadm --stop /dev/$(TEST_MD_DEVICE) || :
 	mdadm --subsys=ms --stop /dev/$(TEST_MS_DEVICE) || :
 	losetup -d $(TEST_DEVICE) || :
 	rm -f $(TEST_IMAGE)
+
+# What CI runs: the go test of `sudo make test` without its root setup.
+.PHONY: test-nonroot
+test-nonroot: setup-envtest ## Run the tests without root or a loop device; the root tests skip.
+	$(GO_TEST)
 
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist

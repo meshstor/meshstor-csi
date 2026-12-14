@@ -17,7 +17,8 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # `make test` needs root for its loop device; the root tests skip here.
       - name: Running Unit Tests
         run: |
           go mod tidy
-          make test
+          make test-nonroot
