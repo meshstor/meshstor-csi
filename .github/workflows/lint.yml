@@ -17,7 +17,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The version `make lint` uses: the linter set follows the version.
+      - name: Read the golangci-lint version from the Makefile
+        id: pin
+        run: |
+          version=$(sed -n 's/^GOLANGCI_LINT_VERSION ?= //p' Makefile)
+          test -n "$version"
+          echo "golangci-lint=$version" >> "$GITHUB_OUTPUT"
+
       - name: Run linter
         uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.7.2
+          version: ${{ steps.pin.outputs.golangci-lint }}
