@@ -59,6 +59,7 @@ func TestConnect_PassesBothSecretsOnArgv(t *testing.T) {
 		"nvme", "connect",
 		"--trsvcid", nvmeof.TCPPort,
 		"--hostnqn", connectHostNQN,
+		"--hostid", "b61ac6eb-52d1-55d2-bf5c-364c54347af6",
 		"--traddr", connectAddress,
 		"--transport", "tcp",
 		"--nqn", connectSubsystemNQN,
@@ -71,6 +72,38 @@ func TestConnect_PassesBothSecretsOnArgv(t *testing.T) {
 		"--reconnect-delay=1",
 	}
 	assert.Equal(t, want, *arguments)
+}
+
+// The kernel keeps one host ID per host NQN and refuses a connect that pairs
+// either with another: a node whose host ID changed between connects keeps
+// only its first remote node, and two host NQNs on one host ID shut one out.
+// Each host NQN therefore gets one fixed host ID on every connect, and the
+// literals pin the derivation, since a node keeps its old controllers across
+// a driver update.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestConnect_PassesHostIDDerivedFromHostNQN(t *testing.T) {
+	keys := validKeys(t)
+	arguments := patchConnectCommand(t, "", nil)
+
+	cases := []struct {
+		hostNQN    string
+		wantHostID string
+	}{
+		{hostNQN: connectHostNQN, wantHostID: "b61ac6eb-52d1-55d2-bf5c-364c54347af6"},
+		{hostNQN: "nqn.2025-12.io.meshstor:node-other", wantHostID: "85cdb370-b567-5bf3-91cf-158bd311db68"},
+	}
+	for _, testCase := range cases {
+		for range 2 {
+			err := nvmeof.Connect(context.Background(), "tcp", connectSubsystemNQN, testCase.hostNQN, connectAddress, nvmeof.TCPPort, keys)
+			require.NoError(t, err)
+
+			flagIndex := slices.Index(*arguments, "--hostid")
+			require.NotEqual(t, -1, flagIndex, "connect for %s passes no --hostid", testCase.hostNQN)
+			require.Less(t, flagIndex+1, len(*arguments))
+			assert.Equal(t, testCase.wantHostID, (*arguments)[flagIndex+1], "host ID for %s", testCase.hostNQN)
+		}
+	}
 }
 
 // libnvme prints the full kernel option string, both secrets included, when

@@ -12,8 +12,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
+
+// hostIDNamespace is the name-based UUID namespace of the host ID Connect
+// derives from a host NQN. Changing it changes every node's host ID.
+const hostIDNamespace = "4ca781e2-627b-4c0e-b9d1-4022da06ea54"
 
 // ListConnectedSubsystems reads sysfs to find NVMe subsystems managed by
 // meshstor. Returns a map of subsystem NQN to device name.
@@ -88,6 +94,14 @@ func Disconnect(ctx context.Context, subsystemNQN string) error {
 //
 //	--trsvcid / --traddr / --transport / --nqn / --hostnqn
 //	                         standard target-addressing parameters.
+//	--hostid                 a fixed UUID derived from the host NQN. The
+//	                         kernel pairs one host ID with one host NQN and
+//	                         refuses a connect that breaks the pair. Left
+//	                         out, nvme-cli takes the firmware's system UUID,
+//	                         or a new random one per connect where there is
+//	                         none, and the node then keeps only its first
+//	                         remote node; the system UUID may also be the host
+//	                         ID of the host's own NVMe-oF connections.
 //	--dhchap-secret / --dhchap-ctrl-secret
 //	                         the cluster keys: the host proves itself to
 //	                         the target, the target to the host. nvme-cli
@@ -140,6 +154,7 @@ func Connect(ctx context.Context, transport, subsystemNQN, hostNQN, remoteAddres
 		"nvme", "connect",
 		"--trsvcid", port,
 		"--hostnqn", hostNQN,
+		"--hostid", uuid.NewSHA1(uuid.MustParse(hostIDNamespace), []byte(hostNQN)).String(),
 		"--traddr", remoteAddress,
 		"--transport", transport,
 		"--nqn", subsystemNQN,
