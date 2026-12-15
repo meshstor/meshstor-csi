@@ -84,7 +84,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        k8s: ['1.27.0', '1.30.0', '1.33.0']
+        # No kind release ships node images for both 1.27 and 1.33, and kind
+        # v0.23.0 cannot load an image into the v1.33.0 node ("failed to
+        # detect containerd snapshotter"): v0.27.0 built that node image.
+        include:
+          - k8s: '1.27.0'
+            kind: v0.23.0
+          - k8s: '1.30.0'
+            kind: v0.23.0
+          - k8s: '1.33.0'
+            kind: v0.27.0
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
@@ -92,7 +101,7 @@ jobs:
           version: v3.14.4
       - uses: helm/kind-action@v1
         with:
-          version: v0.23.0
+          version: ${{ matrix.kind }}
           node_image: kindest/node:v${{ matrix.k8s }}
           cluster_name: helm-smoke
       # Kind has no ghcr.io credentials for the private image: pull it here
