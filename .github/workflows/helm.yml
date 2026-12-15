@@ -128,8 +128,9 @@ jobs:
             docker exec "$node" mkdir -p /run/udev
           done
       # The node plugin exits at start unless nvme_tcp and nvmet_tcp are
-      # loaded; Kind nodes share the runner's kernel.
+      # loaded, and nvme_rdma and nvmet_rdma too when the host has an active
+      # RDMA link, as the runner VM has; Kind nodes share the runner's kernel.
       - name: load the NVMe-oF modules
-        run: sudo modprobe -a nvme_tcp nvmet_tcp
+        run: sudo modprobe -a nvme_tcp nvmet_tcp nvme_rdma nvmet_rdma
       - name: run install smoke
         run: ./test/helm/install-smoke.sh
