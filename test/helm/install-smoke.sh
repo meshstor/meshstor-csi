@@ -18,6 +18,15 @@ NS="meshstor-smoke"
 RELEASE="smoke"
 
 cleanup() {
+  local status=$?
+  # On a failure, show why the pods are not Ready before the uninstall removes them.
+  if [ "$status" -ne 0 ]; then
+    kubectl -n "$NS" get daemonset,statefulset,pods -o wide || true
+    kubectl -n "$NS" get events --sort-by=.lastTimestamp || true
+    kubectl -n "$NS" describe pods || true
+    kubectl -n "$NS" logs -l app.kubernetes.io/instance="$RELEASE" --all-containers --prefix --tail=50 || true
+    kubectl -n "$NS" logs -l app.kubernetes.io/instance="$RELEASE" --all-containers --prefix --tail=50 --previous || true
+  fi
   helm uninstall "$RELEASE" -n "$NS" --ignore-not-found --wait --timeout=2m || true
   kubectl delete ns "$NS" --ignore-not-found --wait=false
 }
