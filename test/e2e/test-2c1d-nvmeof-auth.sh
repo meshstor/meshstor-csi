@@ -24,8 +24,9 @@
 #     with the new keys and the array heals without data loss.
 #  5. A malformed Secret blocks new stages without touching established
 #     sessions; deleting it recovers.
-#  6. Every import of the shared volume reconnects with the current keys, so
-#     no later test meets a controller that one transport blip would remove.
+#  6. Every import of the shared volume reconnects with the current keys and
+#     no node keeps a controller with an older key, so no later test meets a
+#     controller that one transport blip would remove.
 #
 # Key material never reaches the output: the Secret's keys reach the
 # csi-plugin container only on `kubectl exec` stdin, key text in nvme-cli
@@ -299,7 +300,7 @@ remove_throwaway_export() {
 	throwaway_export_node=""
 }
 
-# reconnect_remote_imports is section 6: it drops every import the importer
+# reconnect_remote_imports opens section 6: it drops every import the importer
 # node holds from another member node of the shared volume, one subsystem at
 # a time, so the importer's reconciler reconnects it with the current keys.
 # Before each disconnect it requires the kernel array whole and the volume
@@ -360,6 +361,60 @@ reconnect_remote_imports() {
 	wait_importer_connections 120
 }
 
+# clear_stale_controllers closes section 6: it waits up to $1 seconds until no
+# node holds a MeshStor controller whose host key differs from the Secret's.
+# It disconnects such a controller when no md array holds a namespace of its
+# subsystem: nothing uses it, and the node connects with the current keys at
+# its next import. One that an array still uses is left alone and fails the
+# wait if it stays. Returns 1 too when a node cannot be read or the Secret
+# holds no valid keys.
+clear_stale_controllers() {
+	local deadline=$((SECONDS + $1)) nodes node stale remaining
+	read_current_keys || return 1
+	nodes=$(get_cluster_nodes) || return 1
+	while :; do
+		remaining=""
+		for node in ${nodes}; do
+			# shellcheck disable=SC2016
+			stale=$(exec_on_csi_pod "${node}" sh -c '
+				for controller in /sys/class/nvme/nvme*; do
+					nqn=$(cat "$controller/subsysnqn" 2>/dev/null) || continue
+					case "$nqn" in
+					"$1":*) ;;
+					*) continue ;;
+					esac
+					hash=$(tr -d "\n" < "$controller/dhchap_secret" | sha256sum | cut -c1-64)
+					[ "$hash" = "$2" ] && continue
+					verdict=unused
+					for holder in /sys/block/nvme*/holders/*; do
+						[ -e "$holder" ] || continue
+						if [ "$(cat "${holder%/holders/*}/device/subsysnqn" 2>/dev/null)" = "$nqn" ]; then
+							verdict="in use"
+						fi
+					done
+					if [ "$verdict" = unused ]; then
+						verdict="disconnect failed"
+						nvme disconnect -n "$nqn" >/dev/null 2>&1 && verdict=disconnected
+					fi
+					echo "$nqn ($verdict)"
+				done
+				exit 0
+			' sh "${MESHSTOR_NQN_PREFIX}" "${current_host_key_hash}" 2>/dev/null) || stale="unreadable"
+			if [ -n "${stale}" ]; then
+				remaining="${remaining} ${node}: ${stale//$'\n'/, };"
+			fi
+		done
+		if [ -z "${remaining}" ]; then
+			return 0
+		fi
+		log "  controllers with another host key:${remaining}"
+		if [ "${SECONDS}" -ge "${deadline}" ]; then
+			return 1
+		fi
+		sleep 5
+	done
+}
+
 # end_section passes section $1 when no failure was recorded since it began.
 end_section() {
 	if [ "${E2E_FAIL}" -eq "${section_failures}" ]; then
@@ -384,6 +439,7 @@ cleanup_auth() {
 	delete_workload "auth-malformed" || true
 	if [ "${keys_rotated}" = true ] && [ "${imports_reconnected}" = false ] && [ -n "${vol_name}" ]; then
 		(reconnect_remote_imports) || true
+		(clear_stale_controllers 180) || true
 	fi
 }
 _TEST_CLEANUP_FN=cleanup_auth
@@ -814,11 +870,13 @@ delete_workload "auth-malformed"
 end_section 5 "a malformed Secret blocks new stages without touching live ones"
 
 # ---------- 6. leave no one-strike controller behind ----------
-log "=== Section 6: reconnect every import of ${vol_name} with the current keys ==="
+log "=== Section 6: leave no controller with an older key on any node ==="
 section_failures=${E2E_FAIL}
-if reconnect_remote_imports; then
-	imports_reconnected=true
-else
+if ! reconnect_remote_imports; then
 	fail "${TEST_NAME}: section 6: not every import of ${vol_name} on ${importer_node} reconnected with the current keys"
+elif ! clear_stale_controllers 180; then
+	fail "${TEST_NAME}: section 6: a node still holds a MeshStor controller with a host key other than the Secret's"
+else
+	imports_reconnected=true
 fi
-end_section 6 "every import of the shared volume holds the current keys"
+end_section 6 "every MeshStor controller on every node holds the current host key"
