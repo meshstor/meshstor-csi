@@ -55,6 +55,8 @@ image:
   pullPolicy: IfNotPresent
 
 # @schema type: [string, array]
+# @schema item: [string, object]
+# @schema itemProperties: {name: {type: string}}
 # -- Image pull secrets. Accepts a single name, a list of names, or a
 # list of `{name: ...}` dicts. The chart references existing secrets; it
 # does NOT create them from username/password.

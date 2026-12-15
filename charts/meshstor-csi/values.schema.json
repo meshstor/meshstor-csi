@@ -317,7 +317,18 @@
       "type": [
         "string",
         "array"
-      ]
+      ],
+      "items": {
+        "type": [
+          "string",
+          "object"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      }
     },
     "nameOverride": {
       "description": "Override the chart name used to construct resource names.",
