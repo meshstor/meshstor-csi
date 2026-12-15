@@ -23,4 +23,5 @@ maintainers:
     email: mykola@meshstor.io
 kubeVersion: ">=1.27.0-0"
 version: 0.1.1
-appVersion: "0.1.1"
+# The default image tag: the release's git tag, v included.
+appVersion: "v0.2.0"
