@@ -115,6 +115,13 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker pull "$IMAGE"
           kind load docker-image "$IMAGE" --name helm-smoke
+      # The node DaemonSet mounts the host's /run/udev (hostPath type
+      # Directory), and no udev runs inside a Kind node to create it.
+      - name: create /run/udev on the Kind nodes
+        run: |
+          for node in $(kind get nodes --name helm-smoke); do
+            docker exec "$node" mkdir -p /run/udev
+          done
       # The node plugin exits at start unless nvme_tcp and nvmet_tcp are
       # loaded; Kind nodes share the runner's kernel.
       - name: load the NVMe-oF modules
