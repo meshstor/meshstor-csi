@@ -78,6 +78,9 @@ jobs:
 
   install-smoke:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -92,6 +95,17 @@ jobs:
           version: v0.23.0
           node_image: kindest/node:v${{ matrix.k8s }}
           cluster_name: helm-smoke
+      # Kind has no ghcr.io credentials for the private image: pull it here
+      # with the workflow token and load it; the chart's pullPolicy
+      # IfNotPresent then uses the loaded copy. install-smoke.sh sets the tag.
+      - name: load the driver image into Kind
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ghcr.io/meshstor/meshstor-csi:edge
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker pull "$IMAGE"
+          kind load docker-image "$IMAGE" --name helm-smoke
       # The node plugin exits at start unless nvme_tcp and nvmet_tcp are
       # loaded; Kind nodes share the runner's kernel.
       - name: load the NVMe-oF modules
