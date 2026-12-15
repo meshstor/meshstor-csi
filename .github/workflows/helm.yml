@@ -15,6 +15,11 @@ on:
     branches: [main, feat/helm-chart]
     paths:
       - charts/meshstor-csi/**
+      - test/helm/**
+      - config/**
+      - hack/openapi2jsonschema.py
+      - hack/helm-sync.sh
+      - .github/workflows/helm.yml
 
 permissions:
   contents: read
