@@ -17,8 +17,10 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Fails on an untidy go.mod or go.sum without rewriting them.
+      - name: Check that go.mod is tidy
+        run: go mod tidy -diff
+
       # `make test` needs root for its loop device; the root tests skip here.
       - name: Running Unit Tests
-        run: |
-          go mod tidy
-          make test-nonroot
+        run: make test-nonroot
