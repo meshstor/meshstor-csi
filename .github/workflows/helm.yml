@@ -24,11 +24,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Helm 4: `make helm-unittest` installs its plugin with Helm 4's
+      # --verify=false, which Helm 3 rejects as an unknown flag.
       - uses: azure/setup-helm@v4
         with:
-          version: v3.14.4
-      - name: install helm-unittest
-        run: helm plugin install --verify=false https://github.com/helm-unittest/helm-unittest
+          version: v4.1.4
       - run: make helm-lint
       - run: make helm-unittest
 
