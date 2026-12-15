@@ -92,5 +92,9 @@ jobs:
           version: v0.23.0
           node_image: kindest/node:v${{ matrix.k8s }}
           cluster_name: helm-smoke
+      # The node plugin exits at start unless nvme_tcp and nvmet_tcp are
+      # loaded; Kind nodes share the runner's kernel.
+      - name: load the NVMe-oF modules
+        run: sudo modprobe -a nvme_tcp nvmet_tcp
       - name: run install smoke
         run: ./test/helm/install-smoke.sh
