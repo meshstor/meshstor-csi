@@ -11,6 +11,15 @@ on:
       - hack/openapi2jsonschema.py
       - hack/helm-sync.sh
       - .github/workflows/helm.yml
+      # The image install-smoke installs is built from these.
+      - Dockerfile
+      - Makefile
+      - go.mod
+      - go.sum
+      - api/**
+      - cmd/**
+      - internal/**
+      - pkg/**
   push:
     branches: [main, feat/helm-chart]
     paths:
@@ -20,9 +29,23 @@ on:
       - hack/openapi2jsonschema.py
       - hack/helm-sync.sh
       - .github/workflows/helm.yml
+      # The image install-smoke installs is built from these.
+      - Dockerfile
+      - Makefile
+      - go.mod
+      - go.sum
+      - api/**
+      - cmd/**
+      - internal/**
+      - pkg/**
 
 permissions:
   contents: read
+
+env:
+  # The tag of the driver image the image job builds from this commit;
+  # install-smoke.sh installs it.
+  IMAGE_TAG: ci-${{ github.sha }}
 
 jobs:
   lint-unit:
@@ -81,11 +104,24 @@ jobs:
           KUBECONFORM: ${{ github.workspace }}/bin/kubeconform
         run: ./test/helm/kubeconform-matrix.sh ${{ matrix.k8s }}
 
-  install-smoke:
+  image:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: build the driver image
+        run: make docker-build IMG="ghcr.io/meshstor/meshstor-csi:$IMAGE_TAG"
+      - name: save the driver image
+        run: docker save --output driver-image.tar "ghcr.io/meshstor/meshstor-csi:$IMAGE_TAG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: driver-image
+          path: driver-image.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  install-smoke:
+    needs: image
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +137,9 @@ jobs:
             kind: v0.27.0
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: driver-image
       - uses: azure/setup-helm@v4
         with:
           version: v3.14.4
@@ -109,17 +148,12 @@ jobs:
           version: ${{ matrix.kind }}
           node_image: kindest/node:v${{ matrix.k8s }}
           cluster_name: helm-smoke
-      # Kind has no ghcr.io credentials for the private image: pull it here
-      # with the workflow token and load it; the chart's pullPolicy
-      # IfNotPresent then uses the loaded copy. install-smoke.sh sets the tag.
+      # The chart's pullPolicy IfNotPresent then runs the loaded image; the
+      # registry has no such tag, so a missing load fails the pull.
       - name: load the driver image into Kind
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE: ghcr.io/meshstor/meshstor-csi:edge
         run: |
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker pull "$IMAGE"
-          kind load docker-image "$IMAGE" --name helm-smoke
+          docker load --input driver-image.tar
+          kind load docker-image "ghcr.io/meshstor/meshstor-csi:$IMAGE_TAG" --name helm-smoke
       # The node DaemonSet mounts the host's /run/udev (hostPath type
       # Directory), and no udev runs inside a Kind node to create it.
       - name: create /run/udev on the Kind nodes

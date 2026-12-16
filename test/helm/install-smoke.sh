@@ -4,6 +4,7 @@
 #
 # Install the chart onto a fresh/ambient Kind cluster, verify all pods
 # reach Ready, then uninstall. One run per ci/*-values.yaml fixture.
+# IMAGE_TAG picks the driver image tag (default edge).
 #
 # Assumes a running Kind cluster (created by `helm/kind-action` in CI or
 # by the developer locally). Does NOT create loop devices — the CSI driver
@@ -42,7 +43,7 @@ for fixture in "$CHART_DIR"/ci/*-values.yaml; do
   helm upgrade --install "$RELEASE" "$CHART_DIR" \
       --namespace "$NS" --create-namespace \
       --values "$fixture" \
-      --set image.tag=edge \
+      --set image.tag="${IMAGE_TAG:-edge}" \
       --wait --timeout=5m
 
   kubectl -n "$NS" wait --for=condition=Ready \
