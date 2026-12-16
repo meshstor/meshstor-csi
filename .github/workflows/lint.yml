@@ -29,3 +29,22 @@ jobs:
         uses: golangci/golangci-lint-action@v8
         with:
           version: ${{ steps.pin.outputs.golangci-lint }}
+
+  licenses:
+    name: Check licenses
+    runs-on: ubuntu-latest
+    steps:
+      # The full history: copywrite takes the header years from it.
+      - name: Clone the code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # The dependency licenses and the file headers `make lint` checks.
+      - name: Check licenses and headers
+        run: make license-check

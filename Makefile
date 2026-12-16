@@ -135,12 +135,18 @@ cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
 	./hack/uninstall.sh
 
 .PHONY: lint
-lint: go-licenses copywrite golangci-lint ## Run golangci-lint linter
+lint: license-check golangci-lint ## Run golangci-lint linter
+	$(GOLANGCI_LINT) run $(GO_PACKAGES)
+
+# copywrite reports a missing or outdated header without writing it
+# (`bin/copywrite headers` writes them). It takes the header years from
+# the git history, so a shallow clone fails it.
+.PHONY: license-check
+license-check: go-licenses copywrite ## Check dependency licenses and file headers without changing files.
 	$(GO_LICENSES) check --include_tests $(GO_PACKAGES) \
 		--allowed_licenses Apache-2.0,MIT,BSD-3-Clause,BSD-2-Clause,ISC \
 		--ignore github.com/modern-go/reflect2,github.com/klauspost/compress,github.com/pierrec/lz4,golang.org/x/sys/unix,github.com/agiledragon/gomonkey/v2,github.com/cespare/xxhash/v2
-	$(COPYWRITE) headers
-	$(GOLANGCI_LINT) run $(GO_PACKAGES)
+	$(COPYWRITE) headers --plan
 
 .PHONY: sync-kubebuilder-tags
 sync-kubebuilder-tags: ## Sync file-level kubebuilder RBAC tags from function-level annotations.
