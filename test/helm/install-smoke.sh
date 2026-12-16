@@ -52,7 +52,9 @@ for fixture in "$CHART_DIR"/ci/*-values.yaml; do
   kubectl get crd meshstorvolumes.csi.meshstor.io >/dev/null
   kubectl get crd meshstornodedevices.csi.meshstor.io >/dev/null
 
-  helm uninstall "$RELEASE" -n "$NS" --wait --timeout=2m
+  # Foreground: --wait then also waits out the pods, so the next fixture's
+  # Ready wait, by the same release label, never meets this one's pods.
+  helm uninstall "$RELEASE" -n "$NS" --cascade=foreground --wait --timeout=2m
 done
 
 echo
