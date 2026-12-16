@@ -101,13 +101,6 @@ md_member_lines() {
 		done" 2>/dev/null
 }
 
-# md_device_on NODE — basename of the (single) md*/ms* array on NODE, or empty.
-md_device_on() {
-	exec_on_csi_pod "$1" \
-		sh -c 'ls -d /sys/block/m[ds][0-9]* 2>/dev/null | sed "s|/sys/block/||" | head -1' \
-		2>/dev/null || true
-}
-
 # ==========================================================================
 #  Setup: choose a worker primary and its remote peers
 # ==========================================================================
@@ -151,9 +144,10 @@ pod=$(get_workload_pod "${wl_name}")
 # Self-check: while still blocked, the array must be degraded (NodeStage built
 # it from the local partition alone). This proves the scenario was actually
 # exercised, so a later "healed" result is meaningful rather than the volume
-# having simply never degraded.
-md=$(md_device_on "${primary}")
-[ -z "${md}" ] && die "No MD device found on ${primary} after staging"
+# having simply never degraded. The array is found by the volume's md UUID: the
+# primary can also run other volumes' arrays, the shared workload's among them.
+md=$(find_volume_md_on_node "${primary}" "${vol_name}") || md=""
+[ -z "${md}" ] && die "No MD device for ${vol_name} found on ${primary} after staging"
 log "MD device on ${primary}: ${md}"
 log "Array while remote still blocked (expect a single in_sync member, slot missing):"
 md_member_lines "${primary}" "${md}" | sed 's/^/    /'
