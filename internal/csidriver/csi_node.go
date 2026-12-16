@@ -673,6 +673,12 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		return nil, status.Error(codes.InvalidArgument, "Staging target path not provided")
 	}
 
+	// As in NodeStageVolume, a live owner is waited for before the per-volume lock.
+	volumeCR, wrappedErr := n.waitForOwnerRelease(ctx, req.GetVolumeId())
+	if wrappedErr != nil {
+		return nil, wrappedErr
+	}
+
 	wrappedErr = n.volumeLock.Lock(req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to lock volume")
@@ -705,6 +711,22 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to unmount read-write bind at target path")
 			return nil, status.Errorf(codes.Internal, "Failed to unmount read-write bind at target path: %v", err)
+		}
+	}
+
+	// kubelet publishes without a new stage while it counts the volume staged, also on a node that lost it since.
+	// A staging mount is bound only on the owner; elsewhere its md array is stopped before the claim, and the
+	// self-heal below assembles anew.
+	if volumeCR.Status.NodeName != n.nodeID {
+		err = volume.StopStaleMDDevicesForVolume(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), req.GetStagingTargetPath())
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to stop an MD device assembled under an earlier ownership")
+			return nil, status.Errorf(codes.Unavailable, "Failed to stop an MD device assembled under an earlier ownership: %v", err)
+		}
+		err = n.k8sClient.UpdateVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to claim volume node name")
+			return nil, status.Errorf(codes.Unavailable, "Failed to claim volume node name: %v", err)
 		}
 	}
 

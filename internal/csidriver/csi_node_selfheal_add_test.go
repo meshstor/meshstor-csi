@@ -34,8 +34,9 @@ var (
 )
 
 // selfHealFixture is what a self-heal test sets and reads back: the errors the
-// stubs answer, the partitions the split-brain check holds, and the partition
-// UUIDs each put-back step received, in call order.
+// stubs answer (getErr from the volume read after the assembly), the
+// partitions the split-brain check holds, and the partition UUIDs each
+// put-back step received, in call order.
 type selfHealFixture struct {
 	addErr error
 	getErr error
@@ -46,8 +47,8 @@ type selfHealFixture struct {
 }
 
 // patchPublishSelfHeal stubs a publish whose staging is unmounted, so the
-// self-heal runs, on a node with a live, a Deleting and a still-zeroing local
-// partition of the volume.
+// self-heal runs, on the owner node with a live, a Deleting and a still-zeroing
+// local partition of the volume.
 //
 //nolint:funlen // one fixture: every stub the self-heal path calls
 func patchPublishSelfHeal(t *testing.T, replicaCount int) *selfHealFixture {
@@ -57,6 +58,7 @@ func patchPublishSelfHeal(t *testing.T, replicaCount int) *selfHealFixture {
 	volumeCR.Spec.ReplicaCount = replicaCount
 	volumeCR.Spec.StripeWidth = 1
 	volumeCR.Spec.StableWrites = true
+	volumeCR.Status.NodeName = stageNodeID
 	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: stageNodeID, State: k8s.StateSynced, PartitionUUID: healLiveUUID},
 		{NodeID: stageNodeID, State: k8s.StateDeleting, PartitionUUID: healDeletingUUID},
@@ -81,7 +83,13 @@ func patchPublishSelfHeal(t *testing.T, replicaCount int) *selfHealFixture {
 			return healMDDeviceName, nil
 		})
 	patches.ApplyMethodFunc(&k8s.Client{}, "GetVolume",
-		func(context.Context, string) (*meshstorv1.MeshStorVolume, error) { return volumeCR, fixture.getErr })
+		func(context.Context, string) (*meshstorv1.MeshStorVolume, error) {
+			if !slices.Contains(fixture.steps, "assemble") {
+				return volumeCR, nil
+			}
+
+			return volumeCR, fixture.getErr
+		})
 	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID, func(context.Context, string) ([]blkid.DeviceInfo, error) {
 		return []blkid.DeviceInfo{
 			{Name: "nvme1n1p1", PartitionUUID: healLiveUUID},
