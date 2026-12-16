@@ -916,6 +916,17 @@ _TEST_CLEANUP_FN=""
 # auto-heal window gives the reconciler time to recover on its own before
 # we fail the suite. In standalone mode there is no shared volume — callers
 # should gate the invocation on E2E_ENV_READY.
+#
+# One heal outlasts the default timeout. A cut can land between md's
+# bitmap header write and its superblock write, leaving a remote partition
+# whose bitmap events are behind its own superblock. The node driver refuses
+# to re-add that partition on every pass, and replaces it with a new partition
+# and a full sync only when the volume's memberMissingTimeout (900 s by
+# default) expires. When the timeout runs out while this test's node driver
+# logs hold that refusal for the shared volume, the wait grows once by the
+# volume's memberMissingTimeout. The replacement's sync then gets about the
+# same `timeout` any other heal gets, since the partition went Missing before
+# this check began.
 assert_shared_volume_healed() {
 	local timeout="${1:-300}"
 	local shared_name="${E2E_WORKLOAD:-shared}"
@@ -944,7 +955,7 @@ assert_shared_volume_healed() {
 
 	log "WARNING: post-test shared volume ${shared_vol} unhealthy (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${partitions}/${EXPECTED_DEVICES}); waiting up to ${timeout}s for auto-heal"
 
-	local elapsed=0
+	local elapsed=0 missing_timeout=""
 	while [ "${elapsed}" -lt "${timeout}" ]; do
 		force_ngv "${shared_vol}"
 		phase=$(kubectl get msvol "${shared_vol}" -o jsonpath='{.status.phase}' 2>/dev/null) || phase=""
@@ -961,10 +972,33 @@ assert_shared_volume_healed() {
 		fi
 		sleep 2
 		elapsed=$((elapsed + 2))
+		if [ "${elapsed}" -ge "${timeout}" ] && [ -z "${missing_timeout}" ] \
+			&& torn_bitmap_refusal_logged "${shared_vol}"; then
+			missing_timeout=$(get_msvol_field "${shared_vol}" '{.spec.memberMissingTimeout}')
+			# The driver reads a value below its 60 s floor as its 900 s
+			# default (GetMemberMissingTimeout); so does an unreadable one here.
+			if ! [ "${missing_timeout:-0}" -ge 60 ] 2>/dev/null; then
+				missing_timeout=900
+			fi
+			log "WARNING: post-test shared volume ${shared_vol}: a node driver refuses to re-add a partition whose bitmap events are behind its superblock; it is replaced when the ${missing_timeout}s memberMissingTimeout expires, waiting up to ${missing_timeout}s more"
+			timeout=$((timeout + missing_timeout))
+		fi
 	done
 
 	log "FAIL: post-test shared volume ${shared_vol} did not heal within ${timeout}s (phase=${phase:-?}, active=${active}/${EXPECTED_DEVICES}, partitions=${partitions}/${EXPECTED_DEVICES})"
 	return 1
+}
+
+# torn_bitmap_refusal_logged reports whether this test's node driver logs hold
+# a refused re-add of a partition of <vol_name> whose bitmap events are behind
+# its own superblock. Every pass logs the refusal again until the partition is
+# replaced, so a test that starts with the partition already refused sees it too.
+torn_bitmap_refusal_logged() {
+	local vol_name="$1"
+	[ -n "${_TEST_LOG_DIR}" ] || return 1
+	grep -hsF "re-add of reconnected member refused" "${_TEST_LOG_DIR}"/node-*.log \
+		| grep -F "pvc=\"${vol_name}\"" \
+		| grep -qF "are behind the superblock"
 }
 
 # on_test_exit is the standard EXIT trap handler installed by init_test. It:
