@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +61,7 @@ type DeviceInfo struct {
 	DeviceType             string
 	DeviceTransport        string
 	DeviceTransportAddress string
+	ControllerTransports   []string // whole NVMe disk: each controller's transport ("" if unreadable), every path's for a multipath head disk
 	FSUUID                 string
 	MDUUID                 string
 	PartitionUUID          string
@@ -107,6 +109,9 @@ const (
 	MDMemberStateIdleSpare = "idle-spare"
 	MDArrayStateBroken     = "broken" // md's word for an array that lost the last copy of a mirror
 )
+
+// ControllerTransportPCIe is the transport sysfs reports for an NVMe controller on the local PCIe bus.
+const ControllerTransportPCIe = "pcie"
 
 // blkidVerdict classifies one bounded `blkid -o export -p` run.
 type blkidVerdict int
@@ -415,6 +420,19 @@ func (di *DeviceInfo) IsCreating() bool {
 // look ready.
 func (di *DeviceInfo) IsZeroed() bool {
 	return di.PartitionType != "" && !di.IsCreating()
+}
+
+// HasOnlyPCIeControllers reports whether a whole NVMe disk is a local drive: a
+// namespace reached over a network (another system's, or one MeshStor imported)
+// has a non-PCIe controller. No controller found, or an unreadable one, is not local.
+func HasOnlyPCIeControllers(device DeviceInfo) bool {
+	if len(device.ControllerTransports) == 0 {
+		return false
+	}
+
+	return !slices.ContainsFunc(device.ControllerTransports, func(transport string) bool {
+		return transport != ControllerTransportPCIe
+	})
 }
 
 // SectorSizeMatches reports whether a device's actual logical_block_size

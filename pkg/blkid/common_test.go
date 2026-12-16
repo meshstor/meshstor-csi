@@ -1160,3 +1160,37 @@ func TestGetXFSUUID(t *testing.T) {
 		}
 	})
 }
+
+// A disk is a local PCIe drive only when at least one controller was found
+// and every one is PCIe; an unreadable controller ("") counts against it.
+func TestHasOnlyPCIeControllers(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name       string
+		transports []string
+		expected   bool
+	}{
+		{"no controllers recorded", nil, false},
+		{"no controller found", []string{}, false},
+		{"plain PCIe disk", []string{"pcie"}, true},
+		{"dual-port PCIe drive", []string{"pcie", "pcie"}, true},
+		{"NVMe/TCP namespace", []string{"tcp"}, false},
+		{"nvme-loop namespace", []string{"loop"}, false},
+		{"one PCIe and one TCP controller", []string{"pcie", "tcp"}, false},
+		{"one controller unreadable", []string{"pcie", ""}, false},
+		{"only controller unreadable", []string{""}, false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			device := DeviceInfo{ControllerTransports: testCase.transports}
+			result := HasOnlyPCIeControllers(device)
+			if result != testCase.expected {
+				t.Fatalf("HasOnlyPCIeControllers() for %q = %v, want %v", testCase.transports, result, testCase.expected)
+			}
+		})
+	}
+}

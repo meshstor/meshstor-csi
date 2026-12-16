@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -554,6 +555,37 @@ func processDependencies(ctx context.Context, scan *scanState, parentName string
 	return deps
 }
 
+// getControllerTransports reads the transport of each NVMe controller behind a
+// whole NVMe disk. A multipath head disk's device directory is its subsystem,
+// which has no transport: its controllers are the nvme<digits> links in it
+// that have one (a link to a removed controller has none).
+func getControllerTransports(deviceDir string) []string {
+	transport := readSysfsFile(filepath.Join(deviceDir, "transport"))
+	if transport != "" {
+		return []string{transport}
+	}
+
+	entries, err := os.ReadDir(deviceDir)
+	if err != nil {
+		return nil
+	}
+	var transports []string
+	for _, entry := range entries {
+		controllerNumber, found := strings.CutPrefix(entry.Name(), "nvme")
+		if !found || controllerNumber == "" || strings.Trim(controllerNumber, "0123456789") != "" {
+			continue
+		}
+		transportPath := filepath.Join(deviceDir, entry.Name(), "transport")
+		_, err = os.Stat(transportPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		transports = append(transports, readSysfsFile(transportPath))
+	}
+
+	return transports
+}
+
 func getDeviceTransportAddress(deviceName string) string {
 	address := readSysfsFile(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device", "address"))
 	if address == "" {
@@ -970,6 +1002,10 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		mdUUID = fsUUID
 		fsUUID = ""
 	}
+	var controllerTransports []string
+	if deviceType == TypeDisk && (deviceTransport == TransportNVME || deviceTransport == TransportNVMEoF) {
+		controllerTransports = getControllerTransports(filepath.Join(SysfsClassPath, filepath.Base(deviceName), "device"))
+	}
 	holders := GetDeviceHolders(deviceName, false)
 
 	return DeviceInfo{
@@ -1000,6 +1036,7 @@ func getDeviceInfo(ctx context.Context, scan *scanState, deviceName string, pare
 		MDState:                getMDDeviceState(deviceName, holders),
 		MDAction:               mdAction,
 		DeviceTransportAddress: getDeviceTransportAddress(deviceName),
+		ControllerTransports:   controllerTransports,
 		LogicalSectorSize:      GetDeviceLogicalSectorSize(deviceName),
 	}
 }

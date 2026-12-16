@@ -94,6 +94,10 @@ func getDeviceTransportAddress(deviceName string) string {
 	return ""
 }
 
+func getControllerTransports(deviceDir string) []string {
+	return nil
+}
+
 func getMDDeviceUUID(ctx context.Context, mdDeviceName string) string {
 	return ""
 }
