@@ -171,6 +171,39 @@ func TestUpdateVolumeNodeName_RefusesAnOwnerNotReadyForLessThanTheTimeout(t *tes
 	assert.Equal(t, "node-rebooting", getVolume(t, cli).Status.NodeName)
 }
 
+// The claim gives the owner up after the volume's own ownerNotReadyTimeout,
+// the value the owner-release wait used: an owner NotReady for two minutes is
+// claimed over under a one-minute value and refused under the default.
+func TestUpdateVolumeNodeName_WaitsOutTheVolumesOwnerNotReadyTimeout(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		ownerNotReadyTimeout int
+		wantOwner            string
+	}{
+		"one minute": {ownerNotReadyTimeout: 60, wantOwner: testNodeA},
+		"default":    {ownerNotReadyTimeout: 0, wantOwner: "node-down"},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vol := makeVolume()
+			vol.Spec.OwnerNotReadyTimeout = testCase.ownerNotReadyTimeout
+			vol.Status.NodeName = "node-down"
+			owner := makeNode("node-down", corev1.ConditionUnknown)
+			owner.Status.Conditions[0].LastTransitionTime = metav1.NewTime(time.Now().Add(-2 * time.Minute))
+			cli := newFakeClientWithObjects(t, interceptor.Funcs{}, vol, owner)
+
+			err := cli.UpdateVolumeNodeName(context.Background(), testVolumeName, testNodeA)
+			if testCase.wantOwner == testNodeA {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, k8s.ErrNotVolumeOwner)
+			}
+			assert.Equal(t, testCase.wantOwner, getVolume(t, cli).Status.NodeName)
+		})
+	}
+}
+
 func TestUpdateVolumeNodeName_IsANoOpForTheCurrentOwner(t *testing.T) {
 	t.Parallel()
 	vol := makeVolume()

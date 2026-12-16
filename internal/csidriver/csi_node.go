@@ -1245,7 +1245,7 @@ func (n *nodeServer) waitForOwnerRelease(ctx context.Context, volumeID string) (
 			csilog.LogErrorS(ctx, err, "failed to get previous owner node", "previousOwner", ownerNodeID)
 			return nil, status.Errorf(codes.Unavailable, "Failed to get previous owner node %s: %v", ownerNodeID, err)
 		}
-		if ownerNode.Name == "" || k8s.IsNodeOutOfService(ownerNode) {
+		if ownerNode.Name == "" || k8s.IsNodeOutOfService(ownerNode, k8s.GetOwnerNotReadyTimeout(volumeCR)) {
 			csilog.LogWarningS(ctx, "previous owner is gone or out of service, claiming the volume without its release", "previousOwner", ownerNodeID)
 			return volumeCR, nil
 		}

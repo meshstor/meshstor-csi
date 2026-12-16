@@ -1322,7 +1322,7 @@ func (c *Client) UpdateVolumeNodeName(ctx context.Context, name, nodeID string) 
 			if err != nil {
 				return err
 			}
-			if owner.Name != "" && !IsNodeOutOfService(owner) {
+			if owner.Name != "" && !IsNodeOutOfService(owner, GetOwnerNotReadyTimeout(latest)) {
 				return fmt.Errorf("%w: owner is %q, this node is %q", ErrNotVolumeOwner, latest.Status.NodeName, nodeID)
 			}
 		}

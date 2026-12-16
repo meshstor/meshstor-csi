@@ -39,14 +39,16 @@ var errClaimed = errors.New("stopped after the claim")
 // time. One server takes every stage call of a test, the way one driver takes
 // every kubelet retry. steps records the stop of this node's md arrays of an
 // earlier ownership and the claim in call order; the stop answers stopErr.
+// ownerNotReadyTimeout is the volume CR's spec value (0: the default).
 type ownerWaitFixture struct {
-	owners  []string
-	nodes   map[string]corev1.Node
-	server  *nodeServer
-	fetched int
-	claimed bool
-	steps   []string
-	stopErr error
+	owners               []string
+	nodes                map[string]corev1.Node
+	ownerNotReadyTimeout int
+	server               *nodeServer
+	fetched              int
+	claimed              bool
+	steps                []string
+	stopErr              error
 }
 
 // previousOwnerNode's Ready condition changed seven minutes ago: longer than
@@ -76,6 +78,7 @@ func patchOwnerWait(t *testing.T, fixture *ownerWaitFixture) {
 			fixture.fetched++
 			volumeCR := &meshstorv1.MeshStorVolume{}
 			volumeCR.Name = stageVolumeID
+			volumeCR.Spec.OwnerNotReadyTimeout = fixture.ownerNotReadyTimeout
 			volumeCR.Status.NodeName = fixture.owners[index]
 
 			return volumeCR, nil
@@ -191,6 +194,42 @@ func TestStageDefersWhileTheOwnerIsNotReadyForLessThanTheTimeout(t *testing.T) {
 	}
 	if fixture.claimed {
 		t.Fatal("claimed the volume over an owner NotReady for only a minute")
+	}
+}
+
+// The wait behind a NotReady owner is the volume's own ownerNotReadyTimeout:
+// an owner NotReady for two minutes is given up under a one-minute value and
+// still waited for under the default six minutes.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestStageWaitsOutTheVolumesOwnerNotReadyTimeout(t *testing.T) {
+	cases := []struct {
+		name                 string
+		ownerNotReadyTimeout int
+		wantClaim            bool
+	}{
+		{name: "one minute", ownerNotReadyTimeout: 60, wantClaim: true},
+		{name: "default", ownerNotReadyTimeout: 0, wantClaim: false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			owner := previousOwnerNode(corev1.ConditionUnknown)
+			owner.Status.Conditions[0].LastTransitionTime = metav1.NewTime(time.Now().Add(-2 * time.Minute))
+			fixture := &ownerWaitFixture{
+				owners:               []string{stagePreviousOwner},
+				nodes:                map[string]corev1.Node{stagePreviousOwner: owner},
+				ownerNotReadyTimeout: testCase.ownerNotReadyTimeout,
+			}
+			patchOwnerWait(t, fixture)
+
+			err := fixture.stage(t)
+			if fixture.claimed != testCase.wantClaim {
+				t.Fatalf("claimed = %v, want %v; err = %v", fixture.claimed, testCase.wantClaim, err)
+			}
+			if !testCase.wantClaim && (status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), stagePreviousOwner)) {
+				t.Fatalf("want Unavailable naming %s, got %v", stagePreviousOwner, err)
+			}
+		})
 	}
 }
 
