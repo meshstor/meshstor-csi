@@ -110,9 +110,23 @@ md_member_lines() {
 # Primary = a schedulable worker (avoid the control-plane, which is usually
 # tainted NoSchedule). Remotes = every other node, so whichever node the
 # replica is placed on is covered by the block.
-primary=$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' \
-	-o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
-[ -z "${primary}" ] && primary=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+#
+# The block stops the primary from reaching any remote's NVMe-oF target, so it
+# also cuts every other volume staged on the primary. In the suite that would
+# include the shared workload's volume, which would run degraded through this
+# test and rejoin late with it. The primary is therefore a worker that does
+# not run the shared workload; only when every worker runs it does the test
+# fall back to the first worker.
+workers=$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' \
+	-o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null)
+[ -z "${workers}" ] && workers=$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null)
+shared_node=""
+[ -n "${E2E_WORKLOAD:-}" ] && shared_node=$(get_workload_node "${E2E_WORKLOAD}")
+primary=$(echo "${workers}" | grep -vxF -- "${shared_node}" | head -1)
+if [ -z "${primary}" ]; then
+	primary=$(echo "${workers}" | head -1)
+	[ -n "${primary}" ] && log "WARNING: every worker runs the shared workload; the block on ${primary} also cuts the shared volume"
+fi
 [ -z "${primary}" ] && die "Could not determine a primary node"
 
 remotes=$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \
