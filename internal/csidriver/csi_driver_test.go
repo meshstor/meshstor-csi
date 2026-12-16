@@ -1129,6 +1129,8 @@ func TestCreateVolume_RequiresFullPerPartitionSize(t *testing.T) {
 
 // The volume CR stores the StorageClass's stableWrites, off when the class names
 // none, and a value that is not a bool is refused before anything is created.
+//
+//nolint:dupl // the same table as TestCreateVolume_StoresOwnerNotReadyTimeout, for another parameter
 func TestCreateVolume_StoresStableWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1178,6 +1180,63 @@ func TestCreateVolume_StoresStableWrites(t *testing.T) {
 		}
 		if volumeCR.Spec.StableWrites != tt.want {
 			t.Fatalf("stableWrites=%q: spec.stableWrites = %v, want %v", tt.value, volumeCR.Spec.StableWrites, tt.want)
+		}
+	}
+}
+
+// The volume CR stores the StorageClass's ownerNotReadyTimeout, 360 s when the
+// class names none, and a value under the 60 s minimum is refused before
+// anything is created.
+//
+//nolint:dupl // the same table as TestCreateVolume_StoresStableWrites, for another parameter
+func TestCreateVolume_StoresOwnerNotReadyTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	controller := newControllerWithObjects(t,
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-b"}},
+		deviceCR("node-a-nvme0n1", "node-a", "8Gi"),
+		deviceCR("node-b-nvme0n1", "node-b", "8Gi"),
+	)
+	for _, tt := range []struct {
+		value    string // empty: the class does not name the parameter
+		wantCode codes.Code
+		want     int
+	}{
+		{value: "", want: 360},
+		{value: "60", want: 60},
+		{value: "59", wantCode: codes.InvalidArgument},
+	} {
+		parameters := map[string]string{k8s.SectorSizeContextKey: "512"}
+		if tt.value != "" {
+			parameters[k8s.OwnerNotReadyTimeoutContextKey] = tt.value
+		}
+		volumeName := "vol-owner-not-ready-" + tt.value
+		_, err := controller.CreateVolume(ctx, &csi.CreateVolumeRequest{
+			Name: volumeName,
+			VolumeCapabilities: []*csi.VolumeCapability{{
+				AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+				AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"}},
+			}},
+			CapacityRange: &csi.CapacityRange{RequiredBytes: 1 << 30},
+			Parameters:    parameters,
+		})
+		if status.Code(err) != tt.wantCode {
+			t.Fatalf("ownerNotReadyTimeout=%q: got %v, want %v", tt.value, err, tt.wantCode)
+		}
+		volumeCR, err := controller.k8sClient.GetVolume(ctx, volumeName)
+		if tt.wantCode != codes.OK {
+			if status.Code(err) != codes.NotFound {
+				t.Fatalf("ownerNotReadyTimeout=%q: a refused create must not leave a volume CR, got: %v", tt.value, err)
+			}
+
+			continue
+		}
+		if err != nil {
+			t.Fatalf("ownerNotReadyTimeout=%q: %v", tt.value, err)
+		}
+		if volumeCR.Spec.OwnerNotReadyTimeout != tt.want {
+			t.Fatalf("ownerNotReadyTimeout=%q: spec.ownerNotReadyTimeout = %d, want %d", tt.value, volumeCR.Spec.OwnerNotReadyTimeout, tt.want)
 		}
 	}
 }

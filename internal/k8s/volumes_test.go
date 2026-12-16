@@ -1134,7 +1134,7 @@ func TestCreateVolumeStoresSectorSize(t *testing.T) {
 	t.Parallel()
 	cli := newFakeClientWithVolume(t, nil)
 
-	err := cli.CreateVolume(context.Background(), "pvc-ss", 1<<30, 2, 1, 900, 300, "auto", "internal", 4096, true)
+	err := cli.CreateVolume(context.Background(), "pvc-ss", 1<<30, 2, 1, 900, 300, 360, "auto", "internal", 4096, true)
 	require.NoError(t, err)
 
 	vol, err := cli.GetVolume(context.Background(), "pvc-ss")
@@ -1146,12 +1146,24 @@ func TestCreateVolumeStoresMemberRequestedTimeout(t *testing.T) {
 	t.Parallel()
 	cli := newFakeClientWithVolume(t, nil)
 
-	err := cli.CreateVolume(context.Background(), "pvc-rt", 1<<30, 2, 1, 900, 450, "auto", "internal", 4096, true)
+	err := cli.CreateVolume(context.Background(), "pvc-rt", 1<<30, 2, 1, 900, 450, 360, "auto", "internal", 4096, true)
 	require.NoError(t, err)
 
 	vol, err := cli.GetVolume(context.Background(), "pvc-rt")
 	require.NoError(t, err)
 	assert.Equal(t, 450, vol.Spec.MemberRequestedTimeout)
+}
+
+func TestCreateVolumeStoresOwnerNotReadyTimeout(t *testing.T) {
+	t.Parallel()
+	cli := newFakeClientWithVolume(t, nil)
+
+	err := cli.CreateVolume(context.Background(), "pvc-nr", 1<<30, 2, 1, 900, 300, 90, "auto", "internal", 4096, true)
+	require.NoError(t, err)
+
+	vol, err := cli.GetVolume(context.Background(), "pvc-nr")
+	require.NoError(t, err)
+	assert.Equal(t, 90, vol.Spec.OwnerNotReadyTimeout)
 }
 
 // csi-provisioner sends up to 100 CreateVolume calls at once. Two msvols with
@@ -1164,7 +1176,7 @@ func TestCreateVolume_ConcurrentCreatesGetDisjointNSIDs(t *testing.T) {
 	alone := make(map[string][]uint32)
 	for _, volumeID := range []string{firstID, secondID} {
 		cli := newFakeClientWithVolume(t, nil)
-		require.NoError(t, cli.CreateVolume(context.Background(), volumeID, 1<<30, 1, 1, 900, 0, "auto", "auto", 512, true))
+		require.NoError(t, cli.CreateVolume(context.Background(), volumeID, 1<<30, 1, 1, 900, 0, 0, "auto", "auto", 512, true))
 		vol, err := cli.GetVolume(context.Background(), volumeID)
 		require.NoError(t, err)
 		alone[volumeID] = vol.Spec.NVMEoFNamespaceIDs
@@ -1185,7 +1197,7 @@ func TestCreateVolume_ConcurrentCreatesGetDisjointNSIDs(t *testing.T) {
 			}
 			firstListed = true
 			go func() {
-				secondErr <- cli.CreateVolume(ctx, secondID, 1<<30, 1, 1, 900, 0, "auto", "auto", 512, true)
+				secondErr <- cli.CreateVolume(ctx, secondID, 1<<30, 1, 1, 900, 0, 0, "auto", "auto", 512, true)
 			}()
 			// Unserialized, the second create lists here, before the first one creates.
 			select {
@@ -1198,7 +1210,7 @@ func TestCreateVolume_ConcurrentCreatesGetDisjointNSIDs(t *testing.T) {
 	}
 	cli = newFakeClientWithObjects(t, funcs)
 
-	require.NoError(t, cli.CreateVolume(context.Background(), firstID, 1<<30, 1, 1, 900, 0, "auto", "auto", 512, true))
+	require.NoError(t, cli.CreateVolume(context.Background(), firstID, 1<<30, 1, 1, 900, 0, 0, "auto", "auto", 512, true))
 	require.NoError(t, <-secondErr)
 	first, err := cli.GetVolume(context.Background(), firstID)
 	require.NoError(t, err)
@@ -1215,11 +1227,11 @@ func TestCreateVolume_ConcurrentCreatesGetDisjointNSIDs(t *testing.T) {
 func TestCreateVolume_SameNameKeepsTheFirstNSIDs(t *testing.T) {
 	t.Parallel()
 	cli := newFakeClientWithVolume(t, nil)
-	require.NoError(t, cli.CreateVolume(context.Background(), "pvc-again", 1<<30, 2, 2, 900, 0, "auto", "auto", 512, true))
+	require.NoError(t, cli.CreateVolume(context.Background(), "pvc-again", 1<<30, 2, 2, 900, 0, 0, "auto", "auto", 512, true))
 	first, err := cli.GetVolume(context.Background(), "pvc-again")
 	require.NoError(t, err)
 
-	err = cli.CreateVolume(context.Background(), "pvc-again", 1<<30, 2, 2, 900, 0, "auto", "auto", 512, true)
+	err = cli.CreateVolume(context.Background(), "pvc-again", 1<<30, 2, 2, 900, 0, 0, "auto", "auto", 512, true)
 	assert.True(t, apierrors.IsAlreadyExists(err), "got %v, want AlreadyExists", err)
 
 	again, err := cli.GetVolume(context.Background(), "pvc-again")
@@ -1291,7 +1303,7 @@ func TestCreateVolumeStoresStableWrites(t *testing.T) {
 	cli := k8s.NewClient(testenv.Start(t))
 
 	for volumeID, want := range map[string]bool{"pvc-sw-on": true, "pvc-sw-off": false} {
-		require.NoError(t, cli.CreateVolume(context.Background(), volumeID, 1<<30, 2, 1, 900, 300, "auto", "internal", 4096, want))
+		require.NoError(t, cli.CreateVolume(context.Background(), volumeID, 1<<30, 2, 1, 900, 300, 360, "auto", "internal", 4096, want))
 		volumeCR, err := cli.GetVolume(context.Background(), volumeID)
 		require.NoError(t, err)
 		assert.Equal(t, want, volumeCR.Spec.StableWrites, volumeID)

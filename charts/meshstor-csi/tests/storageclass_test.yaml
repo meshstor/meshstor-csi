@@ -125,6 +125,25 @@ tests:
           path: parameters.memberRequestedTimeout
           value: "600"
 
+  - it: ownerNotReadyTimeout is 360 in every default StorageClass
+    asserts:
+      - equal:
+          path: parameters.ownerNotReadyTimeout
+          value: "360"
+
+  - it: ownerNotReadyTimeout is user-configurable per StorageClass
+    set:
+      storageClasses:
+        - name: fast-takeover-sc
+          parameters:
+            replicaCount: "2"
+            stripeWidth: "1"
+            ownerNotReadyTimeout: "60"
+    asserts:
+      - equal:
+          path: parameters.ownerNotReadyTimeout
+          value: "60"
+
   - it: stableWrites is off in every default StorageClass
     asserts:
       - equal:

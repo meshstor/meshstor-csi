@@ -117,6 +117,13 @@ spec:
                   format: int32
                   type: integer
                 type: array
+              ownerNotReadyTimeout:
+                description: |-
+                  OwnerNotReadyTimeout is the seconds the owner node's Ready condition
+                  must stay not True before another node may take the volume over.
+                  Optional so CRs created before the field existed stay valid; read via
+                  k8s.GetOwnerNotReadyTimeout, which maps an unset value to the default.
+                type: integer
               replicaCount:
                 type: integer
               sectorSize:

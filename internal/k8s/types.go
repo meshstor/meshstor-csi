@@ -91,6 +91,10 @@ const (
 	MemberRequestedTimeoutDefaultValue = 300 // seconds (5 minutes)
 	MemberRequestedTimeoutMinimumValue = 120 // seconds (2 minutes), above NodeStage's 90 s wait
 
+	OwnerNotReadyTimeoutContextKey   = "ownerNotReadyTimeout"
+	OwnerNotReadyTimeoutDefaultValue = 360 // seconds (6 minutes), the attach-detach controller's force-detach wait
+	OwnerNotReadyTimeoutMinimumValue = 60  // seconds (1 minute)
+
 	SubsystemContextKey    = "subsystem"
 	SubsystemDefaultValue  = "auto"
 	BitmapContextKey       = "bitmap"

@@ -760,6 +760,10 @@
                 "description": "Seconds a requested copy may stay uncarved on its node before the owner asks another node for it. Minimum 120, above NodeStage's 90 s wait.",
                 "type": "string"
               },
+              "ownerNotReadyTimeout": {
+                "description": "Seconds the volume's owner node must stay NotReady before another node may take the volume over (default `\"360\"`, the attach-detach controller's force-detach wait; minimum `\"60\"`). A lower value moves a volume sooner only for pods that tolerate `node.kubernetes.io/not-ready` and `unreachable` for less than it; a takeover from a node that is still running discards or quarantines the old pod's writes made after it.",
+                "type": "string"
+              },
               "replicaCount": {
                 "description": "Number of MD RAID members. `\"1\"` = local-only (no replication), `\"2\"` = mirrored (one local + one remote partition).",
                 "type": "string"

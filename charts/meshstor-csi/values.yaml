@@ -426,6 +426,14 @@ storageClasses:
       # owner asks another node for it. Minimum 120, above NodeStage's 90 s
       # wait.
       memberRequestedTimeout: "300"
+      # -- Seconds the volume's owner node must stay NotReady before another
+      # node may take the volume over (default `"360"`, the attach-detach
+      # controller's force-detach wait; minimum `"60"`). A lower value moves a
+      # volume sooner only for pods that tolerate `node.kubernetes.io/not-ready`
+      # and `unreachable` for less than it; a takeover from a node that is
+      # still running discards or quarantines the old pod's writes made after
+      # it.
+      ownerNotReadyTimeout: "360"
       # -- Logical block size (bytes) every array member must report: `"512"`
       # or `"4096"` (default `"4096"`, immutable after creation). All members of
       # a volume share this size, so provisioning needs at least `replicaCount`
@@ -466,6 +474,7 @@ storageClasses:
       stripeWidth: "1"
       memberMissingTimeout: "900"
       memberRequestedTimeout: "300"
+      ownerNotReadyTimeout: "360"
       sectorSize: "4096"
       subsystem: "auto"
       bitmap: "internal"

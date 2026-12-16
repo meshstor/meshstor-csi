@@ -53,7 +53,7 @@ func (d *controllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 
 // CreateVolume creates a volume.
 //
-//nolint:funlen,gocognit // a flat run of parse-and-refuse steps; long, but still readable
+//nolint:funlen,gocognit,gocyclo // a flat run of parse-and-refuse steps; long, but still readable
 func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
 	if req.GetName() == "" {
 		csilog.LogErrorS(ctx, nil, "Volume Name cannot be empty")
@@ -97,6 +97,12 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to parse member requested timeout")
 		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse member requested timeout: %v", err)
+	}
+
+	ownerNotReadyTimeout, err := k8s.ParseVolumeContextValue(req.GetParameters(), k8s.OwnerNotReadyTimeoutContextKey)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to parse owner not ready timeout")
+		return nil, status.Errorf(codes.InvalidArgument, "Failed to parse owner not ready timeout: %v", err)
 	}
 
 	subsystem, err := k8s.ParseVolumeContextString(req.GetParameters(), k8s.SubsystemContextKey)
@@ -173,7 +179,8 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 			return nil, err
 		}
 
-		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth, memberMissingTimeout, memberRequestedTimeout, subsystem, bitmap, sectorSize, stableWrites)
+		err := d.k8sClient.CreateVolume(ctx, req.GetName(), alignedCapacityBytes, replicaCount, stripeWidth,
+			memberMissingTimeout, memberRequestedTimeout, ownerNotReadyTimeout, subsystem, bitmap, sectorSize, stableWrites)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to create volume CR")
 			return nil, status.Errorf(codes.Unavailable, "Failed to create volume CR: %v", err)

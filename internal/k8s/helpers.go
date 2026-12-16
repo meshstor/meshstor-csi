@@ -281,6 +281,9 @@ func ParseVolumeContextValue(volumeContext map[string]string, fieldName string) 
 	case MemberRequestedTimeoutContextKey:
 		defaultValue = MemberRequestedTimeoutDefaultValue
 		minimumValue = MemberRequestedTimeoutMinimumValue
+	case OwnerNotReadyTimeoutContextKey:
+		defaultValue = OwnerNotReadyTimeoutDefaultValue
+		minimumValue = OwnerNotReadyTimeoutMinimumValue
 	default:
 		return 0, fmt.Errorf("%w: %s", ErrInvalidFieldName, fieldName)
 	}
@@ -573,6 +576,19 @@ func GetMemberRequestedTimeout(volumeCR *meshstorv1.MeshStorVolume) time.Duratio
 	timeoutSeconds := volumeCR.Spec.MemberRequestedTimeout
 	if timeoutSeconds < MemberRequestedTimeoutMinimumValue {
 		timeoutSeconds = MemberRequestedTimeoutDefaultValue
+	}
+
+	return time.Duration(timeoutSeconds) * time.Second
+}
+
+// GetOwnerNotReadyTimeout returns how long the volume's owner node must stay
+// not Ready before another node may take the volume over, reading the value
+// in seconds from the volume CR spec. Legacy CRs without the field get the
+// default.
+func GetOwnerNotReadyTimeout(volumeCR *meshstorv1.MeshStorVolume) time.Duration {
+	timeoutSeconds := volumeCR.Spec.OwnerNotReadyTimeout
+	if timeoutSeconds < OwnerNotReadyTimeoutMinimumValue {
+		timeoutSeconds = OwnerNotReadyTimeoutDefaultValue
 	}
 
 	return time.Duration(timeoutSeconds) * time.Second

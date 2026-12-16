@@ -460,6 +460,58 @@ func TestGetMemberRequestedTimeout(t *testing.T) {
 	}
 }
 
+// A class without ownerNotReadyTimeout keeps the six minutes the attach-detach
+// controller waits before it force-detaches; a value under one minute is refused.
+func TestParseVolumeContextValue_OwnerNotReadyTimeout(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		value   string // empty: the class does not name the parameter
+		want    int
+		wantErr bool
+	}{
+		{value: "", want: 360},
+		{value: "900", want: 900},
+		{value: "60", want: 60},
+		{value: "59", wantErr: true},
+		{value: "garbage", wantErr: true},
+	} {
+		parameters := map[string]string{}
+		if tt.value != "" {
+			parameters[k8s.OwnerNotReadyTimeoutContextKey] = tt.value
+		}
+		got, err := k8s.ParseVolumeContextValue(parameters, k8s.OwnerNotReadyTimeoutContextKey)
+		if (err != nil) != tt.wantErr {
+			t.Fatalf("value %q: err = %v, wantErr %v", tt.value, err, tt.wantErr)
+		}
+		if !tt.wantErr && got != tt.want {
+			t.Fatalf("value %q: got %d, want %d", tt.value, got, tt.want)
+		}
+	}
+}
+
+// A CR created before the field existed reads 0 and gets the default.
+func TestGetOwnerNotReadyTimeout(t *testing.T) {
+	t.Parallel()
+
+	volumeCR := &meshstorv1.MeshStorVolume{}
+	for _, tt := range []struct {
+		seconds int
+		want    time.Duration
+	}{
+		{0, 360 * time.Second},
+		{59, 360 * time.Second},
+		{60, 60 * time.Second},
+		{900, 900 * time.Second},
+	} {
+		volumeCR.Spec.OwnerNotReadyTimeout = tt.seconds
+		got := k8s.GetOwnerNotReadyTimeout(volumeCR)
+		if got != tt.want {
+			t.Fatalf("spec %d: got %v, want %v", tt.seconds, got, tt.want)
+		}
+	}
+}
+
 func TestParseVolumeContextString_Subsystem(t *testing.T) {
 	t.Parallel()
 

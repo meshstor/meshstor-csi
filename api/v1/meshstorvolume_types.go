@@ -21,6 +21,11 @@ type MeshStorVolumeSpec struct {
 	// Optional so CRs created before the field existed stay valid; read via
 	// k8s.GetMemberRequestedTimeout, which maps an unset value to the default.
 	MemberRequestedTimeout int `json:"memberRequestedTimeout,omitempty"`
+	// OwnerNotReadyTimeout is the seconds the owner node's Ready condition
+	// must stay not True before another node may take the volume over.
+	// Optional so CRs created before the field existed stay valid; read via
+	// k8s.GetOwnerNotReadyTimeout, which maps an unset value to the default.
+	OwnerNotReadyTimeout int `json:"ownerNotReadyTimeout,omitempty"`
 	// Subsystem pins the kernel RAID subsystem ("auto", "md", or "ms").
 	// Legacy CRs may be empty; read via k8s.EffectiveSubsystem which
 	// coerces to "auto". Immutable after creation.
