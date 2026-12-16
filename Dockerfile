@@ -1,8 +1,9 @@
 # Copyright 2025, 2026 Mykola Marzhan
 # SPDX-License-Identifier: Apache-2.0
 
-# Build the manager binary
-FROM golang:1.25-alpine AS builder
+# Build the manager binary. Both base images are Docker's official images,
+# pulled from their Amazon ECR Public copy instead of Docker Hub.
+FROM public.ecr.aws/docker/library/golang:1.25-alpine AS builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG GIT_COMMIT
@@ -58,7 +59,7 @@ RUN cd /workspace/mdadm && git log -n 1 && make \
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
 #FROM gcr.io/distroless/static:nonroot
-FROM alpine:latest
+FROM public.ecr.aws/docker/library/alpine:latest
 LABEL org.opencontainers.image.source=https://github.com/meshstor/meshstor-csi
 WORKDIR /
 
