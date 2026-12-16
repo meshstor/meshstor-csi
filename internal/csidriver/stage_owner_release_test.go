@@ -6,11 +6,13 @@ package csidriver //nolint:testpackage // it tests internal functions
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -35,13 +37,16 @@ var errClaimed = errors.New("stopped after the claim")
 // and GetNode answers from nodes (absent = the client's NotFound zero Node).
 // The wait's durations are shrunk so a deferral takes milliseconds of wall
 // time. One server takes every stage call of a test, the way one driver takes
-// every kubelet retry.
+// every kubelet retry. steps records the stop of this node's md arrays of an
+// earlier ownership and the claim in call order; the stop answers stopErr.
 type ownerWaitFixture struct {
 	owners  []string
 	nodes   map[string]corev1.Node
 	server  *nodeServer
 	fetched int
 	claimed bool
+	steps   []string
+	stopErr error
 }
 
 // previousOwnerNode's Ready condition changed seven minutes ago: longer than
@@ -80,8 +85,15 @@ func patchOwnerWait(t *testing.T, fixture *ownerWaitFixture) {
 	patches.ApplyMethodFunc(&k8s.Client{}, "UpdateVolumeNodeName",
 		func(_ context.Context, _ string, _ string) error {
 			fixture.claimed = true
+			fixture.steps = append(fixture.steps, "claim")
 
 			return nil
+		})
+	patches.ApplyFunc(volume.StopStaleMDDevicesForVolume,
+		func(_ context.Context, _ *k8s.Client, _ string, _ string, _ string) error {
+			fixture.steps = append(fixture.steps, "stop")
+
+			return fixture.stopErr
 		})
 	patches.ApplyFunc(volume.FindMDDeviceByVolumeID,
 		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) { return nil, errNotAssembled })
@@ -98,7 +110,7 @@ func patchOwnerWait(t *testing.T, fixture *ownerWaitFixture) {
 // start from zero so every call is judged on its own.
 func (fixture *ownerWaitFixture) stage(t *testing.T) error {
 	t.Helper()
-	fixture.fetched, fixture.claimed = 0, false
+	fixture.fetched, fixture.claimed, fixture.steps = 0, false, nil
 	_, err := fixture.server.NodeStageVolume(context.Background(), stageRequest(t))
 
 	return err
@@ -186,7 +198,8 @@ func TestStageDefersWhileTheOwnerIsNotReadyForLessThanTheTimeout(t *testing.T) {
 // this node already owns, and one held by a Node that is absent, NotReady for
 // longer than Kubernetes waits before it force-detaches, or tainted
 // out-of-service (kubelet there will never call NodeUnstage, so the claim's
-// unexport is the fence) are all claimed at once.
+// unexport is the fence) are all claimed at once, right after this node's md
+// arrays of the volume, assembled under an earlier ownership, are stopped.
 //
 //nolint:paralleltest // gomonkey patches process-global state
 func TestStageClaimsAtOnceWhenNoLiveOwnerHoldsTheVolume(t *testing.T) {
@@ -219,33 +232,94 @@ func TestStageClaimsAtOnceWhenNoLiveOwnerHoldsTheVolume(t *testing.T) {
 			if fixture.claimed != testCase.wantClaim {
 				t.Fatalf("claimed = %v, want %v", fixture.claimed, testCase.wantClaim)
 			}
+			wantSteps := []string(nil)
+			if testCase.wantClaim {
+				wantSteps = []string{"stop", "claim"}
+			}
+			if !slices.Equal(fixture.steps, wantSteps) {
+				t.Fatalf("steps = %v, want %v", fixture.steps, wantSteps)
+			}
 		})
 	}
 }
 
-// A volume already staged here whose owner is empty is claimed before the
-// stage answers: with no owner on record no node exports to this one and the
-// heal paths skip the volume.
-//
-//nolint:paralleltest // gomonkey patches process-global state
-func TestStageClaimsAnAlreadyStagedVolumeThatHasNoOwner(t *testing.T) {
-	fixture := &ownerWaitFixture{owners: []string{""}}
-	patchOwnerWait(t, fixture)
-	request := stageRequest(t)
+// stagedArray is an md array of the volume mounted at the staging path of
+// request until the fixture's stop ran.
+func patchStagedArray(t *testing.T, fixture *ownerWaitFixture, request *csi.NodeStageVolumeRequest) {
+	t.Helper()
 	array := blkid.DeviceInfo{
 		Name: stageMDDevice, MDRaidDisks: 2, MDCopies: 2,
 		MDMembers: map[string]string{"nvme3n1": "in_sync"}, MDMemberSlots: map[string]int{"nvme3n1": 0},
 	}
 	patches := gomonkey.ApplyFunc(volume.FindMDDeviceByVolumeID,
-		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) { return &array, nil })
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			if slices.Contains(fixture.steps, "stop") {
+				return nil, errNotAssembled
+			}
+
+			return &array, nil
+		})
 	patches.ApplyFunc(volume.MountPathsForDevice, func(_ string) ([]string, error) { return []string{request.GetStagingTargetPath()}, nil })
 	t.Cleanup(patches.Reset)
+}
+
+// A volume staged here whose owner is empty (or another node, given up on)
+// holds an md array assembled under an earlier ownership: another node may
+// have taken the volume over and written it since. The stage stops that md
+// array before it claims, then goes on to assemble anew; it never answers
+// "already staged" from it, so the claim never adopts its old view.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestStageStopsAnMDArrayOfAnEarlierOwnershipBeforeTheClaim(t *testing.T) {
+	fixture := &ownerWaitFixture{owners: []string{""}}
+	patchOwnerWait(t, fixture)
+	request := stageRequest(t)
+	patchStagedArray(t, fixture, request)
+
+	_, err := fixture.server.NodeStageVolume(context.Background(), request)
+	if err == nil || !strings.Contains(err.Error(), errClaimed.Error()) {
+		t.Fatalf("stage did not go on to a new assembly after the claim; err = %v", err)
+	}
+	if !slices.Equal(fixture.steps, []string{"stop", "claim"}) {
+		t.Fatalf("steps = %v, want the stop before the claim", fixture.steps)
+	}
+}
+
+// While a pod still uses the md array of an earlier ownership (the old pod
+// kubelet is still ending), the stage claims nothing and answers Unavailable;
+// kubelet retries once the pod is gone.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestStageRefusesWhileAnMDArrayOfAnEarlierOwnershipServesAPod(t *testing.T) {
+	fixture := &ownerWaitFixture{owners: []string{""}, stopErr: volume.ErrStaleMDDeviceServesPod}
+	patchOwnerWait(t, fixture)
+	request := stageRequest(t)
+	patchStagedArray(t, fixture, request)
+
+	_, err := fixture.server.NodeStageVolume(context.Background(), request)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("want Unavailable, got %v", err)
+	}
+	if fixture.claimed {
+		t.Fatal("claimed the volume while an md array of an earlier ownership serves a pod")
+	}
+}
+
+// An md array this node assembled while it owns the volume is the volume: a
+// stage retried on it answers "already staged" without a stop or a claim.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestStageAnswersAnAlreadyStagedVolumeItOwns(t *testing.T) {
+	fixture := &ownerWaitFixture{owners: []string{stageNodeID}}
+	patchOwnerWait(t, fixture)
+	request := stageRequest(t)
+	patchStagedArray(t, fixture, request)
 
 	_, err := fixture.server.NodeStageVolume(context.Background(), request)
 	if err != nil {
-		t.Fatalf("stage of an already staged volume failed: %v", err)
+		t.Fatalf("stage of a volume staged here by its owner failed: %v", err)
 	}
-	if !fixture.claimed {
-		t.Fatal("the already staged volume was answered without a claim")
+	if len(fixture.steps) != 0 {
+		t.Fatalf("steps = %v, want neither a stop nor a claim", fixture.steps)
 	}
 }

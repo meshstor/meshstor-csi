@@ -110,10 +110,15 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	defer n.volumeLock.Unlock(req.GetVolumeId())
 
 	// Eagerly claim ownership so remote-node reconcilers re-export to this node's NQN on their next Probe tick.
-	// The claim precedes the early exit, so an already staged volume whose
-	// owner is empty or gone gets this node on record too.
+	// An md array this node still runs was assembled under an earlier ownership: it is stopped before the
+	// claim, so the early exit below only ever finds one assembled while this node owns the volume.
 	if volumeCR.Status.NodeName != n.nodeID {
-		err := n.k8sClient.UpdateVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
+		err := volume.StopStaleMDDevicesForVolume(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), req.GetStagingTargetPath())
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to stop an MD device assembled under an earlier ownership")
+			return nil, status.Errorf(codes.Unavailable, "Failed to stop an MD device assembled under an earlier ownership: %v", err)
+		}
+		err = n.k8sClient.UpdateVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to claim volume node name")
 			return nil, status.Errorf(codes.Unavailable, "Failed to claim volume node name: %v", err)

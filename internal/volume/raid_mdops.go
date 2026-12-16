@@ -897,6 +897,39 @@ func StopMDDevicesForVolume(ctx context.Context, k8sClient *k8s.Client, localNod
 	return nil
 }
 
+// StopStaleMDDevicesForVolume stops every md array of the volume on a node
+// that does not own it, before the node claims it: such an md array was
+// assembled under an earlier ownership, and the volume may have been written
+// elsewhere since. Its staging mount is dropped and no rank is written. While
+// any other mount (a pod) uses one, nothing is stopped.
+func StopStaleMDDevicesForVolume(ctx context.Context, k8sClient *k8s.Client, localNodeID string, volumeID string, stagingTargetPath string) error {
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
+	if mdDeviceUUID == "" {
+		return ErrGetMDUUIDFailed
+	}
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return err
+	}
+	for _, device := range devices {
+		if !device.IsMDDevice() || !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) {
+			continue
+		}
+		var mountPaths []string
+		mountPaths, err = MountPathsForDevice(device.Name)
+		if err != nil {
+			return err
+		}
+		for _, mountPath := range mountPaths {
+			if filepath.Clean(mountPath) != filepath.Clean(stagingTargetPath) {
+				return fmt.Errorf("%w: %s is mounted at %s", ErrStaleMDDeviceServesPod, device.Name, mountPath)
+			}
+		}
+	}
+
+	return StopMDDevicesForVolume(ctx, k8sClient, localNodeID, volumeID)
+}
+
 // StopUnservedMDDevicesForVolume stops every md array of the volume that
 // serves no pod. One that is not operational is unmounted and stopped after
 // the owner node wrote its demotion; a node that is not the owner stops it

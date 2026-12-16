@@ -20,4 +20,5 @@ var (
 	ErrExpansionSpareCreating    = errors.New("expansion spare is still being zeroed")
 	ErrBadBlockLog               = errors.New("partition carries a bad-block log")
 	ErrPartitionStillExported    = errors.New("partition is still exported over NVMe-oF")
+	ErrStaleMDDeviceServesPod    = errors.New("an md array assembled under an earlier ownership still serves a pod")
 )

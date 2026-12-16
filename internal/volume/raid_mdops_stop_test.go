@@ -223,3 +223,84 @@ func TestStopUnservedMDDevicesForVolume_ReturnsTheMountTableError(t *testing.T) 
 		t.Fatalf("order = %v, want no call", order)
 	}
 }
+
+const stopTestStagingPath = "/var/lib/kubelet/plugins/kubernetes.io/csi/io.meshstor.csi.mesh/0a1b2c/globalmount"
+
+// runStopStaleMDDevicesForVolume runs StopStaleMDDevicesForVolume on a volume
+// with one md array, on a node that does not own the volume, and returns the
+// demote, unmount and stop calls in order. The scan reads the md array in
+// state mdState; mountPaths and mountErr are what the mount table says of it.
+func runStopStaleMDDevicesForVolume(t *testing.T, mdState string, mountPaths []string, mountErr error) ([]string, error) {
+	t.Helper()
+	device := blkid.DeviceInfo{
+		Name: testMDDeviceName, DeviceType: blkid.TypeMD1, MDUUID: volumeid.GetMDDeviceUUID(stopTestVolumeID), MDRaidDisks: 2, MDCopies: 2,
+		MDState: mdState, MDMembers: map[string]string{"nvme1n1": "faulty", "nvme2n1": "in_sync"}, MDMemberSlots: map[string]int{"nvme2n1": 1},
+	}
+
+	var order []string
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+		return []blkid.DeviceInfo{device}, nil
+	})
+	patches.ApplyFunc(volume.MountPathsForDevice, func(_ string) ([]string, error) { return mountPaths, mountErr })
+	patches.ApplyMethodFunc(&k8s.Client{}, "DemoteNotInSyncPartitions", func(_ context.Context, _ string, _ string, _ string) error {
+		order = append(order, "demote")
+
+		return k8s.ErrNotVolumeOwner
+	})
+	patches.ApplyFunc(volume.UnmountMDDevice, func(_ context.Context, _ string) error {
+		order = append(order, "unmount")
+
+		return nil
+	})
+	patches.ApplyFunc(mdraid.Stop, func(_ context.Context, _ string) error {
+		order = append(order, "stop")
+
+		return nil
+	})
+
+	err := volume.StopStaleMDDevicesForVolume(context.Background(), &k8s.Client{}, stopTestNodeID, stopTestVolumeID, stopTestStagingPath)
+
+	return order, err
+}
+
+// An md array of the volume on a node that does not own it was assembled
+// under an earlier ownership. Mounted at most at the staging path, it is
+// unmounted and stopped, operational or not, and no rank is written (the
+// demotion is refused: the node is not the owner). A pod mount refuses the
+// stop: nothing is touched until the pod is gone.
+//
+//nolint:paralleltest // gomonkey patches process-global symbols
+func TestStopStaleMDDevicesForVolume(t *testing.T) {
+	podMount := "/var/lib/kubelet/pods/pod-a/volumes/kubernetes.io~csi/pvc/mount"
+	cases := []struct {
+		name       string
+		mdState    string
+		mountPaths []string
+		want       []string
+		wantErr    error
+	}{
+		{name: "operational, mounted at the staging path", mdState: mdraid.MDArrayStateClean, mountPaths: []string{stopTestStagingPath}, want: []string{"unmount", "stop"}},
+		{name: "operational, no mount", mdState: mdraid.MDArrayStateClean, want: []string{"unmount", "stop"}},
+		{name: "not operational, mounted at the staging path", mdState: mdraid.MDArrayStateBroken, mountPaths: []string{stopTestStagingPath}, want: []string{"demote", "unmount", "stop"}},
+		{name: "operational, a pod mount", mdState: mdraid.MDArrayStateClean, mountPaths: []string{stopTestStagingPath, podMount}, wantErr: volume.ErrStaleMDDeviceServesPod},
+		{name: "not operational, a pod mount", mdState: mdraid.MDArrayStateBroken, mountPaths: []string{podMount}, wantErr: volume.ErrStaleMDDeviceServesPod},
+		{name: "mount table unreadable", mdState: mdraid.MDArrayStateClean, wantErr: errStopTestMountTable},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var mountErr error
+			if errors.Is(testCase.wantErr, errStopTestMountTable) {
+				mountErr = errStopTestMountTable
+			}
+			order, err := runStopStaleMDDevicesForVolume(t, testCase.mdState, testCase.mountPaths, mountErr)
+			if !errors.Is(err, testCase.wantErr) || (testCase.wantErr == nil && err != nil) {
+				t.Fatalf("err = %v, want %v", err, testCase.wantErr)
+			}
+			if !slices.Equal(order, testCase.want) {
+				t.Fatalf("order = %v, want %v", order, testCase.want)
+			}
+		})
+	}
+}
