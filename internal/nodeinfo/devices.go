@@ -169,6 +169,16 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 			continue
 		}
 
+		// A namespace reached over a network, MeshStor's own imports included, is
+		// another node's or another system's disk. Checked before the GPT so it
+		// gets no table advice.
+		device := cachedDevices[deviceIndex]
+		isNVMe := device.DeviceTransport == blkid.TransportNVME || device.DeviceTransport == blkid.TransportNVMEoF
+		if isNVMe && !blkid.HasOnlyPCIeControllers(device) {
+			csilog.LogErrorS(ctx, nil, "device is not a local PCIe NVMe drive, so it gets no new partitions", "device", deviceName, "controllerTransports", device.ControllerTransports)
+			continue
+		}
+
 		// A drive that refuses writes would fail every partition create, zero
 		// and table edit placed on it, so it leaves the selection, and with it
 		// placement, until it accepts writes again. Checked before the GPT so
