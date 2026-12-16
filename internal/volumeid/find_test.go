@@ -6,6 +6,7 @@ package volumeid_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -177,9 +178,9 @@ func TestGetNvmeDevices(t *testing.T) {
 	t.Run("filters_nvme_disks", func(t *testing.T) {
 		t.Parallel()
 		ctx := preloadedContext([]blkid.DeviceInfo{
-			{Name: "nvme0n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME},
+			{Name: "nvme0n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"pcie"}},
 			{Name: "nvme0n1p1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME},
-			{Name: "nvme1n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME},
+			{Name: "nvme1n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"pcie"}},
 			{Name: "sda", DeviceType: blkid.TypeDisk, DeviceTransport: ""},
 		})
 
@@ -198,12 +199,14 @@ func TestGetNvmeDevices(t *testing.T) {
 	t.Run("excludes_nvmeof_subsystem", func(t *testing.T) {
 		t.Parallel()
 		ctx := preloadedContext([]blkid.DeviceInfo{
-			{Name: "nvme0n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME},
+			{Name: "nvme0n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"pcie"}},
 			{
 				Name:                "nvme2n1",
 				DeviceType:          blkid.TypeDisk,
 				DeviceTransport:     blkid.TransportNVME,
 				NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":vol-001",
+				// pcie, so the NQN filter alone leaves nvme2n1 out
+				ControllerTransports: []string{"pcie"},
 			},
 		})
 
@@ -228,6 +231,37 @@ func TestGetNvmeDevices(t *testing.T) {
 			t.Fatalf("got %d devices, want 0", len(devices))
 		}
 	})
+}
+
+// Only a disk whose every controller is PCIe is a local drive; a namespace
+// reached over a network is another node's or another system's disk,
+// whatever its NQN.
+func TestGetNvmeDevices_KeepsOnlyDisksWhoseControllersAreAllPCIe(t *testing.T) {
+	t.Parallel()
+	ctx := preloadedContext([]blkid.DeviceInfo{
+		{Name: "nvme0n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"pcie"}},
+		{Name: "nvme1n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"pcie", "pcie"}},
+		{
+			Name: "nvme2n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"tcp", "tcp"},
+			NVMEoFQualifiedName: "nqn.2014-08.org.example:foreign",
+		},
+		{Name: "nvme3n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"loop"}},
+		{Name: "nvme4n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"pcie", "tcp"}},
+		{Name: "nvme5n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME},
+		{Name: "nvme6n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"pcie", ""}},
+		{
+			Name: "nvme7n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVMEoF, ControllerTransports: []string{"tcp"},
+			NVMEoFQualifiedName: blkid.NVMEoFSubsystemPrefix + ":vol-001",
+		},
+	})
+
+	devices, err := volumeid.GetNvmeDevices(ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Equal(devices, []string{"nvme0n1", "nvme1n1"}) {
+		t.Fatalf("got %v, want [nvme0n1 nvme1n1]", devices)
+	}
 }
 
 //nolint:funlen // it is just many test cases here

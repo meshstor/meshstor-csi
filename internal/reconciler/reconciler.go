@@ -876,9 +876,13 @@ func hasUnidentifiedLocalPartition(devices []blkid.DeviceInfo) bool {
 // cannot read, making absence the settled, non-transient confirmation. It also
 // prunes it for a disk that refuses writes, whose GPT the scan does not read;
 // while the disk refuses writes no write can be midway through the table, so a
-// non-GPT read there is not a torn one either. It fails closed: a non-GPT
-// error, a failed list, or a still-present CR (a transient torn read) returns
-// false so the caller keeps retrying.
+// non-GPT read there is not a torn one either. It prunes it too for an NVMe
+// disk that is not a local PCIe drive, where absence says nothing about the
+// GPT; RemovePartition zeroes the superblock before it reads the table, so a
+// wrong reap there leaves an unrecorded partition without an md superblock,
+// never a lost member. It fails closed: a non-GPT error, a failed list, or a
+// still-present CR (a transient torn read) returns false so the caller keeps
+// retrying.
 func parentDiskGPTGone(ctx context.Context, k8sClient *k8s.Client, nodeID, parentName string, removeErr error) bool {
 	if !errors.Is(removeErr, goparted.ErrDiskNotGPT) {
 		return false

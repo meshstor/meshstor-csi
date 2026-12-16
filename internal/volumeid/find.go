@@ -60,6 +60,11 @@ func GetNvmeDevices(ctx context.Context) ([]string, error) {
 		if device.DeviceType != blkid.TypeDisk {
 			continue
 		}
+		// A namespace reached over a network is another node's or another
+		// system's disk, however its subsystem is named.
+		if !blkid.HasOnlyPCIeControllers(device) {
+			continue
+		}
 		if IsMeshstorRemotePartition(device) {
 			continue
 		}
