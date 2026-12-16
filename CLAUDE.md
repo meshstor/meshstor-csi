@@ -26,7 +26,7 @@ Every operation MUST be safe to retry and re-run, converging to the same end sta
 
 - `make help` lists all targets. Common: `make build`, `make lint`, `make vet`.
 - `sudo make test` — unit tests need root (creates a loop device, runs mdadm). Most package tests do NOT; only `internal/csidriver/sanity_test.go` and `pkg/goparted/goparted_test.go` need root + a real block device via `TEST_DEVICE`, and skip otherwise. Do NOT prefix other tests with `sudo`.
-- `make test-nonroot` runs the same `go test` without root or a loop device; the root tests skip. CI's `test.yml` runs it.
+- `make test-nonroot` runs the same `go test` without root or a loop device; the root tests skip. CI's `test.yml` runs it, and `sudo make test` in a second job.
 - The root tests use only `TEST_DEVICE` (default `/dev/loop777`) and the md array names `TEST_MD_DEVICE` / `TEST_MS_DEVICE` (`md777` / `ms777`), all Makefile variables. Another checkout runs `sudo make test` at the same time by naming its own: `sudo make test TEST_DEVICE=/dev/loop778 TEST_MD_DEVICE=md778 TEST_MS_DEVICE=ms778`. A new root test builds its md array with `testdevice.MDDeviceName`, never a fixed name.
 - Single test: `go test -count=1 -gcflags="all=-l" -run TestName ./internal/volume/`. The `-gcflags="all=-l"` is REQUIRED — tests use `gomonkey`, which needs inlining disabled.
 - `make test-e2e` runs e2e on a Kind cluster.

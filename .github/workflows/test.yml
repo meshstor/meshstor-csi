@@ -24,3 +24,41 @@ jobs:
       # `make test` needs root for its loop device; the root tests skip here.
       - name: Running Unit Tests
         run: make test-nonroot
+
+  # `sudo make test`: the root tests skipped above, csi-sanity among them,
+  # on a loop device.
+  test-root:
+    name: Run as root
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install the disk tools the root tests run
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gdisk parted xfsprogs
+
+      # The image's mdadm, built as the Dockerfile builds it: the root tests
+      # need the fork's bitmap export.
+      - name: Build the mdadm fork
+        run: |
+          git clone --depth 1 https://github.com/meshstor/mdadm "$RUNNER_TEMP/mdadm"
+          cd "$RUNNER_TEMP/mdadm"
+          make -j"$(nproc)" \
+            VERSION="$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' ReadMe.c)" \
+            EXTRAVERSION="meshstor-$(git rev-parse --short HEAD)" \
+            CXFLAGS="-D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -DNO_LIBUDEV"
+          sudo install -m 0755 mdadm /usr/local/sbin/mdadm
+
+      # Root keeps this job's PATH and Go caches; the check fails the job
+      # when another mdadm comes first on that PATH.
+      - name: Running Root Tests
+        run: |
+          sudo env "PATH=$PATH" mdadm --version 2>&1 | tee /dev/stderr | grep -q meshstor
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" make test
