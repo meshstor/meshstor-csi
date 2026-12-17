@@ -26,7 +26,7 @@ type Pods interface {
 	GetPodByUID(ctx context.Context, podUID string, nodeID string) (*corev1.Pod, error)
 	GetPodByVolumeID(ctx context.Context, volumeID string, nodeID string) (*corev1.Pod, error)
 	GetPVC(ctx context.Context, namespace string, name string) (*corev1.PersistentVolumeClaim, error)
-	EvictPodByTargetPath(ctx context.Context, targetPath string, nodeID string) (string, error)
+	EvictPodByTargetPath(ctx context.Context, targetPath string, volumeID string, nodeID string) (string, error)
 	IsPodManagedByVolumeID(ctx context.Context, volumeID string, nodeID string) (bool, error)
 }
 
@@ -102,7 +102,7 @@ func (c *Client) GetPVC(ctx context.Context, namespace string, name string) (*co
 	return pvc, nil
 }
 
-func (c *Client) EvictPodByTargetPath(ctx context.Context, targetPath string, nodeID string) (string, error) {
+func (c *Client) EvictPodByTargetPath(ctx context.Context, targetPath string, volumeID string, nodeID string) (string, error) {
 	podUID, err := GetPodUIDFromTargetPath(targetPath)
 	if err != nil {
 		return podUID, err
@@ -120,6 +120,11 @@ func (c *Client) EvictPodByTargetPath(ctx context.Context, targetPath string, no
 			"pod",
 			pod.Namespace+"/"+pod.Name,
 		)
+		// Without a MeshStorVolume the pod's mount may be all that keeps the
+		// volume's data from being erased, so no event asks to delete the pod.
+		if volumeID != "" && pod.DeletionTimestamp == nil {
+			c.recordPodNotEvictedEvents(ctx, pod, volumeID, nodeID)
+		}
 
 		return pod.Namespace + "/" + pod.Name, nil
 	}
