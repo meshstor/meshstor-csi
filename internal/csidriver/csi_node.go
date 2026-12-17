@@ -310,7 +310,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// Without a local partition, the driver cannot evict an unmanaged pod after a network connection loss.
-	// Managed pods (Deployment/StatefulSet/DaemonSet) can be rescheduled by their controller, so they are safe to proceed.
+	// A pod with any controller (a Deployment, a Job, an operator) can be rescheduled by it, so it is safe to proceed.
 	podManaged, err := n.k8sClient.IsPodManagedByVolumeID(ctx, req.GetVolumeId(), n.nodeID)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check pod ownerReferences")
@@ -323,7 +323,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 				"no local partition created, and the pod has no managing controller; "+
 					"the driver cannot evict such a pod in case of network connection loss, "+
 					"pvc cannot be scheduled till the node has sufficient disk space, "+
-					"or the pod runs as part of StatefulSet/Deployment/DaemonSet",
+					"or the pod runs under a controller such as a StatefulSet, Deployment, DaemonSet or Job",
 			)
 
 			return nil, status.Errorf(
@@ -331,14 +331,14 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 				"No local partition created, and the pod has no managing controller; "+
 					"the driver cannot evict such a pod in case of network connection loss, "+
 					"pvc cannot be scheduled till the node has sufficient disk space, "+
-					"or the pod runs as part of StatefulSet/Deployment/DaemonSet",
+					"or the pod runs under a controller such as a StatefulSet, Deployment, DaemonSet or Job",
 			)
 		}
 		csilog.LogWarningS(
 			ctx,
 			"pod has no managing controller; if pod is rescheduled to the node without enough local storage, "+
 				"the driver will not be able evict such pod in case of network connection loss, "+
-				"consider running pod as part of StatefulSet/Deployment/DaemonSet",
+				"consider running the pod under a controller such as a StatefulSet, Deployment, DaemonSet or Job",
 		)
 	}
 
