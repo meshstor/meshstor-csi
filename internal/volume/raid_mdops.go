@@ -911,10 +911,12 @@ func StopStaleMDDevicesForVolume(ctx context.Context, k8sClient *k8s.Client, loc
 	if err != nil {
 		return err
 	}
+	hasMDDevice := false
 	for _, device := range devices {
 		if !device.IsMDDevice() || !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) {
 			continue
 		}
+		hasMDDevice = true
 		var mountPaths []string
 		mountPaths, err = MountPathsForDevice(device.Name)
 		if err != nil {
@@ -925,6 +927,11 @@ func StopStaleMDDevicesForVolume(ctx context.Context, k8sClient *k8s.Client, loc
 				return fmt.Errorf("%w: %s is mounted at %s", ErrStaleMDDeviceServesPod, device.Name, mountPath)
 			}
 		}
+	}
+	// Nothing to stop: the stop's cache drop would only make the caller's
+	// next device lookup scan again.
+	if !hasMDDevice {
+		return nil
 	}
 
 	return StopMDDevicesForVolume(ctx, k8sClient, localNodeID, volumeID)

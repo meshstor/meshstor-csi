@@ -304,3 +304,62 @@ func TestStopStaleMDDevicesForVolume(t *testing.T) {
 		})
 	}
 }
+
+// The stage reads the devices again right after StopStaleMDDevicesForVolume.
+// With no md array of the volume nothing is stopped and that read comes from
+// the cache; after a stop the devices changed, so it scans again.
+//
+//nolint:paralleltest // gomonkey patches process-global symbols
+func TestStopStaleMDDevicesForVolume_ScansAgainOnlyAfterAStop(t *testing.T) {
+	disk := blkid.DeviceInfo{Name: "nvme0n1", DeviceType: blkid.TypeDisk}
+	volumeMDDevice := blkid.DeviceInfo{
+		Name: testMDDeviceName, DeviceType: blkid.TypeMD1, MDUUID: volumeid.GetMDDeviceUUID(stopTestVolumeID), MDRaidDisks: 2, MDCopies: 2,
+		MDState: mdraid.MDArrayStateClean, MDMembers: map[string]string{"nvme2n1": "in_sync"}, MDMemberSlots: map[string]int{"nvme2n1": 1},
+	}
+	otherMDDevice := volumeMDDevice
+	otherMDDevice.Name = "ms102"
+	otherMDDevice.MDUUID = volumeid.GetMDDeviceUUID("pvc-0c6a1d1e-7b2f-4c3a-9e8d-5f4a3b2c1d0e")
+	cases := []struct {
+		name      string
+		devices   []blkid.DeviceInfo
+		wantStops []string
+		wantScans int
+	}{
+		{name: "no md array", devices: []blkid.DeviceInfo{disk}, wantScans: 1},
+		{name: "an md array of another volume", devices: []blkid.DeviceInfo{disk, otherMDDevice}, wantScans: 1},
+		{name: "an md array of the volume", devices: []blkid.DeviceInfo{disk, volumeMDDevice}, wantStops: []string{testMDDeviceName}, wantScans: 2},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			scans := 0
+			var stops []string
+			patches := gomonkey.NewPatches()
+			t.Cleanup(patches.Reset)
+			patches.ApplyFunc(blkid.ProcessAllDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+				scans++
+
+				return slices.Clone(testCase.devices), nil
+			})
+			patches.ApplyFunc(volume.MountPathsForDevice, func(_ string) ([]string, error) { return nil, nil })
+			patches.ApplyFunc(volume.UnmountMDDevice, func(_ context.Context, _ string) error { return nil })
+			patches.ApplyFunc(mdraid.Stop, func(_ context.Context, mdDeviceName string) error {
+				stops = append(stops, mdDeviceName)
+
+				return nil
+			})
+			ctx := devicecache.NewContext(context.Background())
+
+			err := volume.StopStaleMDDevicesForVolume(ctx, &k8s.Client{}, stopTestNodeID, stopTestVolumeID, stopTestStagingPath)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			_, err = devicecache.GetDevices(ctx)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !slices.Equal(stops, testCase.wantStops) || scans != testCase.wantScans {
+				t.Fatalf("stops = %v, scans = %d; want %v, %d", stops, scans, testCase.wantStops, testCase.wantScans)
+			}
+		})
+	}
+}
