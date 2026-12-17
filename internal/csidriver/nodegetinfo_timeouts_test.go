@@ -15,11 +15,12 @@ import (
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
+	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
-var errStopNodeGetInfo = errors.New("stop after the timeout check")
+var errStopNodeGetInfo = errors.New("stop at the local node read")
 
 // TestNodeGetInfo_WarnsOnNVMeCoreTimeoutsOutsideRange checks that NodeGetInfo
 // warns only when io_timeout or admin_timeout is below 1 s or above 5 s.
@@ -45,9 +46,12 @@ func TestNodeGetInfo_WarnsOnNVMeCoreTimeoutsOutsideRange(t *testing.T) {
 			patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, message string, _ ...any) {
 				warnings = append(warnings, message)
 			})
-			// NodeGetInfo stops at its next step, right after the timeout check
 			patches.ApplyFunc(network.GetRDMAAddresses, func(context.Context) ([]string, error) {
-				return nil, errStopNodeGetInfo
+				return nil, nil
+			})
+			// NodeGetInfo stops at the local node read
+			patches.ApplyFunc(nodeinfo.GetLocalNode, func(context.Context, *k8s.Client, string) (nodeinfo.NodeInfo, error) {
+				return nodeinfo.NodeInfo{}, errStopNodeGetInfo
 			})
 			t.Cleanup(patches.Reset)
 

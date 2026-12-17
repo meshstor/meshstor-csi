@@ -1159,16 +1159,15 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	default:
 	}
 
-	// check RDMA addresses
+	// The RDMA addresses only feed the annotation hint below, so a failed read
+	// must not keep kubelet from registering the driver.
 	rdmaAddresses, err := network.GetRDMAAddresses(ctx)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to get RDMA addresses")
-		return nil, status.Errorf(codes.Unavailable, "Failed to get RDMA addresses: %v", err)
-	}
-
-	if len(rdmaAddresses) == 0 {
+	switch {
+	case err != nil:
+		csilog.LogWarningS(ctx, "cannot read the RDMA addresses", "error", err.Error())
+	case len(rdmaAddresses) == 0:
 		csilog.LogInfoS(ctx, "no up RDMA link with a network interface found")
-	} else {
+	default:
 		node, err := n.k8sClient.GetNode(ctx, n.nodeID)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to get node for RDMA annotation check", "node", n.nodeID)
