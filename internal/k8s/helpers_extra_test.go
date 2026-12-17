@@ -82,6 +82,7 @@ func TestIsNodeReady(t *testing.T) {
 func TestIsPodManaged(t *testing.T) {
 	t.Parallel()
 
+	controller := true
 	testCases := []struct {
 		name     string
 		pod      *corev1.Pod
@@ -92,7 +93,7 @@ func TestIsPodManaged(t *testing.T) {
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					OwnerReferences: []metav1.OwnerReference{
-						{Kind: "StatefulSet", Name: "my-sts"},
+						{Kind: "StatefulSet", Name: "my-sts", Controller: &controller},
 					},
 				},
 			},
@@ -103,7 +104,7 @@ func TestIsPodManaged(t *testing.T) {
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					OwnerReferences: []metav1.OwnerReference{
-						{Kind: "DaemonSet", Name: "my-ds"},
+						{Kind: "DaemonSet", Name: "my-ds", Controller: &controller},
 					},
 				},
 			},
@@ -114,7 +115,7 @@ func TestIsPodManaged(t *testing.T) {
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					OwnerReferences: []metav1.OwnerReference{
-						{Kind: "ReplicaSet", Name: "my-rs"},
+						{Kind: "ReplicaSet", Name: "my-rs", Controller: &controller},
 					},
 				},
 			},
@@ -128,11 +129,33 @@ func TestIsPodManaged(t *testing.T) {
 			expected: false,
 		},
 		{
-			name: "managed_by_job_not_supported",
+			name: "managed_by_job",
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					OwnerReferences: []metav1.OwnerReference{
-						{Kind: "Job", Name: "my-job"},
+						{Kind: "Job", Name: "my-job", Controller: &controller},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
+			name: "managed_by_operator_kind",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					OwnerReferences: []metav1.OwnerReference{
+						{APIVersion: "postgresql.cnpg.io/v1", Kind: "Cluster", Name: "my-db", Controller: &controller},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
+			name: "owner_without_controller_flag",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					OwnerReferences: []metav1.OwnerReference{
+						{Kind: "StatefulSet", Name: "my-sts"},
 					},
 				},
 			},

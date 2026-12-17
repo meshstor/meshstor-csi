@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/network"
@@ -416,15 +417,11 @@ func GetNodeLabelFromName(name string) (string, error) {
 	return fmt.Sprintf("%s%x", NodeLabelPrefix, hash.Sum64()), nil
 }
 
-// IsPodManaged checks if the pod is part of statefulset, daemonset, deployment, etc.
+// IsPodManaged reports whether a controller owns the pod: any owner reference
+// marked as controller, of any kind (a ReplicaSet, a Job, an operator's own
+// kind), as kubectl drain counts it. Such a pod is evicted, not left in place.
 func IsPodManaged(pod *corev1.Pod) bool {
-	for _, owner := range pod.OwnerReferences {
-		if owner.Kind == "StatefulSet" || owner.Kind == "DaemonSet" || owner.Kind == "ReplicaSet" {
-			return true
-		}
-	}
-
-	return false
+	return metav1.GetControllerOf(pod) != nil
 }
 
 // GetGracePeriodSeconds returns the termination grace period for a pod.
