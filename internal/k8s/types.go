@@ -153,9 +153,8 @@ const (
 )
 
 var (
-	ErrPodNotFoundOnNode                = errors.New("pod not found")
-	ErrFailedToKillProcessesInContainer = errors.New("failed to kill processes in container")
-	ErrFailedToExtractPodUUID           = errors.New("failed to extract pod UUID from target path")
+	ErrPodNotFoundOnNode      = errors.New("pod not found")
+	ErrFailedToExtractPodUUID = errors.New("failed to extract pod UUID from target path")
 
 	ErrInvalidVolumeCapacityBytes = errors.New("invalid volume capacity bytes")
 	ErrInvalidVolumeValue         = errors.New("invalid volume value")

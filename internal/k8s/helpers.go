@@ -447,25 +447,6 @@ func GetPodUIDFromTargetPath(targetPath string) (string, error) {
 	return targetPath, fmt.Errorf("%w: %s", ErrFailedToExtractPodUUID, targetPath)
 }
 
-// RunningContainers returns the names of all running containers in a pod.
-func RunningContainers(pod *corev1.Pod) []string {
-	runningContainerNames := make([]string, 0)
-
-	allContainerStatuses := make([]corev1.ContainerStatus, 0,
-		len(pod.Status.InitContainerStatuses)+len(pod.Status.ContainerStatuses)+len(pod.Status.EphemeralContainerStatuses))
-	allContainerStatuses = append(allContainerStatuses, pod.Status.InitContainerStatuses...)
-	allContainerStatuses = append(allContainerStatuses, pod.Status.ContainerStatuses...)
-	allContainerStatuses = append(allContainerStatuses, pod.Status.EphemeralContainerStatuses...)
-
-	for _, containerStatus := range allContainerStatuses {
-		if containerStatus.State.Running != nil {
-			runningContainerNames = append(runningContainerNames, containerStatus.Name)
-		}
-	}
-
-	return runningContainerNames
-}
-
 // calculateNVMEoFNamespaceIDs computes unique NVMEoF namespace IDs for a volume.
 // Allocates 2x stripeWidth IDs so that replacement partitions created during
 // expansion can coexist with old partitions on the same node.
