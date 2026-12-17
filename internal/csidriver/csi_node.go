@@ -1167,7 +1167,7 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	}
 
 	if len(rdmaAddresses) == 0 {
-		csilog.LogInfoS(ctx, "no up RDMA interfaces found")
+		csilog.LogInfoS(ctx, "no up RDMA link with a network interface found")
 	} else {
 		node, err := n.k8sClient.GetNode(ctx, n.nodeID)
 		if err != nil {

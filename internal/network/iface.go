@@ -66,6 +66,11 @@ func parseRDMALinksJSON(output []byte) ([]string, error) {
 		if link.PhysicalState != "LINK_UP" {
 			continue
 		}
+		// An InfiniBand port, an EFA device or a netdev in another network
+		// namespace lists no netdev: there is no interface to read addresses of.
+		if link.NetDev == "" {
+			continue
+		}
 		interfaces = append(interfaces, link.NetDev)
 	}
 

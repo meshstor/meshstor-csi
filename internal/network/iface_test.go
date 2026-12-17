@@ -36,6 +36,15 @@ func TestParseRDMALinks(t *testing.T) {
 			expectedIfaces: []string{"eth0", "eth3"},
 		},
 		{
+			// rdma prints no netdev for an InfiniBand port, an EFA device, or a
+			// netdev in another network namespace; such a link has no addresses.
+			name: "active_link_without_netdev",
+			jsonInput: `[{"ifindex":0,"ifname":"mlx5_0","port":1,"subnet_prefix":"fe80:0000:0000:0000","lid":3,"sm_lid":1,"lmc":0,` +
+				`"state":"ACTIVE","physical_state":"LINK_UP"},` +
+				`{"ifindex":1,"ifname":"mlx5_1","port":1,"state":"ACTIVE","physical_state":"LINK_UP","netdev":"eth0","netdev_index":2}]`,
+			expectedIfaces: []string{"eth0"},
+		},
+		{
 			name:           "empty_list",
 			jsonInput:      "[]",
 			expectedIfaces: []string{},
