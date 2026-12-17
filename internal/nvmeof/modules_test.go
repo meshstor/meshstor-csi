@@ -46,7 +46,7 @@ func TestEnsureRequiredModulesLoaded_TCPPresentNoRDMA(t *testing.T) {
 	patchRDMALinks(t)
 	setSysModulePath(t, "nvmet_tcp", "nvme_tcp")
 
-	err := nvmeof.EnsureRequiredModulesLoaded(context.Background())
+	err := nvmeof.EnsureRequiredModulesLoaded()
 	if err != nil {
 		t.Fatalf("expected nil with tcp modules present and no RDMA, got %v", err)
 	}
@@ -57,7 +57,7 @@ func TestEnsureRequiredModulesLoaded_MissingTCPModule(t *testing.T) {
 	patchRDMALinks(t)
 	setSysModulePath(t, "nvme_tcp") // nvmet_tcp absent
 
-	err := nvmeof.EnsureRequiredModulesLoaded(context.Background())
+	err := nvmeof.EnsureRequiredModulesLoaded()
 	if err == nil {
 		t.Fatal("expected error naming the missing nvmet_tcp module, got nil")
 	}
@@ -69,41 +69,17 @@ func TestEnsureRequiredModulesLoaded_MissingTCPModule(t *testing.T) {
 	}
 }
 
+// The kernel loads nvmet_rdma and nvme_rdma itself the first time two nodes
+// use RDMA, so an RDMA link alone must not keep the node plugin from starting.
+//
 //nolint:paralleltest // mutates SysModulePath global and patches functions
-func TestEnsureRequiredModulesLoaded_RDMARequiredWhenLinkPresent(t *testing.T) {
+func TestEnsureRequiredModulesLoaded_RDMALinkNeedsNoRDMAModules(t *testing.T) {
 	patchRDMALinks(t, "mlx5_0")                  // RDMA card present
 	setSysModulePath(t, "nvmet_tcp", "nvme_tcp") // rdma transport modules absent
 
-	err := nvmeof.EnsureRequiredModulesLoaded(context.Background())
-	if err == nil {
-		t.Fatal("expected error naming the missing RDMA modules, got nil")
-	}
-	for _, want := range []string{"nvmet_rdma", "nvme_rdma"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("error should name %s, got: %v", want, err)
-		}
-	}
-}
-
-//nolint:paralleltest // mutates SysModulePath global and patches functions
-func TestEnsureRequiredModulesLoaded_RDMANotRequiredWithoutLink(t *testing.T) {
-	patchRDMALinks(t)                            // no RDMA card
-	setSysModulePath(t, "nvmet_tcp", "nvme_tcp") // rdma modules absent, but not required
-
-	err := nvmeof.EnsureRequiredModulesLoaded(context.Background())
+	err := nvmeof.EnsureRequiredModulesLoaded()
 	if err != nil {
-		t.Fatalf("expected nil (RDMA modules not required without a link), got %v", err)
-	}
-}
-
-//nolint:paralleltest // mutates SysModulePath global and patches functions
-func TestEnsureRequiredModulesLoaded_RDMAAllPresent(t *testing.T) {
-	patchRDMALinks(t, "mlx5_0")
-	setSysModulePath(t, "nvmet_tcp", "nvme_tcp", "nvmet_rdma", "nvme_rdma")
-
-	err := nvmeof.EnsureRequiredModulesLoaded(context.Background())
-	if err != nil {
-		t.Fatalf("expected nil with all required modules present, got %v", err)
+		t.Fatalf("expected nil with the tcp modules loaded and an RDMA link, got %v", err)
 	}
 }
 
@@ -160,7 +136,7 @@ func TestEnsureRequiredModulesLoaded_TCPMissingAlwaysFails(t *testing.T) {
 			patchRDMALinks(t, testCase.rdmaLinks...)
 			setSysModulePath(t, testCase.loaded...)
 
-			err := nvmeof.EnsureRequiredModulesLoaded(context.Background())
+			err := nvmeof.EnsureRequiredModulesLoaded()
 			if err == nil {
 				t.Fatal("expected a crash-inducing error when a TCP module is missing, got nil")
 			}

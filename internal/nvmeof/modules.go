@@ -4,15 +4,12 @@
 package nvmeof
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/meshstor/meshstor-csi/internal/network"
 )
 
 // SysModulePath is the sysfs path that exposes one directory per loaded kernel
@@ -36,20 +33,14 @@ var ErrRequiredModulesNotLoaded = errors.New("required NVMe-oF kernel modules no
 // EnsureRequiredModulesLoaded verifies the kernel modules the node plugin needs
 // for NVMe-oF are loaded, returning an actionable error if any are missing.
 //
-// nvmet_tcp (target/export) and nvme_tcp (host/import) are always required.
-// The RDMA transports nvmet_rdma and nvme_rdma are required only when the node
-// has an RDMA link, since RDMA is otherwise unused. Loading a transport module
-// pulls in its core (nvmet, nvme_fabrics), so checking the transports suffices.
-func EnsureRequiredModulesLoaded(ctx context.Context) error {
+// nvmet_tcp (target/export) and nvme_tcp (host/import) are required. Loading
+// them pulls in the cores nvmet and nvme_fabrics, which nothing loads on
+// demand: without nvmet /sys/kernel/config/nvmet does not exist, without
+// nvme_fabrics every connect fails. The RDMA transports are not required: with
+// the cores loaded, the kernel loads nvmet_rdma when a subsystem is first
+// linked to an RDMA port and nvme_rdma at the first RDMA connect.
+func EnsureRequiredModulesLoaded() error {
 	required := []string{"nvmet_tcp", "nvme_tcp"}
-
-	// RDMA detection is best-effort: GetRDMAInterfaces already treats missing
-	// tooling or netlink failures as "no RDMA", so we require the RDMA modules
-	// only when a link is actually reported.
-	rdmaLinks, _ := network.GetRDMAInterfaces(ctx) //nolint:errcheck // RDMA detection is best-effort
-	if len(rdmaLinks) > 0 {
-		required = append(required, "nvmet_rdma", "nvme_rdma")
-	}
 
 	missing := make([]string, 0, len(required))
 	for _, name := range required {

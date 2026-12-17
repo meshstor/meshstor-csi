@@ -111,7 +111,7 @@ func TestRun_NodeReprobesSelectedDrivesBeforeItListens(t *testing.T) {
 	reprobedNodes := make(chan string, 1)
 	listeningAtReprobe := make(chan bool, 1)
 
-	patches := gomonkey.ApplyFunc(nvmeof.EnsureRequiredModulesLoaded, func(_ context.Context) error { return nil })
+	patches := gomonkey.ApplyFunc(nvmeof.EnsureRequiredModulesLoaded, func() error { return nil })
 	patches.ApplyFunc(reprobeSelectedDevices, func(_ context.Context, _ *k8s.Client, nodeID string) {
 		_, statErr := os.Stat(socketPath)
 		listeningAtReprobe <- statErr == nil

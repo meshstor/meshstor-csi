@@ -43,9 +43,6 @@ const (
 	// roleNode is the role of the driver that runs on every node.
 	roleNode = "node"
 
-	// nodeModuleCheckTimeout bounds the RDMA-link probe performed while
-	// verifying required NVMe-oF kernel modules at node startup.
-	nodeModuleCheckTimeout = 10 * time.Second
 	// startReprobeTimeout bounds the reprobe of the selected drives at node
 	// start, well inside the time the liveness probe gives a start.
 	startReprobeTimeout = 30 * time.Second
@@ -124,9 +121,7 @@ func (d *Driver) Run() error {
 	// here (before binding the socket or registering with kubelet) keeps a
 	// misconfigured node from advertising a driver it cannot actually serve.
 	if d.role == roleNode {
-		ctx, cancel := context.WithTimeout(context.Background(), nodeModuleCheckTimeout)
-		moduleErr := nvmeof.EnsureRequiredModulesLoaded(ctx)
-		cancel()
+		moduleErr := nvmeof.EnsureRequiredModulesLoaded()
 		if moduleErr != nil {
 			return moduleErr
 		}
