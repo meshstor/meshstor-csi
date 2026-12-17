@@ -24,7 +24,7 @@ flowchart LR
     C --> D["4. Mount XFS\nfilesystem\nto pod"]
 ```
 
-The controller selects which nodes should host partitions based on RDMA support, network latency, and available capacity. Each node manages its own partitions, exports, and imports through a reconciliation loop that runs every 10 seconds.
+The node that runs the pod selects which other nodes should host partitions based on RDMA support and available capacity. Each node manages its own partitions, exports, and imports through a reconciliation loop that runs every 10 seconds.
 
 ---
 
