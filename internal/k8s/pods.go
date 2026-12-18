@@ -4,6 +4,7 @@
 package k8s
 
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
 
@@ -64,25 +65,40 @@ func (c *Client) GetPodByUID(ctx context.Context, podUID string, nodeID string) 
 	return nil, fmt.Errorf("%w: %s %s", ErrPodNotFoundOnNode, podUID, nodeID)
 }
 
-// GetPodByVolumeID returns the pod on the given node that mounts the specified volume.
+// GetPodByVolumeID returns the pod that starts or runs with the volume on the
+// given node, found by the claim the volume's PersistentVolume is bound to; the
+// claim of a generic ephemeral volume is named <pod>-<volume>. A finished or
+// terminating pod is skipped: kubelet stages nothing for it.
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 func (c *Client) GetPodByVolumeID(ctx context.Context, volumeID string, nodeID string) (*corev1.Pod, error) {
+	persistentVolume := &corev1.PersistentVolume{}
+	err := c.inner.Get(ctx, client.ObjectKey{Name: volumeID}, persistentVolume)
+	if err != nil {
+		return nil, err
+	}
+	claimRef := persistentVolume.Spec.ClaimRef
+	if claimRef == nil {
+		return nil, fmt.Errorf("%w: %s %s", ErrPodNotFoundOnNode, volumeID, nodeID)
+	}
+
 	podList := &corev1.PodList{}
-	err := c.inner.List(ctx, podList, client.MatchingFields{"spec.nodeName": nodeID})
+	err = c.inner.List(ctx, podList, client.InNamespace(claimRef.Namespace), client.MatchingFields{"spec.nodeName": nodeID})
 	if err != nil {
 		return nil, err
 	}
 
 	for index := range podList.Items {
-		for _, vol := range podList.Items[index].Spec.Volumes {
-			if vol.PersistentVolumeClaim != nil && vol.PersistentVolumeClaim.ClaimName != "" {
-				pvc, err := c.GetPVC(ctx, podList.Items[index].Namespace, vol.PersistentVolumeClaim.ClaimName)
-				if err != nil {
-					return nil, err
-				}
-				if pvc.Spec.VolumeName == volumeID {
-					return &podList.Items[index], nil
-				}
+		pod := &podList.Items[index]
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed || pod.DeletionTimestamp != nil {
+			continue
+		}
+		for _, vol := range pod.Spec.Volumes {
+			if vol.PersistentVolumeClaim != nil && vol.PersistentVolumeClaim.ClaimName == claimRef.Name {
+				return pod, nil
+			}
+			if vol.Ephemeral != nil && pod.Name+"-"+vol.Name == claimRef.Name {
+				return pod, nil
 			}
 		}
 	}

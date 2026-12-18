@@ -24,10 +24,11 @@ const (
 	testEvictTargetPath = "/var/lib/kubelet/pods/" + testEvictPodUID + "/volumes/kubernetes.io~csi/" + testEventVolumeID + "/mount"
 )
 
-// newEvictTestClient holds pod, running on node-a, and the volume's bound PV.
+// newEvictTestClient holds the pods and the volume's bound PV, and selects pods
+// by node as the API server does.
 //
 //nolint:ireturn // the fake client is reachable only through its interface
-func newEvictTestClient(t *testing.T, funcs interceptor.Funcs, pod *corev1.Pod) (*k8s.Client, client.Client) {
+func newEvictTestClient(t *testing.T, funcs interceptor.Funcs, pods ...client.Object) (*k8s.Client, client.Client) {
 	t.Helper()
 	nodeNameOf := func(object client.Object) []string {
 		indexedPod, ok := object.(*corev1.Pod)
@@ -37,7 +38,7 @@ func newEvictTestClient(t *testing.T, funcs interceptor.Funcs, pod *corev1.Pod) 
 
 		return []string{indexedPod.Spec.NodeName}
 	}
-	inner := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(pod, newBoundPersistentVolume()).
+	inner := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(newBoundPersistentVolume()).WithObjects(pods...).
 		WithIndex(&corev1.Pod{}, "spec.nodeName", nodeNameOf).WithInterceptorFuncs(funcs).Build()
 
 	return k8s.NewClient(inner), inner

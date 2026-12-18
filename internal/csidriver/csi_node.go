@@ -309,15 +309,15 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		localPartitions = volume.ZeroLocalPartitions(ctx, n.k8sClient, req.GetVolumeId(), n.nodeID, localPartitions)
 	}
 
-	// Without a local partition, the driver cannot evict an unmanaged pod after a network connection loss.
+	// Without a full set of local partitions, the driver cannot evict an unmanaged pod after a network connection loss.
 	// A pod with any controller (a Deployment, a Job, an operator) can be rescheduled by it, so it is safe to proceed.
-	podManaged, err := n.k8sClient.IsPodManagedByVolumeID(ctx, req.GetVolumeId(), n.nodeID)
-	if err != nil {
-		csilog.LogErrorS(ctx, err, "failed to check pod ownerReferences")
-		return nil, status.Errorf(codes.Unavailable, "Failed to check pod ownerReferences: %v", err)
-	}
-	if !podManaged {
-		if !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
+	if !volume.HasAllLocalPartitions(volumeCR, localPartitions) {
+		podManaged, err := n.k8sClient.IsPodManagedByVolumeID(ctx, req.GetVolumeId(), n.nodeID)
+		if err != nil {
+			csilog.LogErrorS(ctx, err, "failed to check pod ownerReferences")
+			return nil, status.Errorf(codes.Unavailable, "Failed to check pod ownerReferences: %v", err)
+		}
+		if !podManaged {
 			csilog.LogErrorS(
 				ctx, nil,
 				"no local partition created, and the pod has no managing controller; "+
@@ -334,12 +334,6 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 					"or the pod runs under a controller such as a StatefulSet, Deployment, DaemonSet or Job",
 			)
 		}
-		csilog.LogWarningS(
-			ctx,
-			"pod has no managing controller; if pod is rescheduled to the node without enough local storage, "+
-				"the driver will not be able evict such pod in case of network connection loss, "+
-				"consider running the pod under a controller such as a StatefulSet, Deployment, DaemonSet or Job",
-		)
 	}
 
 	// request remote block devices
