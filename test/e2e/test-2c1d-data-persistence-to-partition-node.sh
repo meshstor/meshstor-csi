@@ -68,6 +68,13 @@ done
 [ -z "${target_node}" ] && die "Cannot find a partition node different from ${original_node}"
 log "Target partition node: ${target_node}"
 
+# The check after the move expects no export of this partition. Seeing the
+# export here first proves that the check can see one.
+target_uuid=$(echo "${pre_snap}" | awk -v node="${target_node}" '$1 == node {print $2; exit}')
+importers=$(partition_importers "${target_node}" "${target_uuid}") || die "Cannot read the exports of ${target_node}"
+[ "${importers}" = "${original_node}" ] \
+	|| die "Partition ${target_uuid}@${target_node} is exported to '${importers}', expected ${original_node}"
+
 pod=$(get_workload_pod "${wl_name}")
 marker="CROSS_NODE_PART_$(date +%s)"
 log "Writing marker: ${marker}"
@@ -126,13 +133,13 @@ fi
 assert_nvmeof_connections "${new_node}" "${vol_name}" 1 \
 	|| fail "${TEST_NAME}: expected 1 remote NVMe-oF connection on partition node"
 
-# Verify old node is no longer exporting the partition the new node uses locally.
-# Check configfs for stale NVMe-oF targets that could cause double-write.
-stale_targets=$(exec_on_csi_pod "${original_node}" \
-	sh -c "ls /sys/kernel/config/nvmet/subsystems/ 2>/dev/null | grep meshstor | grep ':${new_node}:' || true" \
-	2>/dev/null) || stale_targets=""
-if [ -n "${stale_targets}" ]; then
-	log "  WARNING: stale NVMe-oF targets on ${original_node} pointing to ${new_node}: ${stale_targets}"
+# Verify the new node no longer exports the partition it now uses locally: an
+# export left over for the old node would let a second md array write it.
+importers=$(partition_importers "${target_node}" "${target_uuid}") || importers="unknown"
+if [ -z "${importers}" ]; then
+	pass "${TEST_NAME}: ${target_node} no longer exports the partition it uses locally"
+else
+	fail "${TEST_NAME}: ${target_node} uses partition ${target_uuid} locally but exports it to: ${importers}"
 fi
 
 # Verify checksum data integrity.

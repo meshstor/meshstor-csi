@@ -2941,6 +2941,22 @@ partition_exists_on_node() {
 		sh -c "ls /dev/disk/by-partuuid/${partition_uuid} 2>/dev/null" >/dev/null 2>&1
 }
 
+# partition_importers prints the nodes that <node> exports the partition
+# <partition_uuid> to, one per line; nothing when the partition is not exported.
+# An exporting subsystem is named <prefix>:<transport>:<exporter>:<importer>.
+# Returns non-zero when the node could not be asked.
+partition_importers() {
+	local node="$1" partition_uuid="$2" device_paths
+	# shellcheck disable=SC2016 # expanded by the shell in the csi-plugin container
+	device_paths=$(exec_on_csi_pod "${node}" sh -c '
+		for path in /sys/kernel/config/nvmet/subsystems/*/namespaces/*/device_path; do
+			grep -qsF "$1" "${path}" && echo "${path}"
+		done
+		true
+	' _ "${partition_uuid}") || return 1
+	echo "${device_paths}" | sed -nE 's|.*/subsystems/[^/]*:([^/:]+)/namespaces/.*|\1|p' | sort -u
+}
+
 # count_nvmeof_subsystems counts meshstor NVMe-oF subsystems on a node.
 count_nvmeof_subsystems() {
 	local node="$1"
