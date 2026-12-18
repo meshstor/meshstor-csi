@@ -617,3 +617,38 @@ func readSysfsText(path string) string {
 
 	return strings.TrimSpace(string(text))
 }
+
+// A healthy md array is left alone: with no member's block device gone,
+// `mdadm --fail detached` fails nothing and reports no error.
+//
+//nolint:paralleltest // manipulates global md state
+func TestRootFailDetachedMembers_LeavesAHealthyArrayAlone(t *testing.T) {
+	requireRoot(t)
+	for _, subsystem := range rootSubsystems() {
+		t.Run(subsystem, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+			defer cancel()
+
+			memberA := claimPartition(t, 256)
+			memberB := claimPartition(t, 256)
+			mdDeviceName := testdevice.MDDeviceName(t, subsystem)
+			err := mdraid.Create(ctx, mdDeviceName, testdevice.MDDeviceUUID(mdDeviceName, "77777253-dead-beef-0001-000000000062"), 2, 1, subsystem, "internal", []string{memberA, memberB})
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			t.Cleanup(func() { stopSubsysArray(mdDeviceName) })
+			resyncCopies(t, mdDeviceName)
+
+			err = mdraid.FailDetachedMembers(ctx, mdDeviceName)
+			if err != nil {
+				t.Fatalf("fail detached: %v", err)
+			}
+			for _, memberPath := range []string{memberA, memberB} {
+				state := readSysfsText(mdraid.MDAttributePath(mdDeviceName, "dev-"+filepath.Base(memberPath)+"/state"))
+				if state != "in_sync" {
+					t.Fatalf("%s is %q after the call; want in_sync", memberPath, state)
+				}
+			}
+		})
+	}
+}

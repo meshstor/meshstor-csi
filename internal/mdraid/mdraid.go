@@ -271,6 +271,22 @@ func FailMember(ctx context.Context, deviceName string, memberName string) error
 	return nil
 }
 
+// FailDetachedMembers runs `mdadm --fail detached`: mdadm marks faulty every
+// member whose block device no longer opens, and refuses a column's last
+// in_sync member. md itself learns of a vanished device only from failed I/O.
+func FailDetachedMembers(ctx context.Context, deviceName string) error {
+	mdDevicePath := filepath.Join("/dev", deviceName)
+	commandArgs := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", mdDevicePath, "--fail", "detached"}
+	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mdadm fail detached failed: %s: %w", strings.TrimSuffix(string(output), "\n"), err)
+	}
+	devicecache.Invalidate(ctx)
+
+	return nil
+}
+
 // RemoveMember runs `mdadm --remove` to remove a member from an MD device.
 // The bare kernel name (e.g. "nvme2n1") is passed instead of "/dev/nvme2n1" so
 // that mdadm takes its sysfs path (/sys/block/{md,ms}N/{md,ms}/dev-<name>/state) and
