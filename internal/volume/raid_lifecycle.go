@@ -7,8 +7,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -28,8 +26,6 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
-
-const keepAliveTimeout = 1 * time.Second
 
 // FindFaultyOrSlowestPartition picks the member of the allowed mirror columns
 // to replace or remove. spareName names the fresh copy a `--replace` seats in
@@ -524,9 +520,6 @@ func ProcessMDDevice(
 
 				continue
 			}
-			if mountPath != "" {
-				WriteFakeFile(ctx, mountPath)
-			}
 			// One call covers every member: mdadm probes each itself, fails only
 			// those whose device no longer opens, and refuses a column's last one.
 			if detachedPending && memberState == mdraid.MemberStateMissing {
@@ -588,7 +581,7 @@ func ProcessMDDevice(
 		return
 	}
 	if len(podPaths) > 0 {
-		evictPodsForDevice(ctx, k8sClient, device.Name, mountPath, volumeCR.Name, nodeID)
+		evictPodsForDevice(ctx, k8sClient, device.Name, volumeCR.Name, nodeID)
 
 		return
 	}
@@ -606,30 +599,6 @@ func ProcessMDDevice(
 		csilog.LogErrorS(ctx, err, "failed to stop MD device", "mdDeviceName", device.Name)
 	} else {
 		csilog.LogInfoS(ctx, "stopped MD device", "mdDeviceName", device.Name, "mdUUID", device.MDUUID)
-	}
-}
-
-func WriteFakeFile(ctx context.Context, mountPath string) {
-	ctx, cancel := context.WithTimeout(ctx, keepAliveTimeout)
-	defer cancel()
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		filePath := filepath.Join(mountPath, ".meshstor_keep_alive")
-		file, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644) //nolint:gosec,mnd // ignore security risk, no user input
-		if err != nil {
-			return
-		}
-		defer file.Close() //nolint:errcheck // ignore errors here
-		_, _ = file.WriteString(time.Now().Format(time.RFC3339))
-	}()
-
-	select {
-	case <-ctx.Done():
-		return
-	case <-done:
-		return
 	}
 }
 
@@ -752,21 +721,14 @@ func PodMountPaths(mdDeviceName string) ([]string, error) {
 // device bind-mounted at its CSI publish target. After the NodeStage/Publish
 // split, the MD device is mounted at the staging-target-path and consumer pods
 // have a bind-mount of that staging path; only the bind-mount paths carry the
-// /pods/<UID>/ segment that EvictPodByTargetPath needs. When no consumer pod
-// is attached yet (e.g., staged but not published), keep the FS warm via the
-// staging mountPath and let NodeUnstageVolume handle final cleanup.
-func evictPodsForDevice(ctx context.Context, k8sClient *k8s.Client, mdDeviceName string, mountPath string, volumeID string, nodeID string) {
+// /pods/<UID>/ segment that EvictPodByTargetPath needs.
+func evictPodsForDevice(ctx context.Context, k8sClient *k8s.Client, mdDeviceName string, volumeID string, nodeID string) {
 	podPaths, err := PodMountPaths(mdDeviceName)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to enumerate per-pod mount paths", "mdDeviceName", mdDeviceName)
 		return
 	}
-	if len(podPaths) == 0 {
-		WriteFakeFile(ctx, mountPath)
-		return
-	}
 	for _, podPath := range podPaths {
-		WriteFakeFile(ctx, podPath)
 		podNameNamespace, evictErr := k8sClient.EvictPodByTargetPath(ctx, podPath, volumeID, nodeID)
 		if evictErr != nil {
 			csilog.LogErrorS(ctx, evictErr, "failed to evict pod", "pod", podNameNamespace, "mountPath", podPath)
