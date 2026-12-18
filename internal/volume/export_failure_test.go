@@ -19,6 +19,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 var (
@@ -311,5 +312,60 @@ func TestExportPartitions_TransportChangeOfTheSameOwnerNeedsNoSecondPass(t *test
 	}
 	if pathExists(t, tcpNamespace) {
 		t.Errorf("the owner's old export %s over TCP was not removed", tcpNamespace)
+	}
+}
+
+// A node that took the volume over since the pass's scan has the partition in
+// its own md array by the time the pass exports. The pass must neither export
+// the partition to the former owner again nor keep an export that is still
+// there. A partition nothing holds is exported as before.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_NeverExportsAPartitionHeldSinceTheScan(t *testing.T) {
+	tests := []struct {
+		name            string
+		holders         []string
+		alreadyExported bool
+		wantExported    bool
+	}{
+		{name: "held, not exported", holders: []string{"md127"}},
+		{name: "held, still exported", holders: []string{"md127"}, alreadyExported: true},
+		{name: "not held, not exported", wantExported: true},
+		{name: "not held, already exported", alreadyExported: true, wantExported: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newExportFailurePass(t)
+			patches := gomonkey.ApplyFunc(filepath.EvalSymlinks, func(path string) (string, error) {
+				if path != "/dev/disk/by-partuuid/"+failureUUID {
+					return "", os.ErrNotExist
+				}
+
+				return "/dev/nvme0n1p5", nil
+			})
+			t.Cleanup(patches.Reset)
+			patches.ApplyFunc(blkid.GetDeviceHolders, func(deviceName string, includeHidden bool) []string {
+				if filepath.Base(deviceName) != "nvme0n1p5" || !includeHidden {
+					return nil
+				}
+
+				return tt.holders
+			})
+			toFormerOwner := failurePartition(failureUUID, failureOldOwnerID, 1)
+			namespace := nvmeof.PartitionNamespacePath(toFormerOwner, exportNodeID)
+			if tt.alreadyExported {
+				writeEnabledNamespace(t, namespace, failureUUID)
+			}
+
+			err := volume.ExportPartitions(context.Background(), []nvmeof.Partition{toFormerOwner}, failureNode,
+				[]meshstorv1.MeshStorVolume{failureCR(failureUUID, 1)}, &volumelock.Map{}, failureKeys())
+			if err != nil {
+				t.Fatalf("ExportPartitions() error = %v", err)
+			}
+
+			if pathExists(t, namespace) != tt.wantExported {
+				t.Errorf("exported to the former owner = %v, want %v", !tt.wantExported, tt.wantExported)
+			}
+		})
 	}
 }

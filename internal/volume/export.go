@@ -102,6 +102,19 @@ func ExportPartitions(
 
 			continue
 		}
+		// This node may have taken the volume over since the pass's scan: its md
+		// array then holds the partition, and an export would put the partition
+		// in two md arrays at once. Without the link no new export can start.
+		devicePath, err := filepath.EvalSymlinks(filepath.Join("/dev/disk/by-partuuid", partition.PartitionUUID))
+		if err == nil {
+			holders := blkid.GetDeviceHolders(devicePath, true)
+			if len(holders) > 0 {
+				csilog.LogWarningS(volCtx, "not exporting partition: a local device holds it",
+					"partition", partition.PartitionUUID+"@"+localNode.NodeID, "holders", holders)
+
+				continue
+			}
+		}
 		// Without keys no host entry can be keyed, so nothing new is exported;
 		// keeping the namespace in the desired set stops the prune below from
 		// removing an export that already serves its importer.
