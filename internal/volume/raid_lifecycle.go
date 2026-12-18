@@ -498,6 +498,13 @@ func ProcessMDDevice(
 		// rank write keeps the member, so the next pass retries.
 		rankPending := crAssociated
 		var rankErr error
+		// md keeps a member whose block device is gone in_sync until I/O to it
+		// fails, and refuses its removal, so the owner tells md. A single-copy
+		// volume's Replacing entry is retired only while md lists its member.
+		singleCopyReplacing := volumeCR.Spec.ReplicaCount == 1 && slices.ContainsFunc(volumeCR.Status.Partitions, func(entry meshstorv1.MeshStorVolumePartition) bool {
+			return entry.State == k8s.StateReplacing
+		})
+		detachedPending := crAssociated && !singleCopyReplacing
 		for memberName, memberState := range membersToRemove {
 			partition, _ := volumeid.FindPartitionByDeviceName(ctx, memberName)
 			if partition != nil && replacedPartitionUUIDs[entryUUIDForMember(&volumeCR, device, deviceByName, *partition)] {
@@ -519,6 +526,18 @@ func ProcessMDDevice(
 			}
 			if mountPath != "" {
 				WriteFakeFile(ctx, mountPath)
+			}
+			// One call covers every member: mdadm probes each itself, fails only
+			// those whose device no longer opens, and refuses a column's last one.
+			if detachedPending && memberState == mdraid.MemberStateMissing {
+				detachedPending = false
+				err = mdraid.FailDetachedMembers(ctx, device.Name)
+				if err != nil {
+					csilog.LogWarningS(ctx, "mdadm --fail detached failed before removing a missing MD device member",
+						"mdDeviceName", device.Name, "member", niceName, "error", err.Error())
+				} else {
+					csilog.LogInfoS(ctx, "ran mdadm --fail detached before removing a missing MD device member", "mdDeviceName", device.Name, "member", niceName)
+				}
 			}
 			err = mdraid.RemoveMember(ctx, device.Name, memberName)
 			if err != nil {
