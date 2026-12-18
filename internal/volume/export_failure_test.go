@@ -236,3 +236,80 @@ func TestExportPartitions_FailedExportStillUnexportsAFormerOwner(t *testing.T) {
 		t.Errorf("the export %s to the former owner stayed because the export to the current owner failed", formerOwnerNamespace)
 	}
 }
+
+// A partition is never exported to two nodes: the pass that finds it exported
+// to a former owner only removes that export, and the next pass exports it to
+// the owner. Another partition of the same pass does not wait.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_ExportsAMovedPartitionOnlyAfterItsFormerExportIsGone(t *testing.T) {
+	pass := newExportFailurePass(t)
+	formerNamespace := writeEnabledNamespace(t, nvmeof.PartitionNamespacePath(failurePartition(failureUUID, failureOldOwnerID, 1), exportNodeID), failureUUID)
+	desired := []nvmeof.Partition{failurePartition(failureUUID, exportOwnerID, 1), failurePartition(failureSecondUUID, exportOwnerID, 2)}
+	volumeCRs := []meshstorv1.MeshStorVolume{failureCR(failureUUID, 1), failureCR(failureSecondUUID, 2)}
+
+	err := volume.ExportPartitions(context.Background(), desired, failureNode, volumeCRs, &volumelock.Map{}, failureKeys())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pass.exported, []string{failureSecondUUID}) {
+		t.Errorf("exported = %v, want only %s: the former owner had %s when the pass started", pass.exported, failureSecondUUID, failureUUID)
+	}
+	if pathExists(t, formerNamespace) {
+		t.Errorf("the export %s to the former owner was not removed", formerNamespace)
+	}
+
+	pass.exported = nil
+	err = volume.ExportPartitions(context.Background(), desired, failureNode, volumeCRs, &volumelock.Map{}, failureKeys())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(pass.exported, failureUUID) {
+		t.Errorf("exported = %v, want %s in the pass after its former export was removed", pass.exported, failureUUID)
+	}
+}
+
+// A former owner's export that cannot be removed keeps the partition from the
+// owner in every pass.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_FailedUnexportKeepsThePartitionFromTheOwner(t *testing.T) {
+	pass := newExportFailurePass(t)
+	writeEnabledNamespace(t, nvmeof.PartitionNamespacePath(failurePartition(failureUUID, failureOldOwnerID, 1), exportNodeID), failureUUID)
+	patches := gomonkey.ApplyFunc(os.RemoveAll, func(_ string) error { return errRemoveNamespace })
+	t.Cleanup(patches.Reset)
+
+	for range 2 {
+		err := volume.ExportPartitions(context.Background(), []nvmeof.Partition{failurePartition(failureUUID, exportOwnerID, 1)}, failureNode,
+			[]meshstorv1.MeshStorVolume{failureCR(failureUUID, 1)}, &volumelock.Map{}, failureKeys())
+		if !errors.Is(err, errRemoveNamespace) {
+			t.Errorf("err = %v, want the failed removal reported", err)
+		}
+	}
+	if len(pass.exported) != 0 {
+		t.Errorf("exported = %v, want none: the former owner still has the partition", pass.exported)
+	}
+}
+
+// An export to the owner itself over the other transport does not hold the
+// new one back: the partition stays with one node.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_TransportChangeOfTheSameOwnerNeedsNoSecondPass(t *testing.T) {
+	pass := newExportFailurePass(t)
+	tcpNamespace := writeEnabledNamespace(t, nvmeof.PartitionNamespacePath(failurePartition(failureUUID, exportOwnerID, 1), exportNodeID), failureUUID)
+	overRDMA := failurePartition(failureUUID, exportOwnerID, 1)
+	overRDMA.NVMEoFTransport = network.TransportRDMA
+
+	err := volume.ExportPartitions(context.Background(), []nvmeof.Partition{overRDMA}, failureNode,
+		[]meshstorv1.MeshStorVolume{failureCR(failureUUID, 1)}, &volumelock.Map{}, failureKeys())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pass.exported, []string{failureUUID}) {
+		t.Errorf("exported = %v, want %s over RDMA in the same pass", pass.exported, failureUUID)
+	}
+	if pathExists(t, tcpNamespace) {
+		t.Errorf("the owner's old export %s over TCP was not removed", tcpNamespace)
+	}
+}

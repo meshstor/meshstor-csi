@@ -87,8 +87,7 @@ func newExportFixture(t *testing.T) *exportFixture {
 	t.Cleanup(func() { nvmeof.TargetRootPath = savedRoot })
 
 	fixture := &exportFixture{
-		lockedNamespace: fakeNamespace(t, root, "1", exportLockedUUID),
-		staleNamespace:  fakeNamespace(t, root, "2", exportStaleUUID),
+		staleNamespace: fakeNamespace(t, root, "2", exportStaleUUID),
 	}
 	lockedCR := meshstorv1.MeshStorVolume{}
 	lockedCR.Name = exportLockedVolume
@@ -100,6 +99,7 @@ func newExportFixture(t *testing.T) *exportFixture {
 	staleCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{{NodeID: exportNodeID, PartitionUUID: exportStaleUUID, NVMEoFNamespaceID: 2}}
 	fixture.volumeCRs = []meshstorv1.MeshStorVolume{lockedCR, staleCR}
 	fixture.desired = []nvmeof.Partition{{RemoteNodeID: exportOwnerID, PartitionUUID: exportLockedUUID, NVMEoFNamespaceID: 1, NVMEoFTransport: network.TransportTCP}}
+	fixture.lockedNamespace = writeEnabledNamespace(t, nvmeof.PartitionNamespacePath(fixture.desired[0], exportNodeID), exportLockedUUID)
 	fixture.keys = nvmeof.AuthenticationKeys{HostKey: "DHHC-1:00:host-key-of-the-tick:", ControllerKey: "DHHC-1:00:controller-key-of-the-tick:"}
 
 	patches := gomonkey.ApplyFunc(volume.ConfigureExportPorts,

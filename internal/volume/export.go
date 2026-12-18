@@ -83,6 +83,15 @@ func ExportPartitions(
 		passErrors = append(passErrors, err)
 	}
 
+	// The nvmet subsystems that export each partition now.
+	exportingSubsystems := make(map[string][]string)
+	existingPaths, _ := filepath.Glob(filepath.Join(nvmeof.TargetRootPath, "subsystems", "*", "namespaces", "*"))
+	for _, namespacePath := range existingPaths {
+		_, partitionUUID := enrichContextFromNamespacePath(ctx, namespacePath, partitionToVolume)
+		subsystem := filepath.Base(filepath.Dir(filepath.Dir(namespacePath)))
+		exportingSubsystems[partitionUUID] = append(exportingSubsystems[partitionUUID], subsystem)
+	}
+
 	namespacePaths := make([]string, 0, len(partitionsForExporting))
 	for _, partition := range partitionsForExporting {
 		volumeName := partitionToVolume[partition.PartitionUUID]
@@ -97,6 +106,18 @@ func ExportPartitions(
 		// keeping the namespace in the desired set stops the prune below from
 		// removing an export that already serves its importer.
 		if keys == (nvmeof.AuthenticationKeys{}) {
+			namespacePaths = append(namespacePaths, nvmeof.PartitionNamespacePath(partition, localNode.NodeID))
+
+			continue
+		}
+		// A former owner may still write through its export, so the owner gets
+		// the partition only once that export is gone: the prune below removes
+		// it, and the next pass exports the partition.
+		if slices.ContainsFunc(exportingSubsystems[partition.PartitionUUID], func(subsystem string) bool {
+			return !strings.HasSuffix(subsystem, ":"+partition.RemoteNodeID)
+		}) {
+			csilog.LogInfoS(volCtx, "not exporting partition yet: it is still exported to another node",
+				"partition", partition.PartitionUUID+"@"+localNode.NodeID, "owner", partition.RemoteNodeID)
 			namespacePaths = append(namespacePaths, nvmeof.PartitionNamespacePath(partition, localNode.NodeID))
 
 			continue
