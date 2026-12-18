@@ -191,6 +191,19 @@ fi
 assert_nvmeof_connections "${new_node}" "${vol_name}" "${REPLICA_COUNT}" \
 	|| fail "${TEST_NAME}: expected ${REPLICA_COUNT} remote NVMe-oF connections"
 
+# Verify a node that exported its partition to the old owner removed that export
+# before it exported the partition to the new owner: while both exist, an old
+# owner that still runs and the new one can write the same partition.
+while read -r exporter partition_uuid; do
+	[ "${exporter}" = "${original_node}" ] && continue
+	order=$(partition_export_order "${exporter}" "${partition_uuid}")
+	if [ "${order}" = "removed-first" ]; then
+		pass "${TEST_NAME}: ${exporter} removed the old export of ${partition_uuid} before adding the new one"
+	else
+		fail "${TEST_NAME}: ${exporter} did not log a removal before each new export of ${partition_uuid} (${order})"
+	fi
+done <<<"${pre_snap}"
+
 # Verify checksum data integrity.
 verify_checksum_data "${new_pod}" "cross-node" \
 	|| fail "${TEST_NAME}: checksum data corrupted after cross-node reschedule"

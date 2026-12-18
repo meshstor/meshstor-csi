@@ -2957,6 +2957,29 @@ partition_importers() {
 	echo "${device_paths}" | sed -nE 's|.*/subsystems/[^/]*:([^/:]+)/namespaces/.*|\1|p' | sort -u
 }
 
+# partition_export_order reads what the driver on <node> logged about its exports
+# of the partition <partition_uuid> and prints one word:
+#   removed-first  every export to a new node followed the removal of the last one
+#   overlap        an export followed another one with no removal in between, so
+#                  two nodes could write the partition at once
+#   no-move        the log holds no removal followed by an export
+partition_export_order() {
+	local node="$1" partition_uuid="$2" pod
+	pod=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_NODE_SELECTOR}" \
+		--field-selector="spec.nodeName=${node}" \
+		-o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+	kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin 2>/dev/null \
+		| awk -v uuid="${partition_uuid}" '
+			!index($0, uuid) { next }
+			/"unexported partition"/ { last = "removal" }
+			/"exported partition"/ {
+				if (last == "export") overlap = 1
+				if (last == "removal") moved = 1
+				last = "export"
+			}
+			END { print overlap ? "overlap" : moved ? "removed-first" : "no-move" }'
+}
+
 # count_nvmeof_subsystems counts meshstor NVMe-oF subsystems on a node.
 count_nvmeof_subsystems() {
 	local node="$1"
