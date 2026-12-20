@@ -495,12 +495,8 @@ func ProcessMDDevice(
 		rankPending := crAssociated
 		var rankErr error
 		// md keeps a member whose block device is gone in_sync until I/O to it
-		// fails, and refuses its removal, so the owner tells md. A single-copy
-		// volume's Replacing entry is retired only while md lists its member.
-		singleCopyReplacing := volumeCR.Spec.ReplicaCount == 1 && slices.ContainsFunc(volumeCR.Status.Partitions, func(entry meshstorv1.MeshStorVolumePartition) bool {
-			return entry.State == k8s.StateReplacing
-		})
-		detachedPending := crAssociated && !singleCopyReplacing
+		// fails, and refuses its removal, so the owner tells md.
+		detachedPending := crAssociated
 		for memberName, memberState := range membersToRemove {
 			partition, _ := volumeid.FindPartitionByDeviceName(ctx, memberName)
 			if partition != nil && replacedPartitionUUIDs[entryUUIDForMember(&volumeCR, device, deviceByName, *partition)] {

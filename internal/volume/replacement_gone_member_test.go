@@ -410,3 +410,42 @@ func TestSingleCopyMove_RetiresTheOldEntryMarkedByTheRecovery(t *testing.T) {
 		t.Fatalf("a1 listed %v, entry %s; want false, %s", listed, entryState, k8s.StateDeleting)
 	}
 }
+
+// node-a is lost while the volume is idle after a1 was marked Replacing: a1's
+// block device is gone and md still holds a1 in_sync. The pass tells md, removes
+// a1 and retires a1's entry; the pass after it changes nothing.
+//
+//nolint:paralleltest // gomonkey patches process-global symbols
+func TestSingleCopyMove_TellsMDAboutTheOldMembersGoneDeviceAndRetiresItsEntry(t *testing.T) {
+	move := newSingleCopyMove(t, k8s.StateReplacing)
+	move.loseDevice("a1")
+
+	for pass := 1; pass <= 2; pass++ {
+		move.pass(t)
+
+		_, listed := move.mdDevice.MDMembers["a1"]
+		entryState := move.volumeCR.Status.Partitions[0].State
+		if move.failDetachedCalls != 1 || listed || entryState != k8s.StateDeleting {
+			t.Fatalf("after pass %d: fail-detached calls %d, a1 listed %v, entry %s; want 1, false, %s",
+				pass, move.failDetachedCalls, listed, entryState, k8s.StateDeleting)
+		}
+	}
+}
+
+// The new local member b1 loses its block device after a1 was marked
+// Replacing. The pass tells md and removes b1; a1 is the column's last member,
+// so its mark is cancelled and its partition is kept.
+//
+//nolint:paralleltest // gomonkey patches process-global symbols
+func TestSingleCopyMove_KeepsTheOldPartitionWhenTheNewMembersDeviceIsGone(t *testing.T) {
+	move := newSingleCopyMove(t, k8s.StateReplacing)
+	move.loseDevice("b1")
+
+	move.pass(t)
+
+	_, listed := move.mdDevice.MDMembers["a1"]
+	entryState := move.volumeCR.Status.Partitions[0].State
+	if move.failDetachedCalls != 1 || !listed || entryState != k8s.StateSynced {
+		t.Fatalf("fail-detached calls %d, a1 listed %v, entry %s; want 1, true, %s", move.failDetachedCalls, listed, entryState, k8s.StateSynced)
+	}
+}

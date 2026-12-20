@@ -154,8 +154,7 @@ func TestProcessMDDevice_RemovesTheMissingMemberWhenTellingMDFails(t *testing.T)
 }
 
 // The call is for the owner's operational md array with a member whose device
-// is gone, after the survivors were ranked; a single-copy volume's Replacing
-// entry holds it back.
+// is gone, after the survivors were ranked.
 //
 //nolint:paralleltest // gomonkey patches process-global symbols
 func TestProcessMDDevice_DoesNotTellMD(t *testing.T) {
@@ -191,12 +190,6 @@ func TestProcessMDDevice_DoesNotTellMD(t *testing.T) {
 			volumeCR: detachedTestVolume(detachedTestNodeID, 2, k8s.StateSynced, k8s.StateSynced),
 			want:     nil,
 		},
-		{
-			name:     "a single-copy volume has a Replacing entry",
-			device:   detachedTestRaid1(mdraid.MemberStateMissing, mdraid.MemberStateInSync),
-			volumeCR: detachedTestVolume(detachedTestNodeID, 1, k8s.StateReplacing, k8s.StateSynced),
-			want:     []string{"bump", "remove nvme1n1"},
-		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			calls := runProcessMDDeviceRecordingDetachedCalls(t, testCase.device, testCase.volumeCR, testCase.bumpErr, nil)
@@ -208,19 +201,29 @@ func TestProcessMDDevice_DoesNotTellMD(t *testing.T) {
 	}
 }
 
-// With two or more copies a Replacing entry can last a whole rebuild, so it
-// does not hold the call back: another node's lost member must not stay in
-// the md array for all of it.
+// A Replacing entry does not hold the call back. With two or more copies it
+// can last a whole rebuild, and another node's lost member must not stay in
+// the md array for all of it; a single-copy volume's is retired once its
+// member has left.
 //
 //nolint:paralleltest // gomonkey patches process-global symbols
-func TestProcessMDDevice_TellsMDWhileAnEntryIsReplacingOnATwoCopyVolume(t *testing.T) {
-	device := detachedTestRaid1(mdraid.MemberStateMissing, mdraid.MemberStateInSync)
-	volumeCR := detachedTestVolume(detachedTestNodeID, 2, k8s.StateReplacing, k8s.StateSynced, k8s.StateSyncing)
+func TestProcessMDDevice_TellsMDWhileAnEntryIsReplacing(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		volumeCR meshstorv1.MeshStorVolume
+	}{
+		{name: "a two-copy volume", volumeCR: detachedTestVolume(detachedTestNodeID, 2, k8s.StateReplacing, k8s.StateSynced, k8s.StateSyncing)},
+		{name: "a single-copy volume", volumeCR: detachedTestVolume(detachedTestNodeID, 1, k8s.StateReplacing, k8s.StateSynced)},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			device := detachedTestRaid1(mdraid.MemberStateMissing, mdraid.MemberStateInSync)
 
-	calls := runProcessMDDeviceRecordingDetachedCalls(t, device, volumeCR, nil, nil)
+			calls := runProcessMDDeviceRecordingDetachedCalls(t, device, testCase.volumeCR, nil, nil)
 
-	want := []string{"bump", "fail-detached", "remove nvme1n1"}
-	if !slices.Equal(calls, want) {
-		t.Fatalf("calls = %v, want %v", calls, want)
+			want := []string{"bump", "fail-detached", "remove nvme1n1"}
+			if !slices.Equal(calls, want) {
+				t.Fatalf("calls = %v, want %v", calls, want)
+			}
+		})
 	}
 }
