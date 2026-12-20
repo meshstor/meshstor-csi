@@ -12,7 +12,7 @@ This driver manages live user data on replicated block storage; data loss or cor
 
 ## High Availability (HA) Placement (MANDATORY)
 
-A volume is RAID 10 — a stripe (`stripeWidth` columns) of mirrors (`replicaCount` copies per column). Two hard placement invariants; any create/replace/heal/relocate/expand that cannot satisfy BOTH MUST fail closed. They are enforced in distinct homes: **mirror anti-affinity**, **full copy per node** (`stripeWidth` partitions per fresh node), and the **capacity** precondition:
+A volume is RAID 10 — a stripe (`stripeWidth` columns) of mirrors (`replicaCount` copies per column). Three hard placement invariants; any create/replace/heal/relocate/expand that cannot satisfy ALL three MUST fail closed. They are enforced in distinct homes: **mirror anti-affinity**, **full copy per node** (`stripeWidth` partitions per fresh node), and the **capacity** precondition:
 
 - **Mirror anti-affinity:** a node MUST NOT hold two members of the same mirror — co-locating both copies makes the node a single point of failure for that data.
 - **Full copy per node:** each participating node MUST hold one member of every mirror — a complete, independent copy — so any single survivor node can rebuild a degraded array.
