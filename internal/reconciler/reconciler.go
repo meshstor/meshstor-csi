@@ -1209,6 +1209,12 @@ func markDoomedCopySurvivors(volCtx context.Context, k8sClient *k8s.Client, volu
 		if !slices.Contains(markable, partition.State) {
 			continue
 		}
+		// The state was read at the start of the pass. A partition that has left the
+		// md array since then has nothing to evict, and the mark would overwrite the
+		// state that retires its entry.
+		if !volume.IsMDMemberPartition(volCtx, volumeCR, partition) {
+			continue
+		}
 		err := k8sClient.RequestVolumePartitionStateUpdate(volCtx, volumeCR, partition.PartitionUUID, k8s.StateWantReplacement)
 		if err != nil {
 			return err

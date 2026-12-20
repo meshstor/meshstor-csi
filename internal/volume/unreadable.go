@@ -181,6 +181,20 @@ func findMDMemberForEntry(
 	return nil, ""
 }
 
+// IsMDMemberPartition reports whether a member of the volume's running md array
+// on this node, failed or not, can be matched to the entry
+// (findMDMemberForEntry). A member whose block device is gone cannot. false when
+// no md array of the volume runs here or the device scan fails.
+func IsMDMemberPartition(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, entry meshstorv1.MeshStorVolumePartition) bool {
+	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		return false
+	}
+	member, _ := findMDMemberForEntry(volumeCR, *mdDevice, buildMemberUUIDMap(ctx), entry)
+
+	return member != nil
+}
+
 // entryForMember returns the CR entry a kernel member belongs to: the entry
 // carrying the member's PartitionUUID, or — for an unidentified local member
 // — the entry paired with it (unidentifiedMemberEntries). ok=false when

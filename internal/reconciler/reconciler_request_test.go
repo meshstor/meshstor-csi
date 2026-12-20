@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -129,6 +130,49 @@ func fullCopy(nodeID string, fragment string, stripeWidth int) []meshstorv1.Mesh
 	}
 
 	return entries
+}
+
+// mdDeviceScan is a device scan that holds the volume's running md array, with
+// room for three partitions per column, and the device of each of its members:
+// every partition of members that has a UUID, faulty when its state is Faulty,
+// in_sync otherwise.
+func mdDeviceScan(volumeCR *meshstorv1.MeshStorVolume, members ...meshstorv1.MeshStorVolumePartition) []blkid.DeviceInfo {
+	const copies = 3
+	mdDevice := blkid.DeviceInfo{
+		Name: "md0", DeviceType: blkid.TypeMD, MDUUID: volumeid.GetMDDeviceUUID(volumeCR.Name),
+		MDMembers: make(map[string]string), MDMemberSlots: make(map[string]int),
+		MDRaidDisks: volumeCR.Spec.StripeWidth * copies, MDCopies: copies,
+	}
+	scan := make([]blkid.DeviceInfo, 0, len(members)+1)
+	membersInColumn := make(map[int]int)
+	for index, partition := range members {
+		if partition.PartitionUUID == "" {
+			continue
+		}
+		column := int(partition.NVMEoFNamespaceID)
+		device := blkid.DeviceInfo{
+			Name: fmt.Sprintf("nvme%dn1", index), DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVMEoF,
+			PartitionUUID: partition.PartitionUUID, Holders: []string{mdDevice.Name}, MDState: "in_sync",
+		}
+		if partition.State == k8s.StateFaulty {
+			device.MDState = "faulty"
+		} else {
+			mdDevice.MDMemberSlots[device.Name] = (column-1)*copies + membersInColumn[column]
+			membersInColumn[column]++
+		}
+		mdDevice.MDMembers[device.Name] = device.MDState
+		scan = append(scan, device)
+	}
+
+	return append(scan, mdDevice)
+}
+
+// stubDeviceScan makes every device scan return scan until the test ends.
+func stubDeviceScan(t *testing.T, scan []blkid.DeviceInfo) {
+	t.Helper()
+	patches := gomonkey.ApplyFunc(devicecache.GetDevices,
+		func(_ context.Context) ([]blkid.DeviceInfo, error) { return scan, nil })
+	t.Cleanup(patches.Reset)
 }
 
 // requestedEntry is a not-yet-carved request (empty UUID) on nodeID, stamped
@@ -684,6 +728,7 @@ func TestRequestMissingPartitions_TwoDoomedRemotePartials(t *testing.T) {
 	now := metav1.Time{Time: time.Now()}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = testRequestVolumeName
 	volumeCR.Spec.ReplicaCount = 2
 	volumeCR.Spec.StripeWidth = 2
 	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
@@ -702,6 +747,7 @@ func TestRequestMissingPartitions_TwoDoomedRemotePartials(t *testing.T) {
 
 	var applied []meshstorv1.MeshStorVolumePartition
 	marked := make(map[string]string)
+	stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 	k8sClient := &k8s.Client{}
 
 	patches := gomonkey.NewPatches()
@@ -769,6 +815,7 @@ func TestRequestMissingPartitions_DoomedLocalCopyRelocated(t *testing.T) {
 	now := metav1.Time{Time: time.Now()}
 
 	volumeCR := &meshstorv1.MeshStorVolume{}
+	volumeCR.Name = testRequestVolumeName
 	volumeCR.Spec.ReplicaCount = 2
 	volumeCR.Spec.StripeWidth = 2
 	volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
@@ -790,6 +837,7 @@ func TestRequestMissingPartitions_DoomedLocalCopyRelocated(t *testing.T) {
 
 	var applied []meshstorv1.MeshStorVolumePartition
 	marked := make(map[string]string)
+	stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 	k8sClient := &k8s.Client{}
 
 	patches := gomonkey.NewPatches()
@@ -981,6 +1029,7 @@ func TestRequestMissingPartitions_ExpiryAsksOneNodeNotOnePerTick(t *testing.T) {
 func TestRequestMissingPartitions_PartlyCarvedFreshIsAFullCopy(t *testing.T) {
 	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
 	volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), memberEntry(testNodeC, "cccc", 1, k8s.StateSynced), requestedEntry(testNodeC, 2, &fresh))...)
+	stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 	k8sClient := &k8s.Client{}
 	rec := recordRequestWrites(t, k8sClient, testNodeD)
 	nodes := map[string]nodeinfo.NodeInfo{
@@ -1018,6 +1067,7 @@ func TestRequestMissingPartitions_PartlyCarvedExpiredIsRelocated(t *testing.T) {
 			expired := metav1.Time{Time: time.Now().Add(-10 * time.Minute)}
 			carvedOnC := memberEntry(testNodeC, "cccc", 1, testCase.state)
 			volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), carvedOnC, requestedEntry(testNodeC, 2, &expired))...)
+			stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 			k8sClient := &k8s.Client{}
 			rec := recordRequestWrites(t, k8sClient, testNodeD)
 			nodes := map[string]nodeinfo.NodeInfo{
@@ -1086,6 +1136,7 @@ func TestSelectAndRequestPartitions_RelabelErrorStillMarks(t *testing.T) {
 	expired := metav1.Time{Time: time.Now().Add(-10 * time.Minute)}
 	carvedOnC := memberEntry(testNodeC, "cccc", 1, k8s.StateSynced)
 	volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), carvedOnC, requestedEntry(testNodeC, 2, &expired))...)
+	stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 	k8sClient := &k8s.Client{}
 	rec := recordRequestWrites(t, k8sClient, testNodeD)
 	rec.relabelErr = errRelabelConflict
@@ -1187,6 +1238,7 @@ func TestRequestMissingPartitions_PartlyCarvedOwnerIsNotAFullCopy(t *testing.T) 
 	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
 	carved := memberEntry(testNodeA, "aaaa", 1, k8s.StateSynced)
 	volumeCR := pendingVolume(2, append([]meshstorv1.MeshStorVolumePartition{carved, requestedEntry(testNodeA, 2, &fresh)}, fullCopy("node-b", "bbbb", 2)...)...)
+	stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 	k8sClient := &k8s.Client{}
 	rec := recordRequestWrites(t, k8sClient, testNodeC)
 	nodes := map[string]nodeinfo.NodeInfo{
@@ -1329,6 +1381,7 @@ func TestRequestMissingPartitions_MarkingRetriedWhileReplacementIsCounted(t *tes
 	fresh := metav1.Time{Time: time.Now().Add(-1 * time.Minute)}
 	survivorOnB := memberEntry("node-b", "bbbb", 1, k8s.StateSynced)
 	volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), survivorOnB, requestedEntry(testNodeC, 1, &fresh), requestedEntry(testNodeC, 2, &fresh))...)
+	stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 	k8sClient := &k8s.Client{}
 	rec := recordRequestWrites(t, k8sClient, testNodeD)
 	nodes := map[string]nodeinfo.NodeInfo{
@@ -1362,6 +1415,7 @@ func TestRequestMissingPartitions_MarkingRetriedWhileReplacementIsCounted(t *tes
 //nolint:paralleltest // gomonkey patches global functions
 func TestRequestMissingPartitions_NoMarkingWhileWaitingForDrain(t *testing.T) {
 	volumeCR := pendingVolume(2, append(fullCopy(testNodeA, "aaaa", 2), memberEntry("node-b", "bbbb", 1, k8s.StateSynced), memberEntry("node-b", "bbbb", 2, k8s.StateDeleting))...)
+	stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 	k8sClient := &k8s.Client{}
 	rec := recordRequestWrites(t, k8sClient, testNodeD)
 	nodes := map[string]nodeinfo.NodeInfo{
@@ -1387,6 +1441,7 @@ func TestRequestMissingPartitions_LateCarveMidWriteIsNotMarked(t *testing.T) {
 	expired := metav1.Time{Time: time.Now().Add(-10 * time.Minute)}
 	entries := append(fullCopy(testNodeA, "aaaa", 2), fullCopy(testNodeD, "dddd", 2)...)
 	volumeCR := pendingVolume(2, append(entries, memberEntry(testNodeC, "cccc", 1, k8s.StateCreated), requestedEntry(testNodeC, 2, &expired))...)
+	stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 	k8sClient := &k8s.Client{}
 	rec := recordRequestWrites(t, k8sClient, testNodeE)
 	nodes := map[string]nodeinfo.NodeInfo{
@@ -1415,6 +1470,7 @@ func TestRequestMissingPartitions_MarkingRetryDuringReplaceKeepsCopiesWhole(t *t
 	replacingOnD := memberEntry(testNodeD, "dddd", 1, k8s.StateReplacing)
 	syncedOnD := memberEntry(testNodeD, "dddd", 2, k8s.StateSynced)
 	volumeCR := pendingVolume(2, append(entries, replacingOnD, syncedOnD)...)
+	stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 	k8sClient := &k8s.Client{}
 	rec := recordRequestWrites(t, k8sClient, testNodeE)
 	nodes := map[string]nodeinfo.NodeInfo{
@@ -1437,6 +1493,66 @@ func TestRequestMissingPartitions_MarkingRetryDuringReplaceKeepsCopiesWhole(t *t
 	}
 }
 
+// A one-copy move of a striped volume from node-b to the owner node-a, one column
+// already Replacing: node-b's other partition is marked for eviction only while
+// the running md array lists it. The entries are the ones read at the start of
+// the pass, so their state may predate the loss of node-b. A mark on a partition
+// that left the md array would overwrite the state that retires its entry, and
+// nothing acts on such a mark.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestRequestMissingPartitions_MarksOnlyMDMembers(t *testing.T) {
+	testCases := []struct {
+		name       string
+		state      string
+		listed     bool // the md array lists node-b's column 2 partition
+		deviceGone bool // that partition's device is not in the scan
+		wantMarked bool
+	}{
+		{name: "in sync at the start of the pass, left the md array since", state: k8s.StateSynced},
+		{name: "failed and removed from the md array", state: k8s.StateFaulty},
+		{name: "device gone, md still lists the member", state: k8s.StateSynced, listed: true, deviceGone: true},
+		{name: "in-sync member", state: k8s.StateSynced, listed: true, wantMarked: true},
+		{name: "failed member the md array still lists", state: k8s.StateFaulty, listed: true, wantMarked: true},
+	}
+	//nolint:paralleltest // gomonkey patches global functions
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			replacingOnB := memberEntry("node-b", "bbbb", 1, k8s.StateReplacing)
+			otherOnB := memberEntry("node-b", "bbbb", 2, testCase.state)
+			members := append(fullCopy(testNodeA, "aaaa", 2), replacingOnB)
+			volumeCR := pendingVolume(2, append(slices.Clone(members), otherOnB)...)
+			volumeCR.Spec.ReplicaCount = 1
+			if testCase.listed {
+				members = append(members, otherOnB)
+			}
+			scan := mdDeviceScan(volumeCR, members...)
+			if testCase.deviceGone {
+				scan = slices.DeleteFunc(scan, func(device blkid.DeviceInfo) bool { return device.PartitionUUID == otherOnB.PartitionUUID })
+			}
+			stubDeviceScan(t, scan)
+			k8sClient := &k8s.Client{}
+			rec := recordRequestWrites(t, k8sClient)
+			nodes := map[string]nodeinfo.NodeInfo{
+				testNodeA: {NodeID: testNodeA, Ready: true},
+				"node-b":  {NodeID: "node-b", Ready: true},
+			}
+
+			err := requestMissingPartitionsForVolume(context.Background(), k8sClient, volumeCR, testNodeA, nodes)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			want := map[string]string{}
+			if testCase.wantMarked {
+				want[otherOnB.PartitionUUID] = k8s.StateWantReplacement
+			}
+			if !reflect.DeepEqual(rec.marked, want) {
+				t.Errorf("marked = %v, want %v", rec.marked, want)
+			}
+		})
+	}
+}
+
 // A node whose only trace of the volume is a quarantine record holds no counted
 // copy and no entry, so the owner asks it for a new copy at the freed key.
 //
@@ -1447,6 +1563,7 @@ func TestRequestMissingPartitions_HoldingNodeGetsNewCopy(t *testing.T) {
 	volumeCR.Status.QuarantinedPartitions = []meshstorv1.MeshStorVolumePartition{
 		{NodeID: holdingNode, PartitionUUID: "77777701-bbbb-44a4-9b2a-07d927c803a7", State: k8s.StateSplitBrain},
 	}
+	stubDeviceScan(t, mdDeviceScan(volumeCR, volumeCR.Status.Partitions...))
 	k8sClient := &k8s.Client{}
 	rec := recordRequestWrites(t, k8sClient, holdingNode)
 	nodes := map[string]nodeinfo.NodeInfo{

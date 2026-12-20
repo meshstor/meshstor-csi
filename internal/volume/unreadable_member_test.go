@@ -5,6 +5,7 @@ package volume //nolint:testpackage // tests unexported functions
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -272,6 +273,67 @@ func TestExpiredMissingState(t *testing.T) {
 			got := ExpiredMissingState(context.Background(), volumeCR, testCase.entry)
 			if got != testCase.want {
 				t.Fatalf("ExpiredMissingState() = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+var errMemberScan = errors.New("scan failed")
+
+// A partition is a member while the running md array lists it, failed or not, and
+// also when only its slot names it because its identity is unreadable. Without a
+// running md array or a device scan nothing is.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestIsMDMemberPartition(t *testing.T) {
+	localEntry := meshstorv1.MeshStorVolumePartition{NodeID: testNodeA, NVMEoFNamespaceID: 1, PartitionUUID: testUnreadableEntryUUID, State: k8s.StateSynced, Slot: intPtr(0), Column: intPtr(1)}
+	readable := func(name, partitionUUID string, slot int, mdState string) blkid.DeviceInfo {
+		return blkid.DeviceInfo{
+			Name: name, DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME,
+			PartitionUUID: partitionUUID, Holders: []string{testMDName}, MDState: mdState, Slot: slot, Column: 1,
+		}
+	}
+	sibling := readable(testPartition1n1, testUnidentifiedSiblingUUID, 1, "in_sync")
+
+	testCases := []struct {
+		name    string
+		members []blkid.DeviceInfo
+		scanErr error
+		want    bool
+	}{
+		{name: "in-sync member", members: []blkid.DeviceInfo{readable(testPartition0n1, testUnreadableEntryUUID, 0, "in_sync"), sibling}, want: true},
+		{name: "failed member still listed", members: []blkid.DeviceInfo{readable(testPartition0n1, testUnreadableEntryUUID, -1, "faulty"), sibling}, want: true},
+		{name: "member with an unreadable identity", members: []blkid.DeviceInfo{unreadableHolder(testPartition0n1, 0, "in_sync"), sibling}, want: true},
+		{name: "not a member", members: []blkid.DeviceInfo{sibling}},
+		{name: "md array without an in-sync member", members: []blkid.DeviceInfo{readable(testPartition0n1, testUnreadableEntryUUID, 0, "spare")}},
+		{name: "device scan failed", members: []blkid.DeviceInfo{readable(testPartition0n1, testUnreadableEntryUUID, 0, "in_sync"), sibling}, scanErr: errMemberScan},
+	}
+	//nolint:paralleltest // gomonkey patches global functions
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			mdDevice := blkid.DeviceInfo{
+				Name: testMDName, DeviceType: blkid.TypeMD, MDUUID: volumeid.GetMDDeviceUUID(testUnreadableVolume),
+				MDMembers: make(map[string]string), MDMemberSlots: make(map[string]int), MDRaidDisks: 2, MDCopies: 2,
+			}
+			for _, member := range testCase.members {
+				mdDevice.MDMembers[member.Name] = member.MDState
+				if member.Slot >= 0 {
+					mdDevice.MDMemberSlots[member.Name] = member.Slot
+				}
+			}
+			patches := gomonkey.ApplyFunc(devicecache.GetDevices,
+				func(_ context.Context) ([]blkid.DeviceInfo, error) {
+					return append(slices.Clone(testCase.members), mdDevice), testCase.scanErr
+				})
+			t.Cleanup(patches.Reset)
+			volumeCR := &meshstorv1.MeshStorVolume{}
+			volumeCR.Name = testUnreadableVolume
+			volumeCR.Status.NodeName = testNodeA
+			volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{localEntry}
+
+			got := IsMDMemberPartition(context.Background(), volumeCR, localEntry)
+			if got != testCase.want {
+				t.Errorf("IsMDMemberPartition() = %v, want %v", got, testCase.want)
 			}
 		})
 	}
