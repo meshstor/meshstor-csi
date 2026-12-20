@@ -1145,9 +1145,10 @@ func initiateFailRemove(
 // completeFailRemove finishes the fail+remove path by failing the member,
 // ranking the survivors above it, transitioning to StateDeleting, and
 // removing it from the array. It never --fails a member that is the last
-// in_sync copy of its mirror column. Deleting is recorded before the --remove:
-// the --remove clears the excess this path waits for, so a Deleting write lost
-// after it would never be retried.
+// in_sync copy of its mirror column. Deleting is recorded before the --remove,
+// so a lost write is retried while md still lists the member. An entry whose
+// member is not found in the array, even after it left and took the excess
+// with it, is retired only when the array is shown to run without it.
 //
 //nolint:funlen // a linear sequence of guards, each a hold or one step
 func completeFailRemove(
@@ -1159,23 +1160,48 @@ func completeFailRemove(
 	localNodeID string,
 	replacing *meshstorv1.MeshStorVolumePartition,
 ) error {
-	if !mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
-		return nil // no excess members, nothing to do
-	}
-
 	if !mdraid.AreDeviceMembersSynced(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth) {
 		return nil // rebuild still in progress, wait
 	}
+	excess := mdraid.HasExcessMembers(mdDevice, volumeCR.Spec.ReplicaCount, volumeCR.Spec.StripeWidth)
 
 	partition, memberState := findMDMemberForEntry(volumeCR, mdDevice, deviceByName, *replacing)
+	//nolint:nestif // the holds of one decision, in the order they are checked
 	if partition == nil {
 		if holdCompletionForUnidentifiedHostMember(ctx, mdDevice, deviceByName, localNodeID, replacing) {
 			return nil // a local member's identity is unknown this tick — it may be ours; wait
+		}
+		// The partition is given up only when the array is shown to run without
+		// it: no in_sync member may be an unidentified remote one, which could be
+		// the entry's own, and the entry's column must hold an in_sync member.
+		// Without an excess member it is the only partition outside the array, so
+		// the array must also be proven alive: array_state can hide a break.
+		candidate := blkid.DeviceInfo{PartitionUUID: replacing.PartitionUUID, Column: blkid.ColumnNone}
+		if replacing.Column != nil {
+			candidate.Column = *replacing.Column
+		}
+		siblings, known := inSyncSiblingsInColumn(mdDevice, deviceByName, candidate)
+		unidentified := slices.ContainsFunc(slices.Collect(maps.Keys(mdDevice.MDMembers)), func(memberName string) bool {
+			member := deviceByName[memberName]
+
+			return mdraid.HasMemberStateFlag(mdDevice.MDMembers[memberName], mdraid.MemberStateInSync) && member.PartitionUUID == "" && !IsUnidentifiedLocalPartition(member)
+		})
+		if unidentified || !known || siblings == 0 {
+			csilog.LogWarningS(ctx, "holding the replaced entry: the array is not shown to run without its partition",
+				"partition", nvmeof.NiceMeshstorPartitionName(*replacing), "unidentifiedMember", unidentified, "inSyncSiblings", siblings, "columnKnown", known)
+
+			return nil
+		}
+		if !excess && !blkid.IsMDDeviceProvenNotBroken(ctx, mdDevice.Name) {
+			return nil
 		}
 		csilog.LogInfoS(ctx, "replacing member not found in MD array, transitioning to Deleting",
 			"partition", nvmeof.NiceMeshstorPartitionName(*replacing))
 
 		return k8sClient.RequestVolumePartitionStateUpdate(ctx, volumeCR, replacing.PartitionUUID, k8s.StateDeleting)
+	}
+	if !excess {
+		return nil // no excess members, nothing to do
 	}
 
 	// Skip --fail if the member is already faulty (e.g. previous Probe failed
