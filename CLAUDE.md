@@ -41,6 +41,6 @@ Packages: `internal/csidriver` (gRPC + CSI identity/controller/node), `internal/
 ## Conventions & Workflow
 
 - Coding conventions live in `.cursorrules` — idiomatic naming + the allowed-abbreviation list, the device/partition/mdDevice/fs naming prefixes, early returns, no `if`-initializer, no proxy/wrapper functions, and Conventional Commits (body explains WHAT and WHY). They apply to all Go here. `golangci-lint` (v2, line length 200) and `copywrite` (Apache-2.0 headers) enforce the rest via `make lint`.
-- Commit unsigned; if signing is enabled, override per-commit with `git -c commit.gpgsign=false commit`. Do not probe `SSH_AUTH_SOCK`.
+- Commit unsigned; if signing is enabled, override per-commit with `git -c commit.gpgsign=false commit`. Do not probe `SSH_AUTH_SOCK` — ssh-agent is frequently unavailable in non-interactive shells.
 - `docs/` is gitignored — design specs/plans there stay local; do NOT `git add` or force-add (`git add -f`) them unless explicitly asked.
 - MUST NOT create pull requests unless explicitly asked.
