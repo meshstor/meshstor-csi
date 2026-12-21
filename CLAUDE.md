@@ -36,7 +36,7 @@ Every operation MUST be safe to retry and re-run, converging to the same end sta
 
 CRs are cluster-scoped; Go types live in `api/v1/*_types.go`. `MeshStorVolume` (`msvol`) tracks volume spec (capacity, replicaCount, stripeWidth) and per-node partition/MD status; `MeshStorNodeDevice` (`msnd`) tracks per-node block devices (model, serial, size, free space).
 
-Packages: `internal/csidriver` (gRPC + CSI identity/controller/node), `internal/volume` (lifecycle: partition, MD, NVMe-oF transport, mount), `internal/mdraid` (`mdadm`), `internal/nvmeof` (`nvme-cli` export/import), `internal/reconciler` (background export/delete/re-add loop), `internal/nodeinfo` (placement scoring), `internal/volumeid` (deterministic UUID derivation), `internal/k8s` (CR/node/pod client), `pkg/goparted` (GPT + XFS via `go-diskfs`), `pkg/blkid` (sysfs block info).
+Packages: `internal/csidriver` (gRPC + CSI identity/controller/node), `internal/volume` (lifecycle: partition, MD, NVMe-oF transport, mount), `internal/mdraid` (`mdadm`), `internal/nvmeof` (`nvme-cli` export/import), `internal/reconciler` (background export/delete/re-add loop), `internal/nodeinfo` (placement scoring), `internal/volumeid` (deterministic UUID derivation), `internal/k8s` (CR/node/pod client), `internal/network` (NVMe-oF transport and address selection), `internal/devicecache` (block device scan cached per CSI call), `internal/volumelock` (per-volume try-lock), `pkg/goparted` (GPT + XFS via `go-diskfs`), `pkg/blkid` (sysfs block info), `pkg/udevsettle` (wait for udevd's queue to drain), `pkg/csilog` (logging with CSI method and volume ID).
 
 ## Conventions & Workflow
 
