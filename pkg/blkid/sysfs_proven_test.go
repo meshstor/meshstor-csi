@@ -90,6 +90,8 @@ func TestIsMDDeviceProvenNotBroken(t *testing.T) {
 		minStateReads int
 		minElapsed    time.Duration
 		maxElapsed    time.Duration
+		settled       string // what the write of clean reads back
+		settleCalls   int
 	}{
 		{name: "clean is proven at once", states: []string{"clean"}, want: true, stateReads: 1},
 		{name: "clean on an ms array given by its device path", mdDeviceName: "/dev/ms7", states: []string{"clean"}, want: true, stateReads: 1},
@@ -127,7 +129,14 @@ func TestIsMDDeviceProvenNotBroken(t *testing.T) {
 		{name: "proves again after counters went backwards", states: []string{"active"}, samples: []string{"500 0", "3 0", "6 0", "9 0", "12 0"}, want: true, stateReads: 5},
 		{name: "counters unreadable", states: []string{"active", "active", "active", "broken"}, samples: []string{""}, stateReads: 4, minElapsed: 55 * time.Millisecond},
 		{name: "short counter lines", states: []string{"active", "active", "active", "broken"}, samples: []string{"short"}, stateReads: 4},
-		{name: "no flow for the whole look", states: []string{"active"}, samples: []string{"100 2"}, minStateReads: 25, minElapsed: 900 * time.Millisecond, maxElapsed: 1500 * time.Millisecond},
+		{
+			name: "no flow for the whole look", states: []string{"active"}, samples: []string{"100 2"},
+			minStateReads: 25, minElapsed: 900 * time.Millisecond, maxElapsed: 1500 * time.Millisecond, settled: "active", settleCalls: 1,
+		},
+		{name: "no flow, then settles to clean", states: []string{"active"}, samples: []string{"100 0"}, settled: "clean", want: true, minElapsed: 900 * time.Millisecond, settleCalls: 1},
+		{name: "no flow, then shows a hidden break", states: []string{"active"}, samples: []string{"100 0"}, settled: "broken", settleCalls: 1},
+		{name: "no flow, md array gone at the end", states: []string{"active"}, samples: []string{"100 0"}, settled: "", settleCalls: 1},
+		{name: "active-idle for the whole look", states: []string{"active-idle"}, samples: []string{"100 0"}, settled: "clean", minElapsed: 900 * time.Millisecond},
 		{name: "context ends", states: []string{"active"}, samples: []string{"100 2"}, cancelAfter: 60 * time.Millisecond, maxElapsed: 500 * time.Millisecond},
 	}
 
@@ -139,6 +148,13 @@ func TestIsMDDeviceProvenNotBroken(t *testing.T) {
 			}
 
 			reads := patchProvenSysfs(t, mdDeviceName, tt.states, tt.samples)
+			settleCalls := 0
+			settlePatch := gomonkey.ApplyFunc(SettleMDDeviceState, func(_ context.Context, _ string) string {
+				settleCalls++
+
+				return tt.settled
+			})
+			defer settlePatch.Reset()
 
 			ctx := context.Background()
 			if tt.cancelAfter > 0 {
@@ -159,6 +175,10 @@ func TestIsMDDeviceProvenNotBroken(t *testing.T) {
 			}
 			if tt.maxElapsed > 0 && elapsed > tt.maxElapsed {
 				t.Errorf("returned after %v, want at most %v", elapsed, tt.maxElapsed)
+			}
+
+			if settleCalls != tt.settleCalls {
+				t.Errorf("clean written %d times, want %d", settleCalls, tt.settleCalls)
 			}
 
 			stateReads := 0

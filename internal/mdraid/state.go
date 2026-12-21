@@ -38,8 +38,8 @@ const (
 // Array states (array_state sysfs, DeviceInfo.MDState) the driver acts on, from
 // https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c (array_states[]).
 const (
-	MDArrayStateActive = "active"
-	MDArrayStateClean  = "clean"
+	MDArrayStateActive = blkid.MDArrayStateActive
+	MDArrayStateClean  = blkid.MDArrayStateClean
 	MDArrayStateBroken = blkid.MDArrayStateBroken
 )
 

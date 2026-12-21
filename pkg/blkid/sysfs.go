@@ -788,9 +788,57 @@ const (
 	statCompletedField = 4 // writes completed, the fifth number of the block stat file
 )
 
+// SettleMDDeviceState writes clean to array_state when it reads exactly active,
+// and returns the state read back ("" when it cannot be read). md can leave an
+// idle md array in active, and shows broken only in place of clean. It refuses
+// the write while the pod's writes are pending; on a read-only md array the
+// same write would turn it read-write.
+func SettleMDDeviceState(ctx context.Context, mdDeviceName string) string {
+	name := filepath.Base(mdDeviceName)
+	// One open file for all steps: once the md array is stopped it fails, and
+	// never reaches another md array that takes the name.
+	stateFile, err := os.OpenFile(filepath.Join(SysfsClassPath, name, MDSysfsSubdir(name), "array_state"), os.O_RDWR, 0) //nolint:gosec // sysfs path of an md array
+	if err != nil {
+		return ""
+	}
+	defer stateFile.Close() //nolint:errcheck // each write reports its own error
+
+	buffer := make([]byte, os.Getpagesize())
+	length, err := stateFile.Read(buffer)
+	if err != nil {
+		return ""
+	}
+	state := strings.TrimSpace(string(buffer[:length]))
+	if state != MDArrayStateActive {
+		return state
+	}
+
+	_, err = stateFile.WriteAt([]byte(MDArrayStateClean), 0)
+	if err != nil && !errors.Is(err, syscall.EBUSY) {
+		csilog.LogWarningS(ctx, "write of clean to the md array state failed", "mdDevice", name, "error", err)
+	}
+
+	_, err = stateFile.Seek(0, io.SeekStart)
+	if err != nil {
+		return ""
+	}
+	length, err = stateFile.Read(buffer)
+	if err != nil {
+		return ""
+	}
+	state = strings.TrimSpace(string(buffer[:length]))
+	// The other answers are not logged: an md array under light writes gives one in every pass.
+	if state == MDArrayStateBroken {
+		csilog.LogWarningS(ctx, "md array is broken; its state read active until clean was written", "mdDevice", name)
+	}
+
+	return state
+}
+
 // IsMDDeviceProvenNotBroken proves from sysfs alone that an md array is not broken:
 // array_state is clean, or writes complete in three windows of a look of at most
-// a second. md refuses every write of a broken md array before it counts it.
+// a second, or an md array still active at its end settles to clean. md refuses
+// every write of a broken md array before it counts it.
 //
 //nolint:funlen,gocognit,gocyclo,cyclop,maintidx // one look loop, splitting it hides the order of the reads
 func IsMDDeviceProvenNotBroken(ctx context.Context, mdDeviceName string) bool {
@@ -808,9 +856,9 @@ func IsMDDeviceProvenNotBroken(ctx context.Context, mdDeviceName string) bool {
 	for {
 		state = readSysfsFile(statePath)
 		switch state {
-		case "clean":
+		case MDArrayStateClean:
 			return true
-		case "active", "active-idle":
+		case MDArrayStateActive, "active-idle":
 			inFlightFields := strings.Fields(readSysfsFile(inflightPath))
 			completedFields := strings.Fields(readSysfsFile(statPath))
 			parsed := len(inFlightFields) > 1 && len(completedFields) > statCompletedField
@@ -842,6 +890,12 @@ func IsMDDeviceProvenNotBroken(ctx context.Context, mdDeviceName string) bool {
 			return true
 		}
 		if time.Since(began) >= provenLookTimeout {
+			if state == MDArrayStateActive && ctx.Err() == nil {
+				state = SettleMDDeviceState(ctx, name)
+			}
+			if state == MDArrayStateClean {
+				return true
+			}
 			csilog.LogWarningS(ctx, "md array not proven alive", "mdDevice", name, "arrayState", state, "completed", completed, "inFlight", inFlight)
 
 			return false

@@ -107,6 +107,8 @@ const (
 	NVMEoFSubsystemPrefix  = "nqn.2025-12.io.meshstor"
 	MDMemberStateMissing   = "missing"
 	MDMemberStateIdleSpare = "idle-spare"
+	MDArrayStateActive     = "active"
+	MDArrayStateClean      = "clean"
 	MDArrayStateBroken     = "broken" // md's word for an array that lost the last copy of a mirror
 )
 

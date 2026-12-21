@@ -152,3 +152,5 @@ func readMediaRegion(context.Context, string, int64, int) ([]byte, error) {
 }
 
 func IsMDDeviceProvenNotBroken(_ context.Context, _ string) bool { return false }
+
+func SettleMDDeviceState(_ context.Context, _ string) string { return "" }
