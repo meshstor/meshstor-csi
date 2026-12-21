@@ -906,16 +906,6 @@ func expandableVolume(name, ownerNode string, capacityBytes int64, stripeWidth i
 	}
 }
 
-// expandStripeWidthUnsupported reports whether err is ControllerExpandVolume's
-// rejection of stripeWidth>1 volumes (csi_controller.go: "Volume expansion is
-// only supported for StripeWidth=1"). While that limitation stands, tests
-// exercising the stripeWidth>=2 expand preflight skip rather than fail; once it
-// is lifted they run and validate the preflight again.
-func expandStripeWidthUnsupported(err error) bool {
-	st, ok := status.FromError(err)
-	return ok && st.Code() == codes.InvalidArgument && strings.Contains(st.Message(), "StripeWidth")
-}
-
 // A 2Gi stripeWidth=2 expand needs 1Gi free per drive (per-partition). Drives
 // with 768Mi satisfy the old buggy half-check (512Mi) but not the correct
 // 1Gi check, so expand must fail closed. Recreation may need a full new-size
@@ -936,9 +926,6 @@ func TestControllerExpandVolume_RequiresFullPerPartitionSize(t *testing.T) {
 		VolumeId:      "vol-tight",
 		CapacityRange: &csi.CapacityRange{RequiredBytes: 2 << 30},
 	})
-	if expandStripeWidthUnsupported(err) {
-		t.Skip("stripeWidth>=2 expand not supported by ControllerExpandVolume")
-	}
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("expected FailedPrecondition (needs 1Gi/drive), got: %v", err)
 	}
@@ -966,9 +953,6 @@ func TestControllerExpandVolume_AllRemoteOwnerExpands(t *testing.T) {
 		VolumeId:      "vol-allremote",
 		CapacityRange: &csi.CapacityRange{RequiredBytes: 2 << 30},
 	})
-	if expandStripeWidthUnsupported(err) {
-		t.Skip("stripeWidth>=2 expand not supported by ControllerExpandVolume")
-	}
 	if err != nil {
 		t.Fatalf("expected expand to succeed for all-remote owner, got: %v", err)
 	}
@@ -992,22 +976,31 @@ func TestControllerExpandVolume_GrowsEachPartitionByAtLeast256MiB(t *testing.T) 
 	const mebibyte = int64(1) << 20
 	testCases := []struct {
 		name          string
+		stripeWidth   int
 		requiredBytes int64
 		wantBytes     int64
 	}{
-		{name: "1Mi step", requiredBytes: 2049 * mebibyte, wantBytes: 2304 * mebibyte},
-		{name: "255Mi step", requiredBytes: 2303 * mebibyte, wantBytes: 2304 * mebibyte},
-		{name: "256Mi step", requiredBytes: 2304 * mebibyte, wantBytes: 2304 * mebibyte},
-		{name: "1Gi step", requiredBytes: 3072 * mebibyte, wantBytes: 3072 * mebibyte},
+		{name: "1Mi step", stripeWidth: 1, requiredBytes: 2049 * mebibyte, wantBytes: 2304 * mebibyte},
+		{name: "255Mi step", stripeWidth: 1, requiredBytes: 2303 * mebibyte, wantBytes: 2304 * mebibyte},
+		{name: "256Mi step", stripeWidth: 1, requiredBytes: 2304 * mebibyte, wantBytes: 2304 * mebibyte},
+		{name: "1Gi step", stripeWidth: 1, requiredBytes: 3072 * mebibyte, wantBytes: 3072 * mebibyte},
+		{name: "striped, 1Mi step", stripeWidth: 2, requiredBytes: 2049 * mebibyte, wantBytes: 2560 * mebibyte},
+		{name: "striped, 512Mi step", stripeWidth: 2, requiredBytes: 2560 * mebibyte, wantBytes: 2560 * mebibyte},
+		{name: "striped, 1Gi step", stripeWidth: 2, requiredBytes: 3072 * mebibyte, wantBytes: 3072 * mebibyte},
+		// 3Gi and one byte does not divide by two: rounding down would grow
+		// the volume to one byte less than it is answered to have.
+		{name: "striped, odd byte count", stripeWidth: 2, requiredBytes: 3072*mebibyte + 1, wantBytes: 3074 * mebibyte},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			controller := newControllerWithObjects(t,
-				expandableVolume("vol-step", "ms-01-01", 2048*mebibyte, 1),
+				expandableVolume("vol-step", "ms-01-01", 2048*mebibyte, testCase.stripeWidth),
 				deviceCR("ms-01-01-a", "ms-01-01", "100Gi"),
+				deviceCR("ms-01-01-b", "ms-01-01", "100Gi"),
 				deviceCR("ms-01-02-a", "ms-01-02", "100Gi"),
+				deviceCR("ms-01-02-b", "ms-01-02", "100Gi"),
 			)
 
 			resp, err := controller.ControllerExpandVolume(ctx, expandRequest("vol-step", testCase.requiredBytes))

@@ -27,22 +27,25 @@ var errStopAfterExpandLocal = errors.New("stop after ExpandLocalPartitions")
 // re-asserted and the pipeline runs; at target, the idempotent finish runs
 // and the phase is set Synced. Before, both returned the new capacity with
 // md and XFS never grown.
-func TestNodeExpandVolume_LostExpandingPhase(t *testing.T) { //nolint:funlen,paralleltest // two rows share one fixture; gomonkey patches package-level funcs
+func TestNodeExpandVolume_LostExpandingPhase(t *testing.T) { //nolint:funlen,paralleltest // the rows share one fixture; gomonkey patches package-level funcs
 	tests := []struct {
 		name          string
+		stripeWidth   int
 		ready         bool
 		wantPhase     string // phase written, "" = none
 		wantFinish    bool
 		wantExpanding bool // reached the expansion pipeline
 	}{
-		{name: "members below target", ready: false, wantPhase: k8s.PhaseExpanding, wantExpanding: true},
-		{name: "members at target", ready: true, wantPhase: k8s.PhaseSynced, wantFinish: true},
+		{name: "members below target", stripeWidth: 1, ready: false, wantPhase: k8s.PhaseExpanding, wantExpanding: true},
+		{name: "members at target", stripeWidth: 1, ready: true, wantPhase: k8s.PhaseSynced, wantFinish: true},
+		{name: "striped, members below target", stripeWidth: 2, ready: false, wantPhase: k8s.PhaseExpanding, wantExpanding: true},
+		{name: "striped, members at target", stripeWidth: 2, ready: true, wantPhase: k8s.PhaseSynced, wantFinish: true},
 	}
 	for _, tt := range tests { //nolint:paralleltest // gomonkey patches package-level funcs
 		t.Run(tt.name, func(t *testing.T) {
 			volumeCR := &meshstorv1.MeshStorVolume{}
 			volumeCR.Name = "pvc-lost-phase"
-			volumeCR.Spec.StripeWidth = 1
+			volumeCR.Spec.StripeWidth = tt.stripeWidth
 			volumeCR.Spec.ReplicaCount = 2
 			volumeCR.Spec.Capacity = *resource.NewQuantity(2<<30, resource.BinarySI)
 			volumeCR.Status.Phase = k8s.PhaseRequested

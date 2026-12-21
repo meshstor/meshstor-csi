@@ -1021,11 +1021,6 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, wrappedErr
 	}
 
-	if volumeCR.Spec.StripeWidth != 1 {
-		csilog.LogErrorS(ctx, nil, "volume expansion is only supported for StripeWidth=1")
-		return nil, status.Error(codes.FailedPrecondition, "Volume expansion is only supported for StripeWidth=1")
-	}
-
 	// Step 1: Idempotent early return — if not expanding and the array is
 	// steady at target, finish (grow and growfs are no-ops once done), set
 	// Synced as step 7 does, and return. Another writer can replace

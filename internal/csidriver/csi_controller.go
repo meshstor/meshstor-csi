@@ -408,15 +408,10 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 		return nil, wrappedErr
 	}
 
-	if volumeCR.Spec.StripeWidth != 1 {
-		csilog.LogErrorS(ctx, nil, "volume expansion is only supported for StripeWidth=1")
-		return nil, status.Error(codes.InvalidArgument, "Volume expansion is only supported for StripeWidth=1")
-	}
-
-	// Align per-partition size up to 1 MiB, then derive total capacity
-	// (same formula as CreateVolume).
+	// Align per-partition size up to 1 MiB, then derive total capacity. The
+	// division rounds up: the answer below claims at least requiredBytes.
 	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
-	alignedPartitionSize := k8s.AlignToMiB(requiredBytes / int64(stripeWidth))
+	alignedPartitionSize := k8s.AlignToMiB((requiredBytes + int64(stripeWidth) - 1) / int64(stripeWidth))
 	alignedCapacityBytes := alignedPartitionSize * int64(stripeWidth)
 
 	// Every answer is the size asked for, not the size the volume grew to: the
