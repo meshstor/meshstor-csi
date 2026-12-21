@@ -303,7 +303,8 @@ func findOrStageExpansionSpare(
 
 // createExpansionPartition creates a new partition of the target size on a
 // local drive that has enough free space, preserving the superseded member's
-// per-node slot index oldYY.
+// per-node slot index oldYY. A drive holding another column of the volume is
+// never used: each drive holds at most one column.
 func createExpansionPartition(
 	ctx context.Context,
 	volumeCR *meshstorv1.MeshStorVolume,
@@ -312,10 +313,16 @@ func createExpansionPartition(
 	targetSize uint64,
 	oldYY int,
 ) (*blkid.DeviceInfo, error) {
-	// Find the drives that host existing partitions for this volume
-	existingDrives := make(map[string]bool, len(existingPartitions))
+	// Find the drives that host this column, and those of the other columns
+	columnDrives := make(map[string]bool, len(existingPartitions))
+	otherColumnDrives := make(map[string]bool, len(existingPartitions))
 	for _, p := range existingPartitions {
-		existingDrives[p.ParentName] = true
+		yy, ok := volumeid.PartitionUUIDSeq(p.PartitionUUID)
+		if ok && yy == oldYY {
+			columnDrives[p.ParentName] = true
+		} else {
+			otherColumnDrives[p.ParentName] = true
+		}
 	}
 
 	selectedDevices, err := selectAvailableDevices(ctx, localNode, targetSize, existingPartitions, false, volumeCR.Spec.SectorSize)
@@ -323,14 +330,17 @@ func createExpansionPartition(
 		return nil, fmt.Errorf("failed to select available devices: %w", err)
 	}
 
-	// Prefer the same drive as the existing partition
+	// Prefer the same drive as the superseded partition
 	var preferredDevices []meshstorv1.MeshStorNodeDevice
 	var otherDevices []meshstorv1.MeshStorNodeDevice
-	for _, d := range selectedDevices {
-		if existingDrives[d.Spec.Device] {
-			preferredDevices = append(preferredDevices, d)
+	for _, device := range selectedDevices {
+		if otherColumnDrives[device.Spec.Device] {
+			continue
+		}
+		if columnDrives[device.Spec.Device] {
+			preferredDevices = append(preferredDevices, device)
 		} else {
-			otherDevices = append(otherDevices, d)
+			otherDevices = append(otherDevices, device)
 		}
 	}
 

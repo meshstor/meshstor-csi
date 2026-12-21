@@ -230,13 +230,13 @@ func ExpandLocalPartitions(
 			continue
 		}
 
-		// Staging a same-column spare needs the member's intended YY: expansion is
-		// StripeWidth=1-only and the provider stages spares by intent
-		// (slotsNeedingExpansion), so the owner keys on the same UUID-YY. Members
-		// reach this loop through FindPartitionsByVolumeID, which admits only
-		// decodable UUIDs, so the skip below is a fail-closed guard no admitted
-		// member takes (a member whose UUID no longer decodes is never expanded
-		// here); it skips just that member, never the others' expansion.
+		// Staging a same-column spare needs the member's intended YY: the
+		// provider stages spares by intent (slotsNeedingExpansion), so the
+		// owner keys on the same UUID-YY. Members reach this loop through
+		// FindPartitionsByVolumeID, which admits only decodable UUIDs, so the
+		// skip below is a fail-closed guard no admitted member takes (a member
+		// whose UUID no longer decodes is never expanded here); it skips just
+		// that member, never the others' expansion.
 		yy, ok := volumeid.PartitionUUIDSeq(member.PartitionUUID)
 		if !ok {
 			csilog.LogWarningS(ctx, "skipping expansion of member with undecodable UUID; cannot stage a same-column spare",
@@ -292,13 +292,32 @@ func ExpandLocalPartitions(
 		// prior call, still rebuilding). The wholeness guard above makes every
 		// column at replicaCount >= 2 full, so there is no free slot to add into:
 		// the spare joins through --replace --with only, never as an idle spare.
-		if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd // replicaCount 1 keeps a single copy of each column
+		if volumeCR.Spec.ReplicaCount == 1 { //nolint:mnd,nestif // replicaCount 1 keeps a single copy of each column; one block picks the slot, adds and waits
 			_, alreadyMember := mdDevice.MDMembers[spare.Name]
 			if alreadyMember {
 				continue
 			}
+			// md seats an unpinned member in the lowest free slot of the whole
+			// array, so on a striped one the spare is pinned into the member's
+			// column. A full column holds a relocation: the next call adds the
+			// spare once the relocated copy is retired.
+			slot := -1
+			if stripeWidth > 1 {
+				column, _, _ := volumeid.MirrorColumn(member) // the UUID decoded above
+				busy := make(map[int]bool, len(mdDevice.MDMemberSlots))
+				for _, busySlot := range mdDevice.MDMemberSlots {
+					busy[busySlot] = true
+				}
+				slot = columnFreeSlot(*mdDevice, column, busy)
+				if slot < 0 {
+					csilog.LogInfoS(ctx, "not adding the expansion partition yet: its mirror column has no free slot",
+						"partition", nvmeof.NicePartitionName(*spare, localNode.NodeID), "column", column)
+
+					continue
+				}
+			}
 			sparePath := filepath.Join("/dev", spare.Name)
-			err = mdraid.AddMember(ctx, mdDevice.Name, sparePath, false, -1)
+			err = mdraid.AddMember(ctx, mdDevice.Name, sparePath, false, slot)
 			if err != nil {
 				return fmt.Errorf("failed to add replacement %s to MD device %s: %w", spare.Name, mdDevice.Name, err)
 			}
