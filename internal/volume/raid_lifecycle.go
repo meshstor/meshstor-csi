@@ -444,6 +444,14 @@ func ProcessMDDevice(
 	// its backing device disappears, so issuing --remove is a slow no-op.
 	operational := mdraid.IsMDDeviceOperational(device)
 
+	// md shows broken only in place of clean, and can leave an idle md array in
+	// active: a degraded one may hide a break. Asked before the removal, not only
+	// when nothing is to be removed: a member that waits for its replacement can
+	// stay on that list for long.
+	if crAssociated && operational && device.MDState == mdraid.MDArrayStateActive && mdraid.MDStatFromDevice(device, 0).DisksDown > 0 {
+		operational = blkid.SettleMDDeviceState(ctx, device.Name) != mdraid.MDArrayStateBroken
+	}
+
 	// Faulty members are removed. An idle hot spare is removed too, but
 	// only while no sync is in progress: every fresh add is pinned (a full
 	// column is joined only by --replace --with) except a single-copy
