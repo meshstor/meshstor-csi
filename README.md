@@ -30,7 +30,7 @@ The node that runs the pod selects which other nodes should host partitions base
 
 ## ⚡ Native NVMe Performance
 
-Volumes are backed by GPT partitions on local NVMe drives, exported to remote nodes using NVMe-oF — over TCP on any IP network, or over RDMA (RoCEv2 on Ethernet, or InfiniBand) when supported. The entire data path stays in the kernel — no userspace proxies, no protocol translation, no copy-out-and-back-in for replication and near-zero CPU tax.
+Volumes are backed by GPT partitions on local NVMe drives, exported to remote nodes using NVMe-oF — over TCP on any IP network, or over RDMA (RoCEv2 on Ethernet, or InfiniBand) when supported. The Linux kernel handles every read and write. There are no userspace proxies, no protocol translation, no extra copies for replication, and almost no CPU overhead.
 
 For a layer-by-layer walkthrough of the data path, see [Architecture](https://docs.meshstor.io/concepts/architecture/). For an analysis of where the overhead lives, see [Performance](https://docs.meshstor.io/concepts/performance/).
 
@@ -98,7 +98,7 @@ Full walkthrough — including a sample PVC and verification — at https://docs
 
 📘 Full documentation: **<https://docs.meshstor.io/>**
 
-- [Architecture](https://docs.meshstor.io/concepts/architecture/) — how data flows from pod to disk through the kernel
+- [Architecture](https://docs.meshstor.io/concepts/architecture/) — how a write travels from pod to disk, layer by layer
 - [Comparison](https://docs.meshstor.io/why/comparison/) — head-to-head with Longhorn, OpenEBS, Rook-Ceph, LINSTOR, and local storage CSIs
 - [Installation](https://docs.meshstor.io/getting-started/installation/) — deploy MeshStor and create your first volume
 - [Project Status](https://docs.meshstor.io/why/project-status/) — Technical Preview maturity statement
