@@ -32,6 +32,8 @@ The node that runs the pod selects which other nodes should host partitions base
 
 Volumes are backed by GPT partitions on local NVMe drives, exported to remote nodes using NVMe-oF — over TCP on any IP network, or over RDMA (RoCEv2 on Ethernet, or InfiniBand) when supported. The Linux kernel handles every read and write. There are no userspace proxies, no protocol translation, no extra copies for replication, and almost no CPU overhead.
 
+For AI workloads, NVIDIA GPUDirect Storage runs in native mode: reads and writes go straight over PCIe between the GPU and the NVMe drive or RDMA NIC, and completely skip the CPU and system memory.
+
 For a layer-by-layer walkthrough of the data path, see [Architecture](https://docs.meshstor.io/concepts/architecture/). For an analysis of where the overhead lives, see [Performance](https://docs.meshstor.io/concepts/performance/).
 
 ## 🛡️ Kernel-Level Replication
