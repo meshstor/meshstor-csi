@@ -5,6 +5,8 @@ package csidriver //nolint:testpackage // it tests internal functions
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1085,6 +1087,34 @@ func TestControllerExpandVolume_RequestInsideTheStepIsAnsweredWithItself(t *test
 		}
 		if volumeCR.Spec.Capacity.Value() != step.wantVolumeBytes {
 			t.Fatalf("after %d: msvol capacity = %d, want %d", step.requiredBytes, volumeCR.Spec.Capacity.Value(), step.wantVolumeBytes)
+		}
+	}
+}
+
+// Rounding a size near the int64 limit up to whole MiB overflows to a negative
+// one, which must not pass for a size the volume already has. A claim resized
+// to 8Ei asks for the limit itself.
+func TestControllerExpandVolume_RefusesSizeThatOverflows(t *testing.T) {
+	t.Parallel()
+	for _, stripeWidth := range []int{1, 2, 3} {
+		for _, requiredBytes := range []int64{math.MaxInt64, math.MaxInt64 - 10} {
+			t.Run(fmt.Sprintf("stripeWidth %d, %d bytes", stripeWidth, requiredBytes), func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				controller := newControllerWithObjects(t, expandableVolume("vol-huge", "ms-01-01", 3<<30, stripeWidth))
+
+				_, err := controller.ControllerExpandVolume(ctx, expandRequest("vol-huge", requiredBytes))
+				if status.Code(err) != codes.OutOfRange {
+					t.Fatalf("expected OutOfRange, got: %v", err)
+				}
+				volumeCR, err := controller.k8sClient.GetVolume(ctx, "vol-huge")
+				if err != nil {
+					t.Fatalf("GetVolume: %v", err)
+				}
+				if volumeCR.Spec.Capacity.Value() != 3<<30 {
+					t.Fatalf("msvol capacity = %d, want it unchanged at %d", volumeCR.Spec.Capacity.Value(), int64(3<<30))
+				}
+			})
 		}
 	}
 }

@@ -414,6 +414,12 @@ func (d *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	stripeWidth := max(volumeCR.Spec.StripeWidth, 1)
 	alignedPartitionSize := k8s.AlignToMiB((requiredBytes + int64(stripeWidth) - 1) / int64(stripeWidth))
 	alignedCapacityBytes := alignedPartitionSize * int64(stripeWidth)
+	// A size near the int64 limit overflows to a negative one, which the check
+	// below would take for a size the volume already has.
+	if alignedCapacityBytes < 0 {
+		csilog.LogErrorS(ctx, nil, "Invalid CapacityRange: required_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, alignedCapacityBytes)
+		return nil, status.Errorf(codes.OutOfRange, "Invalid CapacityRange: required_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, alignedCapacityBytes)
+	}
 
 	// Every answer is the size asked for, not the size the volume grew to: the
 	// external resizer writes the answer to the PV, and a later request at or
