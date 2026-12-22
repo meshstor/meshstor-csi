@@ -1089,6 +1089,69 @@ func TestControllerExpandVolume_RequestInsideTheStepIsAnsweredWithItself(t *test
 	}
 }
 
+// The external provisioner deletes a volume that is answered smaller than the
+// claim and creates it again, forever. A size that does not divide evenly by
+// stripeWidth is therefore rounded up.
+func TestCreateVolume_AnswersAtLeastTheRequestedSize(t *testing.T) {
+	t.Parallel()
+	const mebibyte = int64(1) << 20
+	testCases := []struct {
+		name          string
+		stripeWidth   int
+		requiredBytes int64
+		wantBytes     int64
+	}{
+		{name: "even", stripeWidth: 1, requiredBytes: 1024 * mebibyte, wantBytes: 1024 * mebibyte},
+		{name: "odd byte count", stripeWidth: 1, requiredBytes: 1024*mebibyte + 1, wantBytes: 1025 * mebibyte},
+		{name: "striped, even", stripeWidth: 2, requiredBytes: 1024 * mebibyte, wantBytes: 1024 * mebibyte},
+		{name: "striped, odd byte count", stripeWidth: 2, requiredBytes: 1024*mebibyte + 1, wantBytes: 1026 * mebibyte},
+		{name: "three columns, two bytes over", stripeWidth: 3, requiredBytes: 1026*mebibyte + 2, wantBytes: 1029 * mebibyte},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			controller := newControllerWithObjects(t,
+				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ms-01-01"}},
+				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ms-01-03"}},
+				deviceCR("ms-01-01-a", "ms-01-01", "100Gi"),
+				deviceCR("ms-01-01-b", "ms-01-01", "100Gi"),
+				deviceCR("ms-01-01-c", "ms-01-01", "100Gi"),
+				deviceCR("ms-01-03-a", "ms-01-03", "100Gi"),
+				deviceCR("ms-01-03-b", "ms-01-03", "100Gi"),
+				deviceCR("ms-01-03-c", "ms-01-03", "100Gi"),
+			)
+
+			resp, err := controller.CreateVolume(ctx, &csi.CreateVolumeRequest{
+				Name: "vol-size",
+				VolumeCapabilities: []*csi.VolumeCapability{{
+					AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+					AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"}},
+				}},
+				CapacityRange: &csi.CapacityRange{RequiredBytes: testCase.requiredBytes},
+				Parameters: map[string]string{
+					k8s.ReplicaCountContextKey: "2",
+					k8s.StripeWidthContextKey:  strconv.Itoa(testCase.stripeWidth),
+					k8s.SectorSizeContextKey:   "512",
+				},
+			})
+			if err != nil {
+				t.Fatalf("CreateVolume: %v", err)
+			}
+			if resp.GetVolume().GetCapacityBytes() != testCase.wantBytes {
+				t.Fatalf("CapacityBytes = %d, want %d", resp.GetVolume().GetCapacityBytes(), testCase.wantBytes)
+			}
+			volumeCR, err := controller.k8sClient.GetVolume(ctx, "vol-size")
+			if err != nil {
+				t.Fatalf("GetVolume: %v", err)
+			}
+			if volumeCR.Spec.Capacity.Value() != testCase.wantBytes {
+				t.Fatalf("msvol capacity = %d, want %d", volumeCR.Spec.Capacity.Value(), testCase.wantBytes)
+			}
+		})
+	}
+}
+
 // Same boundary on the create path: a 2Gi stripeWidth=2 volume needs 1Gi free
 // per drive. With 768Mi free, create must fail closed (the old half-check at
 // 512Mi would wrongly admit it).
