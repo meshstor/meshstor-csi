@@ -1189,6 +1189,8 @@ func TestCreateVolume_RequiresFullPerPartitionSize(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	controller := newControllerWithObjects(t,
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ms-01-01"}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ms-01-03"}},
 		deviceCR("ms-01-01-a", "ms-01-01", "768Mi"),
 		deviceCR("ms-01-01-b", "ms-01-01", "768Mi"),
 		deviceCR("ms-01-03-a", "ms-01-03", "768Mi"),
