@@ -13,20 +13,28 @@
 #
 # Expansion at stripeWidth>1 is PER-COLUMN: every YY slot (YY=1, YY=2) on every
 # node must independently reach the new per-partition size (capacityBytes /
-# stripeWidth), via grow-in-place or mdadm --replace. The per-column-expand
-# rewrite drives each slot from a direct per-YY-slot classification rather than
-# aggregate counts, so a multi-column layout is the configuration that actually
-# exercises it. This test validates, while a workload writes continuously:
+# stripeWidth), via grow-in-place or mdadm --replace; md grows the array only
+# once the smallest of the four members has. This test validates, while a
+# workload writes continuously:
 #
 # 1. RAID10 geometry at creation: level=raid10, raid_disks=4, near_copies=2,
 #    4/4 active devices, 4 partitions on distinct drives.
 # 2. In-place expansion (1Gi -> 2Gi): both columns grow with I/O continuity.
-# 3. Blocker volume: 1Gi volume on all nodes consumes free space.
-# 4. Blocked expansion (2Gi -> 3Gi): preflight gated on per-partition headroom.
+# 3. Blocker volumes: take the free space directly behind each partition.
+# 4. Blocked expansion (2Gi -> 3Gi): each partition moves to a new, bigger one
+#    of the same column on its own node through mdadm --replace.
 # 5. Idempotency (3Gi -> 3Gi): re-patching to same size is a no-op.
 # 6. Expansion with disruption (3Gi -> 4Gi + CSI restart).
-# 7. Per-column at-target: after the final expand, all 4 MD members have
-#    reached the per-partition target size (proves every slot expanded).
+#
+# After every expansion all 4 MD members must have reached the per-partition
+# size, each in the mirror column its partition UUID names, and each column on
+# a drive of its own.
+#
+# Where a blocker volume lands is the driver's choice, so scenario 3 measures
+# the space behind each partition (block_grow_in_place in lib.sh) and scenario
+# 4 asserts the replacement for every partition it could block. A partition
+# the drive layout does not let it block is logged as a SKIP with the numbers;
+# the resize is still checked, without a claim about that partition's path.
 #
 # Capacity note: the per-partition size is capacityBytes / stripeWidth, so a
 # 4Gi volume uses ~2Gi per member across 4 members. The owner and one remote
@@ -53,28 +61,20 @@ TEST_NAME="2c2d-expand"
 SC_NAME="mesh-tcp-2c2d-expand-e2e"
 wl_name="expand2"
 pvc="e2e-pvc-${wl_name}"
-
-# Per-partition target for stripeWidth=2 is capacity/2. Member sizes that reach
-# at least this fraction of the target are treated as expanded. 90% is below the
-# new per-partition target yet above the previous step's per-partition size, so
-# it cleanly distinguishes "grew to the new target" from "still at the old size"
-# (e.g. 4Gi -> 2Gi/member; 90% = 1.8Gi > the prior 3Gi step's 1.5Gi/member).
-MEMBER_AT_TARGET_PCT=90
+# One blocker volume takes 1Gi behind both of a node's partitions.
+# shellcheck disable=SC2034 # block_grow_in_place reads it
+BLOCKER_STRIPE_WIDTH=2
+# shellcheck disable=SC2034 # block_grow_in_place reads it
+BLOCKER_SIZE="2Gi"
 
 # A grown filesystem must exceed this share of the new size. Every step here
 # adds 1Gi, so the previous size is at most 75% of the new one and an
 # ungrown filesystem cannot pass.
 FS_MIN_PCT=90
 
-BLOCKER_SC_NAME="mesh-tcp-blocker-e2e"
-blocker_wl_name="blocker"
-blocker_pvc="e2e-pvc-${blocker_wl_name}"
-
 # ---------- cleanup on exit ----------
 cleanup_expand() {
-	delete_workload "${blocker_wl_name}" 2>/dev/null || true
-	delete_pvc "${blocker_pvc}" 2>/dev/null || true
-	delete_storageclass "${BLOCKER_SC_NAME}" 2>/dev/null || true
+	delete_blockers 2>/dev/null || true
 	delete_workload "${wl_name}" 2>/dev/null || true
 	delete_pvc "${pvc}" 2>/dev/null || true
 	delete_storageclass "${SC_NAME}" 2>/dev/null || true
@@ -155,6 +155,7 @@ verify_md_members_at_target() {
 #            $4 = pre-expand restart count, $5 = pre-expand write count
 verify_expand() {
 	local label="$1" expected_size="$2" pre_uid="$3" pre_restarts="$4" pre_writes="$5"
+	local owner md node
 
 	log "--- Verifying expand: ${label} ---"
 	ok=true
@@ -204,6 +205,20 @@ verify_expand() {
 	else
 		fail "${TEST_NAME}: ${label}"
 	fi
+
+	# The PVC reports the new size once md and XFS have grown; the replaced
+	# partitions leave the CR after that.
+	wait_node_aligned_copies "${vol_name}" 2 300 \
+		|| die "${TEST_NAME}: ${label}: volume did not settle on two copies (partitions: $(snapshot_msvol_partitions "${vol_name}" | tr '\n' ';'))"
+	owner=$(get_workload_node "${wl_name}")
+	md=$(find_md_on_node "${owner}" "${vol_name}")
+	[ -n "${md}" ] || die "${TEST_NAME}: ${label}: no MD array with derived uuid on ${owner}"
+	verify_md_members_at_target "${label}: all 4 members at the per-partition size" \
+		"${owner}" "${md}" "$((expected_bytes / 2))" 4
+	for node in $(get_msvol_partition_nodes "${vol_name}" | tr ' ' '\n' | sort -u); do
+		assert_msvol_columns_match_uuid "${TEST_NAME}: ${label}" "${vol_name}" "${node}" || true
+	done
+	assert_one_column_per_drive "${TEST_NAME}: ${label}" "${vol_name}" || true
 }
 
 # ==========================================================================
@@ -294,40 +309,30 @@ write_checksum_data "${initial_pod}" "pre-expand" 1
 log "Expanding 1Gi -> 2Gi (in-place, both columns)"
 resize_pvc "${pvc}" "2Gi"
 
-# ControllerExpandVolume currently forbids expansion at stripeWidth>1
-# (internal/csidriver/csi_controller.go). The external-resizer retries that
-# rejection silently, so the PVC capacity would never advance and verify_expand
-# would hang until its timeout. Detect the rejection and SKIP while the
-# limitation stands; once it is lifted this probe sees the expand progress and
-# the test continues through all phases.
-if [ "$(expand_outcome "${pvc}" "${vol_name}" "2Gi" 120)" = "forbidden" ]; then
-	skip "stripeWidth>=2 expand not supported by ControllerExpandVolume"
-fi
-
 verify_expand "1Gi->2Gi" "2Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
 
 # Refresh state for next phase.
 initial_writes=$(get_write_count "${wl_name}")
 
 # ==========================================================================
-#  Phase 3: Create blocker volume to consume free space
+#  Phase 3: Take the free space behind each partition
 # ==========================================================================
 
-node_count=$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')
-log "Creating blocker volume on all ${node_count} nodes"
-
-create_storageclass "${BLOCKER_SC_NAME}" "${node_count}" "1"
-create_workload "${blocker_wl_name}" "${BLOCKER_SC_NAME}" "1Gi"
-wait_workload_ready "${blocker_wl_name}"
-
-blocker_vol=$(get_pv_from_pvc "${blocker_pvc}")
-[ -z "${blocker_vol}" ] && die "Blocker PVC has no PV"
-wait_msvol_phase "${blocker_vol}" "Synced" 300 \
-	|| die "Blocker volume did not reach Synced phase"
-pass "${TEST_NAME}: blocker volume created"
+# One "<node>=<partition UUID>" word per partition that can no longer grow in
+# place. The 1Gi step grows each partition by half of it.
+grow_bytes=$(($(parse_human_size "1Gi") / 2))
+target_bytes=$(($(parse_human_size "3Gi") / 2))
+blocked_partitions=""
+for partition in $(snapshot_msvol_partitions "${vol_name}" | tr ' ' '='); do
+	if block_grow_in_place "${TEST_NAME}: 2Gi->3Gi through a new partition for ${partition}" \
+		"${partition%%=*}" "${vol_name}" "${partition#*=}" "${grow_bytes}" "${target_bytes}"; then
+		blocked_partitions="${blocked_partitions} ${partition}"
+	fi
+done
+log "Partitions that cannot grow in place:${blocked_partitions:- none}"
 
 # ==========================================================================
-#  Phase 4: Blocked expansion 2Gi -> 3Gi
+#  Phase 4: Blocked expansion 2Gi -> 3Gi (mdadm replacement path)
 # ==========================================================================
 
 # The 2Gi->3Gi ControllerExpandVolume preflight (CheckCapacity) requires the
@@ -350,18 +355,43 @@ resize_pvc "${pvc}" "3Gi"
 
 verify_expand "2Gi->3Gi" "3Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
 
-# Clean up blocker. Wait for the blocker's MeshStorVolume CR to be fully gone
-# before proceeding: DeleteVolume + reconciler teardown of the blocker's local
-# partition (and the MSND free-space refresh that follows) is asynchronous and
-# can take ~2min. Phase 6's 3Gi->4Gi expand needs sector-matched drives on the
-# owner node with per-partition free space, and the owner node also hosts a
-# blocker partition; racing ahead before that space is reclaimed makes the
+# A blocked partition had no room to grow, so the resize can only have finished
+# with that node holding another partition of the same column and the old one
+# deleted.
+if [ -n "${blocked_partitions}" ]; then
+	log "--- Verifying the blocked partitions were replaced ---"
+	ok=true
+	for partition in ${blocked_partitions}; do
+		partition_node="${partition%%=*}"
+		old_uuid="${partition#*=}"
+		column=$(partition_uuid_seq "${old_uuid}")
+		new_uuid=$(partition_uuid_for_column "${vol_name}" "${partition_node}" "${column}") || new_uuid=""
+		check "column ${column} on ${partition_node} moved to a new partition" "${new_uuid}" \
+			'[ -n "${new_uuid}" ] && [ "${new_uuid}" != "${old_uuid}" ]'
+		if partition_exists_on_node "${partition_node}" "${old_uuid}"; then
+			log "  FAIL: old partition ${old_uuid} still on ${partition_node}"
+			ok=false
+		else
+			log "  OK: old partition ${old_uuid} removed from ${partition_node}"
+		fi
+	done
+	if [ "${ok}" = true ]; then
+		pass "${TEST_NAME}: 2Gi->3Gi: blocked partitions replaced through new ones"
+	else
+		fail "${TEST_NAME}: 2Gi->3Gi: blocked partitions replaced through new ones"
+	fi
+fi
+
+# Clean up the blockers. Their MeshStorVolume CRs must be fully gone before
+# proceeding: DeleteVolume + reconciler teardown of a blocker's local partition
+# (and the MSND free-space refresh that follows) is asynchronous and can take
+# ~2min. Phase 6's 3Gi->4Gi expand needs sector-matched drives on the owner
+# node with per-partition free space, and the owner node also hosts blocker
+# partitions; racing ahead before that space is reclaimed makes the
 # ControllerExpandVolume capacity preflight fail with FailedPrecondition, which
 # surfaces only as a misleading "PVC capacity did not reach 4Gi" timeout.
-delete_workload "${blocker_wl_name}"
-delete_pvc "${blocker_pvc}"
-wait_msvol_deleted "${blocker_vol}" 300 \
-	|| die "blocker volume ${blocker_vol} did not delete; its partition would strand owner-node free space and block the 3Gi->4Gi expand"
+delete_blockers \
+	|| die "a blocker volume did not delete; its partition would strand owner-node free space and block the 3Gi->4Gi expand"
 
 # wait_msvol_deleted only confirms the CR is gone; the partition teardown and the
 # owner node's MeshStorNodeDevice free-space refresh lag behind it. Gate Phase 6
@@ -409,25 +439,6 @@ restart_csi_node_on "${node}"
 wait_csi_ready
 
 verify_expand "3Gi->4Gi+restart" "4Gi" "${initial_uid}" "${initial_restarts}" "${initial_writes}"
-
-# ==========================================================================
-#  Phase 7: Per-column at-target verification
-# ==========================================================================
-
-# Prove every column expanded: at stripeWidth=2 / replicaCount=2 the array
-# has 4 members, and each must independently reach the per-partition target
-# (4Gi/2 = 2Gi). A loose per-member threshold could pass at the prior 3Gi step's
-# 1.5Gi/member, so require >=90% of the new 2Gi target (1.8Gi).
-node=$(get_workload_node "${wl_name}")
-md_name=$(find_md_on_node "${node}" "${vol_name}")
-if [ -z "${md_name}" ]; then
-	fail "${TEST_NAME}: no MD array with derived uuid on ${node} for per-column check"
-else
-	per_part_target=$(($(parse_human_size "4Gi") / 2))
-	min_member=$((per_part_target * MEMBER_AT_TARGET_PCT / 100))
-	verify_md_members_at_target "all 4 members at per-partition target" \
-		"${node}" "${md_name}" "${min_member}" 4
-fi
 
 log "All expand phases completed"
 

@@ -2651,6 +2651,39 @@ EOF
 	return 0
 }
 
+# assert_one_column_per_drive asserts that on every node holding partitions of
+# <vol> each one sits on a drive of its own: a drive holding two columns takes
+# both with it when it fails. Call it once the volume has settled, with no
+# replaced partition left beside its successor. Emits pass/fail.
+# shellcheck disable=SC2016 # the script expands in the csi-plugin container
+assert_one_column_per_drive() {
+	local test_name="$1" vol_name="$2" snap node uuids drives count distinct layout="" bad=""
+	snap=$(snapshot_msvol_partitions "${vol_name}")
+	for node in $(echo "${snap}" | awk 'NF == 2 { print $1 }' | sort -u); do
+		uuids=$(echo "${snap}" | awk -v node="${node}" '$1 == node && NF == 2 { print $2 }' | paste -sd' ' -)
+		# shellcheck disable=SC2086 # one argument per partition
+		drives=$(exec_on_csi_pod "${node}" sh -c '
+			for uuid in "$@"; do
+				dev=$(readlink -f "/dev/disk/by-partuuid/${uuid}") || exit 1
+				sys=$(readlink -f "/sys/class/block/${dev##*/}") || exit 1
+				[ -e "${sys}/partition" ] || exit 1
+				sys="${sys%/*}"
+				echo "${sys##*/}"
+			done
+		' _ ${uuids} 2>/dev/null | sort) || drives=""
+		count=$(echo "${uuids}" | wc -w)
+		distinct=$(echo "${drives}" | sort -u | grep -c . || true)
+		layout="${layout} ${node}=$(echo "${drives}" | paste -sd, -)"
+		[ "${distinct}" = "${count}" ] || bad="${bad} ${node}(${count} partitions, ${distinct} drives)"
+	done
+	if [ -z "${layout}" ] || [ -n "${bad}" ]; then
+		fail "${test_name}: not one column per drive:${bad:- no partitions found} [${layout# }]"
+		return 1
+	fi
+	pass "${test_name}: every column on a drive of its own [${layout# }]"
+	return 0
+}
+
 # find_volume_md_on_node echoes the MD/MS device basename (e.g. md0 or ms0) that
 # backs <vol> on <node>, by matching the derived MD UUID against each array's
 # sysfs uuid. Echoes empty (rc 0) if the array is not assembled on that node.
@@ -3089,61 +3122,6 @@ wait_pvc_capacity() {
 	return 1
 }
 
-# expand_outcome classifies how the controller handled an expand. Call it AFTER
-# resize_pvc to tell the "stripeWidth>1 expand is prohibited" case apart from an
-# in-progress expand, so a multi-column expand test can SKIP (and run again
-# automatically once the limitation is lifted) instead of hanging until
-# wait_pvc_capacity's long timeout.
-#
-# ControllerExpandVolume currently rejects any volume with stripeWidth>1 with
-# InvalidArgument "Volume expansion is only supported for StripeWidth=1"
-# (internal/csidriver/csi_controller.go). The external-resizer retries that error
-# silently, so the PVC status capacity never advances; the rejection surfaces only
-# in the controller log (scoped here to this volume's pvc= field). Echoes one of:
-#   supported - PVC status capacity reached the target (expand accepted)
-#   forbidden - the controller logged the StripeWidth expansion restriction for it
-#   timeout   - neither happened within the window (caller should fall through to
-#               the normal verify path, which has its own longer timeout)
-# Args: $1 = pvc, $2 = volume (msvol/PV name == CSI volumeID), $3 = target size,
-#       $4 = timeout seconds (default 120).
-expand_outcome() {
-	local pvc="$1" volume="$2" target_size="$3" timeout="${4:-120}"
-	local target_bytes
-	target_bytes=$(parse_human_size "${target_size}")
-
-	local controller_pods
-	controller_pods=$(kubectl get pods -n "${CSI_NAMESPACE}" -l "${CSI_CONTROLLER_SELECTOR}" \
-		-o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || controller_pods=""
-
-	local elapsed=0 cap_raw cap_bytes pod
-	while :; do
-		cap_raw=$(kubectl get pvc -n "${TEST_NAMESPACE}" "${pvc}" \
-			-o jsonpath='{.status.capacity.storage}' 2>/dev/null) || cap_raw=""
-		if [ -n "${cap_raw}" ]; then
-			cap_bytes=$(parse_human_size "${cap_raw}")
-			if [ "${cap_bytes:-0}" -ge "${target_bytes}" ]; then
-				echo "supported"
-				return 0
-			fi
-		fi
-
-		for pod in ${controller_pods}; do
-			if kubectl logs -n "${CSI_NAMESPACE}" "${pod}" -c csi-plugin 2>/dev/null \
-				| grep -F "expansion is only supported for StripeWidth" \
-				| grep -qF "${volume}"; then
-				echo "forbidden"
-				return 0
-			fi
-		done
-
-		[ "${elapsed}" -ge "${timeout}" ] && break
-		sleep 5
-		elapsed=$((elapsed + 5))
-	done
-	echo "timeout"
-	return 0
-}
-
 # get_pod_fs_size returns the filesystem size in bytes for a mount path inside the workload pod.
 get_pod_fs_size() {
 	local name="$1" mount_path="$2"
@@ -3174,6 +3152,10 @@ get_write_count() {
 # several can be needed.
 BLOCKER_SC_NAME="${BLOCKER_SC_NAME:-mesh-tcp-blocker-e2e}"
 BLOCKER_SIZE="${BLOCKER_SIZE:-1Gi}"
+# With 2 or more, each blocker takes an equal part of BLOCKER_SIZE on that many
+# drives: a node fills one drive before it uses the next, so single-drive
+# blockers can fill a striped volume's first drive before one reaches another.
+BLOCKER_STRIPE_WIDTH="${BLOCKER_STRIPE_WIDTH:-1}"
 MAX_BLOCKERS="${MAX_BLOCKERS:-8}"
 _BLOCKER_COUNT=0
 _BLOCKER_VOLUMES=""
@@ -3186,20 +3168,36 @@ FREE_SPACE_SLACK_BYTES=$((1024 * 1024))
 # <uuid> of <volume> on <node>. <behind> is the free space directly behind the
 # partition, up to the next partition on its drive or the drive's end: growing
 # in place by more than that is impossible. <biggest> is the biggest free
-# region on any of the node's drives the volume can use (those of its sector
-# size, or all of them when it has none set): a new partition up to that size
-# still fits. Both are read from sysfs (start and size are in 512-byte units
-# whatever the logical block size) and can read FREE_SPACE_SLACK_BYTES too high.
+# region on any of the node's drives the volume can use for the partition's
+# column (those of its sector size, or all of them when it has none set, less
+# the drives holding another column of the volume): a new partition up to that
+# size still fits. Both are read from sysfs (start and size are in 512-byte
+# units whatever the logical block size) and can read FREE_SPACE_SLACK_BYTES
+# too high.
 # shellcheck disable=SC2016 # the script expands in the csi-plugin container
 partition_free_space() {
-	local node="$1" vol_name="$2" uuid="$3" sector drives
+	local node="$1" vol_name="$2" uuid="$3" sector drives column others
 	sector=$(get_msvol_field "${vol_name}" '{.spec.sectorSize}')
 	drives=$(kubectl get msnd -o jsonpath='{range .items[*]}{.spec.node}{" "}{.spec.sectorSize}{" "}{.spec.device}{"\n"}{end}' 2>/dev/null \
 		| awk -v node="${node}" -v want="${sector:-0}" '$1 == node && (want == 0 || $2 == want) { print $3 }' \
 		| paste -sd' ' -)
+	column=$(partition_uuid_seq "${uuid}")
+	others=$(snapshot_msvol_partitions "${vol_name}" | while read -r other_node other_uuid; do
+		if [ "${other_node}" = "${node}" ] && [ -n "${other_uuid}" ] && [ "$(partition_uuid_seq "${other_uuid}")" != "${column}" ]; then
+			echo "${other_uuid}"
+		fi
+	done | paste -sd' ' -)
 	# shellcheck disable=SC2086 # one argument per drive
 	exec_on_csi_pod "${node}" sh -c '
-		uuid="$1"; shift
+		uuid="$1"; others="$2"; shift 2
+		taken=""
+		for other in ${others}; do
+			dev=$(readlink -f "/dev/disk/by-partuuid/${other}") || continue
+			sys=$(readlink -f "/sys/class/block/${dev##*/}") || continue
+			[ -e "${sys}/partition" ] || continue
+			sys="${sys%/*}"
+			taken="${taken} ${sys##*/} "
+		done
 		dev=$(readlink -f "/dev/disk/by-partuuid/${uuid}") || exit 1
 		sys=$(readlink -f "/sys/class/block/${dev##*/}") || exit 1
 		[ -e "${sys}/partition" ] || exit 1
@@ -3213,6 +3211,7 @@ partition_free_space() {
 		behind=$((behind - end))
 		biggest=0
 		for drive in "$@"; do
+			case "${taken}" in *" ${drive} "*) continue ;; esac
 			cursor=2048
 			for row in $(for start in "/sys/block/${drive}"/*/start; do
 				[ -e "${start}" ] || continue
@@ -3226,7 +3225,7 @@ partition_free_space() {
 			if [ "${total}" -gt "${cursor}" ] && [ $((total - cursor)) -gt "${biggest}" ]; then biggest=$((total - cursor)); fi
 		done
 		echo "$((behind * 512)) $((biggest * 512))"
-	' _ "${uuid}" ${drives} 2>/dev/null
+	' _ "${uuid}" "${others}" ${drives} 2>/dev/null
 }
 
 # block_grow_in_place arranges for partition <uuid> of <volume> on <node> to
@@ -3238,7 +3237,7 @@ partition_free_space() {
 block_grow_in_place() {
 	local label="$1" node="$2" vol_name="$3" uuid="$4" grow_bytes="$5" new_bytes="$6"
 	local blocker_bytes free behind biggest name added=0
-	blocker_bytes=$(parse_human_size "${BLOCKER_SIZE}")
+	blocker_bytes=$(($(parse_human_size "${BLOCKER_SIZE}") / BLOCKER_STRIPE_WIDTH))
 	while :; do
 		free=$(partition_free_space "${node}" "${vol_name}" "${uuid}") || free=""
 		[ -n "${free}" ] || die "${label}: cannot read the free space around ${uuid} on ${node}"
@@ -3255,8 +3254,8 @@ block_grow_in_place() {
 			log "  SKIP: ${label}: biggest free region on ${node} is ${biggest} bytes, too small for a ${BLOCKER_SIZE} blocker volume"
 			return 1
 		fi
-		if [ "${_BLOCKER_COUNT}" -eq 0 ]; then
-			create_storageclass "${BLOCKER_SC_NAME}" 1 1
+		if ! kubectl get storageclass "${BLOCKER_SC_NAME}" >/dev/null 2>&1; then
+			create_storageclass "${BLOCKER_SC_NAME}" 1 "${BLOCKER_STRIPE_WIDTH}"
 		fi
 		_BLOCKER_COUNT=$((_BLOCKER_COUNT + 1))
 		added=$((added + 1))
