@@ -42,6 +42,7 @@ import (
 //     unhealthy).
 //  5. Remote partition whose controller does not answer; else the one
 //     placement ranks last: TCP before RDMA, then the slowest network path.
+//     None while a node to choose from is not measured yet.
 //
 // With a spare named, only a member holding a slot in an allowed column is
 // ranked, since the spare takes that slot: an idle spare, a member md has
@@ -155,6 +156,8 @@ func FindFaultyOrSlowestPartition(
 	// process start, so it only shows that the controller answers.
 	var slowestPartition *blkid.DeviceInfo
 	var slowestNode nodeinfo.NodeInfo
+	candidateNodeIDs := make(map[string]bool)
+	unmeasuredNodeID := ""
 	for _, device := range devices {
 		if spareName != "" && spareName == device.Name {
 			continue
@@ -183,6 +186,10 @@ func FindFaultyOrSlowestPartition(
 
 		nodeID := nvmeof.ParseRemoteNodeIDFromNQN(device.NVMEoFQualifiedName)
 		node := nodes[nodeID]
+		candidateNodeIDs[nodeID] = true
+		if node.NetworkLatency == 0 && node.CanHostNewPartitions() {
+			unmeasuredNodeID = nodeID
+		}
 		if node.NetworkLatency <= 0 { // unknown, or its connects fail
 			node.NetworkLatency = math.MaxInt64
 		}
@@ -194,6 +201,14 @@ func FindFaultyOrSlowestPartition(
 			d := device
 			slowestPartition, slowestNode = &d, node
 		}
+	}
+
+	// A reachable node is measured within one or two reconcile passes, also when its
+	// connects fail, so this wait ends. The volume keeps all its partitions meanwhile.
+	if unmeasuredNodeID != "" && len(candidateNodeIDs) > 1 {
+		csilog.LogInfoS(ctx, "not choosing the slowest partition yet: a node's network latency is not known", "node", unmeasuredNodeID)
+
+		return nil, nil //nolint:nilnil // no candidate this pass
 	}
 
 	return slowestPartition, nil

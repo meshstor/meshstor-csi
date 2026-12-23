@@ -196,6 +196,78 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 			wantName: "nvme0n1p1",
 		},
 		{
+			name: "waits_while_a_node_is_not_measured_yet",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, IsTCPReachable: true, NetworkLatency: 2 * time.Millisecond},
+				"other-node":  {Ready: true, IsTCPReachable: true},
+			},
+			wantNil: true,
+		},
+		{
+			name: "waits_while_a_node_listed_first_is_not_measured_yet",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, IsTCPReachable: true},
+				"other-node":  {Ready: true, IsTCPReachable: true, NetworkLatency: 2 * time.Millisecond},
+			},
+			wantNil: true,
+		},
+		{
+			name: "waits_while_an_rdma_node_is_not_measured_yet",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, IsTCPReachable: true, NetworkLatency: 2 * time.Millisecond},
+				"other-node":  {Ready: true, IsRDMAReachable: true},
+			},
+			wantNil: true,
+		},
+		{
+			name: "single_node_needs_no_measurement",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, IsTCPReachable: true},
+			},
+			wantName: "nvme0n1p1",
+		},
+		{
+			name: "silent_partition_selected_without_waiting",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, IsTCPReachable: true},
+				"other-node":  {Ready: true, IsTCPReachable: true},
+			},
+			latencyErrs: map[string]error{"nvme1n1p1": errors.New("nvme timeout")}, //nolint:err113
+			wantName:    "nvme1n1p1",
+		},
+		{
+			name: "draining_node_selected_without_waiting",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, IsTCPReachable: true},
+				"other-node":  {Ready: true, IsTCPReachable: true, Unschedulable: true},
+			},
+			wantName: "nvme1n1p1",
+		},
+		{
 			name: "latency_error_treated_as_slowest",
 			devices: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
