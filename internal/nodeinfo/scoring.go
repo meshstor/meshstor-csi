@@ -103,10 +103,10 @@ func ScoreNodes(
 	}
 
 	// One limit for all nodes, not a comparison of two, keeps the order
-	// consistent. An unknown latency is 0 or negative, so such a node counts as near.
+	// consistent.
 	farLatency := fastestLatency + farLatencyMargin
 
-	// Sort: RDMA first, then near before far, then most available drives
+	// Sort: RDMA first, then the best network path, then most available drives
 	slices.SortFunc(scores, func(a, b NodeScore) int {
 		// 1. Prefer nodes with RDMA
 		if a.HasRDMA != b.HasRDMA {
@@ -117,13 +117,10 @@ func ScoreNodes(
 			return 1
 		}
 
-		// 2. Prefer near nodes
-		if (a.Latency > farLatency) != (b.Latency > farLatency) {
-			if b.Latency > farLatency {
-				return -1
-			}
-
-			return 1
+		// 2. Prefer near nodes, then far ones, then those whose connects fail
+		rankOrder := latencyRank(a.Latency, farLatency) - latencyRank(b.Latency, farLatency)
+		if rankOrder != 0 {
+			return rankOrder
 		}
 
 		// 3. Prefer nodes with more available drives (more headroom)
@@ -147,16 +144,36 @@ func ScoreNodes(
 	})
 
 	farNodes := make([]string, 0)
+	failingNodes := make([]string, 0)
 	for _, score := range scores {
 		if score.Latency > farLatency {
 			farNodes = append(farNodes, score.NodeID+"="+score.Latency.String())
+		}
+		if score.Latency < 0 {
+			failingNodes = append(failingNodes, score.NodeID)
 		}
 	}
 	if len(farNodes) > 0 {
 		csilog.LogInfoS(ctx, "nodes with a slower network path rank behind near nodes of the same transport", "farNodes", farNodes, "fastestLatency", fastestLatency)
 	}
+	if len(failingNodes) > 0 {
+		csilog.LogWarningS(ctx, "nodes whose TCP connects on the storage network fail rank last of the same transport", "failingNodes", failingNodes)
+	}
 
 	return scores
+}
+
+// latencyRank is 0 for a near node, 1 for a far one and 2 for one whose
+// connects fail. A node that is not measured yet, latency 0, counts as near.
+func latencyRank(latency time.Duration, farLatency time.Duration) int {
+	switch {
+	case latency < 0:
+		return 2 //nolint:mnd // the rank after near and far
+	case latency > farLatency:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // RankedNodeIDs returns the node IDs from scored nodes in preference order.

@@ -322,14 +322,34 @@ func TestScoreNodesRanksByNetworkLatency(t *testing.T) {
 			want: []string{"node-d", "node-c", "node-b"},
 		},
 		{
-			name:        "failing_is_near_and_not_the_fastest",
+			name:        "failing_is_behind_far_and_not_the_fastest",
 			stripeWidth: 1,
 			nodes: map[string]nodeinfo.NodeInfo{
-				"node-b": node(1600*time.Microsecond, 4),
+				"node-b": node(1600*time.Microsecond, 1),
 				"node-c": node(600*time.Microsecond, 1),
-				"node-d": node(-1, 2),
+				"node-d": node(-1, 4),
+				"node-e": node(0, 2),
+			},
+			want: []string{"node-e", "node-c", "node-b", "node-d"},
+		},
+		{
+			name:        "failing_rdma_is_before_tcp",
+			stripeWidth: 2,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(100*time.Microsecond, 4),
+				"node-c": rdmaNode(-1, 3),
+				"node-d": rdmaNode(1200*time.Microsecond, 2),
 			},
 			want: []string{"node-d", "node-c", "node-b"},
+		},
+		{
+			name:        "all_failing",
+			stripeWidth: 1,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(-1, 1),
+				"node-c": node(-1, 2),
+			},
+			want: []string{"node-c", "node-b"},
 		},
 		{
 			name:        "all_unknown",

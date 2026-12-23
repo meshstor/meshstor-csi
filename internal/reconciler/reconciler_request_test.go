@@ -729,7 +729,7 @@ func TestSelectAndRequestPartitions_WaitsForTheLatency(t *testing.T) {
 		wantNodes []string
 	}{
 		{name: "one of two nodes is not measured", scores: []nodeinfo.NodeScore{unmeasuredD, measuredC}, deficit: 1},
-		{name: "a node whose connects fail does not hold it", scores: []nodeinfo.NodeScore{failingD, measuredC}, deficit: 1, wantNodes: []string{testNodeD}},
+		{name: "a node whose connects fail does not hold it", scores: []nodeinfo.NodeScore{measuredC, failingD}, deficit: 1, wantNodes: []string{testNodeC}},
 		{name: "a single node is no choice", scores: []nodeinfo.NodeScore{unmeasuredD}, deficit: 1, wantNodes: []string{testNodeD}},
 		{name: "every node is needed", scores: []nodeinfo.NodeScore{unmeasuredD, measuredC}, deficit: 2, wantNodes: []string{testNodeD, testNodeC}},
 		{name: "a node that holds a partition does not hold it", scores: []nodeinfo.NodeScore{unmeasuredHolder, measuredC, failingD}, deficit: 1, wantNodes: []string{testNodeC}},
