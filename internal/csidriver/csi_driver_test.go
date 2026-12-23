@@ -1122,6 +1122,8 @@ func TestControllerExpandVolume_RefusesSizeThatOverflows(t *testing.T) {
 // The external provisioner deletes a volume that is answered smaller than the
 // claim and creates it again, forever. A size that does not divide evenly by
 // stripeWidth is therefore rounded up.
+//
+//nolint:funlen // table-driven test with many cases
 func TestCreateVolume_AnswersAtLeastTheRequestedSize(t *testing.T) {
 	t.Parallel()
 	const mebibyte = int64(1) << 20
@@ -1136,6 +1138,15 @@ func TestCreateVolume_AnswersAtLeastTheRequestedSize(t *testing.T) {
 		{name: "striped, even", stripeWidth: 2, requiredBytes: 1024 * mebibyte, wantBytes: 1024 * mebibyte},
 		{name: "striped, odd byte count", stripeWidth: 2, requiredBytes: 1024*mebibyte + 1, wantBytes: 1026 * mebibyte},
 		{name: "three columns, two bytes over", stripeWidth: 3, requiredBytes: 1026*mebibyte + 2, wantBytes: 1029 * mebibyte},
+		// A request below 512 MiB, the smallest volume, is rounded up to it:
+		// mkfs.xfs refuses a device below 300 MiB, and the pod would never
+		// start. 512 MiB in three columns is 171 MiB each, 513 MiB in all.
+		{name: "one byte", stripeWidth: 1, requiredBytes: 1, wantBytes: 512 * mebibyte},
+		{name: "below the smallest volume", stripeWidth: 1, requiredBytes: 100 * mebibyte, wantBytes: 512 * mebibyte},
+		{name: "the smallest volume", stripeWidth: 1, requiredBytes: 512 * mebibyte, wantBytes: 512 * mebibyte},
+		{name: "one byte above the smallest volume", stripeWidth: 1, requiredBytes: 512*mebibyte + 1, wantBytes: 513 * mebibyte},
+		{name: "striped, below the smallest volume", stripeWidth: 2, requiredBytes: 100 * mebibyte, wantBytes: 512 * mebibyte},
+		{name: "three columns, below the smallest volume", stripeWidth: 3, requiredBytes: 100 * mebibyte, wantBytes: 513 * mebibyte},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1177,6 +1188,54 @@ func TestCreateVolume_AnswersAtLeastTheRequestedSize(t *testing.T) {
 			}
 			if volumeCR.Spec.Capacity.Value() != testCase.wantBytes {
 				t.Fatalf("msvol capacity = %d, want %d", volumeCR.Spec.Capacity.Value(), testCase.wantBytes)
+			}
+		})
+	}
+}
+
+// Rounding a request up to the smallest volume, 512 MiB, must not hide a bad
+// request: a limit below 512 MiB is refused, a size of zero or less is still
+// refused, and no volume CR is created.
+func TestCreateVolume_RefusesRangeWithoutTheSmallestVolume(t *testing.T) {
+	t.Parallel()
+	const mebibyte = int64(1) << 20
+	testCases := []struct {
+		name          string
+		requiredBytes int64
+		limitBytes    int64
+	}{
+		{name: "limit below the smallest volume", requiredBytes: 100 * mebibyte, limitBytes: 200 * mebibyte},
+		{name: "zero size", requiredBytes: 0, limitBytes: 0},
+		{name: "negative size", requiredBytes: -1, limitBytes: 0},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			controller := newControllerWithObjects(t,
+				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ms-01-01"}},
+				deviceCR("ms-01-01-a", "ms-01-01", "100Gi"),
+			)
+
+			_, err := controller.CreateVolume(ctx, &csi.CreateVolumeRequest{
+				Name: "vol-range",
+				VolumeCapabilities: []*csi.VolumeCapability{{
+					AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+					AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "xfs"}},
+				}},
+				CapacityRange: &csi.CapacityRange{RequiredBytes: testCase.requiredBytes, LimitBytes: testCase.limitBytes},
+				Parameters: map[string]string{
+					k8s.ReplicaCountContextKey: "1",
+					k8s.StripeWidthContextKey:  "1",
+					k8s.SectorSizeContextKey:   "512",
+				},
+			})
+			if status.Code(err) != codes.OutOfRange {
+				t.Fatalf("CreateVolume: got %v, want OutOfRange", err)
+			}
+			_, err = controller.k8sClient.GetVolume(ctx, "vol-range")
+			if status.Code(err) != codes.NotFound {
+				t.Fatalf("GetVolume: got %v, want NotFound", err)
 			}
 		})
 	}

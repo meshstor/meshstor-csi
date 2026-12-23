@@ -138,13 +138,16 @@ func (d *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, status.Error(codes.InvalidArgument, "CapacityRange cannot be empty")
 	}
 
-	// Align per-partition size up to 1 MiB, then derive total capacity.
-	// When stripeWidth > 1 the volume is striped across multiple drives,
-	// so each partition holds requiredBytes/stripeWidth (aligned to MiB).
-	// The division rounds up: the volume is never smaller than requiredBytes.
+	// The size of the volume: the request, or MinimalVolumeSize when the
+	// request is smaller, divided over the stripeWidth columns. The partition
+	// of a column is rounded up to a whole MiB, so the volume is never
+	// smaller than either. Example: 100 MiB at stripeWidth 3 becomes 512 MiB,
+	// then 3 partitions of 171 MiB, 513 MiB in all.
+	// The check below still sees the request itself: a size of zero or less
+	// is refused, and so is a limit below the rounded size.
 	requiredBytes := capacityRange.GetRequiredBytes()
 	limitBytes := capacityRange.GetLimitBytes()
-	alignedPartitionSize := k8s.AlignToMiB((requiredBytes + int64(stripeWidth) - 1) / int64(stripeWidth))
+	alignedPartitionSize := k8s.AlignToMiB((max(requiredBytes, MinimalVolumeSize) + int64(stripeWidth) - 1) / int64(stripeWidth))
 	alignedCapacityBytes := alignedPartitionSize * int64(stripeWidth)
 	if requiredBytes <= 0 || limitBytes < 0 || alignedCapacityBytes < 0 || (limitBytes > 0 && alignedCapacityBytes > limitBytes) {
 		csilog.LogErrorS(ctx, nil, "Invalid CapacityRange: required_bytes (%d), limit_bytes (%d), aligned_capacity_bytes (%d)", requiredBytes, limitBytes, alignedCapacityBytes)

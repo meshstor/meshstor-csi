@@ -39,7 +39,13 @@ import (
 
 const (
 	// DriverName to be registered.
-	DriverName        = "io.meshstor.csi.mesh"
+	DriverName = "io.meshstor.csi.mesh"
+	// MinimalVolumeSize is the smallest volume: CreateVolume rounds a smaller
+	// request up to it. mkfs.xfs refuses a device below 300 MiB, and the md
+	// array that it formats is smaller than the volume: md takes 1 MiB or
+	// more of every column for its own metadata. 512 MiB is a round size
+	// with room for that. NodeGetInfo uses it too: it logs only the drives
+	// with room for the smallest volume.
 	MinimalVolumeSize = 512 * 1024 * 1024 // 512 MiB
 	// roleNode is the role of the driver that runs on every node.
 	roleNode = "node"
