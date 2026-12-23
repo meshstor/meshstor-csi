@@ -103,9 +103,10 @@ func TestReprobeSelectedDevices_UnreadableNodeListReprobesNothing(t *testing.T) 
 }
 
 // The retry of a create the kill cut arrives as soon as the socket is bound,
-// so the reprobe has to be over by then.
+// so the reprobe has to be over by then. So has the measurement of the nodes:
+// the first NodeStageVolume may place a partition.
 //
-//nolint:paralleltest // gomonkey patches process-global state
+//nolint:funlen,paralleltest // one start, step by step; gomonkey patches process-global state
 func TestRun_NodeReprobesSelectedDrivesBeforeItListens(t *testing.T) {
 	socketPath := filepath.Join(t.TempDir(), "csi.sock")
 	reprobedNodes := make(chan string, 1)
@@ -116,6 +117,16 @@ func TestRun_NodeReprobesSelectedDrivesBeforeItListens(t *testing.T) {
 		_, statErr := os.Stat(socketPath)
 		listeningAtReprobe <- statErr == nil
 		reprobedNodes <- nodeID
+	})
+	measuredNodes := make(chan map[string]nodeinfo.NodeInfo, 1)
+	listeningAtMeasurement := make(chan bool, 1)
+	patches.ApplyFunc(nodeinfo.ListNodes, func(_ context.Context, _ *k8s.Client, _ string) (map[string]nodeinfo.NodeInfo, error) {
+		return map[string]nodeinfo.NodeInfo{"node-b": {NodeID: "node-b", Ready: true}}, nil
+	})
+	patches.ApplyFunc(nodeinfo.WaitForNetworkLatency, func(_ context.Context, nodes map[string]nodeinfo.NodeInfo) {
+		_, statErr := os.Stat(socketPath)
+		listeningAtMeasurement <- statErr == nil
+		measuredNodes <- nodes
 	})
 	defer patches.Reset()
 
@@ -135,6 +146,18 @@ func TestRun_NodeReprobesSelectedDrivesBeforeItListens(t *testing.T) {
 		t.Fatalf("Run returned before any reprobe: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Error("Run did not reprobe the selected drives within 5 s of its start")
+	}
+
+	select {
+	case nodes := <-measuredNodes:
+		if _, found := nodes["node-b"]; !found {
+			t.Errorf("the latency was measured for %v, want node-b", nodes)
+		}
+		if <-listeningAtMeasurement {
+			t.Error("the socket was already bound when the nodes were measured")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("Run did not measure the nodes within 5 s of the reprobe")
 	}
 
 	deadline := time.Now().Add(5 * time.Second)

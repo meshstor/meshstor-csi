@@ -31,6 +31,11 @@ const (
 	// firstConnectsInterval is the time between the first connects to a node.
 	firstConnectsInterval = time.Second
 
+	// latencyWaitTimeout leaves the first connects time to end. A driver start
+	// waits no longer, whatever holds them up.
+	latencyWaitTimeout  = 10 * time.Second
+	latencyPollInterval = 200 * time.Millisecond
+
 	// maxRoundTrips is about 5 minutes of reconcile passes.
 	maxRoundTrips = 30
 
@@ -139,4 +144,24 @@ func GetNetworkLatency(nodeID string) time.Duration {
 	sortedRoundTrips := slices.Sorted(slices.Values(roundTrips[nodeID]))
 
 	return sortedRoundTrips[len(sortedRoundTrips)/2]
+}
+
+// WaitForNetworkLatency measures the nodes and waits until the latency of each
+// is known. A node that cannot be measured is not waited for.
+func WaitForNetworkLatency(ctx context.Context, nodes map[string]NodeInfo) {
+	MeasureNetworkLatency(ctx, nodes)
+
+	startTime := time.Now()
+	for ctx.Err() == nil && time.Since(startTime) < latencyWaitTimeout {
+		isKnown := true
+		for nodeID, node := range nodes {
+			if isLatencyMeasured(node) && GetNetworkLatency(nodeID) == 0 {
+				isKnown = false
+			}
+		}
+		if isKnown {
+			return
+		}
+		time.Sleep(latencyPollInterval)
+	}
 }

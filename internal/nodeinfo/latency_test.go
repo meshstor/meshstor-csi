@@ -265,3 +265,60 @@ func TestNetworkLatencyWindow(t *testing.T) {
 		require.Equal(t, time.Duration(-1), GetNetworkLatency("node-b"), "a node that never answers is known to fail after five connects")
 	})
 }
+
+//nolint:paralleltest // patches a package function
+func TestWaitForNetworkLatency(t *testing.T) {
+	reachable := NodeInfo{Ready: true, IsTCPReachable: true}
+	tests := []struct {
+		name        string
+		nodes       map[string]NodeInfo
+		connectTime time.Duration
+		connectErr  error
+		wantLatency time.Duration // of node-b
+		wantWait    time.Duration // at least
+	}{
+		{name: "waits for the first connects", nodes: map[string]NodeInfo{"node-b": reachable}, connectTime: time.Millisecond, wantLatency: time.Millisecond, wantWait: 4 * time.Second},
+		{name: "a node whose connects fail ends the wait", nodes: map[string]NodeInfo{"node-b": reachable}, connectErr: errNoAnswer, wantLatency: -1, wantWait: 4 * time.Second},
+		{name: "gives up on connects that do not end", nodes: map[string]NodeInfo{"node-b": reachable}, connectTime: time.Hour, wantWait: 10 * time.Second},
+		{name: "no node to measure", nodes: map[string]NodeInfo{"node-a": {Ready: true, IsLocal: true, IsTCPReachable: true}, "node-b": {IsTCPReachable: true}}},
+		{name: "no nodes read"},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Cleanup(forgetRoundTrips)
+			synctest.Test(t, func(t *testing.T) {
+				patches := gomonkey.ApplyFunc(measureRoundTrip, func(context.Context, string) (time.Duration, error) {
+					time.Sleep(testCase.connectTime)
+
+					return testCase.connectTime, testCase.connectErr
+				})
+				defer patches.Reset()
+
+				startTime := time.Now()
+				WaitForNetworkLatency(context.Background(), testCase.nodes)
+				waited := time.Since(startTime)
+				require.GreaterOrEqual(t, waited, testCase.wantWait)
+				require.LessOrEqual(t, waited, testCase.wantWait+500*time.Millisecond)
+				require.Equal(t, testCase.wantLatency, GetNetworkLatency("node-b"))
+				time.Sleep(2 * time.Hour) // lets the last connects end
+			})
+		})
+	}
+}
+
+//nolint:paralleltest // patches a package function
+func TestWaitForNetworkLatencyEndsWithItsContext(t *testing.T) {
+	t.Cleanup(forgetRoundTrips)
+	synctest.Test(t, func(t *testing.T) {
+		patches := gomonkey.ApplyFunc(measureRoundTrip, func(context.Context, string) (time.Duration, error) { return time.Millisecond, nil })
+		defer patches.Reset()
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		startTime := time.Now()
+		WaitForNetworkLatency(ctx, map[string]NodeInfo{"node-b": {Ready: true, IsTCPReachable: true}})
+		require.Less(t, time.Since(startTime), 2*time.Second)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+	})
+}

@@ -43,8 +43,9 @@ const (
 	// roleNode is the role of the driver that runs on every node.
 	roleNode = "node"
 
-	// startReprobeTimeout bounds the reprobe of the selected drives at node
-	// start, well inside the time the liveness probe gives a start.
+	// startReprobeTimeout bounds the reprobe of the selected drives and the
+	// measurement of the nodes at node start, well inside the time the
+	// liveness probe gives a start.
 	startReprobeTimeout = 30 * time.Second
 )
 
@@ -137,6 +138,13 @@ func (d *Driver) Run() error {
 	if d.role == roleNode {
 		ctx, cancel := context.WithTimeout(devicecache.NewContext(context.Background()), startReprobeTimeout)
 		reprobeSelectedDevices(ctx, d.k8sClient, d.nodeID)
+
+		// The first NodeStageVolume may place a partition, and it stays there.
+		nodes, listErr := nodeinfo.ListNodes(ctx, d.k8sClient, d.nodeID)
+		if listErr != nil {
+			csilog.LogWarningS(ctx, "network latency not measured at start: failed to get nodes info", "error", listErr)
+		}
+		nodeinfo.WaitForNetworkLatency(ctx, nodes)
 		cancel()
 	}
 
