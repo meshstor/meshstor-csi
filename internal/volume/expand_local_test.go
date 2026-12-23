@@ -1250,3 +1250,36 @@ func TestExpandLocalPartitions_IgnoresQuarantined(t *testing.T) { //nolint:paral
 		t.Fatalf("grown = %v, want [u3 u4]: the quarantined u1 is never grown", grown)
 	}
 }
+
+// TestFinishExpansion_KeepsTheFilesystemWhenTheGrowFails pins the order that
+// protects writes to the added space: XFS must not use it before a grow has
+// succeeded. The stub returns the refusal that a repeated call gets while the
+// added space syncs. The first call can have failed with the md array at its new
+// size and no record of the added space in the bitmap, so both must stop XFS.
+func TestFinishExpansion_KeepsTheFilesystemWhenTheGrowFails(t *testing.T) { //nolint:paralleltest // gomonkey
+	growXFSCalls := 0
+	patches := gomonkey.NewPatches()
+	patches.ApplyFunc(FindMDDeviceByVolumeID,
+		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+			return &blkid.DeviceInfo{Name: "md0"}, nil
+		})
+	patches.ApplyFunc(mdraid.Grow,
+		func(_ context.Context, _ string) error {
+			return mdraid.ErrGrowResyncInProgress
+		})
+	patches.ApplyFunc(goparted.GrowXFS,
+		func(_ context.Context, _ string) error {
+			growXFSCalls++
+
+			return nil
+		})
+	t.Cleanup(patches.Reset)
+
+	err := FinishExpansion(context.Background(), "pvc-grow-fails", "/mnt/pvc-grow-fails")
+	if !errors.Is(err, mdraid.ErrGrowResyncInProgress) {
+		t.Fatalf("error %v, want %v", err, mdraid.ErrGrowResyncInProgress)
+	}
+	if growXFSCalls != 0 {
+		t.Fatalf("GrowXFS called %d times after a failed grow, want 0", growXFSCalls)
+	}
+}

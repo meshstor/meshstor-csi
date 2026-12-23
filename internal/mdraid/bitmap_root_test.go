@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -650,5 +651,144 @@ func TestRootFailDetachedMembers_LeavesAHealthyArrayAlone(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A resize adds space that md has yet to sync. Every column's second member
+// drops before the sync reaches that space and misses a write there; the md
+// array restarts without it. md forgets at the stop which added chunks still
+// needed the sync, so the re-add copies the write only because mdadm --grow
+// has set the added chunks in the bitmap on disk. The test looks for them right
+// after the grow, and for the write after the re-add.
+//
+//nolint:funlen,gocognit,paralleltest // one real-md sequence, a check per step; manipulates global md state
+func TestRootGrow_ReAddCopiesWhatWasWrittenToTheAddedSpace(t *testing.T) {
+	requireRoot(t)
+	const before, added = "BEFORE", "ADDED"
+	tests := []struct {
+		name            string
+		levelArgs       []string
+		partitionSizeMB int
+		memberSizeMB    int64   // what the md array uses of each partition before the grow
+		offsets         []int64 // in the md array, all in the added space: one block in each column
+		memberOffset    int64   // where every member holds its column's block
+	}{
+		{
+			name:            "raid1",
+			levelArgs:       []string{"--level=1"},
+			partitionSizeMB: 256,
+			memberSizeMB:    100,
+			offsets:         []int64{200 << 20},
+			memberOffset:    200 << 20,
+		},
+		{
+			// 64 KiB raid chunks: array 100 MiB lands on slots 0,1, the next 64 KiB
+			// on slots 2,3, both at member 50 MiB.
+			name:            "raid10",
+			levelArgs:       []string{"--level=10", "--layout=n2", "--chunk=64"},
+			partitionSizeMB: 64,
+			memberSizeMB:    30,
+			offsets:         []int64{100 << 20, 100<<20 + 64<<10},
+			memberOffset:    50 << 20,
+		},
+	}
+	for _, subsystem := range rootSubsystems() {
+		for _, test := range tests {
+			t.Run(fmt.Sprintf("%s/%s", subsystem, test.name), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+				defer cancel()
+
+				var members, firstMembers, secondMembers []string
+				for range test.offsets {
+					first, second := claimPartition(t, test.partitionSizeMB), claimPartition(t, test.partitionSizeMB)
+					members = append(members, first, second)
+					firstMembers = append(firstMembers, first)
+					secondMembers = append(secondMembers, second)
+				}
+				mdDeviceName := testdevice.MDDeviceName(t, subsystem)
+				mdDevicePath := "/dev/" + mdDeviceName
+				// Smaller than the partitions, so that the grow has space to add, and
+				// 8 MiB bitmap chunks, so that several lie in that space.
+				args := slices.Concat([]string{"--subsys=" + subsystem, "--create", mdDevicePath, "--run"}, test.levelArgs, []string{
+					"--raid-devices=" + strconv.Itoa(len(members)), "--size=" + strconv.FormatInt(test.memberSizeMB<<10, 10), "--metadata=1.2", "--homehost=any",
+					"--assume-clean", "--bitmap=internal", "--bitmap-chunk=8M", "--consistency-policy=bitmap",
+					"--uuid=" + testdevice.MDDeviceUUID(mdDeviceName, "77777256:dead0000:00000000:00000001"),
+				}, members)
+				output, err := exec.CommandContext(ctx, "mdadm", args...).CombinedOutput() //nolint:gosec // test devices
+				if err != nil {
+					t.Fatalf("create: %v: %s", err, output)
+				}
+				t.Cleanup(func() { stopSubsysArray(mdDeviceName) })
+				requireBitmapExport(t, members[0])
+				resyncCopies(t, mdDeviceName)
+
+				// The sync that the grow starts waits at the old end, in sectors.
+				oldEnd := test.memberSizeMB * int64(len(test.offsets)) << 11
+				err = os.WriteFile(mdraid.MDAttributePath(mdDeviceName, "sync_max"), []byte(strconv.FormatInt(oldEnd, 10)), 0o600) //nolint:gosec // existing sysfs attribute, mode ignored
+				if err != nil {
+					t.Fatalf("hold the sync at sector %d: %v", oldEnd, err)
+				}
+				// md frees the bitmap counters of an md array nobody writes to. After
+				// that a write to the added space sets its chunk even if the grow set
+				// none, and is never lost. A write right before the grow keeps the counters.
+				writeBlock(t, mdDevicePath, 0, "BUSY")
+				err = mdraid.Grow(ctx, mdDeviceName)
+				if err != nil {
+					t.Fatalf("grow: %v", err)
+				}
+				// The re-add does not tell whose chunks it copied: AddMember also merges
+				// those of the returning member.
+				for _, member := range members {
+					export, err := mdraid.ExamineBitmapExport(ctx, mdDeviceName, member, true)
+					if err != nil {
+						t.Fatalf("read the bitmap of %s after the grow: %v", member, err)
+					}
+					chunkSectors := int64(export.ChunkBytes >> 9) //nolint:gosec // a power of two far below the limit
+					// The first chunk that begins at or past the old end, to the last one.
+					addedChunks := fmt.Sprintf("%d-%d", (oldEnd+chunkSectors-1)/chunkSectors, export.ChunkCount-1)
+					covered, err := mdraid.ChunksCovered(export.DirtyChunks, addedChunks)
+					if err != nil || !covered {
+						t.Errorf("%s has the chunks %q set after the grow (error %v), want all of %s", member, export.DirtyChunks, err, addedChunks)
+					}
+				}
+				for _, offset := range test.offsets {
+					writeBlock(t, mdDevicePath, offset, before)
+				}
+				for _, member := range secondMembers {
+					// Failed only: md refuses to remove a member while the sync is held.
+					err = mdraid.FailMember(ctx, mdDeviceName, filepath.Base(member))
+					if err != nil {
+						t.Fatalf("fail %s: %v", member, err)
+					}
+				}
+				for _, offset := range test.offsets {
+					writeBlock(t, mdDevicePath, offset, added)
+				}
+				stopSubsysArray(mdDeviceName)
+
+				err = mdraid.Assemble(ctx, mdDeviceName, firstMembers, false)
+				if err != nil {
+					t.Fatalf("assemble without the second members: %v", err)
+				}
+				for _, member := range secondMembers {
+					got := copyAt(t, member, test.memberOffset)
+					if got != before {
+						t.Fatalf("%s holds %q before the re-add, want %s: it must have missed the last write", member, got, before)
+					}
+					err = mdraid.AddMember(ctx, mdDeviceName, member, true, -1)
+					if err != nil {
+						t.Fatalf("re-add %s: %v", member, err)
+					}
+					waitMemberInSync(t, mdDeviceName, member)
+					waitSyncIdle(t, mdDeviceName) // a re-add during a rebuild is refused
+				}
+				for _, member := range secondMembers {
+					got := copyAt(t, member, test.memberOffset)
+					if got != added {
+						t.Errorf("%s holds %q in the added space after the re-add, want %s", member, got, added)
+					}
+				}
+			})
+		}
 	}
 }
