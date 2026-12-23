@@ -5,6 +5,7 @@ package csidriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -87,6 +88,7 @@ func NewDriver(endpoint string, nodeID string, role string, authenticationSecret
 		stopCh:               make(chan struct{}),
 		workerDone:           make(chan struct{}),
 		authenticationSecret: authenticationSecret,
+		grpcServer:           grpc.NewServer(grpc.UnaryInterceptor(addCacheAndLogging)),
 	}
 
 	go driver.runWorker()
@@ -178,15 +180,17 @@ func (d *Driver) Run() error {
 		}
 	}
 
-	d.grpcServer = grpc.NewServer(
-		grpc.UnaryInterceptor(addCacheAndLogging),
-	)
 	csi.RegisterIdentityServer(d.grpcServer, d)
 	csi.RegisterControllerServer(d.grpcServer, &d.controller)
 	csi.RegisterNodeServer(d.grpcServer, &d.node)
 	klog.InfoS("Listening for connection", "role", d.role, "address", listener.Addr().String())
 
-	return d.grpcServer.Serve(listener)
+	err = d.grpcServer.Serve(listener)
+	if errors.Is(err, grpc.ErrServerStopped) {
+		return nil
+	}
+
+	return err
 }
 
 // zeroingStopTimeout bounds how long Stop waits for zeroing workers to stop:

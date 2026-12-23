@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"k8s.io/apimachinery/pkg/types"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
@@ -130,7 +131,8 @@ func TestRun_NodeReprobesSelectedDrivesBeforeItListens(t *testing.T) {
 	})
 	defer patches.Reset()
 
-	driver := &Driver{endpoint: "unix://" + socketPath, nodeID: reprobeNodeID, role: roleNode, k8sClient: &k8s.Client{}}
+	driver := NewDriver("unix://"+socketPath, reprobeNodeID, roleNode, types.NamespacedName{})
+	driver.k8sClient = &k8s.Client{}
 	runErr := make(chan error, 1)
 	go func() { runErr <- driver.Run() }()
 
@@ -168,13 +170,47 @@ func TestRun_NodeReprobesSelectedDrivesBeforeItListens(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	// Serve registers the listener after the socket file appears; a stop
-	// before that would leave Run serving.
-	time.Sleep(100 * time.Millisecond)
 	driver.Stop()
 	select {
 	case <-runErr:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after Stop")
+	}
+}
+
+// A stop signal can arrive while the node start still measures the nodes. The
+// driver must not serve after it: nothing would stop it again.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestRun_StopDuringTheStartEndsIt(t *testing.T) {
+	measuring := make(chan struct{})
+	stopped := make(chan struct{})
+	patches := gomonkey.ApplyFunc(nvmeof.EnsureRequiredModulesLoaded, func() error { return nil })
+	patches.ApplyFunc(reprobeSelectedDevices, func(_ context.Context, _ *k8s.Client, _ string) {})
+	patches.ApplyFunc(nodeinfo.ListNodes, func(_ context.Context, _ *k8s.Client, _ string) (map[string]nodeinfo.NodeInfo, error) {
+		return map[string]nodeinfo.NodeInfo{}, nil
+	})
+	patches.ApplyFunc(nodeinfo.WaitForNetworkLatency, func(_ context.Context, _ map[string]nodeinfo.NodeInfo) {
+		close(measuring)
+		<-stopped
+	})
+	defer patches.Reset()
+
+	driver := NewDriver("unix://"+filepath.Join(t.TempDir(), "csi.sock"), reprobeNodeID, roleNode, types.NamespacedName{})
+	driver.k8sClient = &k8s.Client{}
+	runErr := make(chan error, 1)
+	go func() { runErr <- driver.Run() }()
+
+	<-measuring
+	driver.Stop()
+	close(stopped)
+
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("Run() err = %v, want none after a stop", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run still serves 5 s after the stop")
 	}
 }
