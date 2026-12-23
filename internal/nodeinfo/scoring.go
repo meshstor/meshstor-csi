@@ -12,10 +12,13 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/meshstor/meshstor-csi/internal/k8s"
-	"github.com/meshstor/meshstor-csi/internal/network"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
+
+// farLatencyMargin is how much slower than the fastest candidate a node must be
+// to rank behind it. Equal nodes on one LAN already differ by about 150 us.
+const farLatencyMargin = 500 * time.Microsecond
 
 // NodeScore holds a node's suitability score for volume partition placement.
 type NodeScore struct {
@@ -31,7 +34,7 @@ type NodeScore struct {
 // them sorted by preference (best first). Nodes that do not meet the minimum
 // requirements (enough drives with enough capacity) are filtered out.
 //
-//nolint:funlen // it is just long, not complex
+//nolint:funlen,gocognit // it is just long, not complex
 func ScoreNodes(
 	ctx context.Context,
 	nodes map[string]NodeInfo,
@@ -41,6 +44,7 @@ func ScoreNodes(
 	sectorSize uint16,
 ) []NodeScore {
 	scores := make([]NodeScore, 0, len(nodes))
+	fastestLatency := time.Duration(0)
 	for nodeID, node := range nodes {
 		if nodeID == localNodeID {
 			continue
@@ -90,13 +94,19 @@ func ScoreNodes(
 			continue
 		}
 
-		// Estimate latency based on transport
-		score.Latency = estimateLatency(node)
+		score.Latency = node.NetworkLatency
+		if score.Latency > 0 && (fastestLatency == 0 || score.Latency < fastestLatency) {
+			fastestLatency = score.Latency
+		}
 
 		scores = append(scores, score)
 	}
 
-	// Sort: RDMA first, then lowest latency, then most available drives
+	// One limit for all nodes, not a comparison of two, keeps the order
+	// consistent. An unknown latency is 0 or negative, so such a node counts as near.
+	farLatency := fastestLatency + farLatencyMargin
+
+	// Sort: RDMA first, then near before far, then most available drives
 	slices.SortFunc(scores, func(a, b NodeScore) int {
 		// 1. Prefer nodes with RDMA
 		if a.HasRDMA != b.HasRDMA {
@@ -107,9 +117,9 @@ func ScoreNodes(
 			return 1
 		}
 
-		// 2. Prefer lower latency
-		if a.Latency != b.Latency {
-			if a.Latency < b.Latency {
+		// 2. Prefer near nodes
+		if (a.Latency > farLatency) != (b.Latency > farLatency) {
+			if b.Latency > farLatency {
 				return -1
 			}
 
@@ -135,6 +145,16 @@ func ScoreNodes(
 
 		return 0
 	})
+
+	farNodes := make([]string, 0)
+	for _, score := range scores {
+		if score.Latency > farLatency {
+			farNodes = append(farNodes, score.NodeID+"="+score.Latency.String())
+		}
+	}
+	if len(farNodes) > 0 {
+		csilog.LogInfoS(ctx, "nodes with a slower network path rank behind near nodes of the same transport", "farNodes", farNodes, "fastestLatency", fastestLatency)
+	}
 
 	return scores
 }
@@ -296,22 +316,4 @@ func CheckCapacity(ctx context.Context, k8sClient *k8s.Client, replicaCount int,
 	}
 
 	return nil
-}
-
-// estimateLatency returns estimated latency for a node based on its transport.
-// RDMA nodes get a lower estimated latency than TCP-only nodes.
-// When actual latency measurements are available via GetNetworkLatency(),
-// those are preferred.
-func estimateLatency(node NodeInfo) time.Duration {
-	measuredLatency := node.GetNetworkLatency()
-	if measuredLatency > 0 {
-		return time.Duration(measuredLatency * float64(time.Second))
-	}
-
-	// Heuristic: RDMA is typically sub-millisecond, TCP is higher
-	if node.IsRDMAReachable {
-		return network.EstimatedRDMALatency
-	}
-
-	return network.EstimatedTCPLatency
 }

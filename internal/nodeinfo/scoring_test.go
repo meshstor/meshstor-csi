@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -245,6 +246,132 @@ func TestScoreNodes(t *testing.T) {
 			t.Fatalf("expected empty ranked nodes, got: %v", ranked)
 		}
 	})
+}
+
+//nolint:funlen // test function with many cases
+func TestScoreNodesRanksByNetworkLatency(t *testing.T) {
+	t.Parallel()
+
+	node := func(latency time.Duration, driveCount int) nodeinfo.NodeInfo {
+		devices := make([]meshstorv1.MeshStorNodeDevice, driveCount)
+		for i := range devices {
+			devices[i].Status.BiggestUsableFreeSpace = resource.MustParse("10Gi")
+		}
+
+		return nodeinfo.NodeInfo{Ready: true, IsTCPReachable: true, NetworkLatency: latency, PreSelectedDevices: devices}
+	}
+	rdmaNode := func(latency time.Duration, driveCount int) nodeinfo.NodeInfo {
+		rdmaNode := node(latency, driveCount)
+		rdmaNode.IsRDMAReachable = true
+
+		return rdmaNode
+	}
+
+	tests := []struct {
+		name        string
+		stripeWidth int
+		nodes       map[string]nodeinfo.NodeInfo
+		want        []string
+	}{
+		{
+			name:        "near_before_far",
+			stripeWidth: 1,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(500*time.Microsecond, 1),
+				"node-c": node(570*time.Microsecond, 2),
+				"node-d": node(1600*time.Microsecond, 4),
+			},
+			want: []string{"node-c", "node-b", "node-d"},
+		},
+		{
+			name:        "near_before_far_with_two_columns",
+			stripeWidth: 2,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(1600*time.Microsecond, 4),
+				"node-c": node(500*time.Microsecond, 2),
+			},
+			want: []string{"node-c", "node-b"},
+		},
+		{
+			name:        "exactly_the_margin_is_near",
+			stripeWidth: 1,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(500*time.Microsecond, 1),
+				"node-c": node(1000*time.Microsecond, 2),
+			},
+			want: []string{"node-c", "node-b"},
+		},
+		{
+			name:        "one_limit_for_all_nodes",
+			stripeWidth: 1,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(500*time.Microsecond, 1),
+				"node-c": node(900*time.Microsecond, 2),
+				"node-d": node(1300*time.Microsecond, 3),
+			},
+			want: []string{"node-c", "node-b", "node-d"},
+		},
+		{
+			name:        "unknown_is_near_and_not_the_fastest",
+			stripeWidth: 1,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(1600*time.Microsecond, 4),
+				"node-c": node(600*time.Microsecond, 1),
+				"node-d": node(0, 2),
+			},
+			want: []string{"node-d", "node-c", "node-b"},
+		},
+		{
+			name:        "failing_is_near_and_not_the_fastest",
+			stripeWidth: 1,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(1600*time.Microsecond, 4),
+				"node-c": node(600*time.Microsecond, 1),
+				"node-d": node(-1, 2),
+			},
+			want: []string{"node-d", "node-c", "node-b"},
+		},
+		{
+			name:        "all_unknown",
+			stripeWidth: 1,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(0, 1),
+				"node-c": node(0, 2),
+			},
+			want: []string{"node-c", "node-b"},
+		},
+		{
+			name:        "near_rdma_then_far_rdma_then_tcp",
+			stripeWidth: 1,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(100*time.Microsecond, 4),
+				"node-c": rdmaNode(1200*time.Microsecond, 3),
+				"node-d": rdmaNode(100*time.Microsecond, 2),
+			},
+			want: []string{"node-d", "node-c", "node-b"},
+		},
+		{
+			name:        "a_node_without_room_is_not_the_fastest",
+			stripeWidth: 1,
+			nodes: map[string]nodeinfo.NodeInfo{
+				"node-b": node(500*time.Microsecond, 0),
+				"node-c": node(1600*time.Microsecond, 1),
+				"node-d": node(2200*time.Microsecond, 2),
+			},
+			want: []string{"node-c", "node-d"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// The map gives the nodes in a random order, and none may change the ranking.
+			for range 20 {
+				scores := nodeinfo.ScoreNodes(context.Background(), tt.nodes, "node-a", 1<<30, tt.stripeWidth, 0)
+				require.Equal(t, tt.want, nodeinfo.RankedNodeIDs(scores))
+			}
+		})
+	}
 }
 
 func TestRankedNodeIDs(t *testing.T) {

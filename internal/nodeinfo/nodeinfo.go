@@ -413,8 +413,3 @@ func getLocalNodeNetworkAddress(ctx context.Context, node corev1.Node) (string, 
 
 	return localNodeTCPAddresses, localNodeRDMAAddresses, nil
 }
-
-func (n NodeInfo) GetNetworkLatency() float64 {
-	// TODO: implement network latency measurement
-	return 0.0
-}

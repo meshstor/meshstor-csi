@@ -355,7 +355,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	// Score and rank remote nodes: prefer nodes with enough stripeWidth,
-	// enough space, RDMA connectivity, and lowest latency.
+	// enough space, RDMA connectivity, and no slower network path than the others.
 	nodeScores := nodeinfo.ScoreNodes(ctx, nodes, n.nodeID, partitionSize, stripeWidth, volumeCR.Spec.SectorSize)
 	rankedNodeIDs := nodeinfo.RankedNodeIDs(nodeScores)
 	csilog.LogInfoS(ctx, "ranked remote nodes for partition placement", "rankedNodeIDs", rankedNodeIDs)
