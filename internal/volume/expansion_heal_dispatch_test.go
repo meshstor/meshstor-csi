@@ -5,6 +5,7 @@ package volume //nolint:testpackage // tests unexported functions
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -55,17 +56,17 @@ type healRecorder struct {
 	marked       string // the last entry marked StateReplacing
 }
 
-// patchHealProbe stubs the device scan, the latency probe (slowMember answers
-// slowest) and every write ProcessPartitionReplacement can reach.
-func patchHealProbe(t *testing.T, devices []blkid.DeviceInfo, slowMember string) *healRecorder {
+// patchHealProbe stubs the device scan, the latency probe (silentMember does
+// not answer) and every write ProcessPartitionReplacement can reach.
+func patchHealProbe(t *testing.T, devices []blkid.DeviceInfo, silentMember string) *healRecorder {
 	t.Helper()
 	recorder := &healRecorder{}
 	patches := gomonkey.NewPatches()
 	t.Cleanup(patches.Reset)
 	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return devices, nil })
 	patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, deviceName string) (time.Duration, error) {
-		if deviceName == slowMember {
-			return 500 * time.Millisecond, nil
+		if deviceName == silentMember {
+			return 0, errors.New("nvme timeout") //nolint:err113
 		}
 
 		return time.Millisecond, nil
@@ -184,7 +185,7 @@ func TestProcessPartitionReplacement_FailRemoveStartsWhileExpanding(t *testing.T
 // partition is in_sync yet not seen positioned in the column, so
 // initiateExpansionReplacement holds. The heal starters must not run then:
 // fail+remove would see an over-provisioned column and could pick the new
-// at-target partition (here the slower one) as the excess copy.
+// at-target partition (here the one that does not answer) as the excess copy.
 func TestProcessPartitionReplacement_WaitingExpansionPairHoldsHeals(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
 	mdDevice := blkid.DeviceInfo{
 		Name: testMDName, MDAction: "idle", MDState: "active",

@@ -28,12 +28,13 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 	remoteNQN := "nqn.2025-12.io.meshstor:tcp:remote-node:local-node"
 	drainingNQN := "nqn.2025-12.io.meshstor:tcp:draining-node:local-node"
 	unhealthyNQN := "nqn.2025-12.io.meshstor:tcp:unhealthy-node:local-node"
+	otherNQN := "nqn.2025-12.io.meshstor:tcp:other-node:local-node"
 
 	tests := []struct {
 		name             string
 		devices          []blkid.DeviceInfo
 		nodes            map[string]nodeinfo.NodeInfo
-		latencies        map[string]time.Duration
+		slowAnswer       string // the partition whose controller answers slowest
 		latencyErrs      map[string]error
 		volumePartitions []meshstorv1.MeshStorVolumePartition
 		wantName         string
@@ -55,11 +56,10 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: drainingNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
 			},
 			nodes: map[string]nodeinfo.NodeInfo{
-				"remote-node":   {Ready: true},
-				"draining-node": {Ready: true, Unschedulable: true},
+				"remote-node":   {Ready: true, NetworkLatency: 500 * time.Millisecond},
+				"draining-node": {Ready: true, Unschedulable: true, NetworkLatency: time.Millisecond},
 			},
-			latencies: map[string]time.Duration{"nvme0n1p1": 500 * time.Millisecond},
-			wantName:  "nvme1n1p1",
+			wantName: "nvme1n1p1",
 		},
 		{
 			name: "unhealthy_node_prioritized_over_slow",
@@ -68,33 +68,132 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: unhealthyNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
 			},
 			nodes: map[string]nodeinfo.NodeInfo{
-				"remote-node":    {Ready: true},
-				"unhealthy-node": {Ready: false},
+				"remote-node":    {Ready: true, NetworkLatency: 500 * time.Millisecond},
+				"unhealthy-node": {Ready: false, NetworkLatency: time.Millisecond},
 			},
-			latencies: map[string]time.Duration{"nvme0n1p1": 500 * time.Millisecond},
-			wantName:  "nvme1n1p1",
+			wantName: "nvme1n1p1",
 		},
 		{
 			name: "highest_latency_selected",
 			devices: []blkid.DeviceInfo{
 				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
-				{
-					Name:                "nvme1n1p1",
-					Holders:             []string{"md0"},
-					MDState:             "in_sync",
-					NVMEoFQualifiedName: "nqn.2025-12.io.meshstor:tcp:other-node:local-node",
-					PartitionUUID:       "77777702-cccc-44a4-9b2a-07d927c803a7",
-				},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, NetworkLatency: 200 * time.Microsecond},
+				"other-node":  {Ready: true, NetworkLatency: 500 * time.Microsecond},
+			},
+			slowAnswer: "nvme0n1p1", // how long one command took does not count
+			wantName:   "nvme1n1p1",
+		},
+		{
+			name: "highest_latency_selected_when_listed_first",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, NetworkLatency: 500 * time.Microsecond},
+				"other-node":  {Ready: true, NetworkLatency: 200 * time.Microsecond},
+			},
+			slowAnswer: "nvme1n1p1",
+			wantName:   "nvme0n1p1",
+		},
+		{
+			name: "tcp_selected_over_slower_rdma",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, IsRDMAReachable: true, NetworkLatency: 2 * time.Millisecond},
+				"other-node":  {Ready: true, NetworkLatency: 200 * time.Microsecond},
+			},
+			wantName: "nvme1n1p1",
+		},
+		{
+			name: "tcp_selected_over_slower_rdma_when_listed_first",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, NetworkLatency: 200 * time.Microsecond},
+				"other-node":  {Ready: true, IsRDMAReachable: true, NetworkLatency: 2 * time.Millisecond},
+			},
+			wantName: "nvme0n1p1",
+		},
+		{
+			name: "slowest_rdma_selected_among_rdma",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, IsRDMAReachable: true, NetworkLatency: 200 * time.Microsecond},
+				"other-node":  {Ready: true, IsRDMAReachable: true, NetworkLatency: 2 * time.Millisecond},
+			},
+			wantName: "nvme1n1p1",
+		},
+		{
+			name: "unreachable_node_treated_as_slowest",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, NetworkLatency: 2 * time.Millisecond},
+				"other-node":  {Ready: true},
+			},
+			wantName: "nvme1n1p1",
+		},
+		{
+			name: "unreachable_node_treated_as_slowest_when_listed_first",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true},
+				"other-node":  {Ready: true, NetworkLatency: 2 * time.Millisecond},
+			},
+			wantName: "nvme0n1p1",
+		},
+		{
+			name: "first_selected_when_no_node_is_reachable",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
 			},
 			nodes: map[string]nodeinfo.NodeInfo{
 				"remote-node": {Ready: true},
 				"other-node":  {Ready: true},
 			},
-			latencies: map[string]time.Duration{
-				"nvme0n1p1": 100 * time.Millisecond,
-				"nvme1n1p1": 300 * time.Millisecond,
+			wantName: "nvme0n1p1",
+		},
+		{
+			name: "failing_node_treated_as_slowest",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, IsTCPReachable: true, NetworkLatency: 2 * time.Millisecond},
+				"other-node":  {Ready: true, IsTCPReachable: true, NetworkLatency: -1},
 			},
 			wantName: "nvme1n1p1",
+		},
+		{
+			name: "failing_node_treated_as_slowest_when_listed_first",
+			devices: []blkid.DeviceInfo{
+				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
+				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: otherNQN, PartitionUUID: "77777702-cccc-44a4-9b2a-07d927c803a7"},
+			},
+			nodes: map[string]nodeinfo.NodeInfo{
+				"remote-node": {Ready: true, IsTCPReachable: true, NetworkLatency: -1},
+				"other-node":  {Ready: true, IsTCPReachable: true, NetworkLatency: 2 * time.Millisecond},
+			},
+			wantName: "nvme0n1p1",
 		},
 		{
 			name: "latency_error_treated_as_slowest",
@@ -109,10 +208,9 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 				},
 			},
 			nodes: map[string]nodeinfo.NodeInfo{
-				"remote-node": {Ready: true},
-				"other-node":  {Ready: true},
+				"remote-node": {Ready: true, IsRDMAReachable: true, NetworkLatency: time.Millisecond},
+				"other-node":  {Ready: true, NetworkLatency: 100 * time.Millisecond},
 			},
-			latencies:   map[string]time.Duration{"nvme1n1p1": 100 * time.Millisecond},
 			latencyErrs: map[string]error{"nvme0n1p1": errors.New("nvme timeout")}, //nolint:err113
 			wantName:    "nvme0n1p1",
 		},
@@ -154,12 +252,8 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 				},
 			},
 			nodes: map[string]nodeinfo.NodeInfo{
-				"remote-node": {Ready: true},
-				"other-node":  {Ready: true},
-			},
-			latencies: map[string]time.Duration{
-				"nvme0n1p1": 100 * time.Millisecond,
-				"nvme1n1p1": 500 * time.Millisecond,
+				"remote-node": {Ready: true, NetworkLatency: 100 * time.Millisecond},
+				"other-node":  {Ready: true, NetworkLatency: 500 * time.Millisecond},
 			},
 			volumePartitions: []meshstorv1.MeshStorVolumePartition{
 				{NodeID: "remote-node", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateWantReplacement},
@@ -202,12 +296,8 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 				},
 			},
 			nodes: map[string]nodeinfo.NodeInfo{
-				"remote-node": {Ready: true},
-				"other-node":  {Ready: true},
-			},
-			latencies: map[string]time.Duration{
-				"nvme0n1p1": 100 * time.Millisecond,
-				"nvme1n1p1": 300 * time.Millisecond,
+				"remote-node": {Ready: true, NetworkLatency: 100 * time.Millisecond},
+				"other-node":  {Ready: true, NetworkLatency: 300 * time.Millisecond},
 			},
 			volumePartitions: []meshstorv1.MeshStorVolumePartition{
 				{NodeID: "ghost-node", PartitionUUID: "uuid-ghost", State: k8s.StateWantReplacement},
@@ -245,10 +335,7 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 				{Name: "nvme0n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: "", PartitionUUID: "uuid-local"},
 				{Name: "nvme1n1p1", Holders: []string{"md0"}, MDState: "in_sync", NVMEoFQualifiedName: remoteNQN, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7"},
 			},
-			nodes: map[string]nodeinfo.NodeInfo{"remote-node": {Ready: true}},
-			latencies: map[string]time.Duration{
-				"nvme1n1p1": 100 * time.Millisecond,
-			},
+			nodes: map[string]nodeinfo.NodeInfo{"remote-node": {Ready: true, NetworkLatency: 100 * time.Millisecond}},
 			volumePartitions: []meshstorv1.MeshStorVolumePartition{
 				{NodeID: localNodeID, PartitionUUID: "uuid-local", State: k8s.StateWantReplacement},
 				{NodeID: "remote-node", PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", State: k8s.StateSynced},
@@ -274,13 +361,11 @@ func TestFindFaultyOrSlowestPartition(t *testing.T) {
 						return 0, err
 					}
 				}
-				if tt.latencies != nil {
-					if lat, hasLat := tt.latencies[deviceName]; hasLat {
-						return lat, nil
-					}
+				if deviceName == tt.slowAnswer {
+					return 50 * time.Millisecond, nil
 				}
 
-				return 0, nil
+				return time.Millisecond, nil
 			})
 			t.Cleanup(patches.Reset)
 
@@ -453,17 +538,16 @@ func TestFindFaultyOrSlowestPartition_ReplaceRules(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) { //nolint:paralleltest // shares gomonkey patches
 			patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return testCase.devices, nil })
 			t.Cleanup(patches.Reset)
-			patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, deviceName string) (time.Duration, error) {
-				if deviceName == "x1" {
-					return 50 * time.Millisecond, nil
-				}
-
-				return 10 * time.Millisecond, nil
-			})
+			patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, _ string) (time.Duration, error) { return time.Millisecond, nil })
+			nodes := map[string]nodeinfo.NodeInfo{
+				"node-x": {Ready: true, NetworkLatency: 50 * time.Millisecond},
+				"node-y": {Ready: true, NetworkLatency: 10 * time.Millisecond},
+				"node-w": {Ready: true, NetworkLatency: 10 * time.Millisecond},
+			}
 			volumeCR := &meshstorv1.MeshStorVolume{}
 			volumeCR.Status.Partitions = testCase.entries
 
-			got, err := FindFaultyOrSlowestPartition(context.Background(), testNodeA, testCase.mdDevice, nil, volumeCR, testCase.spareName, map[int]bool{1: true})
+			got, err := FindFaultyOrSlowestPartition(context.Background(), testNodeA, testCase.mdDevice, nodes, volumeCR, testCase.spareName, map[int]bool{1: true})
 			if testCase.wantErr {
 				if err == nil {
 					t.Fatalf("FindFaultyOrSlowestPartition() = %v, want an error", got)

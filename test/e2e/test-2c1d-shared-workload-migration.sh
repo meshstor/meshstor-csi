@@ -20,7 +20,7 @@
 #
 # WHICH excess remote gets retired is chosen by FindFaultyOrSlowestPartition
 # in internal/volume/raid_lifecycle.go: PreferredDrainSource (cordoned/
-# unhealthy) wins, then highest NVMe-oF latency. Once the cordons are lifted
+# unhealthy) wins, then the slowest network path. Once the cordons are lifted
 # both surviving holders are equally eligible, so the dropped node is non-
 # deterministic; the relocation tests cover the cordoned-source preference.
 # This test therefore asserts only the count invariant and that a new local

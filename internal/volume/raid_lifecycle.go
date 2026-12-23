@@ -7,8 +7,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
-	"time"
 
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
@@ -40,7 +40,8 @@ import (
 //     PartitionUUID asc.
 //  4. Remote partition on a preferred-drain-source node (cordoned or
 //     unhealthy).
-//  5. Remote partition with the highest measured controller latency.
+//  5. Remote partition whose controller does not answer; else the one
+//     placement ranks last: TCP before RDMA, then the slowest network path.
 //
 // With a spare named, only a member holding a slot in an allowed column is
 // ranked, since the spare takes that slot: an idle spare, a member md has
@@ -150,9 +151,10 @@ func FindFaultyOrSlowestPartition(
 		}
 	}
 
-	// Priority 5: highest latency
+	// Priority 5: slowest network path. The time of one command is mostly
+	// process start, so it only shows that the controller answers.
 	var slowestPartition *blkid.DeviceInfo
-	var maxLatency time.Duration
+	var slowestNode nodeinfo.NodeInfo
 	for _, device := range devices {
 		if spareName != "" && spareName == device.Name {
 			continue
@@ -171,7 +173,7 @@ func FindFaultyOrSlowestPartition(
 			continue
 		}
 
-		latency, err := nvmeof.MeasureControllerLatency(ctx, device.Name)
+		_, err := nvmeof.MeasureControllerLatency(ctx, device.Name)
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to measure latency, treating as slowest", "partition", nvmeof.NicePartitionName(device, localNodeID))
 			d := device
@@ -179,10 +181,18 @@ func FindFaultyOrSlowestPartition(
 			return &d, nil
 		}
 
-		if latency > maxLatency {
-			maxLatency = latency
+		nodeID := nvmeof.ParseRemoteNodeIDFromNQN(device.NVMEoFQualifiedName)
+		node := nodes[nodeID]
+		if node.NetworkLatency <= 0 { // unknown, or its connects fail
+			node.NetworkLatency = math.MaxInt64
+		}
+		isSlower := node.NetworkLatency > slowestNode.NetworkLatency
+		if node.IsRDMAReachable != slowestNode.IsRDMAReachable {
+			isSlower = slowestNode.IsRDMAReachable
+		}
+		if slowestPartition == nil || isSlower {
 			d := device
-			slowestPartition = &d
+			slowestPartition, slowestNode = &d, node
 		}
 	}
 

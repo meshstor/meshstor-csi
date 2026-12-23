@@ -249,10 +249,11 @@ func TestInitiateReplaceMember_NeverPicksAMemberWithoutASlot(t *testing.T) {
 	mdDevice.MDMembers["s1"] = blkid.MDMemberStateIdleSpare
 	volumeCR.Status.Partitions = append(volumeCR.Status.Partitions,
 		meshstorv1.MeshStorVolumePartition{NodeID: "node-s", PartitionUUID: testColumn1SpareBUUID, State: k8s.StateIdleSpare})
-	nodes := map[string]nodeinfo.NodeInfo{"node-s": {Ready: true, Unschedulable: true}}
+	nodes := nodesWithSlowest(testNodeB, testNodeC)
+	nodes["node-s"] = nodeinfo.NodeInfo{Ready: true, Unschedulable: true}
 	recorder := recordReplaceMember(t, deviceByName)
 	patchJoinMedia(t, nil)
-	patchLatency(t, "b1")
+	patchControllersAnswer(t)
 
 	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nodes)
 	if err != nil {
@@ -264,16 +265,17 @@ func TestInitiateReplaceMember_NeverPicksAMemberWithoutASlot(t *testing.T) {
 	}
 }
 
-// patchLatency makes slowName the slowest member for the ranking's latency tier.
-func patchLatency(t *testing.T, slowName string) {
-	t.Helper()
-	patches := gomonkey.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, deviceName string) (time.Duration, error) {
-		if deviceName == slowName {
-			return 50 * time.Millisecond, nil
-		}
+// nodesWithSlowest makes slowNodeID the slowest node for the ranking's latency tier.
+func nodesWithSlowest(slowNodeID, otherNodeID string) map[string]nodeinfo.NodeInfo {
+	return map[string]nodeinfo.NodeInfo{
+		slowNodeID:  {Ready: true, NetworkLatency: 50 * time.Millisecond},
+		otherNodeID: {Ready: true, NetworkLatency: 10 * time.Millisecond},
+	}
+}
 
-		return 10 * time.Millisecond, nil
-	})
+func patchControllersAnswer(t *testing.T) {
+	t.Helper()
+	patches := gomonkey.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, _ string) (time.Duration, error) { return time.Millisecond, nil })
 	t.Cleanup(patches.Reset)
 }
 
@@ -313,9 +315,9 @@ func TestInitiateReplaceMember_NeverPicksAMemberSeatedOutsideTheColumn(t *testin
 	}
 	recorder := recordReplaceMember(t, deviceByName)
 	patchJoinMedia(t, nil)
-	patchLatency(t, "b2")
+	patchControllersAnswer(t)
 
-	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nil)
+	acted, err := initiateReplaceMember(context.Background(), &k8s.Client{}, volumeCR, mdDevice, deviceByName, testNodeA, nodesWithSlowest(testNodeB, testNodeC))
 	if err != nil {
 		t.Fatalf("initiateReplaceMember() err = %v", err)
 	}
@@ -1127,10 +1129,10 @@ func TestInitiateReplaceMember_EvictsTheWrongNameMemberOfADoubledColumn(t *testi
 			}
 			recorder := recordReplaceMember(t, deviceByName)
 			patchJoinMedia(t, nil)
-			// a1 is the slowest, so the latency tier alone would pick it.
+			// a1 does not answer, so the latency tier alone would pick it.
 			patches := gomonkey.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, deviceName string) (time.Duration, error) {
 				if deviceName == "a1" {
-					return 2 * time.Millisecond, nil
+					return 0, errors.New("nvme timeout") //nolint:err113
 				}
 
 				return time.Millisecond, nil

@@ -2346,16 +2346,7 @@ func TestInitiateReplaceMember_PrefersWantReplacementOverLatency(t *testing.T) {
 	patches.ApplyFunc(volumeid.IsMeshstorRemotePartition, func(d blkid.DeviceInfo) bool {
 		return d.NVMEoFQualifiedName != ""
 	})
-	patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, deviceName string) (time.Duration, error) {
-		switch deviceName {
-		case testPartition1n1:
-			return 10 * time.Millisecond, nil
-		case testPartition2n1:
-			return 500 * time.Millisecond, nil
-		}
-
-		return 0, nil
-	})
+	patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, _ string) (time.Duration, error) { return time.Millisecond, nil })
 
 	var capturedOld, capturedNew string
 	patches.ApplyFunc(mdraid.ReplaceMember, func(_ context.Context, _ string, oldMember string, newMember string) error {
@@ -2383,8 +2374,8 @@ func TestInitiateReplaceMember_PrefersWantReplacementOverLatency(t *testing.T) {
 		testPartition3n1: devices[3],
 	}
 	nodes := map[string]nodeinfo.NodeInfo{
-		"node-want":  {Ready: true},
-		"node-slow":  {Ready: true},
+		"node-want":  {Ready: true, NetworkLatency: 10 * time.Millisecond},
+		"node-slow":  {Ready: true, NetworkLatency: 500 * time.Millisecond},
 		"node-spare": {Ready: true},
 	}
 
@@ -2465,16 +2456,7 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 	patches.ApplyFunc(volumeid.IsMeshstorRemotePartition, func(d blkid.DeviceInfo) bool {
 		return d.NVMEoFQualifiedName != ""
 	})
-	patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, deviceName string) (time.Duration, error) {
-		switch deviceName {
-		case testPartition1n1:
-			return 10 * time.Millisecond, nil
-		case testPartition2n1:
-			return 500 * time.Millisecond, nil
-		}
-
-		return 0, nil
-	})
+	patches.ApplyFunc(nvmeof.MeasureControllerLatency, func(_ context.Context, _ string) (time.Duration, error) { return time.Millisecond, nil })
 	patches.ApplyFunc(mdraid.HasExcessMembers, func(_ blkid.DeviceInfo, _ int, _ int) bool {
 		return true
 	})
@@ -2500,8 +2482,8 @@ func TestInitiateFailRemove_PrefersWantReplacementOverLatency(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	nodes := map[string]nodeinfo.NodeInfo{
-		"node-want": {Ready: true},
-		"node-slow": {Ready: true},
+		"node-want": {Ready: true, NetworkLatency: 10 * time.Millisecond},
+		"node-slow": {Ready: true, NetworkLatency: 500 * time.Millisecond},
 	}
 
 	// All three members are column YY=1; at replicaCount=1 that column is
