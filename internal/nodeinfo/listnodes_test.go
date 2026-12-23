@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -200,4 +201,27 @@ func TestListNodes_RelocationReserveFromTheNodeAnnotation(t *testing.T) {
 	localNode, err := nodeinfo.GetLocalNode(context.Background(), cli, "local")
 	require.NoError(t, err)
 	require.Equal(t, uint8(30), localNode.RelocationReservePercent)
+}
+
+//nolint:paralleltest // patches a package function
+func TestListNodes_NetworkLatencyOfRemoteNodes(t *testing.T) {
+	patches := gomonkey.ApplyFunc(nodeinfo.GetNetworkLatency, func(nodeID string) time.Duration {
+		return time.Duration(len(nodeID)) * time.Millisecond
+	})
+	defer patches.Reset()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, meshstorv1.AddToScheme(scheme))
+
+	// Neither node has an address, so nothing is looked up on the test host.
+	cli := k8s.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "local"}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "remote-a"}},
+	).Build())
+
+	result, err := nodeinfo.ListNodes(context.Background(), cli, "local")
+	require.NoError(t, err)
+	require.Equal(t, 8*time.Millisecond, result["remote-a"].NetworkLatency)
+	require.Zero(t, result["local"].NetworkLatency)
 }

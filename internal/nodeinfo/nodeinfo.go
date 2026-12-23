@@ -34,6 +34,10 @@ type NodeInfo struct {
 	RelocationReservePercent uint8
 	PreSelectedDevices       []meshstorv1.MeshStorNodeDevice
 
+	// NetworkLatency is the measured round trip to a remote node; 0 means not
+	// known yet, a negative value that most connects to the node fail.
+	NetworkLatency time.Duration
+
 	// RebuildSpeedLimit is the average speed md may sync each array of the node
 	// at, in bits per second; 0 leaves md's own limit. Set for the local node
 	// only.
@@ -327,6 +331,7 @@ func ListNodes(ctx context.Context, k8sClient *k8s.Client, localNodeID string) (
 			// Remote node: the published CR set IS the node's selected drives
 			// (UpdateDeviceStats prunes CRs to exactly those), matching CheckCapacity.
 			nodeInfo.PreSelectedDevices = devicesByNode[node.GetName()]
+			nodeInfo.NetworkLatency = GetNetworkLatency(node.GetName())
 		}
 
 		// Ready = k8s Ready condition AND driver heartbeat fresh.

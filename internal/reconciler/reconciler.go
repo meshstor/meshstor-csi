@@ -54,6 +54,8 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 		return
 	}
 
+	nodeinfo.MeasureNetworkLatency(ctx, nodes)
+
 	// Before the steps that can make a tick run long, so an array assembled
 	// since the last tick does not rebuild at md's defaults meanwhile.
 	ApplyRebuildThrottle(ctx, nodes[nodeID])
