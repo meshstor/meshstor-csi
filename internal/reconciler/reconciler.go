@@ -1132,15 +1132,28 @@ func selectAndRequestPartitions(
 
 	nodeScores := nodeinfo.ScoreNodes(volCtx, nodes, localNodeID, partitionSize, volumeCR.Spec.StripeWidth, volumeCR.Spec.SectorSize)
 	rankedNodeIDs := make([]string, 0, len(nodeScores))
+	unmeasuredNodeID := ""
 	for _, score := range nodeScores {
-		if !excludedNodes[score.NodeID] {
-			rankedNodeIDs = append(rankedNodeIDs, score.NodeID)
+		if excludedNodes[score.NodeID] {
+			continue
+		}
+		rankedNodeIDs = append(rankedNodeIDs, score.NodeID)
+		if score.Latency == 0 {
+			unmeasuredNodeID = score.NodeID
 		}
 	}
 
 	if len(rankedNodeIDs) == 0 {
 		csilog.LogWarningS(volCtx, "no eligible nodes to request missing partitions",
 			"deficit", deficit)
+
+		return nil
+	}
+
+	// A partition stays where it is placed, so a choice between nodes waits for
+	// their latency. This pass measures them, so the next one or two can choose.
+	if unmeasuredNodeID != "" && len(rankedNodeIDs) > deficit {
+		csilog.LogInfoS(volCtx, "not requesting missing partitions yet: a node's network latency is not known", "node", unmeasuredNodeID)
 
 		return nil
 	}

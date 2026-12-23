@@ -71,7 +71,7 @@ func recordRequestWrites(t *testing.T, k8sClient *k8s.Client, offered ...string)
 		func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
 			scores := make([]nodeinfo.NodeScore, 0, len(offered))
 			for _, nodeID := range offered {
-				scores = append(scores, nodeinfo.NodeScore{NodeID: nodeID, HasEnoughSpace: true})
+				scores = append(scores, nodeinfo.NodeScore{NodeID: nodeID, HasEnoughSpace: true, Latency: time.Millisecond})
 			}
 
 			return scores
@@ -709,6 +709,64 @@ func TestSelectAndRequestPartitions_RequestsWholeColumn(t *testing.T) {
 	}
 	if requestedOnC != 2 {
 		t.Fatalf("expected a whole column of 2 requested partitions on node-c, got %d", requestedOnC)
+	}
+}
+
+// A replacement stays where it is placed, so it waits for the pass in which the
+// latency of every node to choose from is known. Without a choice it does not wait.
+//
+//nolint:paralleltest // gomonkey patches global functions
+func TestSelectAndRequestPartitions_WaitsForTheLatency(t *testing.T) {
+	const testNodeD = "node-d"
+	measuredC := nodeinfo.NodeScore{NodeID: testNodeC, HasEnoughSpace: true, Latency: 2 * time.Millisecond}
+	unmeasuredD := nodeinfo.NodeScore{NodeID: testNodeD, HasEnoughSpace: true}
+	failingD := nodeinfo.NodeScore{NodeID: testNodeD, HasEnoughSpace: true, Latency: -1}
+	unmeasuredHolder := nodeinfo.NodeScore{NodeID: testNodeA, HasEnoughSpace: true}
+	tests := []struct {
+		name      string
+		scores    []nodeinfo.NodeScore
+		deficit   int
+		wantNodes []string
+	}{
+		{name: "one of two nodes is not measured", scores: []nodeinfo.NodeScore{unmeasuredD, measuredC}, deficit: 1},
+		{name: "a node whose connects fail does not hold it", scores: []nodeinfo.NodeScore{failingD, measuredC}, deficit: 1, wantNodes: []string{testNodeD}},
+		{name: "a single node is no choice", scores: []nodeinfo.NodeScore{unmeasuredD}, deficit: 1, wantNodes: []string{testNodeD}},
+		{name: "every node is needed", scores: []nodeinfo.NodeScore{unmeasuredD, measuredC}, deficit: 2, wantNodes: []string{testNodeD, testNodeC}},
+		{name: "a node that holds a partition does not hold it", scores: []nodeinfo.NodeScore{unmeasuredHolder, measuredC, failingD}, deficit: 1, wantNodes: []string{testNodeC}},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR := &meshstorv1.MeshStorVolume{}
+			volumeCR.Spec.ReplicaCount = testCase.deficit + 1
+			volumeCR.Spec.StripeWidth = 1
+			volumeCR.Spec.Capacity = *resource.NewQuantity(1<<30, resource.BinarySI)
+			volumeCR.Spec.NVMEoFNamespaceIDs = []uint32{1, 2}
+			volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
+				{NodeID: testNodeA, PartitionUUID: "77777701-aaaa-44a4-9b2a-07d927c803a7", NVMEoFNamespaceID: 1, State: k8s.StateSynced},
+			}
+			var requestedNodes []string
+			k8sClient := &k8s.Client{}
+			patches := gomonkey.ApplyMethodFunc(k8sClient, "ApplyVolumeIntentPartition",
+				func(_ context.Context, _ string, partition meshstorv1.MeshStorVolumePartition) error {
+					requestedNodes = append(requestedNodes, partition.NodeID)
+
+					return nil
+				})
+			t.Cleanup(patches.Reset)
+			patches.ApplyMethodFunc(k8sClient, "UpdateVolumeNodeLabels", func(_ context.Context, _ *meshstorv1.MeshStorVolume) error { return nil })
+			patches.ApplyFunc(nodeinfo.ScoreNodes,
+				func(_ context.Context, _ map[string]nodeinfo.NodeInfo, _ string, _ uint64, _ int, _ uint16) []nodeinfo.NodeScore {
+					return testCase.scores
+				})
+
+			err := selectAndRequestPartitions(context.Background(), k8sClient, volumeCR, testNodeA, nil, testCase.deficit, map[string]bool{}, nil, time.Now())
+			if err != nil {
+				t.Fatalf("selectAndRequestPartitions() err = %v", err)
+			}
+			if !slices.Equal(requestedNodes, testCase.wantNodes) {
+				t.Fatalf("requested on %v, want %v", requestedNodes, testCase.wantNodes)
+			}
+		})
 	}
 }
 
