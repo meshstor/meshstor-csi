@@ -637,6 +637,15 @@ func ZeroSuperblock(ctx context.Context, partitionName string, parentName string
 //	                               only; non-trivial per-allocation cost.
 //	-m bigtime=1                   extend timestamps to year 2486.
 //	-m inobtcount=1                inode-btree count; speeds mount.
+//	-m metadir=0                   upstream kernels before 6.13 refuse to
+//	                               mount it; its persistent quota flags
+//	                               are unused (volumes mount noquota).
+//	-n parent=0                    parent pointers serve online scrub and
+//	                               repair, which the driver never runs;
+//	                               they slow create, rename and unlink on
+//	                               6.12 kernels.
+//	-i exchange=0                  file content exchange; experimental in
+//	                               6.12 and nothing in the stack uses it.
 //	-l version=2                   V1 is pre-2.4 deprecated; V2 supports
 //	                               ≥ 32 KiB log buffers and stripe-aligned
 //	                               log writes.
@@ -715,8 +724,9 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, stripeWidt
 		"mkfs.xfs", "-f", "-K",
 		"-s", "size=4096",
 		"-b", "size=4096",
-		"-i", "size=512",
-		"-m", "crc=1,finobt=1,reflink=0,rmapbt=0,bigtime=1,inobtcount=1,uuid=" + fsUUID,
+		"-i", "size=512,exchange=0",
+		"-n", "parent=0",
+		"-m", "crc=1,finobt=1,reflink=0,rmapbt=0,bigtime=1,inobtcount=1,metadir=0,uuid=" + fsUUID,
 	}
 
 	dataOpts, logOpts := buildDynamicOpts(stripeWidth, deviceSize)

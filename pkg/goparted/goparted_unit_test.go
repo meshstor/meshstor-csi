@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -665,6 +666,34 @@ func TestFormatXFS_PassesNoDiscard(t *testing.T) {
 	want := []string{"mkfs.xfs", "-f", "-K"}
 	if len(gotArgv) < len(want) || !reflect.DeepEqual(gotArgv[:len(want)], want) {
 		t.Fatalf("argv = %v; want it to start with %v", gotArgv, want)
+	}
+}
+
+// TestFormatXFS_TurnsOffNewerFeatures pins the features FormatXFS names as off.
+// The superblock cannot show it: some builds of mkfs.xfs leave them off by
+// default, and the one in the driver image turns them on.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestFormatXFS_TurnsOffNewerFeatures(t *testing.T) {
+	var gotArgv []string
+	patches := gomonkey.ApplyFunc(exec.CommandContext, func(_ context.Context, name string, args ...string) *exec.Cmd {
+		gotArgv = append([]string{name}, args...)
+
+		return exec.Command("true") //nolint:noctx // test double; exec.CommandContext is the patched target
+	})
+	defer patches.Reset()
+	patches.ApplyFunc(blkid.GetXFSUUID, func(context.Context, string) (string, error) { return "", nil })
+
+	_, err := FormatXFS(context.Background(), "ms-test-nonexistent", "77777770-f4bc-4070-98ec-64eef6e9f4ad", 1)
+	if err != nil {
+		t.Fatalf("FormatXFS: %v", err)
+	}
+
+	gotOptions := strings.Split(strings.Join(gotArgv, ","), ",")
+	for _, want := range []string{"metadir=0", "exchange=0", "parent=0"} {
+		if !slices.Contains(gotOptions, want) {
+			t.Errorf("argv = %v; want %s in it", gotArgv, want)
+		}
 	}
 }
 
