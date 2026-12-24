@@ -599,7 +599,7 @@ func TestParseSectorSize(t *testing.T) {
 		want    uint16
 		wantErr bool
 	}{
-		{"absent defaults to 4096", map[string]string{}, 4096, false},
+		{"absent defaults to 512", map[string]string{}, 512, false},
 		{"explicit 512", map[string]string{"sectorSize": "512"}, 512, false},
 		{"explicit 4096", map[string]string{"sectorSize": "4096"}, 4096, false},
 		{"unsupported value", map[string]string{"sectorSize": "1024"}, 0, true},

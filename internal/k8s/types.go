@@ -100,7 +100,7 @@ const (
 	BitmapContextKey       = "bitmap"
 	BitmapDefaultValue     = "internal"
 	SectorSizeContextKey   = "sectorSize"
-	SectorSizeDefaultValue = 4096 // bytes; logical_block_size when StorageClass omits sectorSize
+	SectorSizeDefaultValue = 512 // bytes; logical_block_size when StorageClass omits sectorSize
 
 	StableWritesContextKey   = "stableWrites"
 	StableWritesDefaultValue = false // from kernel 7.0 on it copies every direct read and write in memory

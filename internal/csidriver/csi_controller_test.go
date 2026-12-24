@@ -280,7 +280,7 @@ func TestCreateVolume_WarnsOnLocklessBitmap(t *testing.T) {
 					AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
 				}},
 				CapacityRange: &csi.CapacityRange{RequiredBytes: 1 << 30},
-				Parameters:    map[string]string{"replicaCount": "2", "stripeWidth": "1", "bitmap": test.bitmap},
+				Parameters:    map[string]string{"replicaCount": "2", "stripeWidth": "1", "sectorSize": "4096", "bitmap": test.bitmap},
 			})
 			if err != nil {
 				t.Fatalf("CreateVolume with bitmap=%s: %v", test.bitmap, err)

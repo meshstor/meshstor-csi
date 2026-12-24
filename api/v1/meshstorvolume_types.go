@@ -35,7 +35,7 @@ type MeshStorVolumeSpec struct {
 	Bitmap string `json:"bitmap,omitempty"`
 	// SectorSize is the logical block size (bytes) every member of this
 	// volume must report. Decided at create from StorageClass `sectorSize`
-	// (default 4096) and immutable afterward: an MD array's logical_block_size
+	// (default 512) and immutable afterward: an MD array's logical_block_size
 	// cannot change once data exists. Matches MeshStorNodeDevice.Spec.SectorSize
 	// so member/volume comparisons need no conversion. 0 on legacy/manual CRs
 	// means "unconstrained".

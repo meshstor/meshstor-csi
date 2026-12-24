@@ -435,11 +435,11 @@ storageClasses:
       # it.
       ownerNotReadyTimeout: "360"
       # -- Logical block size (bytes) every array member must report: `"512"`
-      # or `"4096"` (default `"4096"`, immutable after creation). All members of
+      # or `"4096"` (default `"512"`, immutable after creation). All members of
       # a volume share this size, so provisioning needs at least `replicaCount`
-      # nodes whose drives report it; on all-512-byte hardware set `"512"` or
+      # nodes whose drives report it; on all-4096-byte hardware set `"4096"` or
       # volumes fail to provision with "not enough nodes".
-      sectorSize: "4096"
+      sectorSize: "512"
       # -- Kernel RAID subsystem backing the array: `"auto"`, `"md"`, or
       # `"ms"` (default `"auto"`, immutable after creation). `"auto"` uses
       # the meshstor-md (`ms`) subsystem when its kernel module is loaded on
@@ -475,7 +475,7 @@ storageClasses:
       memberMissingTimeout: "900"
       memberRequestedTimeout: "300"
       ownerNotReadyTimeout: "360"
-      sectorSize: "4096"
+      sectorSize: "512"
       subsystem: "auto"
       bitmap: "internal"
       stableWrites: "false"

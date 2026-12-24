@@ -39,6 +39,12 @@ tests:
           path: parameters.replicaCount
           value: "2"
 
+  - it: both default classes ask for 512-byte sectors
+    asserts:
+      - equal:
+          path: parameters.sectorSize
+          value: "512"
+
   - it: reclaimPolicy propagates, volumeBindingMode is always WaitForFirstConsumer
     set:
       storageClasses:
