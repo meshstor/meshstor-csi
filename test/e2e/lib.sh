@@ -26,7 +26,7 @@ STRIPE_WIDTH="${STRIPE_WIDTH:-1}"
 EXPECTED_DEVICES=$(($REPLICA_COUNT * $STRIPE_WIDTH))
 # DRIVER_DEFAULT_SECTOR_SIZE mirrors internal/k8s/types.go SectorSizeDefaultValue:
 # the logical_block_size the driver enforces when a StorageClass omits sectorSize.
-DRIVER_DEFAULT_SECTOR_SIZE=4096
+DRIVER_DEFAULT_SECTOR_SIZE=512
 # DRIVER_INTENT_FIELD_MANAGER mirrors internal/k8s/types.go FieldManagerIntent:
 # the driver applies the intent for one partition entry under the field manager
 # "<this>-<nodeID>-<nvmeofNamespaceID>" (intentManagerForPartition).
@@ -811,7 +811,7 @@ EOF
 
 # detect_sector_size exports SECTOR_SIZE (only when unset) to the logical block
 # size present on the most nodes, so the default StorageClass provisions on any
-# cluster regardless of drive LBS instead of relying on the driver's 4096
+# cluster regardless of drive LBS instead of relying on the driver's 512
 # default happening to match the hardware. An explicit SECTOR_SIZE is respected.
 detect_sector_size() {
 	if [ -n "${SECTOR_SIZE:-}" ]; then

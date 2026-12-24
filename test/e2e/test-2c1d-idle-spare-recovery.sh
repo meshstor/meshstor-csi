@@ -48,7 +48,7 @@
 # never trip it.
 #
 # The driver now declares a uniform per-volume sectorSize (StorageClass
-# `sectorSize`, default 4096) and admits only devices whose SectorSize matches,
+# `sectorSize`, default 512) and admits only devices whose SectorSize matches,
 # so every member shares one LBS and a late member can never exceed the array
 # -> the strand is structurally unassemblable, and this test reaches
 # EXPECTED_DEVICES on ms. The volume's members all use the StorageClass
