@@ -84,3 +84,13 @@ tests:
         contains:
           path: spec.containers[0].securityContext.capabilities.drop
           content: ALL
+
+  - it: test pod names an fsGroup so its non-root user can write to the volume
+    set:
+      tests:
+        enabled: true
+    asserts:
+      - documentIndex: 1
+        equal:
+          path: spec.securityContext.fsGroup
+          value: 65532
