@@ -1,26 +1,5 @@
 {{- if .Values.tests.enabled -}}
 apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {{ include "meshstor.fullname" . }}-test
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "meshstor.labels" . | nindent 4 }}
-    app.kubernetes.io/component: test
-  annotations:
-    helm.sh/hook: test
-    helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
-spec:
-  accessModes: [ReadWriteOnce]
-  {{- with .Values.tests.storageClassName }}
-  storageClassName: {{ . | quote }}
-  {{- end }}
-  resources:
-    requests:
-      storage: {{ .Values.tests.size | quote }}
----
-apiVersion: v1
 kind: Pod
 metadata:
   name: {{ include "meshstor.fullname" . }}-test-mount
@@ -62,6 +41,18 @@ spec:
           type: RuntimeDefault
   volumes:
     - name: test
-      persistentVolumeClaim:
-        claimName: {{ include "meshstor.fullname" . }}-test
+      ephemeral:
+        volumeClaimTemplate:
+          metadata:
+            labels:
+              {{- include "meshstor.labels" . | nindent 14 }}
+              app.kubernetes.io/component: test
+          spec:
+            accessModes: [ReadWriteOnce]
+            {{- with .Values.tests.storageClassName }}
+            storageClassName: {{ . | quote }}
+            {{- end }}
+            resources:
+              requests:
+                storage: {{ .Values.tests.size | quote }}
 {{- end }}

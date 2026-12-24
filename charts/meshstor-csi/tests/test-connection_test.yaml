@@ -10,30 +10,32 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: renders a PVC and Pod when tests.enabled is true
+  # Helm asks every test hook for pod logs, and after a failed test it waits for
+  # a claim hook that the failed pod still holds: the pod must be the only hook.
+  - it: renders one Pod that makes its own PVC when tests.enabled is true
     set:
       tests:
         enabled: true
     asserts:
       - hasDocuments:
-          count: 2
-      - documentIndex: 0
-        equal:
-          path: kind
-          value: PersistentVolumeClaim
-      - documentIndex: 1
-        equal:
+          count: 1
+      - equal:
           path: kind
           value: Pod
+      - equal:
+          path: spec.volumes[0].ephemeral.volumeClaimTemplate.spec.accessModes
+          value: [ReadWriteOnce]
+      - equal:
+          path: spec.volumes[0].ephemeral.volumeClaimTemplate.spec.resources.requests.storage
+          value: 1Gi
 
   - it: PVC names the chart's replicated StorageClass by default
     set:
       tests:
         enabled: true
     asserts:
-      - documentIndex: 0
-        equal:
-          path: spec.storageClassName
+      - equal:
+          path: spec.volumes[0].ephemeral.volumeClaimTemplate.spec.storageClassName
           value: meshstor-replicated
 
   - it: PVC honors explicit tests.storageClassName override
@@ -42,9 +44,8 @@ tests:
         enabled: true
         storageClassName: custom-sc
     asserts:
-      - documentIndex: 0
-        equal:
-          path: spec.storageClassName
+      - equal:
+          path: spec.volumes[0].ephemeral.volumeClaimTemplate.spec.storageClassName
           value: custom-sc
 
   - it: PVC leaves the StorageClass to the cluster default when tests.storageClassName is empty
@@ -53,21 +54,17 @@ tests:
         enabled: true
         storageClassName: ""
     asserts:
-      - documentIndex: 0
-        notExists:
-          path: spec.storageClassName
+      - exists:
+          path: spec.volumes[0].ephemeral.volumeClaimTemplate.spec
+      - notExists:
+          path: spec.volumes[0].ephemeral.volumeClaimTemplate.spec.storageClassName
 
-  - it: hook resources carry helm.sh/hook=test
+  - it: test pod carries helm.sh/hook=test
     set:
       tests:
         enabled: true
     asserts:
-      - documentIndex: 0
-        equal:
-          path: metadata.annotations["helm.sh/hook"]
-          value: test
-      - documentIndex: 1
-        equal:
+      - equal:
           path: metadata.annotations["helm.sh/hook"]
           value: test
 
@@ -76,12 +73,10 @@ tests:
       tests:
         enabled: true
     asserts:
-      - documentIndex: 1
-        equal:
+      - equal:
           path: spec.containers[0].securityContext.runAsNonRoot
           value: true
-      - documentIndex: 1
-        contains:
+      - contains:
           path: spec.containers[0].securityContext.capabilities.drop
           content: ALL
 
@@ -90,7 +85,6 @@ tests:
       tests:
         enabled: true
     asserts:
-      - documentIndex: 1
-        equal:
+      - equal:
           path: spec.securityContext.fsGroup
           value: 65532
