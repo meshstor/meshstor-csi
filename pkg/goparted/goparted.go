@@ -680,29 +680,56 @@ func ZeroSuperblock(ctx context.Context, partitionName string, parentName string
 // stripe unit is meaningless (every block is fully mirrored) and can
 // cause log padding waste.
 //
-// Size-gated options (applied only once the filesystem is large enough
-// that they fit and stop being counter-productive on small volumes):
+// Options that depend on the size of the md array and on nothing else:
+// stripeWidth changes only su and sw above.
 //
-//	-l size=1g                     1 GiB log for heavy OLTP metadata
-//	                               bursts; this is XFS_MAX_LOG_BYTES,
-//	                               the hard upper bound enforced by
-//	                               mkfs.xfs (xfsprogs caps
-//	                               -l size=… at 1 GiB regardless of
-//	                               layout). mkfs.xfs additionally
-//	                               requires the log to fit inside a
-//	                               single allocation group (AG), so
-//	                               AG size must be ≥ 2 GiB. Applied
-//	                               when FS ≥ 40 GiB (RAID1, 16 AGs ×
-//	                               2.5 GiB) or FS ≥ 80 GiB (RAID10,
-//	                               32 AGs × 2.5 GiB). Below those
-//	                               thresholds mkfs.xfs auto-sizes the
-//	                               log (≈10–200 MiB).
-//	-d agcount=16 (RAID1)          recommended ~one AG per hardware
-//	                               thread. Each AG has a 16 MiB minimum;
-//	                               applied only when FS ≥ 1 GiB so each
-//	                               AG has room to work (≥ 64 MiB).
-//	-d agcount=32 (RAID10)         same reasoning, applied only when
-//	                               FS ≥ 2 GiB (32 × 64 MiB).
+// XFS divides the device into allocation groups of equal size. Each group
+// keeps its own free space and inodes under its own locks, so writers in
+// different groups do not wait for each other. The log is the journal of
+// XFS: every change of metadata is written there first. It lies inside one
+// group. The size of a group and the size of the log are fixed at the format:
+// a resize only appends groups of the same size and leaves the log as it is.
+// The values are therefore chosen for a volume that will grow.
+//
+//	md array, MiB      groups       log, MiB
+//	300 to 1151        size / 72    64
+//	1152 to 3839       16           size / 20, at least 64
+//	3840 to 16639      32           group size - 8
+//	16640 to 32 TiB    32           512
+//	above 32 TiB       1 per TiB    512
+//
+// Example: the md array of a 2Gi volume has 2045 MiB, which gives 16 groups
+// and a log of 2045 / 20 = 102 MiB.
+//
+//	-d agcount=<n>                 the XFS tuning guide advises at least
+//	                               32 groups for many parallel writers. A
+//	                               new file goes to the group of its
+//	                               directory, so directories made before
+//	                               a resize stay in the first groups: too
+//	                               few of those slow parallel creates and
+//	                               deletes for good. Not more than 32: a
+//	                               resize adds groups, and the same guide
+//	                               advises against more than a few
+//	                               hundred. 32 become about 256 when a
+//	                               volume grows to 8 times its size.
+//	                               Small volumes get fewer, because a
+//	                               group must be large enough to hold the
+//	                               log. The largest volumes get more,
+//	                               because a group must be smaller than
+//	                               1 TiB.
+//	-l size=<n>m                   mkfs.xfs refuses a log below 64 MiB. A
+//	                               small log fills up fast, and XFS must
+//	                               then write the changed metadata to its
+//	                               final place more often. A large log
+//	                               takes space (size / 20 is 5 % of the
+//	                               volume) and makes the mount after a
+//	                               crash slow, hence 512: that mount
+//	                               replays the log. This is slowest after
+//	                               a database whose synced commits each
+//	                               change metadata, because they are
+//	                               replayed one by one. Always given:
+//	                               without a size mkfs.xfs goes by the
+//	                               CPU count of the node that formats.
 //
 // Not set here, deliberately:
 //
@@ -748,46 +775,47 @@ func FormatXFS(ctx context.Context, deviceName string, fsUUID string, stripeWidt
 	return true, nil
 }
 
+// buildDynamicOpts returns the -d and -l options of mkfs.xfs for an md array
+// of deviceSize bytes, 0 when the size could not be read. The doc above
+// FormatXFS says what the options mean and why they have these values; the
+// comments here say where each number comes from. A wrong number shows late:
+// mkfs.xfs refuses a log that does not fit into a group, NodeStageVolume
+// fails on every retry, and the pod never starts.
 func buildDynamicOpts(stripeWidth int, deviceSize uint64) ([]string, []string) {
-	// Size thresholds below which research-recommended flags are
-	// downgraded to mkfs defaults so small volumes still format. See
-	// the size-gated options in the doc above FormatXFS.
 	const (
-		agCountRAID1ThresholdBytes   uint64 = 1 * 1024 * 1024 * 1024  //nolint:mnd // 1 GiB: 16 AGs × ≥64 MiB
-		agCountRAID10ThresholdBytes  uint64 = 2 * 1024 * 1024 * 1024  //nolint:mnd // 2 GiB: 32 AGs × ≥64 MiB
-		largeLogRAID1ThresholdBytes  uint64 = 40 * 1024 * 1024 * 1024 //nolint:mnd // 40 GiB: 16 AGs × 2 GiB AG fits 1 GiB log × 1.25 margin
-		largeLogRAID10ThresholdBytes uint64 = 80 * 1024 * 1024 * 1024 //nolint:mnd // 80 GiB: 32 AGs × 2 GiB AG fits 1 GiB log × 1.25 margin
+		minAllocationGroupMiB uint64 = 72            // the smallest log, 64 MiB, plus logSpareMiB
+		maxAllocationGroupMiB uint64 = 1024*1024 - 1 // XFS allows 1 TiB less one block; in whole MiB that is 1 TiB less 1 MiB
+		logSpareMiB           uint64 = 8             // kept free beside the log in its group; mkfs.xfs needs less than 1 MiB, the rest is margin
 	)
+	deviceSizeMiB := deviceSize / (1024 * 1024) //nolint:mnd // bytes to MiB
+
+	// 300 MiB, the smallest device mkfs.xfs accepts, gives 300/72 = 4 groups.
+	// The floor of 4 acts only on smaller devices and on an unknown size (0);
+	// without it the log size below would divide by zero.
+	// At 16 groups the count stops and the groups grow instead, which makes
+	// room for a larger log, until 32 groups of 120 MiB fit. That step is at
+	// 3840 MiB, not at a round 4096: the md array of a 4Gi volume has only
+	// 4090 MiB and would miss it.
+	// Above 32 TiB the count is the size divided by the largest group, rounded
+	// up.
+	allocationGroupCount := min(max(deviceSizeMiB/minAllocationGroupMiB, 4), 16) //nolint:mnd // see the doc above FormatXFS
+	if deviceSizeMiB >= 32*120 {                                                 //nolint:mnd // 32 groups, each with room for a log of 112 MiB
+		allocationGroupCount = max(32, (deviceSizeMiB+maxAllocationGroupMiB-1)/maxAllocationGroupMiB) //nolint:mnd // see the doc above FormatXFS
+	}
+	// The last term keeps the log inside one group. It wraps around on a
+	// device below 32 MiB (unsigned); min() then takes size/20, and the
+	// result is 64.
+	logSizeMiB := max(64, min(512, deviceSizeMiB/20, deviceSizeMiB/allocationGroupCount-logSpareMiB)) //nolint:mnd // see the doc above FormatXFS
 
 	dataOpts := []string{}
 	logOpts := []string{"internal", "version=2", "lazy-count=1"}
-
-	// Pick layout-dependent thresholds so the gating checks below stay
-	// flat (nestif).
-	var (
-		agCountThreshold  uint64
-		agCountValue      string
-		largeLogThreshold uint64
-	)
 	if stripeWidth >= 2 { //nolint:mnd,revive // stripeWidth ≥ 2 indicates a RAID10 stripe
 		// Stripe geometry must match the md chunk regardless of size.
 		dataOpts = append(dataOpts, "su=64k", fmt.Sprintf("sw=%d", stripeWidth))
 		logOpts = append(logOpts, "su=4096")
-		agCountThreshold = agCountRAID10ThresholdBytes
-		agCountValue = "agcount=32"
-		largeLogThreshold = largeLogRAID10ThresholdBytes
-	} else {
-		agCountThreshold = agCountRAID1ThresholdBytes
-		agCountValue = "agcount=16"
-		largeLogThreshold = largeLogRAID1ThresholdBytes
 	}
-
-	if deviceSize >= agCountThreshold {
-		dataOpts = append(dataOpts, agCountValue)
-	}
-	if deviceSize >= largeLogThreshold {
-		logOpts = append(logOpts, "size=1g")
-	}
+	dataOpts = append(dataOpts, fmt.Sprintf("agcount=%d", allocationGroupCount))
+	logOpts = append(logOpts, fmt.Sprintf("size=%dm", logSizeMiB))
 
 	return dataOpts, logOpts
 }

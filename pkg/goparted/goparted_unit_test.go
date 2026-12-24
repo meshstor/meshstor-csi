@@ -477,78 +477,59 @@ func TestEnsurePartitionVisible_ReprobesOnceWhenBoundIsSpent(t *testing.T) {
 	}
 }
 
+// A case named after a volume holds the size of that volume's md array. The
+// md array is a little smaller than the volume, because md keeps its own
+// metadata at the start of every partition: a 2Gi volume has 2045 MiB at
+// stripeWidth 1 and 2044 MiB at stripeWidth 2.
+//
+// Every size runs at stripeWidth 1 and 3: the number of allocation groups and
+// the log size must be the same at both.
+//
 //nolint:funlen // table-driven test with many cases
 func TestBuildDynamicOpts(t *testing.T) {
 	t.Parallel()
 
-	const (
-		gib uint64 = 1024 * 1024 * 1024
-		mib uint64 = 1024 * 1024
-	)
-
-	baseLog := []string{"internal", "version=2", "lazy-count=1"}
-	raid10BaseLog := []string{"internal", "version=2", "lazy-count=1", "su=4096"}
-
 	tests := []struct {
-		name         string
-		stripeWidth  int
-		deviceSize   uint64
-		wantDataOpts []string
-		wantLogOpts  []string
+		name          string
+		deviceSizeMiB uint64
+		wantAGCount   string
+		wantLogSize   string
 	}{
-		{
-			"raid1_below_agcount", 1, 512 * mib,
-			[]string{},
-			baseLog,
-		},
-		{
-			"raid1_agcount_only", 1, 2 * gib,
-			[]string{"agcount=16"},
-			baseLog,
-		},
-		{
-			"raid1_just_below_log", 1, 39 * gib,
-			[]string{"agcount=16"},
-			baseLog,
-		},
-		{
-			"raid1_at_log_threshold", 1, 40 * gib,
-			[]string{"agcount=16"},
-			append(append([]string{}, baseLog...), "size=1g"),
-		},
-		{
-			"raid10_below_agcount", 2, 1 * gib,
-			[]string{"su=64k", "sw=2"},
-			raid10BaseLog,
-		},
-		{
-			"raid10_agcount_only", 2, 3 * gib,
-			[]string{"su=64k", "sw=2", "agcount=32"},
-			raid10BaseLog,
-		},
-		{
-			"raid10_just_below_log", 2, 79 * gib,
-			[]string{"su=64k", "sw=2", "agcount=32"},
-			raid10BaseLog,
-		},
-		{
-			"raid10_at_log_threshold", 2, 80 * gib,
-			[]string{"su=64k", "sw=2", "agcount=32"},
-			append(append([]string{}, raid10BaseLog...), "size=1g"),
-		},
+		{"size unknown", 0, "agcount=4", "size=64m"},
+		{"300 MiB, the smallest XFS accepts", 300, "agcount=4", "size=64m"},
+		{"512Mi volume", 510, "agcount=7", "size=64m"},
+		{"1Gi volume", 1022, "agcount=14", "size=64m"},
+		{"2Gi volume, stripeWidth 2", 2044, "agcount=16", "size=102m"},
+		{"2Gi volume, stripeWidth 1", 2045, "agcount=16", "size=102m"},
+		{"last size with 16 groups", 3839, "agcount=16", "size=191m"},
+		{"first size with 32 groups", 3840, "agcount=32", "size=112m"},
+		{"4Gi volume, stripeWidth 2", 4090, "agcount=32", "size=119m"},
+		{"4Gi volume, stripeWidth 1", 4091, "agcount=32", "size=119m"},
+		{"8Gi volume", 8182, "agcount=32", "size=247m"},
+		{"16Gi volume", 16366, "agcount=32", "size=503m"},
+		{"32Gi volume", 32734, "agcount=32", "size=512m"},
+		{"64Gi volume", 65470, "agcount=32", "size=512m"},
+		{"1Ti volume", 1048060, "agcount=32", "size=512m"},
+		{"just under 32 TiB, 32 groups of almost 1 TiB", 32*1024*1024 - 516, "agcount=32", "size=512m"},
+		{"just under 40 TiB, a group is at most 1 TiB", 40*1024*1024 - 516, "agcount=40", "size=512m"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			gotData, gotLog := buildDynamicOpts(tt.stripeWidth, tt.deviceSize)
-
-			if !reflect.DeepEqual(gotData, tt.wantDataOpts) {
-				t.Fatalf("dataOpts: got %v, want %v", gotData, tt.wantDataOpts)
+			gotData, gotLog := buildDynamicOpts(1, tt.deviceSizeMiB*1024*1024)
+			wantData := []string{tt.wantAGCount}
+			wantLog := []string{"internal", "version=2", "lazy-count=1", tt.wantLogSize}
+			if !reflect.DeepEqual(gotData, wantData) || !reflect.DeepEqual(gotLog, wantLog) {
+				t.Errorf("stripeWidth 1: got -d %v -l %v, want -d %v -l %v", gotData, gotLog, wantData, wantLog)
 			}
-			if !reflect.DeepEqual(gotLog, tt.wantLogOpts) {
-				t.Fatalf("logOpts: got %v, want %v", gotLog, tt.wantLogOpts)
+
+			gotData, gotLog = buildDynamicOpts(3, tt.deviceSizeMiB*1024*1024)
+			wantData = []string{"su=64k", "sw=3", tt.wantAGCount}
+			wantLog = []string{"internal", "version=2", "lazy-count=1", "su=4096", tt.wantLogSize}
+			if !reflect.DeepEqual(gotData, wantData) || !reflect.DeepEqual(gotLog, wantLog) {
+				t.Errorf("stripeWidth 3: got -d %v -l %v, want -d %v -l %v", gotData, gotLog, wantData, wantLog)
 			}
 		})
 	}
@@ -640,6 +621,47 @@ func TestFormatXFS_KeepsOnlyTheVolumesOwnFilesystem(t *testing.T) {
 				t.Fatalf("superblock after FormatXFS:\n%s\nwant:\n%s", got, want)
 			}
 		})
+	}
+}
+
+// The real mkfs.xfs must accept what buildDynamicOpts asks for. Its log needs
+// 64 MiB and must fit inside one allocation group; when the groups are too
+// small for that, mkfs.xfs fails and the volume's pod never starts. The sizes
+// are round ones, the md arrays of round volumes (a little smaller than the
+// volume), and the steps of the rule.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestFormatXFS_FormatsSmallVolumes(t *testing.T) {
+	const (
+		fsUUID        = "77777904-6223-44a4-9b2a-07d927c803a7"
+		mib    uint64 = 1024 * 1024
+	)
+	for _, stripeWidth := range []int{1, 2, 3, 8} {
+		for _, deviceSize := range []uint64{
+			301 * mib, 476 * mib, 510 * mib, 512 * mib, // just above the 300 MiB that XFS needs; 500 MB; a 512Mi volume; 512 MiB
+			1022 * mib, 1024 * mib, 1024*mib + mib/2, // a 1Gi volume; 1 GiB; not a whole number of MiB
+			2044 * mib, 2048 * mib, 2049 * mib, // a 2Gi volume; 2 GiB; just above
+			3839 * mib, 3840 * mib, // the step from 16 to 32 allocation groups
+			4090 * mib, 4096 * mib, // a 4Gi volume; 4 GiB
+		} {
+			t.Run(fmt.Sprintf("stripeWidth %d, %d KiB", stripeWidth, deviceSize/1024), func(t *testing.T) {
+				deviceName, imagePath := xfsImage(t)
+				err := os.Truncate(imagePath, int64(deviceSize)) //nolint:gosec // a few GiB
+				if err != nil {
+					t.Fatalf("size image: %v", err)
+				}
+				patches := gomonkey.ApplyFunc(blkid.GetDeviceSize, func(string) uint64 { return deviceSize })
+				defer patches.Reset()
+
+				formatted, err := FormatXFS(t.Context(), deviceName, fsUUID, stripeWidth)
+				if err != nil {
+					t.Fatalf("FormatXFS: %v", err)
+				}
+				if !formatted {
+					t.Fatal("FormatXFS left a blank device unformatted")
+				}
+			})
+		}
 	}
 }
 
