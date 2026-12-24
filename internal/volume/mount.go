@@ -253,7 +253,8 @@ func MountMDDevice(ctx context.Context, mdDeviceName string, targetPath string, 
 
 	err := mountutils.New("").Mount(mdDevicePath, targetPath, fsType, options)
 	if err != nil {
-		return status.Errorf(codes.Internal, "Failed to mount device %s: %v", mdDeviceName, err)
+		// The kernel gives its reason to its log only; mount(8) prints the errno.
+		return status.Errorf(codes.Internal, "Failed to mount device %s (the kernel log of this node, dmesg, may name the reason): %v", mdDeviceName, err)
 	}
 	csilog.LogInfoS(ctx, "mounted MD device", "device", mdDeviceName, "targetPath", targetPath)
 

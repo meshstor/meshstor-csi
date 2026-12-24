@@ -5,9 +5,11 @@ package volume //nolint:testpackage // tests unexported functions
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -449,6 +451,32 @@ func TestMountMDDevice_RefusesTheMountWithoutStableWrites(t *testing.T) {
 	}
 	if len(fakeMounter.MountPoints) != 0 {
 		t.Fatalf("mounted without stable_writes: %v", fakeMounter.MountPoints)
+	}
+}
+
+// mount(8) reports a refused filesystem as "Invalid argument" only, so the error
+// names the place of the reason, ahead of mount's own text of several lines.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestMountMDDevice_PointsToTheKernelLogWhenTheMountFails(t *testing.T) {
+	withFakeMountPoints(t, nil)
+	fakeMounter := mountutils.NewFakeMounter(nil)
+	patches := gomonkey.ApplyFunc(mountutils.New, func(string) mountutils.Interface { return fakeMounter })
+	t.Cleanup(patches.Reset)
+	patches.ApplyMethodReturn(fakeMounter, "Mount", errors.New("mount failed: exit status 255\nOutput: Invalid argument")) //nolint:err113 // test-only error
+
+	err := MountMDDevice(context.Background(), "md100", "/staging/v1", "", false, nil, false)
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("got %v, want Internal", err)
+	}
+	firstLine, _, _ := strings.Cut(err.Error(), "\n")
+	for _, want := range []string{"md100", "dmesg", "mount failed: exit status 255"} {
+		if !strings.Contains(firstLine, want) {
+			t.Errorf("first line %q does not name %q", firstLine, want)
+		}
+	}
+	if !strings.Contains(err.Error(), "Invalid argument") {
+		t.Errorf("error %q lost mount's own text", err)
 	}
 }
 
