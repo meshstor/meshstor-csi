@@ -4,7 +4,8 @@
 #
 # Install the chart onto a fresh/ambient Kind cluster, verify all pods
 # reach Ready, then uninstall. One run per ci/*-values.yaml fixture.
-# IMAGE_TAG picks the driver image tag (default edge).
+# IMAGE_TAG picks a driver image tag in the chart's default repository; when
+# it is unset, the edge image of `make docker-build` is installed.
 #
 # Assumes a running Kind cluster (created by `helm/kind-action` in CI or
 # by the developer locally). Does NOT create loop devices — the CSI driver
@@ -17,6 +18,12 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CHART_DIR="$REPO_ROOT/charts/meshstor-csi"
 NS="meshstor-smoke"
 RELEASE="smoke"
+
+if [ -n "${IMAGE_TAG:-}" ]; then
+  image_args=(--set image.tag="$IMAGE_TAG")
+else
+  image_args=(--set image.repository=meshstor/meshstor-csi-edge --set image.tag=edge)
+fi
 
 cleanup() {
   local status=$?
@@ -43,7 +50,7 @@ for fixture in "$CHART_DIR"/ci/*-values.yaml; do
   helm upgrade --install "$RELEASE" "$CHART_DIR" \
       --namespace "$NS" --create-namespace \
       --values "$fixture" \
-      --set image.tag="${IMAGE_TAG:-edge}" \
+      "${image_args[@]}" \
       --wait --timeout=5m
 
   kubectl -n "$NS" wait --for=condition=Ready \

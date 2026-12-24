@@ -1,8 +1,10 @@
 # Copyright 2025, 2026 Mykola Marzhan
 # SPDX-License-Identifier: Apache-2.0
 
-# Image URL to use all building/pushing image targets
-IMG ?= ghcr.io/meshstor/meshstor-csi:edge
+# Image URL to use all building/pushing image targets. Development builds have
+# an image repository of their own; a release overrides IMG with
+# ghcr.io/meshstor/meshstor-csi, the chart's default repository.
+IMG ?= ghcr.io/meshstor/meshstor-csi-edge:edge
 IMG_TEST ?= ghcr.io/meshstor/meshstor-test:edge
 
 # Version metadata injected into internal/csidriver/csi_version.go at build

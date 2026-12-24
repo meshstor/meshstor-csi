@@ -18,7 +18,7 @@ kubectl delete ns meshstor || :
 helm uninstall --namespace meshstor meshstor || :
 kubectl delete storageclass -l app.kubernetes.io/instance=meshstor,app.kubernetes.io/name=meshstor-csi || :
 for node in $(kubectl get nodes -o jsonpath='{.items[*].status.addresses[?(@.type=="InternalIP")].address}'); do
-  ssh "$node" sudo crictl rmi ghcr.io/meshstor/meshstor-csi:edge || :
+  ssh "$node" sudo crictl rmi ghcr.io/meshstor/meshstor-csi-edge:edge || :
 done
 kubectl wait --for=delete ns/meshstor --timeout=2m || :
 kubectl wait --for=delete ns/meshstor-e2e --timeout=2m || :
@@ -26,7 +26,7 @@ kubectl create ns meshstor --dry-run=client -o yaml | kubectl apply -f -
 kubectl create ns meshstor-e2e --dry-run=client -o yaml | kubectl apply -f -
 kubectl create secret -n meshstor docker-registry ghcr.io --docker-server=ghcr.io --docker-email=mykola@meshstor.io --docker-username=meshkola --docker-password=$GHCR_PASSWORD
 kubectl create secret -n meshstor-e2e docker-registry ghcr.io --docker-server=ghcr.io --docker-email=mykola@meshstor.io --docker-username=meshkola --docker-password=$GHCR_PASSWORD
-helm install meshstor ./charts/meshstor-csi  --namespace meshstor --set image.tag=edge --set crds.keep=false --set imagePullSecrets=ghcr.io --set controller.replicaCount=1
+helm install meshstor ./charts/meshstor-csi  --namespace meshstor --set image.repository=meshstor/meshstor-csi-edge --set image.tag=edge --set crds.keep=false --set imagePullSecrets=ghcr.io --set controller.replicaCount=1
 
 expected_sha=$(git rev-parse HEAD)
 kubectl wait --for=condition=ready pod/meshstor-csi-controller-0 -n meshstor --timeout=5m
