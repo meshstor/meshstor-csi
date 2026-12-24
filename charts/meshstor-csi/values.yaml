@@ -375,10 +375,10 @@ crds:
   # -- Extra annotations applied to each rendered CRD.
   annotations: {}
 
-# StorageClasses created by the chart. Each entry becomes one StorageClass.
-# Set to `[]` to skip StorageClass creation entirely. Each item supports the
-# fields documented below; the rendered keys (`storageClasses[0].xxx`) apply
-# to every entry, not just the first.
+# StorageClasses created by the chart: the key is the name of the StorageClass.
+# Every class supports the fields documented for `meshstor-replicated`. Your
+# values are merged with the two classes below: set a class to `null` to leave
+# it out, or `storageClasses` to `null` to create none.
 #
 # volumeBindingMode is not configurable per SC: the driver does not consume
 # CSI topology hints today, but WaitForFirstConsumer still defers
@@ -386,9 +386,9 @@ crds:
 # are never claimed — and lets CreateVolume read the node the scheduler picked
 # for the pod, so its capacity check knows which node carves the local copy.
 # Hardcoded to WaitForFirstConsumer.
+# @schema mergeProperties: true
 storageClasses:
-  - # -- StorageClass name. Must be unique within the cluster.
-    name: meshstor-replicated
+  meshstor-replicated:
     # -- Mark this StorageClass as the cluster default via the
     # `storageclass.kubernetes.io/is-default-class: "true"` annotation. At
     # most one StorageClass cluster-wide should be the default.
@@ -461,7 +461,10 @@ storageClasses:
       # page cache on every kernel, for direct I/O only from kernel 7.0 on,
       # where it costs one extra memory copy per direct read and write.
       stableWrites: "false"
-  - name: meshstor-local-storage
+  # @schema description: One StorageClass. Its key is the StorageClass name.
+  # -- StorageClass with one replica. Supports the same fields as
+  # `meshstor-replicated`.
+  meshstor-local-storage:
     isDefault: false
     reclaimPolicy: Delete
     allowVolumeExpansion: true
@@ -499,7 +502,7 @@ tests:
     # -- Image pull policy. One of `Always`, `IfNotPresent`, `Never`.
     pullPolicy: IfNotPresent
   # -- StorageClass the test PVC binds against. Defaults to the chart's
-  # replicated SC.
+  # replicated SC; empty uses the cluster's default StorageClass.
   storageClassName: meshstor-replicated
   # -- Test PVC size.
   size: 1Gi

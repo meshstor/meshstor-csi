@@ -26,7 +26,7 @@ tests:
           path: kind
           value: Pod
 
-  - it: PVC defaults storageClassName to first storageClasses entry
+  - it: PVC names the chart's replicated StorageClass by default
     set:
       tests:
         enabled: true
@@ -46,6 +46,16 @@ tests:
         equal:
           path: spec.storageClassName
           value: custom-sc
+
+  - it: PVC leaves the StorageClass to the cluster default when tests.storageClassName is empty
+    set:
+      tests:
+        enabled: true
+        storageClassName: ""
+    asserts:
+      - documentIndex: 0
+        notExists:
+          path: spec.storageClassName
 
   - it: hook resources carry helm.sh/hook=test
     set:

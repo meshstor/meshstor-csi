@@ -10,8 +10,8 @@ Inspect with:
   helm status {{ .Release.Name }} --namespace {{ .Release.Namespace }}
 {{ if .Values.storageClasses }}
 StorageClasses created:
-{{- range .Values.storageClasses }}
-  - {{ .name }}{{ if .isDefault }} (default){{ end }}
+{{- range $name, $sc := .Values.storageClasses }}
+  - {{ $name }}{{ if $sc.isDefault }} (default){{ end }}
 {{- end }}
 {{- end }}
 

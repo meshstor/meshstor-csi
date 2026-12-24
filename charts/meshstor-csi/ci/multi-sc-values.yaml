@@ -2,18 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 storageClasses:
-  - name: sc-a
+  meshstor-replicated: null
+  meshstor-local-storage: null
+  sc-a:
     isDefault: true
     parameters:
       replicaCount: "2"
       stripeWidth: "1"
-  - name: sc-b
+  sc-b:
     isDefault: false
     reclaimPolicy: Retain
     parameters:
       replicaCount: "3"
       stripeWidth: "2"
-  - name: sc-c
+  sc-c:
     volumeBindingMode: WaitForFirstConsumer
     parameters:
       replicaCount: "1"

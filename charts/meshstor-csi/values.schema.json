@@ -713,8 +713,9 @@
       }
     },
     "storageClasses": {
-      "type": "array",
-      "items": {
+      "type": "object",
+      "additionalProperties": {
+        "description": "One StorageClass. Its key is the StorageClass name.",
         "type": "object",
         "properties": {
           "allowVolumeExpansion": {
@@ -740,10 +741,6 @@
           "mountOptions": {
             "description": "Default mount options for PVs provisioned by this StorageClass.",
             "type": "array"
-          },
-          "name": {
-            "description": "StorageClass name. Must be unique within the cluster.",
-            "type": "string"
           },
           "parameters": {
             "type": "object",
@@ -835,7 +832,7 @@
           "type": "string"
         },
         "storageClassName": {
-          "description": "StorageClass the test PVC binds against. Defaults to the chart's replicated SC.",
+          "description": "StorageClass the test PVC binds against. Defaults to the chart's replicated SC; empty uses the cluster's default StorageClass.",
           "type": "string"
         }
       }

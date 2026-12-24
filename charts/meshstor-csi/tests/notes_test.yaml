@@ -11,10 +11,12 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: my-release
-  - it: mentions the default StorageClass name
+  - it: lists both StorageClasses and marks the default one
     asserts:
       - matchRegexRaw:
-          pattern: meshstor-replicated
+          pattern: '(?m)^  - meshstor-replicated \(default\)$'
+      - matchRegexRaw:
+          pattern: '(?m)^  - meshstor-local-storage$'
   - it: prints the udev rule scoped to MeshStor devices
     asserts:
       - matchRegexRaw:

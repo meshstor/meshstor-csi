@@ -1,9 +1,9 @@
-{{- range $sc := .Values.storageClasses }}
+{{- range $name, $sc := .Values.storageClasses }}
 ---
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
-  name: {{ $sc.name }}
+  name: {{ $name }}
   labels:
     {{- include "meshstor.labels" $ | nindent 4 }}
     {{- with $sc.labels }}

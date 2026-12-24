@@ -1,8 +1,4 @@
 {{- if .Values.tests.enabled -}}
-{{- $sc := .Values.tests.storageClassName -}}
-{{- if not $sc -}}
-{{- $sc = (index .Values.storageClasses 0).name -}}
-{{- end -}}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -17,7 +13,9 @@ metadata:
     helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: {{ $sc | quote }}
+  {{- with .Values.tests.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
   resources:
     requests:
       storage: {{ .Values.tests.size | quote }}

@@ -37,3 +37,16 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "/defaultRebuildSpeedLimit"
+  - it: rejects a list of storageClasses
+    set:
+      storageClasses:
+        - name: my-sc
+    asserts:
+      - failedTemplate:
+          errorPattern: "/storageClasses"
+  - it: rejects a non-string parameter in a StorageClass of any name
+    set:
+      storageClasses.my-sc.parameters.sectorSize: 4096
+    asserts:
+      - failedTemplate:
+          errorPattern: "/storageClasses/my-sc/parameters/sectorSize"
