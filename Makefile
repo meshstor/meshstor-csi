@@ -3,7 +3,8 @@
 
 # Image URL to use all building/pushing image targets. Development builds have
 # an image repository of their own; a release overrides IMG with
-# ghcr.io/meshstor/meshstor-csi, the chart's default repository.
+# ghcr.io/meshstor/meshstor-csi, which the chart pulls as
+# repo.meshstor.io/meshstor/meshstor-csi.
 IMG ?= ghcr.io/meshstor/meshstor-csi-edge:edge
 IMG_TEST ?= ghcr.io/meshstor/meshstor-test:edge
 

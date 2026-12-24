@@ -63,7 +63,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].image
-          pattern: ^ghcr\.io/meshstor/meshstor-csi:v[0-9]+\.[0-9]+\.[0-9]+
+          pattern: ^repo\.meshstor\.io/meshstor/meshstor-csi:v[0-9]+\.[0-9]+\.[0-9]+
 
   - it: image honors explicit tag
     set:
@@ -72,4 +72,4 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].image
-          value: ghcr.io/meshstor/meshstor-csi:dev-abc123
+          value: repo.meshstor.io/meshstor/meshstor-csi:dev-abc123

@@ -88,7 +88,7 @@ grep -F 'rd.auto' /proc/cmdline
 **3. Install the chart:**
 
 ```bash
-helm install meshstor-csi oci://ghcr.io/meshstor/charts/meshstor-csi \
+helm install meshstor-csi oci://repo.meshstor.io/meshstor/charts/meshstor-csi \
   --namespace meshstor --create-namespace
 ```
 

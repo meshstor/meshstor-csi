@@ -42,7 +42,7 @@ meshstor-csi is a Kubernetes CSI driver that provides distributed block storage 
 | extraObjects | Escape hatch for arbitrary user-supplied resources. Each entry is rendered through `tpl` against the release context, so template expressions in the entry body work as expected. Useful for NetworkPolicies, ConfigMaps, extra StorageClasses, alert rules, etc., without forking the chart. | list | `[]` |
 | fullnameOverride | Override the full name used for all resources. When set, takes precedence over `nameOverride` and the chart name. | string | `""` |
 | image.pullPolicy | Image pull policy. One of `Always`, `IfNotPresent`, `Never`. | string | `"IfNotPresent"` |
-| image.registry | Container registry hosting the manager image. | string | `"ghcr.io"` |
+| image.registry | Container registry hosting the manager image. | string | `"repo.meshstor.io"` |
 | image.repository | Image repository within the registry. | string | `"meshstor/meshstor-csi"` |
 | image.tag | Image tag. Empty string falls back to the chart's `appVersion`. | string | `""` |
 | imagePullSecrets | Image pull secrets. Accepts a single name, a list of names, or a list of `{name: ...}` dicts. The chart references existing secrets; it does NOT create them from username/password. | list | `[]` |

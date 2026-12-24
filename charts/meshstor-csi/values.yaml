@@ -45,7 +45,7 @@ rebuildSyncIODepth: 4
 # Manager binary image (CSI controller and node).
 image:
   # -- Container registry hosting the manager image.
-  registry: ghcr.io
+  registry: repo.meshstor.io
   # -- Image repository within the registry.
   repository: meshstor/meshstor-csi
   # -- Image tag. Empty string falls back to the chart's `appVersion`.

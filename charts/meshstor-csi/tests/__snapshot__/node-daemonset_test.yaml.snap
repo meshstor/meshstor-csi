@@ -43,7 +43,7 @@ snapshot matches:
                   valueFrom:
                     fieldRef:
                       fieldPath: spec.nodeName
-              image: ghcr.io/meshstor/meshstor-csi:v0.2.0
+              image: repo.meshstor.io/meshstor/meshstor-csi:v0.2.0
               imagePullPolicy: IfNotPresent
               lifecycle:
                 preStop:
