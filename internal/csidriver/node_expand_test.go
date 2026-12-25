@@ -59,8 +59,12 @@ func TestNodeExpandVolume_LostExpandingPhase(t *testing.T) { //nolint:funlen,par
 				return tt.ready, nil
 			})
 			finished := false
-			patches.ApplyFunc(volume.FinishExpansion, func(_ context.Context, _ string, _ string) error {
+			patches.ApplyFunc(volume.FinishExpansion, func(_ context.Context, _ *meshstorv1.MeshStorVolume, targetSize uint64, _ string) error {
 				finished = true
+				wantSize, err := k8s.GetPartitionCapacityBytes(volumeCR)
+				if err != nil || targetSize != wantSize {
+					t.Errorf("FinishExpansion checks for %d bytes, want the partition size %d (error %v)", targetSize, wantSize, err)
+				}
 
 				return nil
 			})

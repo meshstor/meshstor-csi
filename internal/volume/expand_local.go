@@ -97,21 +97,57 @@ func filterUndersizedNotReplacing(mdDevice blkid.DeviceInfo, members []blkid.Dev
 	return result
 }
 
+// unusedMemberTailBytes is more than md leaves unused at the end of a member:
+// raid10 rounds the member size down to its 64 KiB chunk.
+const unusedMemberTailBytes = 1 << 20
+
+// checkMDDeviceGrown returns ErrMDDeviceNotGrown unless the md array uses its
+// members up to targetSize.
+func checkMDDeviceGrown(mdDeviceName string, targetSize uint64) error {
+	componentSizePath := mdraid.MDAttributePath(mdDeviceName, "component_size")
+	componentKiB, err := mdraid.SyncKnobValue(componentSizePath)
+	if err != nil {
+		return fmt.Errorf("failed to read the size of MD device %s after the grow: %w", mdDeviceName, err)
+	}
+	largestOffsetSectors := uint64(0)
+	members, _ := blkid.MDDeviceMembersFromDir(filepath.Dir(componentSizePath))
+	for memberName := range members {
+		offsetSectors, err := mdraid.SyncKnobValue(mdraid.MDAttributePath(mdDeviceName, "dev-"+memberName+"/offset"))
+		if err != nil {
+			return fmt.Errorf("failed to read the data offset of %s in MD device %s: %w", memberName, mdDeviceName, err)
+		}
+		largestOffsetSectors = max(largestOffsetSectors, offsetSectors)
+	}
+	usedMemberBytes := componentKiB<<10 + largestOffsetSectors<<9 //nolint:mnd // KiB and 512-byte sectors to bytes
+	if usedMemberBytes+unusedMemberTailBytes < targetSize {
+		return fmt.Errorf("%w: %s uses %d of %d bytes of each member", ErrMDDeviceNotGrown, mdDeviceName, usedMemberBytes, targetSize)
+	}
+
+	return nil
+}
+
 // FinishExpansion grows the MD array and XFS filesystem after all MD members
-// have been expanded to the new capacity. This should only be called when
+// have been expanded to targetSize. This should only be called when
 // AllMDMembersExpanded returns true.
 //
 // mdadm --grow returns EBUSY if a resync/recovery is still running (e.g. a
 // replacement that just completed). The caller should retry in that case.
 // xfs_growfs is idempotent — it is a no-op if the filesystem already fills
 // the device.
-func FinishExpansion(ctx context.Context, volumeID string, mountPath string) error {
-	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeID)
+func FinishExpansion(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, targetSize uint64, mountPath string) error {
+	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeCR.Name)
 	if err != nil {
 		return err
 	}
 
 	err = mdraid.Grow(ctx, mdDevice.Name)
+	if err != nil {
+		return err
+	}
+	// mdadm returns 0 also when the recorded size of a smaller or dropped member
+	// kept the md array small. Nothing grows it later once the resize counts as
+	// done, so the resize stays open until the md array has the new size.
+	err = checkMDDeviceGrown(mdDevice.Name, targetSize)
 	if err != nil {
 		return err
 	}

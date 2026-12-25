@@ -1259,10 +1259,7 @@ func TestExpandLocalPartitions_IgnoresQuarantined(t *testing.T) { //nolint:paral
 func TestFinishExpansion_KeepsTheFilesystemWhenTheGrowFails(t *testing.T) { //nolint:paralleltest // gomonkey
 	growXFSCalls := 0
 	patches := gomonkey.NewPatches()
-	patches.ApplyFunc(FindMDDeviceByVolumeID,
-		func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
-			return &blkid.DeviceInfo{Name: "md0"}, nil
-		})
+	stageMDArray(t, patches, map[string]stagedMember{"nvme0n1p1": {state: "in_sync"}, "nvme5n1": {state: "in_sync"}})
 	patches.ApplyFunc(mdraid.Grow,
 		func(_ context.Context, _ string) error {
 			return mdraid.ErrGrowResyncInProgress
@@ -1275,7 +1272,7 @@ func TestFinishExpansion_KeepsTheFilesystemWhenTheGrowFails(t *testing.T) { //no
 		})
 	t.Cleanup(patches.Reset)
 
-	err := FinishExpansion(context.Background(), "pvc-grow-fails", "/mnt/pvc-grow-fails")
+	err := FinishExpansion(context.Background(), finishVolumeCR(2, 1), finishTargetSize, "/mnt/pvc-grow-fails")
 	if !errors.Is(err, mdraid.ErrGrowResyncInProgress) {
 		t.Fatalf("error %v, want %v", err, mdraid.ErrGrowResyncInProgress)
 	}

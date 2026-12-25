@@ -324,14 +324,15 @@ func Grow(ctx context.Context, deviceName string) error {
 	commandArgs := []string{"mdadm", "--subsys=" + subsysFromDeviceName(deviceName), "--verbose", "--grow", mdDevicePath, "--size=max"}
 	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
 	output, err := cmd.CombinedOutput()
+	outputStr := strings.TrimSuffix(string(output), "\n")
 	if err != nil {
-		outputStr := strings.TrimSuffix(string(output), "\n")
 		if strings.Contains(outputStr, "performing resync/recovery") {
 			return fmt.Errorf("%w: %s", ErrGrowResyncInProgress, outputStr)
 		}
 
 		return fmt.Errorf("mdadm grow failed: %s: %w", outputStr, err)
 	}
+	csilog.LogInfoS(ctx, "mdadm grow finished", "mdDevice", deviceName, "output", outputStr)
 	devicecache.Invalidate(ctx)
 
 	return nil

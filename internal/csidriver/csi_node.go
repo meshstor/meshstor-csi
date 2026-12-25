@@ -1041,7 +1041,7 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		if ready {
 			csilog.LogInfoS(ctx, "volume is not in Expanding phase and every member is at target; finishing idempotently",
 				"phase", volumeCR.Status.Phase)
-			err := volume.FinishExpansion(ctx, req.GetVolumeId(), req.GetVolumePath())
+			err := volume.FinishExpansion(ctx, volumeCR, owedSize, req.GetVolumePath())
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "Failed to finish expansion: %v", err)
 			}
@@ -1107,7 +1107,7 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		csilog.LogErrorS(ctx, wrappedErr, "failed to re-lock volume after wait")
 		return nil, wrappedErr
 	}
-	err = volume.FinishExpansion(ctx, req.GetVolumeId(), req.GetVolumePath())
+	err = volume.FinishExpansion(ctx, volumeCR, targetSize, req.GetVolumePath())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to finish expansion")
 		return nil, status.Errorf(codes.Internal, "Failed to finish expansion: %v", err)
