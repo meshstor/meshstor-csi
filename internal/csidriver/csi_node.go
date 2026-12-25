@@ -1013,7 +1013,14 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		csilog.LogErrorS(ctx, wrappedErr, "failed to lock volume")
 		return nil, wrappedErr
 	}
-	defer n.volumeLock.Unlock(req.GetVolumeId())
+	// False while the wait below runs without the lock: another holder may have
+	// taken it by then, and Unlock would release theirs.
+	lockHeld := true
+	defer func() {
+		if lockHeld {
+			n.volumeLock.Unlock(req.GetVolumeId())
+		}
+	}()
 
 	volumeCR, wrappedErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
 	if wrappedErr != nil {
@@ -1090,6 +1097,7 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	// Step 5: Wait for partition replacements to finish syncing at target size.
 	// Release the volume lock so the reconciler can make progress during the wait.
 	n.volumeLock.Unlock(req.GetVolumeId())
+	lockHeld = false
 	wrappedErr = volume.WaitForReplacements(ctx, n.k8sClient, req.GetVolumeId(), targetSize)
 	if wrappedErr != nil {
 		if ctx.Err() != nil {
@@ -1107,6 +1115,7 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		csilog.LogErrorS(ctx, wrappedErr, "failed to re-lock volume after wait")
 		return nil, wrappedErr
 	}
+	lockHeld = true
 	err = volume.FinishExpansion(ctx, volumeCR, targetSize, req.GetVolumePath())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to finish expansion")
