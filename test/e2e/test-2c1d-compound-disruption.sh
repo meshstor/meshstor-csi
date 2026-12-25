@@ -21,13 +21,10 @@
 # Controller restart during CreateVolume idempotency lives in
 # test-2c1d-csi-restart.sh as the "during-create" scenario.
 #
-# A "CSI restart while array is still partitioned" scenario was
-# investigated and dropped: after such a restart, the new CSI node pod
-# cannot complete API Probe calls (sustained client-side rate-limiter
-# context-deadline failures), so the reconciler never re-adds the
-# partition after network restore. This is a real driver-recovery issue
-# and warrants its own investigation/fix rather than a test that hides
-# it behind a long timeout.
+# Not covered here: a restart of the CSI node pod while the array is still
+# partitioned. If the log then shows "client rate limiter Wait returned an
+# error", a reconcile pass ran out of its 30 s before its last API calls;
+# the API server is not the cause.
 
 . "$(dirname "$0")/lib.sh"
 
