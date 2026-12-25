@@ -1375,7 +1375,7 @@ write_checksum_data() {
 
 # verify_checksum_data re-checksums the data file and compares to stored hash.
 # Arguments: $1 = pod, $2 = name
-# Returns 0 on match, 1 on mismatch or genuinely-missing file.
+# Returns 0 on match, 1 on mismatch, failed read or genuinely-missing file.
 #
 # The data is read with direct I/O: the page cache of the node that wrote the
 # file would answer a normal read without the array. One member serves the
@@ -1401,9 +1401,10 @@ verify_checksum_data() {
 			[ -f "$d/$n.sha256" ] || { echo MISSING_SHA; exit 0; }
 			[ -f "$d/$n.bin" ]    || { echo MISSING_BIN; exit 0; }
 			exp=$(cat "$d/$n.sha256")
-			act=$(dd if="$d/$n.bin" bs=1M iflag=direct | sha256sum | awk "{print \$1}")
+			act=$(set -o pipefail; dd if="$d/$n.bin" bs=1M iflag=direct status=none | sha256sum | awk "{print \$1}") \
+				|| { echo READ_FAILED; exit 0; }
 			[ "$exp" = "$act" ] && echo OK || echo "MISMATCH exp=$exp act=$act"
-		' sh "${name}" 2>/dev/null) || rc=$?
+		' sh "${name}") || rc=$?
 		if [ "${rc}" -eq 0 ]; then
 			break
 		fi
@@ -1426,6 +1427,10 @@ verify_checksum_data() {
 		;;
 	MISSING_BIN)
 		log "  FAIL: data file genuinely absent on volume (exec OK): ${name}.bin"
+		return 1
+		;;
+	READ_FAILED)
+		log "  FAIL: data file cannot be read (the dd error is above; not a checksum verdict): ${name}.bin"
 		return 1
 		;;
 	*)
