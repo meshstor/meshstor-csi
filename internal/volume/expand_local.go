@@ -28,33 +28,32 @@ import (
 // in_sync,want_replacement) slot still occupies one until the reconciler runs
 // RemoveMember on the next Probe. Returning true while such a slot remains
 // produces a silent no-op grow.
+//
+// Only the md array's name comes from the device scan, which can be seconds
+// old. The members, their states and sizes are read from sysfs now.
 func AllMDMembersExpanded(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, targetSize uint64) (bool, error) {
 	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeCR.Name)
 	if err != nil {
 		return false, err
 	}
-	devices, err := devicecache.GetDevices(ctx)
-	if err != nil {
-		return false, err
-	}
+	mdDevice.MDMembers, mdDevice.MDMemberSlots = blkid.MDDeviceMembersFromDir(filepath.Dir(mdraid.MDAttributePath(mdDevice.Name, "component_size")))
 
 	expected := volumeCR.Spec.ReplicaCount * max(volumeCR.Spec.StripeWidth, 1)
-	members := filterMDMembers(devices, mdDevice)
-	if len(members) != expected {
+	if len(mdDevice.MDMembers) != expected {
 		return false, nil
 	}
 
-	for _, member := range members {
-		if member.Size < targetSize {
+	for memberName, memberState := range mdDevice.MDMembers {
+		if blkid.GetDeviceSize(memberName) < targetSize {
 			return false, nil
 		}
-		if !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) {
+		if !mdraid.HasMemberStateFlag(memberState, mdraid.MemberStateInSync) {
 			return false, nil
 		}
-		if mdraid.IsMemberFaulty(member.MDState) {
+		if mdraid.IsMemberFaulty(memberState) {
 			return false, nil
 		}
-		if mdraid.IsMemberBeingReplaced(*mdDevice, member.Name) {
+		if mdraid.IsMemberBeingReplaced(*mdDevice, memberName) {
 			return false, nil
 		}
 	}

@@ -22,20 +22,19 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
-func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen,maintidx // gomonkey; the length is the table of cases
 	ctx := context.Background()
 
 	tests := []struct {
-		name          string
-		replicaCount  int
-		drivesPer     int
-		mdDevice      *blkid.DeviceInfo
-		findMDErr     error
-		devices       []blkid.DeviceInfo
-		getDevicesErr error
-		targetSize    uint64
-		wantReady     bool
-		wantErr       bool
+		name         string
+		replicaCount int
+		drivesPer    int
+		mdDevice     *blkid.DeviceInfo
+		findMDErr    error
+		devices      []blkid.DeviceInfo
+		targetSize   uint64
+		wantReady    bool
+		wantErr      bool
 	}{
 		{
 			name:         "empty_array",
@@ -229,10 +228,21 @@ func TestAllMDMembersExpanded(t *testing.T) { //nolint:paralleltest,funlen // go
 				func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
 					return tt.mdDevice, tt.findMDErr
 				})
-			patches.ApplyFunc(devicecache.GetDevices,
-				func(_ context.Context) ([]blkid.DeviceInfo, error) {
-					return tt.devices, tt.getDevicesErr
-				})
+			if tt.mdDevice != nil {
+				members, slots := tt.mdDevice.MDMembers, tt.mdDevice.MDMemberSlots
+				patches.ApplyFunc(blkid.MDDeviceMembersFromDir, func(_ string) (map[string]string, map[string]int) { return members, slots })
+				// What an older device scan says must not count.
+				tt.mdDevice.MDMembers, tt.mdDevice.MDMemberSlots = map[string]string{"stale": "in_sync"}, nil
+			}
+			patches.ApplyFunc(blkid.GetDeviceSize, func(name string) uint64 {
+				for _, device := range tt.devices {
+					if device.Name == name {
+						return device.Size
+					}
+				}
+
+				return 0
+			})
 			t.Cleanup(patches.Reset)
 
 			volumeCR := &meshstorv1.MeshStorVolume{
