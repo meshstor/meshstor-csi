@@ -23,9 +23,11 @@ import (
 const hostIDNamespace = "4ca781e2-627b-4c0e-b9d1-4022da06ea54"
 
 // connectTimeout ends an nvme process that hangs. Without a limit every later
-// connect to that node would wait for it until the driver restarts. A process
+// connect to that node would wait for it until the driver restarts. Over RDMA the
+// kernel waits up to 82 s for a node that does not answer, and a reconcile pass has
+// 30 s for all nodes. A connect to a healthy node takes well under a second. A process
 // that waits inside the kernel ends only when the kernel lets go of it.
-const connectTimeout = 30 * time.Second
+const connectTimeout = 10 * time.Second
 
 //nolint:gochecknoglobals // calls that need the same node at the same time find each other here
 var runningConnects singleflight.Group

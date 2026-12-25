@@ -316,6 +316,6 @@ func TestConnect_LimitsAHangingConnect(t *testing.T) {
 
 		outcome := <-startConnects(t.Context(), 1, connectSubsystemNQN, keys)
 		require.ErrorIs(t, outcome.err, context.DeadlineExceeded)
-		assert.Equal(t, 30*time.Second, outcome.took)
+		assert.Equal(t, 10*time.Second, outcome.took)
 	})
 }
