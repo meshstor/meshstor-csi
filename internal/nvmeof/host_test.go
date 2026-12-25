@@ -9,7 +9,11 @@ import (
 	"os/exec"
 	"reflect"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/assert"
@@ -138,4 +142,162 @@ func TestConnect_RejectsZeroKeys(t *testing.T) {
 
 	err := nvmeof.Connect(context.Background(), "tcp", connectSubsystemNQN, connectHostNQN, connectAddress, nvmeof.TCPPort, nvmeof.AuthenticationKeys{})
 	require.ErrorIs(t, err, nvmeof.ErrAuthenticationKeysRequired)
+}
+
+// errAlreadyConnected is nvme-cli's answer for a node that is connected.
+var errAlreadyConnected = errors.New("already connected")
+
+// connectOutcome is a call's result with the time it took.
+type connectOutcome struct {
+	err  error
+	took time.Duration
+}
+
+// startConnects runs count calls of Connect for one target in the background.
+func startConnects(ctx context.Context, count int, subsystemNQN string, keys nvmeof.AuthenticationKeys) <-chan connectOutcome {
+	outcomes := make(chan connectOutcome, count)
+	for range count {
+		go func() {
+			startTime := time.Now()
+			err := nvmeof.Connect(ctx, "tcp", subsystemNQN, connectHostNQN, connectAddress, nvmeof.TCPPort, keys)
+			outcomes <- connectOutcome{err: err, took: time.Since(startTime)}
+		}()
+	}
+
+	return outcomes
+}
+
+// patchConnectRuns replaces nvme-cli with a stub whose runs take duration, or
+// until their context ends. The first run answers firstErr, later ones laterErr.
+// The returned counter counts the runs.
+func patchConnectRuns(t *testing.T, duration time.Duration, firstErr, laterErr error) *atomic.Int32 {
+	t.Helper()
+	runs := &atomic.Int32{}
+	mutex := sync.Mutex{}
+	contexts := make(map[*exec.Cmd]context.Context)
+	patches := gomonkey.ApplyFunc(exec.CommandContext, func(ctx context.Context, name string, arguments ...string) *exec.Cmd {
+		cmd := &exec.Cmd{Path: name, Args: arguments}
+		mutex.Lock()
+		defer mutex.Unlock()
+		contexts[cmd] = ctx //nolint:fatcontext // one context per command, none nests
+
+		return cmd
+	})
+	t.Cleanup(patches.Reset)
+	patches.ApplyMethod(reflect.TypeFor[*exec.Cmd](), "CombinedOutput", func(cmd *exec.Cmd) ([]byte, error) {
+		runErr := firstErr
+		if runs.Add(1) > 1 {
+			runErr = laterErr
+		}
+		mutex.Lock()
+		ctx := contexts[cmd]
+		mutex.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(duration):
+			return nil, runErr
+		}
+	})
+
+	return runs
+}
+
+// Eight volumes that start together need a node that does not answer: they all
+// wait for one connect, and a call after it has ended tries again.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestConnect_SharesAFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keys := validKeys(t)
+		runs := patchConnectRuns(t, 3*time.Second, errConnectExit, errConnectExit)
+
+		outcomes := startConnects(t.Context(), 8, connectSubsystemNQN, keys)
+		for range 8 {
+			outcome := <-outcomes
+			require.ErrorIs(t, outcome.err, errConnectExit)
+			assert.Equal(t, 3*time.Second, outcome.took)
+		}
+		assert.EqualValues(t, 1, runs.Load())
+
+		<-startConnects(t.Context(), 1, connectSubsystemNQN, keys)
+		assert.EqualValues(t, 2, runs.Load())
+	})
+}
+
+// After another caller's success a caller still hears "already connected". Its
+// rescan then gives the kernel time to list the partitions before the scan.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestConnect_DoesNotShareASuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keys := validKeys(t)
+		patchConnectRuns(t, time.Second, nil, errAlreadyConnected)
+
+		outcomes := startConnects(t.Context(), 8, connectSubsystemNQN, keys)
+		successes := 0
+		for range 8 {
+			outcome := <-outcomes
+			if outcome.err == nil {
+				successes++
+
+				continue
+			}
+			require.ErrorIs(t, outcome.err, errAlreadyConnected)
+		}
+		assert.Equal(t, 1, successes)
+	})
+}
+
+//nolint:paralleltest // gomonkey patches process-global state
+func TestConnect_RunsAConnectPerNode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keys := validKeys(t)
+		runs := patchConnectRuns(t, 3*time.Second, errConnectExit, errConnectExit)
+
+		first := startConnects(t.Context(), 1, connectSubsystemNQN, keys)
+		second := startConnects(t.Context(), 1, "nqn.2025-12.io.meshstor:tcp:node-other:node-local", keys)
+		require.ErrorIs(t, (<-first).err, errConnectExit)
+		require.ErrorIs(t, (<-second).err, errConnectExit)
+		assert.EqualValues(t, 2, runs.Load())
+	})
+}
+
+// A caller whose time is up leaves at once and does not take the connect away
+// from the callers that still wait for it.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestConnect_OutlivesTheCallerThatStartedIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keys := validKeys(t)
+		runs := patchConnectRuns(t, 3*time.Second, errConnectExit, errConnectExit)
+		shortCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		impatient := startConnects(shortCtx, 1, connectSubsystemNQN, keys)
+		synctest.Wait()
+		patient := startConnects(t.Context(), 1, connectSubsystemNQN, keys)
+
+		outcome := <-impatient
+		require.ErrorIs(t, outcome.err, context.DeadlineExceeded)
+		assert.Equal(t, time.Second, outcome.took)
+		outcome = <-patient
+		require.ErrorIs(t, outcome.err, errConnectExit)
+		assert.Equal(t, 3*time.Second, outcome.took)
+		assert.EqualValues(t, 1, runs.Load())
+	})
+}
+
+// A connect that hangs ends after a limit of its own, whatever time its callers have.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestConnect_LimitsAHangingConnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keys := validKeys(t)
+		patchConnectRuns(t, time.Hour, errConnectExit, errConnectExit)
+
+		outcome := <-startConnects(t.Context(), 1, connectSubsystemNQN, keys)
+		require.ErrorIs(t, outcome.err, context.DeadlineExceeded)
+		assert.Equal(t, 30*time.Second, outcome.took)
+	})
 }

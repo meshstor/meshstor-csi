@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
@@ -20,6 +21,14 @@ import (
 // hostIDNamespace is the name-based UUID namespace of the host ID Connect
 // derives from a host NQN. Changing it changes every node's host ID.
 const hostIDNamespace = "4ca781e2-627b-4c0e-b9d1-4022da06ea54"
+
+// connectTimeout ends an nvme process that hangs. Without a limit every later
+// connect to that node would wait for it until the driver restarts. A process
+// that waits inside the kernel ends only when the kernel lets go of it.
+const connectTimeout = 30 * time.Second
+
+//nolint:gochecknoglobals // calls that need the same node at the same time find each other here
+var runningConnects singleflight.Group
 
 // ListConnectedSubsystems reads sysfs to find NVMe subsystems managed by
 // meshstor. Returns a map of subsystem NQN to device name.
@@ -89,6 +98,8 @@ func Disconnect(ctx context.Context, subsystemNQN string) error {
 }
 
 // Connect runs `nvme connect` to establish a connection to a remote NVMe-oF target.
+// Callers that need the same target at the same time wait for one run and share
+// its failure; a caller whose context ends leaves at once.
 //
 // Flag rationale:
 //
@@ -167,11 +178,33 @@ func Connect(ctx context.Context, transport, subsystemNQN, hostNQN, remoteAddres
 		"--ctrl-loss-tmo=3",
 		"--reconnect-delay=1",
 	}
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("nvme connect failed: %s: %w", strings.TrimSuffix(RedactAuthenticationKeys(string(output), keys), "\n"), err)
+	// The kernel runs connects one after another, and one to a node that does not
+	// answer takes about 3 s, so callers that need the same node wait for one connect.
+	// It outlives the caller that started it: others may wait for its result.
+	isOwnConnect := false
+	connectDone := runningConnects.DoChan(subsystemNQN+" "+remoteAddress, func() (any, error) {
+		isOwnConnect = true
+		connectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(connectCtx, commandArgs[0], commandArgs[1:]...) //nolint:gosec // no user input
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			return nil, fmt.Errorf("nvme connect failed: %s: %w", strings.TrimSuffix(RedactAuthenticationKeys(string(output), keys), "\n"), err)
+		}
+
+		return output, nil
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case result := <-connectDone:
+		if result.Err != nil || isOwnConnect {
+			return result.Err
+		}
 	}
 
-	return nil
+	// Another caller connected the node. A connect of its own tells this caller
+	// "already connected"; the rescan that follows gives the kernel time to list
+	// the node's partitions.
+	return Connect(ctx, transport, subsystemNQN, hostNQN, remoteAddress, port, keys)
 }
