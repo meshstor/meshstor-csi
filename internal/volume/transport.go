@@ -455,7 +455,13 @@ func ImportPartitions(
 
 	// Connect partitions
 	devicesChanged := false
+	// One connection serves every partition of a node, and a connect to a node that
+	// does not answer takes about 3 s, so a node is not tried again after a failure.
+	failedNodeIDs := make([]string, 0)
 	for _, partitionForImporting := range partitionsToConnect {
+		if slices.Contains(failedNodeIDs, partitionForImporting.RemoteNodeID) {
+			continue
+		}
 		subsystemQualifiedName := nvmeof.SubsystemQualifiedName(partitionForImporting.NVMEoFTransport, partitionForImporting.RemoteNodeID, localNodeID)
 		deviceName, found := connectedSubsystems[subsystemQualifiedName]
 		if found {
@@ -484,6 +490,7 @@ func ImportPartitions(
 
 				continue
 			}
+			failedNodeIDs = append(failedNodeIDs, partitionForImporting.RemoteNodeID)
 			// Suppress the connect-failure log entirely when the owner is known
 			// unhealthy. A cordoned/NotReady/dead owner will legitimately fail to
 			// accept imports, and logging a red error every tick drowns out real

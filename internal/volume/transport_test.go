@@ -6,6 +6,8 @@ package volume //nolint:testpackage // tests unexported helpers via public wrapp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -1013,6 +1015,81 @@ func TestWaitForPartitionsConnected_AnUnawaitedPartitionDoesNotStandInForAMissin
 			}
 			if !slices.ContainsFunc(nonEmpty, func(device blkid.DeviceInfo) bool { return device.PartitionUUID == uuidB }) {
 				t.Fatalf("nonEmpty = %v, want the awaited remote partition: the wait returned after %d polls, counting the leftover in its place", nonEmpty, connectCalls)
+			}
+		})
+	}
+}
+
+// A connect to a node that does not answer takes about 3 s, so ten partitions
+// there would use up a repair pass before a healthy node listed after them gets
+// its turn: such a node is tried once. A node that answers is connected again for
+// its next partition, as the rescan that follows gives the kernel time to list
+// its partitions before the device scan.
+//
+//nolint:paralleltest,funlen // gomonkey patches process-global state; two cases with their stubs
+func TestImportPartitions_TriesASilentNodeOnce(t *testing.T) {
+	const nodeHealthy = "node-healthy"
+	nodes := importNodes()
+	nodes[nodeHealthy] = nodeinfo.NodeInfo{NodeID: nodeHealthy, Ready: true, TCPAddresses: "10.0.0.3"}
+	silentAddress, healthyAddress := nodes[tNodeRemote].TCPAddresses, nodes[nodeHealthy].TCPAddresses
+	testCases := []struct {
+		stripeWidth   int
+		wantAddresses []string
+		wantRescans   int
+	}{
+		{stripeWidth: 1, wantAddresses: []string{silentAddress, healthyAddress}},
+		{stripeWidth: 2, wantAddresses: []string{silentAddress, healthyAddress, healthyAddress}, wantRescans: 1},
+	}
+	for _, testCase := range testCases {
+		t.Run(fmt.Sprintf("stripeWidth %d", testCase.stripeWidth), func(t *testing.T) {
+			volumeCRs := make([]meshstorv1.MeshStorVolume, 0, 11)
+			for index := range 11 {
+				volumeCR := meshstorv1.MeshStorVolume{}
+				volumeCR.Name = fmt.Sprintf("pvc-%d", index)
+				volumeCR.Status.NodeName = tNodeLocal
+				remoteNodeID := tNodeRemote
+				if index == 10 {
+					remoteNodeID = nodeHealthy
+				}
+				for column := range testCase.stripeWidth {
+					volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+						NodeID: remoteNodeID, PartitionUUID: fmt.Sprintf("uuid-%d-%d", index, column), State: k8s.StateMissing,
+					})
+				}
+				volumeCRs = append(volumeCRs, volumeCR)
+			}
+			var connectedAddresses []string
+			rescans := 0
+			subsystems := map[string]string{}
+			patches := patchImportScan(t)
+			patches.ApplyFunc(nvmeof.ListConnectedSubsystems, func() (map[string]string, error) { return maps.Clone(subsystems), nil })
+			patches.ApplyFunc(nvmeof.RescanSubsystem, func(_ string) error {
+				rescans++
+
+				return nil
+			})
+			patches.ApplyFunc(nvmeof.Connect, func(_ context.Context, _, subsystemNQN, _, remoteAddress, _ string, _ nvmeof.AuthenticationKeys) error {
+				connectedAddresses = append(connectedAddresses, remoteAddress)
+				if remoteAddress == silentAddress {
+					return errRefused
+				}
+				if len(subsystems) > 0 {
+					return errAlreadyConnected
+				}
+				subsystems[subsystemNQN] = "nvme7"
+
+				return nil
+			})
+
+			err := ImportPartitions(context.Background(), volumeCRs, tNodeLocal, nodes, tickKeys)
+			if err != nil {
+				t.Fatalf("ImportPartitions() err = %v", err)
+			}
+			if !slices.Equal(connectedAddresses, testCase.wantAddresses) {
+				t.Fatalf("connects went to %v, want %v", connectedAddresses, testCase.wantAddresses)
+			}
+			if rescans != testCase.wantRescans {
+				t.Fatalf("rescans = %d, want %d", rescans, testCase.wantRescans)
 			}
 		})
 	}
