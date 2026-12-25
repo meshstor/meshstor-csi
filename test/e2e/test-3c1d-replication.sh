@@ -23,6 +23,7 @@
 # - CR partition count capped at 2
 # - RAID not degrading gracefully with 2/3 or 1/3 members active
 # - Data written at 1/3 members lost or damaged once the others are back
+# - A member that never comes back and is not replaced either
 
 . "$(dirname "$0")/lib.sh"
 init_test
@@ -31,6 +32,7 @@ TEST_NAME="3c1d-replication"
 SC_NAME="mesh-tcp-3way-e2e"
 wl_name="three-copy"
 pvc="e2e-pvc-${wl_name}"
+MMT=60 # driver-enforced floor for memberMissingTimeout (internal/k8s/types.go)
 
 # Check cluster has enough nodes.
 node_count=$(kubectl get nodes --no-headers 2>/dev/null | wc -l)
@@ -58,7 +60,10 @@ cleanup_three() {
 _TEST_CLEANUP_FN=cleanup_three
 
 # ---------- create 3-way StorageClass ----------
-create_storageclass "${SC_NAME}" 3 1
+# Two cuts in a row can tear the bitmap header of the member cut second. The
+# driver refuses to re-add it and replaces it after memberMissingTimeout; the
+# suite default of 900s would outlast this test.
+create_storageclass "${SC_NAME}" 3 1 "" "" "" "${MMT}"
 
 create_workload "${wl_name}" "${SC_NAME}"
 
@@ -179,6 +184,7 @@ wait_msvol_phase "${vol_name}" "Synced" 300 || true
 two_dc_pod=$(get_workload_pod "${wl_name}")
 write_checksum_data "${two_dc_pod}" "two-cut-before" 1
 before=$(capture_state "${wl_name}")
+uuids_before=$(get_msvol_field "${vol_name}" '{.status.partitions[*].partitionUUID}')
 
 # Partition the two remote nodes (skip the workload node).
 dc_count=0
@@ -235,21 +241,30 @@ if [ "${dc_count}" -ge 2 ]; then
 		elapsed=$((elapsed + 10))
 	done
 
-	# No volume name, so failedDevices is not checked: a member cut just after
-	# another one can return with a bitmap that is not safe to re-add from, and
-	# then stays out until memberMissingTimeout (900s by default) replaces it.
+	# No volume name, so failedDevices is not checked: the state of the members
+	# is judged below.
 	after=$(capture_state "${wl_name}")
 	assert_no_interruption "${TEST_NAME}-two-members-lost" "${before}" "${after}" || true
 	for blob in two-cut-before two-cut-during; do
 		verify_checksum_data "${two_dc_pod}" "${blob}" \
 			|| fail "${TEST_NAME}: ${blob} damaged after 2 of 3 members were partitioned"
 	done
+
+	# All three members must be back and equal. A new partition that still syncs
+	# in place of one with a torn bitmap header is fine too. A member from before
+	# the cut that syncs is not: it says nothing about the torn one.
+	syncing=$(get_msvol_field "${vol_name}" '{.status.partitions[?(@.state=="Syncing")].partitionUUID}')
 	if [ "${active}" = "3" ]; then
 		assert_mirrors_match "${TEST_NAME}" "${vol_name}" "${node}" || true
-	elif torn_bitmap_refusal_logged "${vol_name}"; then
-		log "  SKIP: mirrors not compared, ${active:-?} of 3 members are active after ${elapsed}s: the driver refuses to re-add one whose bitmap events are behind its superblock"
+	elif [ "${active}" = "2" ] && [ -n "${syncing}" ] \
+		&& [[ " ${uuids_before} " != *" ${syncing} "* ]] \
+		&& torn_bitmap_refusal_logged "${vol_name}"; then
+		pass "${TEST_NAME}: a new partition syncs in place of one with a torn bitmap header"
 	else
-		log "  SKIP: mirrors not compared, ${active:-?} of 3 members are active after ${elapsed}s, and no driver log says why"
+		log "  partitions: $(get_msvol_field "${vol_name}" '{range .status.partitions[*]}{.nodeID}={.state} {end}')"
+		torn_bitmap_refusal_logged "${vol_name}" \
+			&& log "  the driver refused to re-add a partition with a torn bitmap header"
+		fail "${TEST_NAME}: ${active:-?} of 3 members are active ${elapsed}s after the network came back"
 	fi
 else
 	fail "${TEST_NAME}: partitioned ${dc_count} remote members, need 2"
