@@ -129,14 +129,26 @@ func checkMDDeviceGrown(mdDeviceName string, targetSize uint64) error {
 // have been expanded to targetSize. This should only be called when
 // AllMDMembersExpanded returns true.
 //
-// mdadm --grow returns EBUSY if a resync/recovery is still running (e.g. a
-// replacement that just completed). The caller should retry in that case.
+// mdadm refuses to grow during a resync, such as the one of the space that an
+// earlier grow added; the caller should retry then. It does not refuse during
+// a rebuild: it pauses the rebuild and grows.
 // xfs_growfs is idempotent — it is a no-op if the filesystem already fills
 // the device.
 func FinishExpansion(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, targetSize uint64, mountPath string) error {
 	mdDevice, err := FindMDDeviceByVolumeID(ctx, volumeCR.Name)
 	if err != nil {
 		return err
+	}
+
+	// The caller waited without the volume lock, so a partition can have joined or
+	// dropped since its check. A grow during a rebuild can copy the partition being
+	// rebuilt over the complete one.
+	ready, err := AllMDMembersExpanded(ctx, volumeCR, targetSize)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return fmt.Errorf("%w: %s", ErrMDMembersNotReady, mdDevice.Name)
 	}
 
 	err = mdraid.Grow(ctx, mdDevice.Name)

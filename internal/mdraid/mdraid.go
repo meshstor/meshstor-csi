@@ -305,8 +305,8 @@ func RemoveMember(ctx context.Context, deviceName string, memberName string) err
 	return nil
 }
 
-// ErrGrowResyncInProgress indicates that mdadm --grow failed because the
-// array is currently performing a resync or recovery (EBUSY from kernel).
+// ErrGrowResyncInProgress indicates that mdadm --grow refused because the
+// array is resyncing.
 // The caller should retry after the sync completes.
 var ErrGrowResyncInProgress = errors.New("mdadm grow failed: array is resyncing")
 
@@ -314,9 +314,9 @@ var ErrGrowResyncInProgress = errors.New("mdadm grow failed: array is resyncing"
 // full size of its component devices. This should be called after all member
 // partitions have been grown.
 //
-// Returns ErrGrowResyncInProgress if the array is currently performing
-// resync/recovery (EBUSY from kernel). The caller should retry after the
-// sync completes.
+// Returns ErrGrowResyncInProgress if the array is resyncing: the caller should
+// retry after the sync completes. mdadm does not refuse during a rebuild, so
+// the caller makes sure that none runs.
 // The caller holds the volume lock: NodeGetVolumeStats reads a freeze
 // without it as one a killed mdadm left behind.
 func Grow(ctx context.Context, deviceName string) error {

@@ -7,15 +7,23 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
+	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/volume"
+	"github.com/meshstor/meshstor-csi/internal/volumeid"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
+	"github.com/meshstor/meshstor-csi/pkg/goparted"
 )
 
 var errStopAfterExpandLocal = errors.New("stop after ExpandLocalPartitions")
@@ -90,6 +98,108 @@ func TestNodeExpandVolume_LostExpandingPhase(t *testing.T) { //nolint:funlen,par
 			if phase != tt.wantPhase || finished != tt.wantFinish || expanding != tt.wantExpanding {
 				t.Fatalf("phase=%q finished=%v expanding=%v, want phase=%q finished=%v expanding=%v",
 					phase, finished, expanding, tt.wantPhase, tt.wantFinish, tt.wantExpanding)
+			}
+		})
+	}
+}
+
+// One replica, two columns: part-A1 sits in slot 1 after an earlier move, so
+// slot 0 of column 1 is free. While NodeExpandVolume does not hold the volume
+// lock, the reconciler pins the blank part-C1 there. A grow now would make md
+// copy part-C1 over part-A1, the only complete partition of the column.
+//
+// If it joins before the check that ends the wait, the call waits on; after it,
+// the call fails. The check must not answer from the older device scan.
+//
+//nolint:paralleltest,funlen // gomonkey patches package-level funcs; one fixture for both windows
+func TestNodeExpandVolume_DoesNotGrowOverAPartitionThatJustJoined(t *testing.T) {
+	const (
+		volumeName = "pvc-aaaaaaaa-bbbb-44a4-9b2a-07d927c803a7"
+		capacity   = 2 << 30
+	)
+	const beforeTheCheck, afterTheCheck = "the msvol read of a retried call", "the time between the check and the lock"
+	for joinsDuring, wantCode := range map[string]codes.Code{beforeTheCheck: codes.DeadlineExceeded, afterTheCheck: codes.Internal} { //nolint:paralleltest // gomonkey
+		t.Run(joinsDuring, func(t *testing.T) {
+			volumeCR := &meshstorv1.MeshStorVolume{}
+			volumeCR.Name = volumeName
+			volumeCR.Spec.StripeWidth, volumeCR.Spec.ReplicaCount = 2, 1
+			volumeCR.Spec.Capacity = *resource.NewQuantity(capacity, resource.BinarySI)
+			volumeCR.Status.Phase = k8s.PhaseExpanding
+			partitionSize, err := k8s.GetPartitionCapacityBytes(volumeCR)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &nodeServer{k8sClient: &k8s.Client{}, nodeID: "node-c"}
+			members := map[string]string{"nvme1n1": "in_sync", "nvme1n2": "in_sync"}
+			join := func() {
+				err := server.volumeLock.Lock(volumeName)
+				if err != nil {
+					t.Fatalf("the volume lock was not free: %v", err)
+				}
+				members = map[string]string{"nvme1n1": "in_sync", "nvme1n2": "in_sync", "nvme0n1p1": "spare"}
+				server.volumeLock.Unlock(volumeName)
+			}
+
+			patches := gomonkey.NewPatches()
+			t.Cleanup(patches.Reset)
+			patches.ApplyFunc(blkid.ProcessAllDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+				devices := make([]blkid.DeviceInfo, 0, len(members)+1)
+				devices = append(devices, blkid.DeviceInfo{
+					Name: "md5", DeviceType: "raid10", MDUUID: volumeid.GetMDDeviceUUID(volumeName), MDRaidDisks: 4, MDCopies: 2, MDState: "clean", MDAction: "idle",
+					MDMembers: members, MDMemberSlots: map[string]int{"nvme1n1": 1, "nvme1n2": 2},
+				})
+				for name, state := range members {
+					devices = append(devices, blkid.DeviceInfo{Name: name, Size: partitionSize, MDState: state})
+				}
+
+				return devices, nil
+			})
+			patches.ApplyFunc(blkid.GetDeviceSize, func(_ string) uint64 { return partitionSize })
+			patches.ApplyFunc(blkid.MDDeviceMembersFromDir, func(_ string) (map[string]string, map[string]int) {
+				membersNow := members
+				if joinsDuring == afterTheCheck && len(members) == 2 {
+					join()
+				}
+
+				return membersNow, map[string]int{}
+			})
+			scanned := false
+			patches.ApplyFunc(volume.ExpandLocalPartitions, func(ctx context.Context, _ *k8s.Client, _ *meshstorv1.MeshStorVolume, _ nodeinfo.NodeInfo, _ uint64) error {
+				scanned = true
+				_, err := devicecache.GetDevices(ctx)
+
+				return err
+			})
+			patches.ApplyMethodFunc(&k8s.Client{}, "GetVolume", func(_ context.Context, _ string) (*meshstorv1.MeshStorVolume, error) {
+				if scanned && joinsDuring == beforeTheCheck {
+					join()
+				}
+
+				return volumeCR.DeepCopy(), nil
+			})
+			patches.ApplyFunc(nodeinfo.GetLocalNode, func(_ context.Context, _ *k8s.Client, nodeID string) (nodeinfo.NodeInfo, error) {
+				return nodeinfo.NodeInfo{NodeID: nodeID}, nil
+			})
+			patches.ApplyFunc(mdraid.Grow, func(_ context.Context, _ string) error {
+				t.Error("mdadm --grow ran while a blank partition was being rebuilt")
+
+				return nil
+			})
+			patches.ApplyFunc(goparted.GrowXFS, func(_ context.Context, _ string) error { return nil })
+			patches.ApplyMethodFunc(&k8s.Client{}, "UpdateVolumePhase", func(_ context.Context, _ string, phase string) error {
+				t.Errorf("the phase was set to %s", phase)
+
+				return nil
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			t.Cleanup(cancel)
+			_, err = server.NodeExpandVolume(devicecache.NewContext(ctx), &csi.NodeExpandVolumeRequest{VolumeId: volumeName, VolumePath: "/mnt/x"})
+			if status.Code(err) != wantCode {
+				t.Fatalf("want %s, so that the kubelet calls again, got %v", wantCode, err)
+			}
+			if len(members) != 3 {
+				t.Fatal("the partition never joined: the test did not reach its window")
 			}
 		})
 	}
