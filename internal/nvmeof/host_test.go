@@ -288,6 +288,24 @@ func TestConnect_OutlivesTheCallerThatStartedIt(t *testing.T) {
 	})
 }
 
+// A repair pass goes on through its list of nodes after its time is up. A connect
+// started then would run for nobody and hold up the ones that callers wait for.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestConnect_StartsNothingForACallerWhoseTimeIsUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keys := validKeys(t)
+		runs := patchConnectRuns(t, 3*time.Second, errConnectExit, errConnectExit)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		outcome := <-startConnects(ctx, 1, connectSubsystemNQN, keys)
+		require.ErrorIs(t, outcome.err, context.Canceled)
+		synctest.Wait()
+		assert.EqualValues(t, 0, runs.Load())
+	})
+}
+
 // A connect that hangs ends after a limit of its own, whatever time its callers have.
 //
 //nolint:paralleltest // gomonkey patches process-global state

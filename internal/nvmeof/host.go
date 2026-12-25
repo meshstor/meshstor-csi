@@ -178,6 +178,10 @@ func Connect(ctx context.Context, transport, subsystemNQN, hostNQN, remoteAddres
 		"--ctrl-loss-tmo=3",
 		"--reconnect-delay=1",
 	}
+	// A connect outlives its caller, so a caller whose time is up starts none.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	// The kernel runs connects one after another, and one to a node that does not
 	// answer takes about 3 s, so callers that need the same node wait for one connect.
 	// It outlives the caller that started it: others may wait for its result.
