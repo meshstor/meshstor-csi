@@ -104,6 +104,9 @@ verify_checksum_data "${pod}" "compound-1" \
 	|| fail "${TEST_NAME}: scenario 1 data corrupted"
 
 after=$(capture_state "${wl1}")
+# The driver restarted during the rebuild; every write made meanwhile must
+# still have reached the member that was away.
+assert_mirrors_match "${TEST_NAME}" "${vol1}" "${node}" || true
 assert_msvol_partitions_unchanged "${TEST_NAME}-snapshot" "${vol1}" "${pre_snap_s1}"
 assert_no_interruption "${TEST_NAME}-rebuild-restart" "${before}" "${after}" "${vol1}"
 

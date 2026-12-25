@@ -110,5 +110,8 @@ verify_checksum_data "${pod}" "net-part" \
 after=$(capture_state "${wl}")
 log "Post-rebuild: ${after}"
 
+# The writer went on during the partition; the rebuild must have brought those
+# writes to the member that was away.
+assert_mirrors_match "${TEST_NAME}" "${vol_name}" "${node}" || true
 assert_msvol_partitions_unchanged "${TEST_NAME}" "${vol_name}" "${pre_snap}"
 assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"

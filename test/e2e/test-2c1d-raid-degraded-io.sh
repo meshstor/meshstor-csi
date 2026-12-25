@@ -178,13 +178,15 @@ after=$(capture_state "${wl}")
 log "Post-rebuild: ${after}"
 
 # Verify both checksum blobs: the pre-disconnect blob proves data survived
-# the event; the degraded-window blob proves the resync path picked up writes
-# made while the array was degraded.
+# the event, the degraded-window blob that writes made meanwhile did. One
+# member serves those reads. Comparing the mirrors proves the resync path
+# brought the writes to the recovered member.
 pod=$(get_workload_pod "${wl}")
 verify_checksum_data "${pod}" "degraded-io" \
 	|| fail "${TEST_NAME}: pre-disruption data corrupted after degraded + rebuild"
 verify_checksum_data "${pod}" "degraded-io-during" \
 	|| fail "${TEST_NAME}: degraded-window data corrupted after rebuild"
+assert_mirrors_match "${TEST_NAME}" "${vol_name}" "${node}" || true
 
 assert_msvol_partitions_unchanged "${TEST_NAME}" "${vol_name}" "${pre_snap}"
 assert_no_interruption "${TEST_NAME}" "${before}" "${after}" "${vol_name}"

@@ -1377,6 +1377,10 @@ write_checksum_data() {
 # Arguments: $1 = pod, $2 = name
 # Returns 0 on match, 1 on mismatch or genuinely-missing file.
 #
+# The data is read with direct I/O: the page cache of the node that wrote the
+# file would answer a normal read without the array. One member serves the
+# read; assert_mirrors_match compares the members.
+#
 # The existence check and the integrity compare run in ONE pod-side exec, so the
 # verdict is atomic and a transient `kubectl exec`/transport failure (nonzero
 # exit) is distinguishable from a real data verdict (exit 0 plus a known token).
@@ -1397,7 +1401,7 @@ verify_checksum_data() {
 			[ -f "$d/$n.sha256" ] || { echo MISSING_SHA; exit 0; }
 			[ -f "$d/$n.bin" ]    || { echo MISSING_BIN; exit 0; }
 			exp=$(cat "$d/$n.sha256")
-			act=$(sha256sum "$d/$n.bin" | awk "{print \$1}")
+			act=$(dd if="$d/$n.bin" bs=1M iflag=direct | sha256sum | awk "{print \$1}")
 			[ "$exp" = "$act" ] && echo OK || echo "MISMATCH exp=$exp act=$act"
 		' sh "${name}" 2>/dev/null) || rc=$?
 		if [ "${rc}" -eq 0 ]; then
