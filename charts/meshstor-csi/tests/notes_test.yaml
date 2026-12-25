@@ -17,6 +17,16 @@ tests:
           pattern: '(?m)^  - meshstor-replicated \(default\)$'
       - matchRegexRaw:
           pattern: '(?m)^  - meshstor-local-storage$'
+  - it: marks only a new class with isDefault=true as the default one
+    set:
+      storageClasses:
+        nvme-fast:
+          isDefault: true
+    asserts:
+      - matchRegexRaw:
+          pattern: '(?m)^  - meshstor-replicated$'
+      - matchRegexRaw:
+          pattern: '(?m)^  - nvme-fast \(default\)$'
   - it: prints the udev rule scoped to MeshStor devices
     asserts:
       - matchRegexRaw:

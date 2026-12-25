@@ -11,7 +11,7 @@ Inspect with:
 {{ if .Values.storageClasses }}
 StorageClasses created:
 {{- range $name, $sc := .Values.storageClasses }}
-  - {{ $name }}{{ if $sc.isDefault }} (default){{ end }}
+  - {{ $name }}{{ if include "meshstor.isDefaultStorageClass" (dict "name" $name "storageClasses" $.Values.storageClasses) }} (default){{ end }}
 {{- end }}
 {{- end }}
 

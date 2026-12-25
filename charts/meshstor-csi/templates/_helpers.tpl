@@ -52,6 +52,23 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
 {{/*
+Emits "true" when the StorageClass `.name` of the map `.storageClasses` is
+rendered as the cluster default. `meshstor-replicated` is one by default, so
+it gives way to any other class with `isDefault: true`.
+*/}}
+{{- define "meshstor.isDefaultStorageClass" -}}
+{{- $isDefault := (index .storageClasses .name).isDefault }}
+{{- if eq .name "meshstor-replicated" }}
+{{- range $sc := omit .storageClasses .name }}
+{{- if $sc.isDefault }}
+{{- $isDefault = false }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $isDefault }}true{{ end }}
+{{- end }}
+
+{{/*
 Common annotations applied to every rendered resource that opts in with
 `{{- include "meshstor.annotations" . | nindent N }}`. Emits nothing when
 `.Values.commonAnnotations` is empty.

@@ -103,6 +103,61 @@ tests:
           path: metadata.annotations["storageclass.kubernetes.io/is-default-class"]
           value: "true"
 
+  - it: a new class with isDefault=true is the only default class
+    set:
+      storageClasses:
+        nvme-fast:
+          isDefault: true
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: meshstor-replicated
+        documentIndex: 1
+      - notExists:
+          path: metadata.annotations["storageclass.kubernetes.io/is-default-class"]
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: nvme-fast
+        documentIndex: 2
+      - equal:
+          path: metadata.annotations["storageclass.kubernetes.io/is-default-class"]
+          value: "true"
+        documentIndex: 2
+
+  - it: meshstor-local-storage with isDefault=true is the only default class
+    set:
+      storageClasses.meshstor-local-storage.isDefault: true
+    asserts:
+      - equal:
+          path: metadata.annotations["storageclass.kubernetes.io/is-default-class"]
+          value: "true"
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: meshstor-replicated
+        documentIndex: 1
+      - notExists:
+          path: metadata.annotations["storageclass.kubernetes.io/is-default-class"]
+        documentIndex: 1
+
+  - it: a new class without isDefault leaves meshstor-replicated the default class
+    set:
+      storageClasses:
+        nvme-fast:
+          parameters:
+            replicaCount: "3"
+    asserts:
+      - equal:
+          path: metadata.annotations["storageclass.kubernetes.io/is-default-class"]
+          value: "true"
+        documentIndex: 1
+      - notExists:
+          path: metadata.annotations["storageclass.kubernetes.io/is-default-class"]
+        documentIndex: 2
+
   - it: parameters propagate from values.yaml
     documentSelector:
       path: metadata.name

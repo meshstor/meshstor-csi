@@ -10,7 +10,7 @@ metadata:
     {{- toYaml . | nindent 4 }}
     {{- end }}
   annotations:
-    {{- if $sc.isDefault }}
+    {{- if include "meshstor.isDefaultStorageClass" (dict "name" $name "storageClasses" $.Values.storageClasses) }}
     storageclass.kubernetes.io/is-default-class: "true"
     {{- end }}
     {{- with $sc.annotations }}
