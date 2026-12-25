@@ -2699,6 +2699,80 @@ find_volume_md_on_node() {
 	done" 2>/dev/null
 }
 
+# wait_md_idle <node> <md_dir> <timeout> polls <md_dir>/sync_action until it
+# reads idle, and prints every other action it read on the way. Returns 1 on
+# timeout.
+wait_md_idle() {
+	local node="$1" md_dir="$2" timeout="$3" elapsed=0 action seen=""
+	while :; do
+		action=$(exec_on_csi_pod "${node}" cat "${md_dir}/sync_action" 2>/dev/null) || action=""
+		if [ "${action}" = "idle" ]; then
+			echo "${seen}"
+			return 0
+		fi
+		case " ${seen} " in
+		*" ${action:-unreadable} "*) ;;
+		*) seen="${seen:+${seen} }${action:-unreadable}" ;;
+		esac
+		if [ "${elapsed}" -ge "${timeout}" ]; then
+			echo "${seen}"
+			return 1
+		fi
+		sleep 2
+		elapsed=$((elapsed + 2))
+	done
+}
+
+# assert_mirrors_match <test_name> <vol_name> <node> lets md compare the
+# partitions of the volume's array on <node>, its owner. md compares only
+# members in sync, so a degraded array fails. The check covers the whole array
+# and repairs nothing: a difference an earlier test left counts too.
+# shellcheck disable=SC2016 # the sh -c scripts expand in the csi-plugin container
+assert_mirrors_match() {
+	local test_name="$1" vol_name="$2" node="$3"
+	local md_name md_dir degraded seen last_action mismatch check_ran=false ok=true
+	md_name=$(find_volume_md_on_node "${node}" "${vol_name}") || md_name=""
+	if [ -z "${md_name}" ]; then
+		log "  arrays on ${node}: $(list_md_devices "${node}" | tr '\n' ' ')"
+		die "Array of ${vol_name} is not assembled on its owner ${node}"
+	fi
+	md_dir="/sys/block/${md_name}/$(md_sysfs_subdir "${md_name}")"
+	wait_md_idle "${node}" "${md_dir}" 300 >/dev/null \
+		|| die "Array ${md_name} on ${node} is not idle; cannot start a check"
+	degraded=$(exec_on_csi_pod "${node}" cat "${md_dir}/degraded" 2>/dev/null) || degraded=""
+	if [ "${degraded}" != "0" ]; then
+		log "  FAIL: ${md_name} on ${node} is degraded (degraded=${degraded:-unreadable})"
+		ok=false
+	fi
+
+	log "Starting an MD check on ${md_name} (${node})"
+	exec_on_csi_pod "${node}" sh -c 'echo check > "$1"' _ "${md_dir}/sync_action" \
+		|| die "Could not start an MD check on ${md_name}"
+	if ! seen=$(wait_md_idle "${node}" "${md_dir}" 900); then
+		log "  FAIL: check on ${md_name} still running after 900s (saw: ${seen}); interrupting it"
+		exec_on_csi_pod "${node}" sh -c 'echo idle > "$1"' _ "${md_dir}/sync_action" 2>/dev/null || true
+		ok=false
+	fi
+
+	last_action=$(exec_on_csi_pod "${node}" cat "${md_dir}/last_sync_action" 2>/dev/null) || last_action=""
+	mismatch=$(exec_on_csi_pod "${node}" cat "${md_dir}/mismatch_cnt" 2>/dev/null) || mismatch=""
+	case " ${seen} ${last_action} " in
+	*" check "*) check_ran=true ;;
+	esac
+	log "  sync_action read [${seen}] before idle; last_sync_action=${last_action:-unreadable}"
+	if [ "${check_ran}" != true ]; then
+		log "  FAIL: no MD check ran on ${md_name}"
+		ok=false
+	fi
+
+	if [ "${ok}" = true ] && [ "${mismatch}" = "0" ]; then
+		pass "${test_name}: mirror copies match (mismatch_cnt=0)"
+		return 0
+	fi
+	fail "${test_name}: mirror copies match (mismatch_cnt=${mismatch:-unreadable})"
+	return 1
+}
+
 # md_stable_writes NODE VOLUME echoes two values: queue/stable_writes of the
 # volume's MD array on NODE, then 1 when any member device reports 1 (else 0).
 # md copies the flag from its members when the array starts, so an array on a

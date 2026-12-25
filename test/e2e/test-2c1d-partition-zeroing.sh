@@ -161,30 +161,6 @@ wait_partitions_gone() {
 	done
 }
 
-# wait_md_idle <node> <md_dir> <timeout> polls <md_dir>/sync_action until it
-# reads idle, and prints every other action it read on the way. Returns 1 on
-# timeout.
-wait_md_idle() {
-	local node="$1" md_dir="$2" timeout="$3" elapsed=0 action seen=""
-	while :; do
-		action=$(exec_on_csi_pod "${node}" cat "${md_dir}/sync_action" 2>/dev/null) || action=""
-		if [ "${action}" = "idle" ]; then
-			echo "${seen}"
-			return 0
-		fi
-		case " ${seen} " in
-		*" ${action:-unreadable} "*) ;;
-		*) seen="${seen:+${seen} }${action:-unreadable}" ;;
-		esac
-		if [ "${elapsed}" -ge "${timeout}" ]; then
-			echo "${seen}"
-			return 1
-		fi
-		sleep 2
-		elapsed=$((elapsed + 2))
-	done
-}
-
 # wait_msnd_refresh <timeout> waits until every MeshStorNodeDevice has
 # republished its status twice (status.updatedAt moved twice), so its
 # counters come from a node scan that began after the caller's last change.
@@ -339,7 +315,6 @@ check_zeroing_shown() {
 #  Phase 1: mirror copies match on a fresh volume
 # ==========================================================================
 
-# shellcheck disable=SC2016 # sh -c scripts expand in the csi-plugin container; check() conditions are eval'd
 phase_mirrors_match() {
 	log "=== Phase 1: mirror copies match on a fresh volume ==="
 	ok=true
@@ -359,48 +334,8 @@ phase_mirrors_match() {
 
 	owner_a=$(get_workload_node "${wl_a}")
 	[ -n "${owner_a}" ] || die "Workload ${wl_a} has no Running pod"
-	local md_name md_dir seen last_action mismatch check_ran=false
-	md_name=$(find_volume_md_on_node "${owner_a}" "${vol_a}") || md_name=""
-	if [ -z "${md_name}" ]; then
-		log "  arrays on ${owner_a}: $(list_md_devices "${owner_a}" | tr '\n' ' ')"
-		die "Array of ${vol_a} is not assembled on its owner ${owner_a}"
-	fi
-	md_dir="/sys/block/${md_name}/$(md_sysfs_subdir "${md_name}")"
-	log "Array of ${vol_a} on ${owner_a}: ${md_dir}"
+	assert_mirrors_match "${TEST_NAME}" "${vol_a}" "${owner_a}" || true
 
-	wait_md_idle "${owner_a}" "${md_dir}" 300 >/dev/null \
-		|| die "Array ${md_name} on ${owner_a} is not idle; cannot start a check"
-
-	# A check only reads and compares the copies; it never repairs.
-	log "Starting an MD check on ${md_name}"
-	exec_on_csi_pod "${owner_a}" sh -c 'echo check > "$1"' _ "${md_dir}/sync_action" \
-		|| die "Could not start an MD check on ${md_name}"
-	if ! seen=$(wait_md_idle "${owner_a}" "${md_dir}" 900); then
-		log "  FAIL: check on ${md_name} still running after 900s (saw: ${seen}); interrupting it"
-		exec_on_csi_pod "${owner_a}" sh -c 'echo idle > "$1"' _ "${md_dir}/sync_action" 2>/dev/null || true
-		ok=false
-	fi
-
-	last_action=$(exec_on_csi_pod "${owner_a}" cat "${md_dir}/last_sync_action" 2>/dev/null) || last_action=""
-	mismatch=$(exec_on_csi_pod "${owner_a}" cat "${md_dir}/mismatch_cnt" 2>/dev/null) || mismatch=""
-	if [ "${last_action}" = "check" ]; then
-		check_ran=true
-	fi
-	case " ${seen} " in
-	*" check "*) check_ran=true ;;
-	esac
-	log "  sync_action read [${seen}] before idle; last_sync_action=${last_action:-unreadable}"
-
-	check "MD check ran on ${md_name}" "${check_ran}" '[ "${check_ran}" = true ]'
-	check "mismatch_cnt of ${md_name}" "${mismatch}" '[ "${mismatch}" = "0" ]'
-
-	if [ "${ok}" = true ]; then
-		pass "${TEST_NAME}: mirror copies match on a fresh volume (mismatch_cnt=0)"
-	else
-		fail "${TEST_NAME}: mirror copies match on a fresh volume (mismatch_cnt=${mismatch:-unreadable})"
-	fi
-
-	ok=true
 	check_zeroing_shown "${pvc_a}"
 	if [ "${ok}" = true ]; then
 		pass "${TEST_NAME}: the zeroing shows on the PVC and on every drive"
