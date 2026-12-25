@@ -148,23 +148,33 @@ jobs:
           version: ${{ matrix.kind }}
           node_image: kindest/node:v${{ matrix.k8s }}
           cluster_name: helm-smoke
+          config: test/helm/kind-config.yaml
       # The chart's pullPolicy IfNotPresent then runs the loaded image; the
       # registry has no such tag, so a missing load fails the pull.
       - name: load the driver image into Kind
         run: |
           docker load --input driver-image.tar
           kind load docker-image "ghcr.io/meshstor/meshstor-csi:$IMAGE_TAG" --name helm-smoke
-      # The node DaemonSet mounts the host's /run/udev (hostPath type
-      # Directory), and no udev runs inside a Kind node to create it.
-      - name: create /run/udev on the Kind nodes
-        run: |
-          for node in $(kind get nodes --name helm-smoke); do
-            docker exec "$node" mkdir -p /run/udev
-          done
+      # Kind mounts /sys read-only in its nodes, for every pod in them, and
+      # mdadm sets a parameter of the md module there before it makes an array.
+      - name: make /sys writable on the Kind node
+        run: docker exec helm-smoke-control-plane mount -o remount,rw /sys
       # The node plugin exits at start unless nvme_tcp and nvmet_tcp are
       # loaded, and nvme_rdma and nvmet_rdma too when the host has an active
       # RDMA link, as the runner VM has; Kind nodes share the runner's kernel.
       - name: load the NVMe-oF modules
         run: sudo modprobe -a nvme_tcp nvmet_tcp nvme_rdma nvmet_rdma
-      - name: run install smoke
+      # `helm test` makes a volume, and the driver takes any whole disk its
+      # node label names: this one is kept in RAM by scsi_debug. The driver
+      # assembles its md arrays itself, so the runner's udev must not.
+      - name: create a disk for helm test
+        run: |
+          sudo ln -s /dev/null /etc/udev/rules.d/64-md-raid-assembly.rules
+          sudo udevadm control --reload
+          sudo modprobe scsi_debug dev_size_mb=2048
+          sudo udevadm settle
+          disk=$(ls /sys/bus/pseudo/drivers/scsi_debug/adapter*/host*/target*/*:*/block)
+          echo 'label: gpt' | sudo sfdisk "/dev/$disk"
+          echo "TEST_DISK=$disk" >> "$GITHUB_ENV"
+      - name: run install smoke and helm test
         run: ./test/helm/install-smoke.sh

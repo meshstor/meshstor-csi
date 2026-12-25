@@ -9,9 +9,14 @@
 # Both come from ghcr.io, not from repo.meshstor.io, which counts downloads.
 #
 # Assumes a running Kind cluster (created by `helm/kind-action` in CI or
-# by the developer locally). Does NOT create loop devices — the CSI driver
-# will run but cannot provision volumes in this environment. That is OK
-# for a smoke test; real storage is exercised by the e2e suite.
+# by the developer locally).
+#
+# TEST_DISK, the kernel name of a whole disk with an empty GPT (e.g. sda),
+# adds a run of `helm test`: the driver makes a one-replica volume on that
+# disk. A Kind cluster needs test/helm/kind-config.yaml and a writable /sys
+# for it, as .github/workflows/helm.yml sets up. Without TEST_DISK the driver
+# runs but has no disk to make volumes on. Replication is not covered here:
+# Kind nodes share one kernel, and so one set of disks.
 
 set -euo pipefail
 
@@ -33,6 +38,8 @@ cleanup() {
     kubectl -n "$NS" get daemonset,statefulset,pods -o wide || true
     kubectl -n "$NS" get events --sort-by=.lastTimestamp || true
     kubectl -n "$NS" describe pods || true
+    kubectl -n "$NS" describe pvc || true
+    kubectl get msvol,msnd -o yaml || true
     kubectl -n "$NS" logs -l app.kubernetes.io/instance="$RELEASE" --all-containers --prefix --tail=50 || true
     kubectl -n "$NS" logs -l app.kubernetes.io/instance="$RELEASE" --all-containers --prefix --tail=50 --previous || true
   fi
@@ -66,5 +73,46 @@ for fixture in "$CHART_DIR"/ci/*-values.yaml; do
   helm uninstall "$RELEASE" -n "$NS" --cascade=foreground --wait --timeout=2m
 done
 
+if [ -n "${TEST_DISK:-}" ]; then
+  echo
+  echo "========================================"
+  echo "=== helm test on /dev/$TEST_DISK"
+  echo "========================================"
+
+  kubectl label nodes --all --overwrite meshstor.io/selected-block-devices="$TEST_DISK"
+
+  helm upgrade --install "$RELEASE" "$CHART_DIR" \
+      --namespace "$NS" --create-namespace \
+      --set image.registry=ghcr.io \
+      "${image_args[@]}" \
+      --set tests.enabled=true \
+      --set tests.storageClassName=meshstor-local-storage \
+      --wait --timeout=5m
+
+  status=0
+  report="$(helm test "$RELEASE" -n "$NS" --timeout=3m)" || status=$?
+  echo "$report"
+  [ "$status" -eq 0 ] || exit "$status"
+  # `helm test` also succeeds when the chart has no test at all.
+  if ! grep -q 'Phase: *Succeeded' <<<"$report"; then
+    echo "install-smoke: helm test ran no test" >&2
+    exit 1
+  fi
+
+  # The claim goes with the test pod, and the driver then deletes the volume.
+  deadline=$((SECONDS + 120))
+  while true; do
+    left="$(kubectl -n "$NS" get pvc,msvol -o name)"
+    [ -n "$left" ] || break
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "install-smoke: still there 2 minutes after helm test: ${left//$'\n'/ }" >&2
+      exit 1
+    fi
+    sleep 2
+  done
+
+  helm uninstall "$RELEASE" -n "$NS" --cascade=foreground --wait --timeout=2m
+fi
+
 echo
-echo "install-smoke: all fixtures passed"
+echo "install-smoke: passed"
