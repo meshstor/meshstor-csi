@@ -14,14 +14,15 @@
 # sufficient space). If the driver only works with 2 replicas, operators
 # discover the bug when upgrading their production StorageClass.
 #
-# This test also validates that with 3 replicas, the volume can survive a
-# single member disconnection - the core availability promise of 3-way
-# replication. This catches:
+# This test also validates that with 3 replicas, the volume keeps serving
+# reads and writes while two members are disconnected at once - the core
+# availability promise of 3-way replication. This catches:
 # - RAID1 creation failing with 3 members (mdadm argument errors)
 # - Partition placement unable to find 3 distinct nodes
 # - NVMe-oF import logic limited to 1 remote connection
 # - CR partition count capped at 2
-# - RAID not degrading gracefully with 2/3 members active
+# - RAID not degrading gracefully with 2/3 or 1/3 members active
+# - Data written at 1/3 members lost or damaged once the others are back
 
 . "$(dirname "$0")/lib.sh"
 init_test
@@ -175,6 +176,10 @@ fi
 # After full rebuild from previous test, partition 2 of the 3 members.
 wait_msvol_phase "${vol_name}" "Synced" 300 || true
 
+two_dc_pod=$(get_workload_pod "${wl_name}")
+write_checksum_data "${two_dc_pod}" "two-cut-before" 1
+before=$(capture_state "${wl_name}")
+
 # Partition the two remote nodes (skip the workload node).
 dc_count=0
 site2_remotes=""
@@ -198,17 +203,27 @@ if [ "${dc_count}" -ge 2 ]; then
 	active=$(get_msvol_field "${vol_name}" '{.status.activeDevices}')
 	log "Active devices after 2 partitions: ${active}/3"
 
-	# With 1 of 3 members, RAID1 should still serve reads.
-	two_dc_pod=$(get_workload_pod "${wl_name}")
-	if [ -n "${two_dc_pod}" ]; then
-		read_test=$(kubectl exec -n "${TEST_NAMESPACE}" "${two_dc_pod}" -c writer -- \
-			sh -c 'cat /volume/writes.log 2>/dev/null | tail -1' 2>/dev/null) || read_test=""
-		if [ -n "${read_test}" ]; then
-			pass "${TEST_NAME}: reads work with 2 of 3 members partitioned"
-		else
-			fail "${TEST_NAME}: reads failed with only 1 member active"
-		fi
+	# With 1 of 3 members, RAID1 must still take writes: the writer fsyncs
+	# every line, and write_checksum_data syncs its file.
+	degraded_count=$(get_write_count "${wl_name}")
+	if wait_writes_resume "${wl_name}" "${degraded_count}" \
+		&& write_checksum_data "${two_dc_pod}" "two-cut-during" 1; then
+		pass "${TEST_NAME}: writes work with 2 of 3 members partitioned"
+	else
+		fail "${TEST_NAME}: writes failed with only 1 member active"
 	fi
+
+	# It must serve reads too. iflag=direct, because the page cache would
+	# answer a buffered read of these files without the array.
+	for blob in two-cut-before two-cut-during; do
+		sums=$(kubectl exec -n "${TEST_NAMESPACE}" "${two_dc_pod}" -c writer -- \
+			sh -c "cat /volume/integrity/${blob}.sha256; dd if=/volume/integrity/${blob}.bin bs=1M iflag=direct | sha256sum | awk '{print \$1}'") || sums=""
+		if [ "$(echo "${sums}" | wc -l)" = 2 ] && [ "$(echo "${sums}" | sort -u | wc -l)" = 1 ]; then
+			pass "${TEST_NAME}: ${blob} reads back with 2 of 3 members partitioned"
+		else
+			fail "${TEST_NAME}: ${blob} does not read back with only 1 member active (stored and read sha256: $(echo "${sums}" | tr '\n' ' '))"
+		fi
+	done
 
 	# Restore networks and wait for rebuild back to 3 members.
 	for r in ${site2_remotes}; do
@@ -222,8 +237,18 @@ if [ "${dc_count}" -ge 2 ]; then
 		sleep 10
 		elapsed=$((elapsed + 10))
 	done
+
+	# No volume name, so failedDevices is not checked: a member cut just after
+	# another one can return with a bitmap that is not safe to re-add from, and
+	# then stays out until memberMissingTimeout (900s by default) replaces it.
+	after=$(capture_state "${wl_name}")
+	assert_no_interruption "${TEST_NAME}-two-members-lost" "${before}" "${after}" || true
+	for blob in two-cut-before two-cut-during; do
+		verify_checksum_data "${two_dc_pod}" "${blob}" \
+			|| fail "${TEST_NAME}: ${blob} damaged after 2 of 3 members were partitioned"
+	done
 else
-	log "  SKIP: could not partition 2 remote members"
+	fail "${TEST_NAME}: partitioned ${dc_count} remote members, need 2"
 fi
 
 # ---------- cleanup ----------
