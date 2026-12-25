@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -1085,6 +1086,72 @@ func TestEnsureZeroing_StampsItsSlotOnlyForNewProgress(t *testing.T) {
 	if marked {
 		t.Fatal("a zeroed partition kept its stamp mark")
 	}
+}
+
+// slowZeroingClient answers after delay, as the API client does when many pods
+// and partitions of the node share its request limit.
+type slowZeroingClient struct {
+	*fakeZeroingClient
+
+	delay time.Duration
+}
+
+func (c *slowZeroingClient) GetVolume(ctx context.Context, name string) (*meshstorv1.MeshStorVolume, error) {
+	time.Sleep(c.delay)
+
+	return c.fakeZeroingClient.GetVolume(ctx, name)
+}
+
+func (c *slowZeroingClient) StampVolumeCreatingPartition(ctx context.Context, name string, nodeID string, partitionUUID string) (bool, error) {
+	time.Sleep(c.delay)
+
+	return c.fakeZeroingClient.StampVolumeCreatingPartition(ctx, name, nodeID, partitionUUID)
+}
+
+// TestEnsureZeroing_ZeroesBetweenSlowStopChecks: a stop check or a stamp that
+// takes longer than zeroingStopCheckInterval must not make the next chunk check
+// again. The zero would then write one chunk per API request, hours for what the
+// drive does in seconds, and its waiting partitions would keep the API slow.
+//
+//nolint:paralleltest // gomonkey patches package-level functions
+func TestEnsureZeroing_ZeroesBetweenSlowStopChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const chunks, chunkTime = 4000, 25 * time.Millisecond // 100 s for the drive alone
+		partition := newZeroingPartition()
+		newZeroingHarness(t, partition)
+		patches := gomonkey.ApplyFunc(goparted.ZeroPartitionBody, func(_ context.Context, _ *os.File, _ uint64, _ uint64, keepGoing func(uint64) bool) error {
+			for chunk := range uint64(chunks) {
+				if !keepGoing(chunk + 1) {
+					return goparted.ErrZeroingStopped
+				}
+				time.Sleep(chunkTime)
+			}
+
+			return nil
+		})
+		t.Cleanup(patches.Reset)
+		client := &slowZeroingClient{fakeZeroingClient: &fakeZeroingClient{volumeCR: newZeroingCR(zeroingSlot(partition, k8s.StateCreating))}, delay: 4 * zeroingStopCheckInterval}
+
+		startTime := time.Now()
+		err := EnsureZeroing(t.Context(), client, zeroingVolumeID, zeroingNodeID, partition)
+		if err != nil {
+			t.Fatalf("EnsureZeroing() error = %v", err)
+		}
+		zeroingJobsMutex.Lock()
+		job := zeroingJobs[partition.PartitionUUID]
+		zeroingJobsMutex.Unlock()
+		<-job.done
+
+		// At most one check and one stamp for each interval of zeroing.
+		intervals := int(chunks*chunkTime/zeroingStopCheckInterval) + 2
+		limit := chunks*chunkTime + time.Duration(2*intervals)*client.delay
+		if time.Since(startTime) > limit {
+			t.Fatalf("the zero took %s, want at most %s", time.Since(startTime), limit)
+		}
+		if len(client.slotUpdates()) != 1 {
+			t.Fatalf("slot updates = %v, want the promotion", client.slotUpdates())
+		}
+	})
 }
 
 // TestEnsureZeroing_AFailedStampDoesNotStopTheZero: the stamp is best effort,

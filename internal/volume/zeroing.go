@@ -321,7 +321,6 @@ func runZeroingJob(ctx context.Context, k8sClient ZeroingClient, volumeID string
 		if time.Since(lastStopCheck) < zeroingStopCheckInterval {
 			return true
 		}
-		lastStopCheck = time.Now()
 		if zeroingShouldStop(ctx, k8sClient, volumeID, partition.PartitionUUID) {
 			return false
 		}
@@ -329,6 +328,9 @@ func runZeroingJob(ctx context.Context, k8sClient ZeroingClient, volumeID string
 			lastStamp = time.Now()
 			stampZeroingProgress(ctx, k8sClient, volumeID, nodeID, partition.PartitionUUID, zeroedBytes, logFields)
 		}
+		// The interval starts after both API requests. On a busy node one takes longer
+		// than the interval, and every single chunk would then wait for the next check.
+		lastStopCheck = time.Now()
 
 		return true
 	}
