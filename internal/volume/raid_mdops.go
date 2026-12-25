@@ -676,6 +676,11 @@ func addFreshSpareSerialized(
 	if err != nil {
 		return err
 	}
+	// The array's name too: a stopped array's name is free at once, and the next
+	// one assembled on the node takes it.
+	if !volumeid.IsMDUUIDMatch(deviceByName[mdDevice.Name].MDUUID, mdDevice.MDUUID) {
+		return fmt.Errorf("%w: %s is not the running array of MD UUID %s", ErrMDDeviceNotFound, mdDevice.Name, mdDevice.MDUUID)
+	}
 
 	// Count surviving members per column so we can confirm the target column still
 	// holds a rebuild source before seating a fresh spare into it.

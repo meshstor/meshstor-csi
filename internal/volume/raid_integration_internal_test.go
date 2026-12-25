@@ -894,3 +894,50 @@ func TestAddFreshSpareSerialized_SkipsASpareWhoseNameNowHoldsAnotherPartition(t 
 		t.Fatalf("adds = %v, want %v (a renamed device is never added)", adds, want)
 	}
 }
+
+// TestAddFreshSpareSerialized_AddsOnlyIntoTheArrayTheScanShowed: a stopped md
+// array's name is free at once, and the next one assembled on the node takes
+// it. An add by the old name would copy another volume's data onto the spare.
+//
+//nolint:paralleltest // gomonkey patches package-level funcs
+func TestAddFreshSpareSerialized_AddsOnlyIntoTheArrayTheScanShowed(t *testing.T) {
+	const thisUUID, otherUUID = "77777801-d712-4d33-8076-03166f8f8fa1", "77777801-bbbb-4b4b-9b2a-17d927c803a7"
+	testCases := []struct {
+		name     string
+		arrays   []blkid.DeviceInfo // the md arrays that run when the add starts
+		wantAdds []string
+	}{
+		{name: "the same array", arrays: []blkid.DeviceInfo{{Name: "md0", MDUUID: thisUUID}}, wantAdds: []string{testRefusedSparePath + "@1"}},
+		{name: "another array has the name, this one runs under a new name", arrays: []blkid.DeviceInfo{{Name: "md0", MDUUID: otherUUID}, {Name: "md1", MDUUID: thisUUID}}},
+		{name: "the name is gone", arrays: []blkid.DeviceInfo{{Name: "md1", MDUUID: thisUUID}}},
+		{name: "the UUID is unreadable", arrays: []blkid.DeviceInfo{{Name: "md0"}}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			member := blkid.DeviceInfo{Name: testMember0, Slot: 0, Column: 1, PartitionUUID: yyUUID(1)}
+			patches := gomonkey.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) {
+				return slices.Concat([]blkid.DeviceInfo{member}, testCase.arrays, retrySpares()), nil
+			})
+			t.Cleanup(patches.Reset)
+			var adds []string
+			patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, _ bool, slot int) error {
+				adds = append(adds, fmt.Sprintf("%s@%d", partitionPath, slot))
+
+				return nil
+			})
+			mdDevice := retryArray(2)
+			mdDevice.MDUUID = thisUUID
+
+			err := addFreshSpareSerialized(context.Background(), "local-node", mdDevice, retrySpares(), 2, 1)
+			if !slices.Equal(adds, testCase.wantAdds) {
+				t.Fatalf("adds = %v, want %v", adds, testCase.wantAdds)
+			}
+			if len(testCase.wantAdds) == 0 && !errors.Is(err, ErrMDDeviceNotFound) {
+				t.Fatalf("err = %v, want %v", err, ErrMDDeviceNotFound)
+			}
+			if len(testCase.wantAdds) > 0 && err != nil {
+				t.Fatalf("addFreshSpareSerialized returned error: %v", err)
+			}
+		})
+	}
+}
