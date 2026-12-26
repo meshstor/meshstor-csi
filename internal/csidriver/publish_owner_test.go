@@ -31,12 +31,14 @@ var errPublishHealStarted = errors.New("self-heal assembly reached")
 // healthy, mounted md array until the stop runs, with owner as
 // status.nodeName and nodes as the cluster's Nodes. steps records the stop of this node's md arrays of an
 // earlier ownership, the claim, the self-heal's assembly and the bind, in
-// call order; the stop answers stopErr.
+// call order; the stop answers stopErr. With published set, the target already
+// holds a bind of the staging mount.
 type publishOwnerFixture struct {
-	owner   string
-	nodes   map[string]corev1.Node
-	stopErr error
-	steps   []string
+	owner     string
+	nodes     map[string]corev1.Node
+	published bool
+	stopErr   error
+	steps     []string
 }
 
 func (fixture *publishOwnerFixture) publish(t *testing.T) error {
@@ -64,7 +66,8 @@ func (fixture *publishOwnerFixture) publish(t *testing.T) error {
 
 			return fixture.stopErr
 		})
-	patches.ApplyFunc(volume.IsBindMountedFromSource, func(string, string) (bool, error) { return false, nil })
+	patches.ApplyFunc(volume.IsBindMountedFromSource, func(string, string) (bool, error) { return fixture.published, nil })
+	patches.ApplyFunc(volume.IsReadOnlyMountedTargetPath, func(string) (bool, error) { return false, nil })
 	stopped := func() bool { return slices.Contains(fixture.steps, "stop") && fixture.stopErr == nil }
 	patches.ApplyFunc(volume.IsMountedTargetPath, func(string) (string, error) {
 		if stopped() {
@@ -156,6 +159,35 @@ func TestPublishRefusesWhileAnMDArrayOfAnEarlierOwnershipServesAPod(t *testing.T
 	}
 	if !slices.Equal(fixture.steps, []string{"stop"}) {
 		t.Fatalf("steps = %v, want the refused stop alone", fixture.steps)
+	}
+}
+
+// kubelet repeats a publish whose answer it lost. When the node lost the volume
+// in between, the bind at the target shows an md array of the earlier
+// ownership: "already published" would start the pod on old data, so the
+// publish answers Unavailable and claims nothing.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestPublishRefusesATargetBoundUnderAnEarlierOwnership(t *testing.T) {
+	cases := []struct {
+		name  string
+		owner string
+		nodes map[string]corev1.Node
+	}{
+		{name: "unowned", owner: ""},
+		{name: "owner NotReady", owner: stagePreviousOwner, nodes: map[string]corev1.Node{stagePreviousOwner: previousOwnerNode(corev1.ConditionFalse)}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := &publishOwnerFixture{owner: testCase.owner, nodes: testCase.nodes, published: true, stopErr: volume.ErrStaleMDDeviceServesPod}
+			err := fixture.publish(t)
+			if status.Code(err) != codes.Unavailable {
+				t.Fatalf("want Unavailable, got %v", err)
+			}
+			if !slices.Equal(fixture.steps, []string{"stop"}) {
+				t.Fatalf("steps = %v, want the refused stop alone", fixture.steps)
+			}
+		})
 	}
 }
 

@@ -682,13 +682,14 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 	// Idempotency check: if target_path is already bind-mounted from
 	// staging_target_path (same underlying device), return OK, unless the
-	// request is readonly and that bind is not.
+	// request is readonly and that bind is not. On a node that lost the volume
+	// the bind may show old data: the owner check below refuses it.
 	alreadyPublished, err := volume.IsBindMountedFromSource(req.GetStagingTargetPath(), req.GetTargetPath())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to check publish idempotency")
 		return nil, status.Errorf(codes.Internal, "Failed to check publish state: %v", err)
 	}
-	if alreadyPublished {
+	if alreadyPublished && volumeCR.Status.NodeName == n.nodeID {
 		targetReadonly, readonlyErr := volume.IsReadOnlyMountedTargetPath(req.GetTargetPath())
 		if readonlyErr != nil {
 			csilog.LogErrorS(ctx, readonlyErr, "failed to check target path read-only state")
