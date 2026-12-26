@@ -674,6 +674,15 @@ func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID strin
 		return "", status.Errorf(codes.Unavailable, "Failed to find partitions by volume ID: %v", err)
 	}
 
+	// As in NodeStageVolume: NodePublishVolume may have claimed the volume from
+	// a node that still writes these partitions over NVMe-oF. Done here, not at
+	// the claim, so that a repeated call does it too.
+	err = UnexportLocalPartitions(ctx, localPartitions, nodeID)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to unexport local partitions before assembly")
+		return "", status.Errorf(codes.Unavailable, "Failed to unexport local partitions before assembly: %v", err)
+	}
+
 	// A connected node's namespaces turn into block devices only after nvme
 	// connect returns, so one scan can miss a partition holding the last
 	// writes: poll as NodeStageVolume does, for the self-heal's own timeout.
