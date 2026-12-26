@@ -76,6 +76,10 @@ func TestNodeExpandVolume_LostExpandingPhase(t *testing.T) { //nolint:funlen,par
 
 				return nil
 			})
+			patches.ApplyFunc(volume.FindMDDeviceByVolumeID, func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+				return &blkid.DeviceInfo{Name: "md5"}, nil
+			})
+			patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations", func(_ context.Context, _ string, _ string, _ string, _ bool) error { return nil })
 			phase := ""
 			patches.ApplyMethodFunc(&k8s.Client{}, "UpdateVolumePhase", func(_ context.Context, _ string, p string) error {
 				phase = p

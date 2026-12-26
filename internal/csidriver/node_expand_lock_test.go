@@ -16,6 +16,7 @@ import (
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/volume"
+	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
 const expandLockVolumeID = "pvc-expand-lock"
@@ -44,6 +45,10 @@ func expandWithStubs(t *testing.T, server *nodeServer, expandErr error, onWait f
 		return expandErr
 	})
 	patches.ApplyFunc(volume.WaitForReplacements, func(_ context.Context, _ *k8s.Client, _ string, _ uint64) error { return onWait() })
+	patches.ApplyFunc(volume.FindMDDeviceByVolumeID, func(_ context.Context, _ string) (*blkid.DeviceInfo, error) {
+		return &blkid.DeviceInfo{Name: "md5"}, nil
+	})
+	patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations", func(_ context.Context, _ string, _ string, _ string, _ bool) error { return nil })
 	finished := false
 	patches.ApplyFunc(volume.FinishExpansion, func(_ context.Context, _ *meshstorv1.MeshStorVolume, _ uint64, _ string) error {
 		finished = true

@@ -991,10 +991,11 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 //
 // Per the CSI spec this RPC is synchronous and idempotent. Each call runs
 // through a check-and-progress pipeline: expand local partitions, check if
-// all partitions (local and remote) are at target size, then grow the MD
-// array and XFS filesystem. If not all partitions are ready, returns an
-// Internal error so the CO retries with exponential backoff. An expansion
-// spare still being zeroed is a normal wait and returns Unavailable.
+// all partitions (local and remote) are at target size, grow the MD array and
+// XFS filesystem, then rank the partitions still in sync above one that
+// dropped meanwhile. If not all partitions are ready, returns an Internal
+// error so the CO retries with exponential backoff. An expansion spare still
+// being zeroed is a normal wait and returns Unavailable.
 //
 //nolint:funlen,cyclop,nestif,gocognit // orchestration function with clear sequential steps; step 1 is one guarded block, the zeroing wait one more branch
 func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
@@ -1051,6 +1052,15 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 			err := volume.FinishExpansion(ctx, volumeCR, owedSize, req.GetVolumePath())
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "Failed to finish expansion: %v", err)
+			}
+			// Ranked before Synced, as in step 6.
+			mdDevice, err := volume.FindMDDeviceByVolumeID(ctx, volumeCR.Name)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "Failed to find the md array after the resize: %v", err)
+			}
+			err = n.k8sClient.BumpObservedGenerations(ctx, volumeCR.Name, n.nodeID, mdDevice.Name, true)
+			if err != nil {
+				return nil, status.Errorf(codes.Unavailable, "Failed to rank the partitions after the resize: %v", err)
 			}
 			err = n.k8sClient.UpdateVolumePhase(ctx, volumeCR.Name, k8s.PhaseSynced)
 			if err != nil {
@@ -1109,7 +1119,7 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, wrappedErr
 	}
 
-	// Step 6: Grow MD array and XFS filesystem.
+	// Step 6: Grow MD array and XFS filesystem, then rank the partitions.
 	wrappedErr = n.volumeLock.Lock(req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to re-lock volume after wait")
@@ -1120,6 +1130,20 @@ func (n *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to finish expansion")
 		return nil, status.Errorf(codes.Internal, "Failed to finish expansion: %v", err)
+	}
+	// A partition that dropped during the resize keeps the old size. Unless the
+	// others rank above it before the resize counts as done, another node can start
+	// the volume from it, and nothing repeats the resize. The grow dropped the
+	// device scan, so the lookup and the ranks use one made after xfs_growfs.
+	mdDevice, err := volume.FindMDDeviceByVolumeID(ctx, volumeCR.Name)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to find the md array after the resize")
+		return nil, status.Errorf(codes.Internal, "Failed to find the md array after the resize: %v", err)
+	}
+	err = n.k8sClient.BumpObservedGenerations(ctx, volumeCR.Name, n.nodeID, mdDevice.Name, true)
+	if err != nil {
+		csilog.LogErrorS(ctx, err, "failed to rank the partitions after the resize", "mdDeviceName", mdDevice.Name)
+		return nil, status.Errorf(codes.Unavailable, "Failed to rank the partitions after the resize: %v", err)
 	}
 
 	// Step 7: Transition phase to Synced.
