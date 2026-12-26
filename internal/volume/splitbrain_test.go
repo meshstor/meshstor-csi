@@ -254,8 +254,8 @@ func (fixture *splitBrainFixture) assertOneQuarantineLog(t *testing.T, holderNod
 	}
 }
 
-// assertQuarantineReported checks the single Warning event on the PVC and that its message names the node and
-// the rule, and the single quarantine line in the driver log.
+// assertQuarantineReported checks the single Warning event on the PVC, that its message names the node and the
+// rule and says to check the data before a removal, and the single quarantine line in the driver log.
 func (fixture *splitBrainFixture) assertQuarantineReported(t *testing.T, holderNode string, why string) {
 	t.Helper()
 	fixture.assertOneQuarantineLog(t, holderNode, why)
@@ -264,10 +264,15 @@ func (fixture *splitBrainFixture) assertQuarantineReported(t *testing.T, holderN
 		t.Fatalf("events = %v, want [%s]", fixture.client.events, wantEvent)
 	}
 	message := fixture.client.eventMessages[0]
-	for _, want := range []string{splitBrainU1, "node " + holderNode, why, "meshstor-cleanup --apply --force on node " + holderNode} {
+	checkFirst := "first check its data and copy out what you need"
+	cleanup := "meshstor-cleanup --apply --force on node " + holderNode
+	for _, want := range []string{splitBrainU1, "node " + holderNode, why, checkFirst, cleanup} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("event message %q lacks %q", message, want)
 		}
+	}
+	if strings.Index(message, checkFirst) > strings.Index(message, cleanup) {
+		t.Fatalf("event message %q names the cleanup before the check of the data", message)
 	}
 }
 

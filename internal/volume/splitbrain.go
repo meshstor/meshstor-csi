@@ -128,7 +128,8 @@ func HoldSplitBrainCopy(ctx context.Context, k8sClient SplitBrainClient, volumeN
 			append(logFields, "holderNode", holderNode, "reason", why)...)
 		message := fmt.Sprintf("partition %s on node %s may hold writes the running md array lacks (%s); "+
 			"it is kept in status.quarantinedPartitions and no longer counts as a copy of the volume. "+
-			"Delete the PVC, or run meshstor-cleanup --apply --force on node %s, which removes every stale and split-brain partition on that node",
+			"Removing it destroys those writes, so first check its data and copy out what you need. "+
+			"Then run meshstor-cleanup --apply --force on node %s, which removes every stale and split-brain partition of every volume on that node",
 			partition.PartitionUUID, holderNode, why, holderNode)
 		k8sClient.RecordVolumeClaimEvent(volumeCtx, volumeName, nodeID, corev1.EventTypeWarning, splitBrainEventReason, message)
 	}
