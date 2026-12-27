@@ -113,7 +113,8 @@ func (c *Client) bumpObservedGenerationsOnce(ctx context.Context, volumeName str
 
 // DemoteNotInSyncPartitions lowers every held, not-in-sync partition's rank
 // below its column's in-sync partitions, so a stale copy cannot outrank the
-// survivors, and records md's verdicts as states. Owner only; no CR, no error.
+// survivors, and records md's verdicts as states and a survivor's missing
+// column. Owner only; no CR, no error.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) DemoteNotInSyncPartitions(ctx context.Context, volumeName string, localNodeID string, mdDeviceName string) error {
 	var err error
@@ -155,7 +156,8 @@ func (c *Client) demoteNotInSyncPartitionsOnce(ctx context.Context, volumeName s
 
 // buildDemotionSnapshot returns the full observed body and whether it changed.
 // In a column with a named in-sync partition, a not-in-sync one goes below it
-// (never raised, never below 0) and md's faulty and in-sync verdicts become states.
+// (never raised; -1 below a fresh one's 0) and md's faulty and in-sync verdicts
+// become states. An in-sync partition with no recorded column gets its own.
 //
 //nolint:funlen // it is just long, not complex
 func buildDemotionSnapshot(
@@ -193,7 +195,7 @@ func buildDemotionSnapshot(
 			column = *entry.Column
 		}
 		lowest, found := lowestInSync[column]
-		target := max(lowest-1, 0)
+		target := lowest - 1
 		if held && !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) && column >= 1 && found && target < GenerationValue(entry) {
 			csilog.LogWarningS(ctx, "lowering the generation of a partition that is not in sync",
 				"partition", nvmeof.NiceMeshstorPartitionName(entry),
@@ -201,10 +203,17 @@ func buildDemotionSnapshot(
 			generation = &target
 			changed = true
 		}
+		// A rank counts only in a recorded column, and a partition rebuilt
+		// between two stats calls has none yet.
+		recordedSlot, recordedColumn := entry.Slot, entry.Column
+		if recordedColumn == nil && held && mdraid.IsPositionedInSyncMember(member) {
+			recordedSlot, recordedColumn = &member.Slot, &member.Column
+			changed = true
+		}
 		if replaced {
 			observed = append(observed, meshstorv1.MeshStorVolumePartition{
 				NodeID: entry.NodeID, NVMEoFNamespaceID: entry.NVMEoFNamespaceID,
-				Slot: entry.Slot, Column: entry.Column, Generation: generation,
+				Slot: recordedSlot, Column: recordedColumn, Generation: generation,
 			})
 
 			continue
@@ -226,7 +235,7 @@ func buildDemotionSnapshot(
 		}
 		observed = append(observed, meshstorv1.MeshStorVolumePartition{
 			NodeID: entry.NodeID, NVMEoFNamespaceID: entry.NVMEoFNamespaceID, State: state,
-			Slot: entry.Slot, Column: entry.Column, Generation: generation, UpdatedAt: updatedAt,
+			Slot: recordedSlot, Column: recordedColumn, Generation: generation, UpdatedAt: updatedAt,
 		})
 	}
 

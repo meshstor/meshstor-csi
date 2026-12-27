@@ -175,20 +175,80 @@ func TestBuildDemotionSnapshotNeverRaisesARank(t *testing.T) {
 	}
 }
 
-func TestBuildDemotionSnapshotStopsAtZero(t *testing.T) {
+// A partition rebuilt since the last stats call is still at rank 0. A partition
+// that failed before it goes below it: at equal ranks either could start the volume alone.
+func TestBuildDemotionSnapshotLowersAFaultyPartitionBelowAFreshOne(t *testing.T) {
 	t.Parallel()
 
-	peer := ranked("node-b", 1, demoteUUIDTwo, 1, 0)
-	peer.Generation = nil
-	latest := volumeWith(ranked("node-a", 1, demoteUUIDOne, 1, 3), peer)
+	fresh := ranked("node-b", 1, demoteUUIDTwo, 1, 0)
+	fresh.Generation = nil
+	latest := volumeWith(ranked("node-a", 1, demoteUUIDOne, 1, 3), fresh)
 	devices := []blkid.DeviceInfo{held(demoteUUIDOne, "faulty", -1, -1), held(demoteUUIDTwo, "in_sync", 1, 1)}
 
 	observed, lowered := buildDemotionSnapshot(context.Background(), latest, devices, "md0")
 	if !lowered {
 		t.Fatal("lowered = false, want true")
 	}
-	if got := demoteRanksByUUID(observed, latest.Status.Partitions)[demoteUUIDOne]; got != 0 {
-		t.Fatalf("faulty partition = %d, want 0", got)
+	ranks := demoteRanksByUUID(observed, latest.Status.Partitions)
+	if ranks[demoteUUIDOne] != -1 || ranks[demoteUUIDTwo] != 0 {
+		t.Fatalf("ranks = %v, want faulty -1, in-sync 0", ranks)
+	}
+}
+
+// A rank counts only in a recorded column, and a partition rebuilt between two
+// stats calls has none yet: the demotion records it for the in-sync partition.
+func TestBuildDemotionSnapshotRecordsAMissingColumn(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []string{StateCreated, StateWantReplacement} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+
+			fresh := ranked("node-b", 2, demoteUUIDTwo, 2, 0)
+			fresh.State, fresh.Column = state, nil
+			latest := volumeWith(fresh, ranked("node-a", 2, demoteUUIDCol, 2, 3))
+			devices := []blkid.DeviceInfo{held(demoteUUIDTwo, "in_sync", 3, 2), held(demoteUUIDCol, "faulty", -1, -1)}
+
+			observed, _ := buildDemotionSnapshot(context.Background(), latest, devices, "md0")
+			for _, partition := range observed {
+				if partition.NodeID != "node-b" {
+					continue
+				}
+				if partition.Slot == nil || *partition.Slot != 3 || partition.Column == nil || *partition.Column != 2 || GenerationValue(partition) != 0 {
+					t.Fatalf("in-sync entry = slot %v column %v generation %d, want 3, 2, 0", partition.Slot, partition.Column, GenerationValue(partition))
+				}
+
+				return
+			}
+			t.Fatal("the in-sync partition has no entry in the snapshot")
+		})
+	}
+}
+
+// With no rank and no state left to write, the missing column alone is a change.
+func TestBuildDemotionSnapshotWritesAMissingColumnAlone(t *testing.T) {
+	t.Parallel()
+
+	fresh := ranked("node-b", 1, demoteUUIDTwo, 1, 0)
+	fresh.Column = nil
+	devices := []blkid.DeviceInfo{held(demoteUUIDTwo, "in_sync", 1, 1)}
+
+	_, changed := buildDemotionSnapshot(context.Background(), volumeWith(fresh), devices, "md0")
+	if !changed {
+		t.Fatal("changed = false, want true (the in-sync partition's column)")
+	}
+}
+
+// A recorded column stays: the partition's rank was given in that column.
+func TestBuildDemotionSnapshotKeepsARecordedColumn(t *testing.T) {
+	t.Parallel()
+
+	latest := volumeWith(ranked("node-b", 1, demoteUUIDTwo, 1, 3))
+	devices := []blkid.DeviceInfo{held(demoteUUIDTwo, "in_sync", 2, 2)}
+
+	observed, changed := buildDemotionSnapshot(context.Background(), latest, devices, "md0")
+	if changed || *observed[0].Column != 1 {
+		t.Fatalf("changed = %v, column = %d; want false and the recorded 1", changed, *observed[0].Column)
 	}
 }
 

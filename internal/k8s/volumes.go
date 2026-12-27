@@ -664,7 +664,8 @@ func buildObservedSnapshot(
 		if !forceLift && !transitioned {
 			continue
 		}
-		lifted := colMax[member.Column] + 1
+		// Above a fresh partition's 0, even in a column whose top rank is below 0.
+		lifted := max(colMax[member.Column], 0) + 1
 		if lifted <= GenerationValue(observed[idx]) {
 			continue
 		}

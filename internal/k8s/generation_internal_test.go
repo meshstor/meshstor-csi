@@ -83,6 +83,20 @@ func TestBuildObservedSnapshotForcedLiftRanksInSyncMembers(t *testing.T) {
 	}
 }
 
+// A column can be left with only a rank below 0. The lift still goes above 0,
+// the rank of a fresh partition, or the two would tie.
+func TestBuildObservedSnapshotForcedLiftGoesAboveAFreshPartition(t *testing.T) {
+	t.Parallel()
+
+	latest := volumeWith(ranked("n1", 1, columnOneA, 1, -1))
+	devices := []blkid.DeviceInfo{inSync("good", columnOneA, 0, 1)}
+
+	observed, _ := buildObservedSnapshot(context.Background(), latest, devices, "ms0", true)
+	if got := GenerationValue(observed[0]); got != 1 {
+		t.Fatalf("lifted member = %d, want 1", got)
+	}
+}
+
 // The rank write records md's verdict too: a held faulty member becomes Faulty
 // beside the lift of its column's in-sync member, and keeps its rank.
 func TestBuildObservedSnapshotForcedLiftMarksAFaultyMemberFaulty(t *testing.T) {
