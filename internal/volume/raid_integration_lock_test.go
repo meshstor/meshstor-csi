@@ -5,7 +5,7 @@ package volume //nolint:testpackage // patches unexported collaborators
 
 import (
 	"context"
-	"errors"
+	"slices"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -13,104 +13,176 @@ import (
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
+	"github.com/meshstor/meshstor-csi/internal/mdraid"
 	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
 	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
 	"github.com/meshstor/meshstor-csi/pkg/blkid"
 )
 
-var errAssembleInjected = errors.New("assemble: mdadm failed")
-
-// patchImportPath stubs the reconciler's import path down to the choke point:
-// the fixture volume's remote member reconnects with no array running and no
-// local partition, so it is queued for assembly; AssembleMDDevice records
-// whether it was reached and returns assembleErr.
-func patchImportPath(t *testing.T, assembleErr error) *bool {
+// patchImportPath stubs the pass's import path: ConnectRemotePartitions hands
+// it the given partitions, the scan shows devices, nothing is mounted, a stop
+// does nothing, and AssembleMDDevice records whether it was reached.
+func patchImportPath(t *testing.T, devices, emptyPartitions, nonEmptyPartitions []blkid.DeviceInfo) *bool {
 	t.Helper()
 	reached := false
+	withFakeMountPoints(t, nil)
 	patches := gomonkey.ApplyFunc(AssembleMDDevice,
 		func(_ context.Context, _ *k8s.Client, _ string, _ string, _ string, _ string, _ []blkid.DeviceInfo, _ []blkid.DeviceInfo) (string, error) {
 			reached = true
 
-			return "", assembleErr
+			return "", nil
 		})
 	patches.ApplyFunc(ConnectRemotePartitions,
 		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
-			return nil, []blkid.DeviceInfo{reconnectedRemote()}, nil
+			return emptyPartitions, nonEmptyPartitions, nil
 		})
 	patches.ApplyFunc(devicecache.GetDevices,
-		func(_ context.Context) ([]blkid.DeviceInfo, error) { return nil, nil })
+		func(_ context.Context) ([]blkid.DeviceInfo, error) { return devices, nil })
+	patches.ApplyFunc(mdraid.Stop, func(_ context.Context, _ string) error { return nil })
 	t.Cleanup(patches.Reset)
 
 	return &reached
 }
 
-func addImportedFixture(volumeLock *volumelock.Map) error {
-	return AddImportedPartitions(context.Background(), &k8s.Client{}, volumeLock,
-		[]meshstorv1.MeshStorVolume{*gateVolumeCR(1, 1)}, "node-this", nil, tickKeys)
-}
-
-// Positive control: with the lock free the reconnected remote reaches the
-// choke point, so the skip below cannot pass vacuously.
+// The reconcile pass starts no md array, neither for a volume that has none nor
+// in place of an unmounted one that is behind a returned partition. It does not
+// wait for nodes that are still away, so its start could rank an outdated
+// partition above the one that holds the last acknowledged writes.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestAddImportedPartitionsAssemblesWhenUnlocked(t *testing.T) {
-	reached := patchImportPath(t, nil)
-
-	err := addImportedFixture(&volumelock.Map{})
-	if err != nil {
-		t.Fatalf("AddImportedPartitions: %v", err)
-	}
-	if !*reached {
-		t.Fatal("fixture broken: the reconnected remote never reached the choke point")
-	}
-}
-
-// A volume whose lock a lifecycle call holds is skipped for the tick: the
-// reconciler must not stop and reassemble the array under that call's feet,
-// and must leave the caller's lock in place.
-//
-//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestAddImportedPartitionsSkipsLockedVolume(t *testing.T) {
-	reached := patchImportPath(t, nil)
-	volumeLock := &volumelock.Map{}
-	volumeID := gateVolumeCR(1, 1).Name
-	err := volumeLock.Lock(volumeID) // NodeStage holds it
-	if err != nil {
-		t.Fatalf("pre-lock: %v", err)
-	}
-
-	err = addImportedFixture(volumeLock)
-	if err != nil {
-		t.Fatalf("AddImportedPartitions: %v", err)
-	}
-	if *reached {
-		t.Fatal("locked volume must be skipped for the tick, not assembled")
-	}
-	if !volumeLock.IsLocked(volumeID) {
-		t.Fatal("the skip released a lock it does not hold")
-	}
-}
-
-// The lock is held only for the assembly and released whether or not it
-// succeeded; a lock left behind would wedge every later lifecycle call.
-//
-//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestAddImportedPartitionsReleasesTheLockAfterAssembly(t *testing.T) {
-	for name, assembleErr := range map[string]error{"assembled": nil, "assembly failed": errAssembleInjected} {
+func TestAddImportedPartitionsStartsNoMDArray(t *testing.T) {
+	for name, devices := range map[string][]blkid.DeviceInfo{
+		"no md array": nil,
+		"unmounted md array behind the partition": {healthyMDDevice(), candidateWithUUID(uuidA)},
+	} {
 		t.Run(name, func(t *testing.T) {
-			reached := patchImportPath(t, assembleErr)
+			volumeCR := mirrorVolumeCR()
+			added := patchIntegration(t)
+			patchExamine(t, map[string]blkid.MDSuperblock{uuidA: memberWithEvents(100), uuidB: memberWithEvents(105)})
+			reached := patchImportPath(t, devices, nil, []blkid.DeviceInfo{reconnectedRemote()})
 			volumeLock := &volumelock.Map{}
 
-			err := addImportedFixture(volumeLock)
+			err := AddImportedPartitions(context.Background(), &k8s.Client{}, volumeLock, []meshstorv1.MeshStorVolume{*volumeCR}, "node-this", nil, tickKeys)
 			if err != nil {
 				t.Fatalf("AddImportedPartitions: %v", err)
 			}
-			if !*reached {
-				t.Fatal("fixture broken: the reconnected remote never reached the choke point")
+			if *reached {
+				t.Fatal("the pass started the md array; only NodeStageVolume and NodePublishVolume may")
 			}
-			if volumeLock.IsLocked(gateVolumeCR(1, 1).Name) {
-				t.Fatal("the volume lock must be released after the assembly")
+			if len(*added) != 0 {
+				t.Fatalf("added = %+v, want no re-add", *added)
+			}
+			if volumeLock.IsLocked(volumeCR.Name) {
+				t.Fatal("the volume lock is still held after the pass")
+			}
+		})
+	}
+}
+
+// The pass stops an unmounted md array behind a returned partition, or leaves
+// it to a later pass. Either way no fresh partition may be added to it: it would
+// be rebuilt from the outdated data, and the rebuild moves the md array's events
+// counter towards the returned partition's.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestAddImportedPartitionsAddsNoFreshPartitionToAnOutdatedMDArray(t *testing.T) {
+	for name, testCase := range map[string]struct{ returnedEvents, wantAdds int }{
+		"md array behind the returned partition": {returnedEvents: 105, wantAdds: 0},
+		"md array up to date":                    {returnedEvents: 100, wantAdds: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			volumeCR := mirrorVolumeCR()
+			volumeCR.Spec.ReplicaCount = 3
+			volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+				NodeID: "node-third", NVMEoFNamespaceID: 3, State: k8s.StateCreated, PartitionUUID: uuidC, Column: ptrInt(1),
+			})
+			fresh := candidateWithUUID(uuidC)
+			fresh.Name = testDevice2n1
+			fresh.NVMEoFQualifiedName = "nqn.2025-12.io.meshstor:tcp:node-third:node-this"
+			patchIntegration(t)
+			patchExamine(t, map[string]blkid.MDSuperblock{uuidA: memberWithEvents(100), uuidB: memberWithEvents(testCase.returnedEvents)})
+			patchImportPath(t, []blkid.DeviceInfo{healthyMDDevice(), candidateWithUUID(uuidA)}, []blkid.DeviceInfo{fresh}, []blkid.DeviceInfo{reconnectedRemote()})
+			adds := 0
+			patches := gomonkey.ApplyFunc(addFreshSpareSerialized,
+				func(context.Context, string, blkid.DeviceInfo, []blkid.DeviceInfo, int, int) error {
+					adds++
+
+					return nil
+				})
+			t.Cleanup(patches.Reset)
+
+			err := AddImportedPartitions(context.Background(), &k8s.Client{}, &volumelock.Map{}, []meshstorv1.MeshStorVolume{*volumeCR}, "node-this", nil, tickKeys)
+			if err != nil {
+				t.Fatalf("AddImportedPartitions: %v", err)
+			}
+			if adds != testCase.wantAdds {
+				t.Fatalf("%d adds of the fresh partition, want %d", adds, testCase.wantAdds)
+			}
+		})
+	}
+}
+
+// An unmounted md array behind a returned partition is stopped: left running, it
+// would be ranked above that partition by the next NodeUnstageVolume. The stop
+// needs the volume lock and goes by a scan taken under it, because a call may
+// have stopped the md array since and another volume may have taken its name. It
+// unmounts nothing: a call may have mounted the volume since the first scan.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestIntegrateNonEmptyPartitionsStopsAnOutdatedMDArray(t *testing.T) {
+	otherVolume := healthyMDDevice()
+	otherVolume.MDUUID = "77777801-aaaa-bbbb-cccc-07d927c803a7"
+	for name, testCase := range map[string]struct {
+		locked    bool
+		underLock blkid.DeviceInfo
+		want      []string
+	}{
+		"it still runs":                 {underLock: healthyMDDevice(), want: []string{"ms200"}},
+		"another volume took its name":  {underLock: otherVolume},
+		"a lifecycle call has the lock": {locked: true, underLock: healthyMDDevice()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			volumeCR := mirrorVolumeCR()
+			added := patchIntegration(t)
+			patchExamine(t, map[string]blkid.MDSuperblock{uuidA: memberWithEvents(100), uuidB: memberWithEvents(105)})
+			volumeLock := &volumelock.Map{}
+			if testCase.locked && volumeLock.Lock(volumeCR.Name) != nil {
+				t.Fatal("cannot lock the volume")
+			}
+			var stopped []string
+			scan := []blkid.DeviceInfo{healthyMDDevice(), candidateWithUUID(uuidA)}
+			patches := gomonkey.ApplyFunc(devicecache.GetDevices,
+				func(_ context.Context) ([]blkid.DeviceInfo, error) { return scan, nil })
+			patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {
+				if volumeLock.IsLocked(volumeCR.Name) {
+					scan = []blkid.DeviceInfo{testCase.underLock, candidateWithUUID(uuidA)}
+				}
+			})
+			patches.ApplyFunc(mdraid.Stop, func(_ context.Context, deviceName string) error {
+				if !volumeLock.IsLocked(volumeCR.Name) {
+					t.Error("the stop is not under the volume lock")
+				}
+				stopped = append(stopped, deviceName)
+
+				return nil
+			})
+			patches.ApplyFunc(UnmountMDDevice, func(_ context.Context, mdDeviceName string) error {
+				t.Errorf("%s was unmounted", mdDeviceName)
+
+				return nil
+			})
+			t.Cleanup(patches.Reset)
+
+			integrateReconnectedRemote(volumeLock, volumeCR)
+			if !slices.Equal(stopped, testCase.want) {
+				t.Fatalf("stopped = %v, want %v", stopped, testCase.want)
+			}
+			if len(*added) != 0 {
+				t.Fatalf("added = %+v, want none", *added)
+			}
+			if volumeLock.IsLocked(volumeCR.Name) != testCase.locked {
+				t.Fatal("the pass changed the volume lock's state")
 			}
 		})
 	}
@@ -131,9 +203,9 @@ func TestIntegrateNonEmptyPartitionsReAddsOnlyUnderTheVolumeLock(t *testing.T) {
 	if volumeLock.Lock(volumeCR.Name) != nil {
 		t.Fatal("cannot lock the volume")
 	}
-	assemble := integrateReconnectedRemote(volumeLock, volumeCR)
-	if len(*added) != 0 || len(assemble) != 0 {
-		t.Fatalf("locked volume: added = %+v, assemble = %v, want both untouched", *added, assemble)
+	integrateReconnectedRemote(volumeLock, volumeCR)
+	if len(*added) != 0 {
+		t.Fatalf("locked volume: added = %+v, want none", *added)
 	}
 
 	volumeLock.Unlock(volumeCR.Name)

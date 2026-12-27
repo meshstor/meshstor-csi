@@ -15,11 +15,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
-	"github.com/meshstor/meshstor-csi/internal/devicecache"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 	"github.com/meshstor/meshstor-csi/internal/network"
-	"github.com/meshstor/meshstor-csi/internal/nodeinfo"
-	"github.com/meshstor/meshstor-csi/internal/nvmeof"
 	"github.com/meshstor/meshstor-csi/internal/volume"
 	"github.com/meshstor/meshstor-csi/internal/volumeid"
 	"github.com/meshstor/meshstor-csi/internal/volumelock"
@@ -302,70 +299,5 @@ func TestIntegrateEmptyPartitions_SelfHealsAfterPhaseFlip(t *testing.T) { //noli
 	}
 	if addedPartitions[0].PartitionUUID != "uuid-new" {
 		t.Fatalf("expected uuid-new, got %s", addedPartitions[0].PartitionUUID)
-	}
-}
-
-const (
-	zeroedVolumeID            = "pvc-3c1e7a52-90d4-4b8e-a6f1-5d2b9e0c7a14"
-	zeroedRemoteNodeID        = "remote-node"
-	zeroedRemotePartitionUUID = "77777701-0002-4e6a-9b3c-2d5f8a1e7c40"
-	zeroedLinuxRAIDType       = "a19d880f-05fc-4d3b-a006-743f0f84911e"
-)
-
-//nolint:paralleltest // gomonkey patches package-level functions
-func TestAddImportedPartitions_AssemblesWithoutCreatingLocals(t *testing.T) {
-	// The owner's array runs on the remote copy; a new local partition of the
-	// second column is still being zeroed.
-	volumeCR := meshstorv1.MeshStorVolume{}
-	volumeCR.Name = zeroedVolumeID
-	volumeCR.Spec.ReplicaCount = 2
-	volumeCR.Spec.StripeWidth = 2
-	volumeCR.Status.NodeName = testLocalNodeID
-	volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{
-		{NodeID: zeroedRemoteNodeID, PartitionUUID: zeroedRemotePartitionUUID, State: k8s.StateSynced, NVMEoFNamespaceID: 1},
-	}
-	ready := blkid.DeviceInfo{
-		Name: "nvme0n1p2", ParentName: "nvme0n1", DeviceType: blkid.TypePartition,
-		PartitionUUID: "77777701-0003-4e6a-9b3c-2d5f8a1e7c40", PartitionType: zeroedLinuxRAIDType,
-	}
-	creating := blkid.DeviceInfo{
-		Name: "nvme2n1p2", ParentName: "nvme2n1", DeviceType: blkid.TypePartition,
-		PartitionUUID: "77777702-0003-4e6a-9b3c-2d5f8a1e7c40", PartitionType: blkid.CreatingPartitionType,
-	}
-	remote := blkid.DeviceInfo{
-		Name: "nvme3n1", PartitionUUID: zeroedRemotePartitionUUID, NVMEoFNamespaceID: 1,
-		NVMEoFQualifiedName: fmt.Sprintf("%s:%s:%s:%s", blkid.NVMEoFSubsystemPrefix, network.TransportTCP, zeroedRemoteNodeID, testLocalNodeID),
-	}
-
-	var assembledLocals []blkid.DeviceInfo
-	reached := false
-	patches := gomonkey.ApplyFunc(volume.ConnectRemotePartitions,
-		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys,
-		) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
-			return nil, []blkid.DeviceInfo{remote}, nil
-		})
-	patches.ApplyFunc(devicecache.GetDevices, func(_ context.Context) ([]blkid.DeviceInfo, error) { return nil, nil })
-	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID, func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
-		return []blkid.DeviceInfo{ready, creating}, nil
-	})
-	patches.ApplyFunc(volume.AssembleMDDevice,
-		func(_ context.Context, _ *k8s.Client, _ string, _ string, _ string, _ string, localPartitions []blkid.DeviceInfo, _ []blkid.DeviceInfo) (string, error) {
-			reached = true
-			assembledLocals = localPartitions
-
-			return "md0", nil
-		})
-	t.Cleanup(patches.Reset)
-
-	err := volume.AddImportedPartitions(context.Background(), &k8s.Client{}, &volumelock.Map{}, []meshstorv1.MeshStorVolume{volumeCR}, testLocalNodeID, nil,
-		nvmeof.AuthenticationKeys{})
-	if err != nil {
-		t.Fatalf("AddImportedPartitions() error = %v", err)
-	}
-	if !reached {
-		t.Fatal("fixture broken: the reconnected remote never reached the assemble")
-	}
-	if len(assembledLocals) != 1 || assembledLocals[0].PartitionUUID != ready.PartitionUUID {
-		t.Fatalf("assembled local partitions = %+v, want only the ready %s", assembledLocals, ready.Name)
 	}
 }

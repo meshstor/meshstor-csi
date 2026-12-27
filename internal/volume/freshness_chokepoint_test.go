@@ -367,6 +367,43 @@ func TestReassembleMDDevice_QuarantinedNotAssembled(t *testing.T) {
 	}
 }
 
+// The NodePublish self-heal hands no local partition to mdadm that is still
+// being zeroed: an md superblock read from it would be a leftover.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestReassembleMDDevice_CreatingLocalNotAssembled(t *testing.T) {
+	volumeCR := gateVolumeCR(1, 1)
+	volumeCR.Status.Partitions = append(volumeCR.Status.Partitions, meshstorv1.MeshStorVolumePartition{
+		NodeID: "node-this", NVMEoFNamespaceID: 3, State: k8s.StateCreating, PartitionUUID: uuidC, Column: ptrInt(1), Generation: ptr64(1),
+	})
+	creating := candidateWithUUID(uuidC)
+	creating.Name = testLocalFresh
+	creating.PartitionType = blkid.CreatingPartitionType
+	record := patchChokepoint(t, volumeCR, nil, nil)
+	record.readings[uuidC] = activeMember(1, 1)
+	patches := gomonkey.ApplyFunc(nodeinfo.ListNodes,
+		func(_ context.Context, _ *k8s.Client, _ string) (map[string]nodeinfo.NodeInfo, error) {
+			return map[string]nodeinfo.NodeInfo{}, nil
+		})
+	patches.ApplyFunc(ConnectRemotePartitions,
+		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
+			return nil, nil, nil
+		})
+	patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+		func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+			return []blkid.DeviceInfo{creating, candidateWithUUID(uuidA)}, nil
+		})
+	t.Cleanup(patches.Reset)
+
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	if err != nil {
+		t.Fatalf("self-heal errored: %v", err)
+	}
+	if !slices.Equal(record.argv, []string{"/dev/nvme0n1p1"}) {
+		t.Fatalf("assemble argv = %v, want only the ready /dev/nvme0n1p1", record.argv)
+	}
+}
+
 // Without readable keys the self-heal refuses before it touches the array:
 // stopping first and then failing the reconnect would leave a healthy array
 // down until the keys return.

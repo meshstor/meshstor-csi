@@ -68,10 +68,10 @@ func TestIntegrateNonEmptyPartitions_SplitBrainIsNotReAdded(t *testing.T) {
 	volumeLock := &volumelock.Map{}
 	holds := patchSplitBrainHold(t, volumeLock, true)
 
-	assemble := integrateReconnectedRemote(volumeLock, volumeCR)
+	integrateReconnectedRemote(volumeLock, volumeCR)
 	assertHeldUnderLock(t, *holds)
-	if len(*added) != 0 || len(assemble) != 0 {
-		t.Fatalf("added = %+v, assemble = %v, want neither for a held copy", *added, assemble)
+	if len(*added) != 0 {
+		t.Fatalf("added = %+v, want none for a held copy", *added)
 	}
 	if volumeLock.IsLocked(volumeCR.Name) {
 		t.Fatal("the volume lock is still held after the hold")
@@ -79,11 +79,12 @@ func TestIntegrateNonEmptyPartitions_SplitBrainIsNotReAdded(t *testing.T) {
 }
 
 // An unmounted md array took no writes since its stale start, so a returning
-// copy that is top-ranked in its column (ties included, also at 0) goes to the
-// gated reassembly, where mdadm takes the fresher copy. It is not judged.
+// copy that is top-ranked in its column (ties included, also at 0) is left for
+// the next stage or publish, which starts from the fresher copy. It is not
+// judged: a quarantine would keep the volume's last writes out of that start.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
-func TestIntegrateNonEmptyPartitions_AheadOfUnmountedArrayIsReassembled(t *testing.T) {
+func TestIntegrateNonEmptyPartitions_AheadOfUnmountedArrayIsLeftAlone(t *testing.T) {
 	cases := map[string]struct{ localGeneration, remoteGeneration int64 }{
 		"generation 5 is the column's highest": {localGeneration: 3, remoteGeneration: 5},
 		"tie at 0":                             {localGeneration: 0, remoteGeneration: 0},
@@ -97,13 +98,9 @@ func TestIntegrateNonEmptyPartitions_AheadOfUnmountedArrayIsReassembled(t *testi
 			volumeLock := &volumelock.Map{}
 			holds := patchSplitBrainHold(t, volumeLock, true)
 
-			assemble := integrateReconnectedRemote(volumeLock, volumeCR)
+			integrateReconnectedRemote(volumeLock, volumeCR)
 			if len(*holds) != 0 {
 				t.Fatalf("holds = %+v, want none for a top-ranked copy of an unmounted md array", *holds)
-			}
-			queued := assemble[volumeCR.Name]
-			if len(queued) != 1 || queued[0].PartitionUUID != uuidB {
-				t.Fatalf("assemble[%s] = %+v, want the returning copy queued for the gated reassembly", volumeCR.Name, queued)
 			}
 			if len(*added) != 0 {
 				t.Fatalf("added = %+v, want no re-add into the stale md array", *added)
@@ -121,7 +118,7 @@ func splitBrainVerdicts() map[string]bool {
 
 // A returning copy ahead of an unmounted md array but below its column's
 // highest rank cannot be shown to be the copy to keep: rule E judges it under
-// the volume lock and nothing is queued for the reassembly.
+// the volume lock.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
 func TestIntegrateNonEmptyPartitions_AheadNotTopRankedIsQuarantined(t *testing.T) {
@@ -134,9 +131,9 @@ func TestIntegrateNonEmptyPartitions_AheadNotTopRankedIsQuarantined(t *testing.T
 			volumeLock := &volumelock.Map{}
 			holds := patchSplitBrainHold(t, volumeLock, hold)
 
-			assemble := integrateReconnectedRemote(volumeLock, volumeCR)
-			if len(*added) != 0 || len(assemble) != 0 {
-				t.Fatalf("added = %+v, assemble = %v, want neither for a copy below its column's highest rank", *added, assemble)
+			integrateReconnectedRemote(volumeLock, volumeCR)
+			if len(*added) != 0 {
+				t.Fatalf("added = %+v, want none for a copy below its column's highest rank", *added)
 			}
 			assertHeldUnderLock(t, *holds)
 			if volumeLock.IsLocked(volumeCR.Name) {
@@ -161,9 +158,9 @@ func TestIntegrateNonEmptyPartitions_AheadWithoutColumnIsQuarantined(t *testing.
 			volumeLock := &volumelock.Map{}
 			holds := patchSplitBrainHold(t, volumeLock, hold)
 
-			assemble := integrateReconnectedRemote(volumeLock, volumeCR)
-			if len(*added) != 0 || len(assemble) != 0 {
-				t.Fatalf("added = %+v, assemble = %v, want neither for a copy with no recorded column", *added, assemble)
+			integrateReconnectedRemote(volumeLock, volumeCR)
+			if len(*added) != 0 {
+				t.Fatalf("added = %+v, want none for a copy with no recorded column", *added)
 			}
 			assertHeldUnderLock(t, *holds)
 			if volumeLock.IsLocked(volumeCR.Name) {
@@ -175,8 +172,7 @@ func TestIntegrateNonEmptyPartitions_AheadWithoutColumnIsQuarantined(t *testing.
 
 // Rule E: a mounted md array behind a returning copy serves a pod from data the
 // copy lacks, so the copy is judged under the volume lock, even top-ranked, and
-// is neither re-added nor reassembled. A volume a lifecycle call has locked is
-// skipped this tick.
+// is not re-added. A volume a lifecycle call has locked is skipped this tick.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
 func TestIntegrateNonEmptyPartitions_AheadOfMountedArrayIsQuarantined(t *testing.T) {
@@ -192,18 +188,18 @@ func TestIntegrateNonEmptyPartitions_AheadOfMountedArrayIsQuarantined(t *testing
 			if volumeLock.Lock(volumeCR.Name) != nil {
 				t.Fatal("cannot lock the volume")
 			}
-			assemble := integrateReconnectedRemote(volumeLock, volumeCR)
-			if len(*holds) != 0 || len(*added) != 0 || len(assemble) != 0 {
-				t.Fatalf("locked volume: holds = %+v, added = %+v, assemble = %v, want nothing this tick", *holds, *added, assemble)
+			integrateReconnectedRemote(volumeLock, volumeCR)
+			if len(*holds) != 0 || len(*added) != 0 {
+				t.Fatalf("locked volume: holds = %+v, added = %+v, want nothing this tick", *holds, *added)
 			}
 			if !volumeLock.IsLocked(volumeCR.Name) {
 				t.Fatal("the skip released a lock it does not hold")
 			}
 			volumeLock.Unlock(volumeCR.Name)
 
-			assemble = integrateReconnectedRemote(volumeLock, volumeCR)
-			if len(*added) != 0 || len(assemble) != 0 {
-				t.Fatalf("added = %+v, assemble = %v, want neither behind a mounted md array", *added, assemble)
+			integrateReconnectedRemote(volumeLock, volumeCR)
+			if len(*added) != 0 {
+				t.Fatalf("added = %+v, want none behind a mounted md array", *added)
 			}
 			assertHeldUnderLock(t, *holds)
 			if volumeLock.IsLocked(volumeCR.Name) {

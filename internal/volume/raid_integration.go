@@ -5,6 +5,7 @@ package volume
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -20,7 +21,12 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
-//nolint:funlen // one try-locked gate->assemble->bump sequence per queued volume
+// AddImportedPartitions connects the remote partitions of this node's volumes
+// and adds them to md arrays that already run. It never starts an md array:
+// it does not wait for partitions whose node is still away, so a start from the
+// ones at hand could rank an outdated partition above the one holding the last
+// acknowledged writes. NodeStageVolume and NodePublishVolume wait first, and no pod
+// uses an md array they did not start.
 func AddImportedPartitions(
 	ctx context.Context,
 	k8sClient *k8s.Client,
@@ -42,51 +48,8 @@ func AddImportedPartitions(
 	}
 
 	healthyMDDevices, unhealthyMDDevices := ClassifyMDDevices(ctx, devices)
-	assembleMDDevices := IntegrateNonEmptyPartitions(ctx, k8sClient, volumeLock, nonEmptyPartitions, localNodeID, volumeCRs, healthyMDDevices, unhealthyMDDevices)
+	IntegrateNonEmptyPartitions(ctx, k8sClient, volumeLock, nonEmptyPartitions, localNodeID, volumeCRs, healthyMDDevices, unhealthyMDDevices)
 	IntegrateEmptyPartitions(ctx, volumeLock, emptyPartitions, localNodeID, volumeCRs, healthyMDDevices)
-
-	for volumeID, partitions := range assembleMDDevices {
-		volCtx := csilog.ContextEnrichPVC(ctx, volumeID)
-		volumeCRIndex := slices.IndexFunc(volumeCRs, func(v meshstorv1.MeshStorVolume) bool { return v.Name == volumeID })
-		if volumeCRIndex < 0 {
-			csilog.LogWarningS(volCtx, "volume CR not found, skipping assemble", "volumeID", volumeID)
-			continue
-		}
-		volumeCR := &volumeCRs[volumeCRIndex]
-		// The lock holder (NodeStage, unstage, expand, ...) may be stopping or
-		// assembling this very array; the try-lock keeps the two apart.
-		err = volumeLock.Lock(volumeID)
-		if err != nil {
-			csilog.LogInfoS(volCtx, "volume is locked by a lifecycle call, skipping assemble this tick")
-			continue
-		}
-		localPartitions, err := volumeid.FindPartitionsByVolumeID(volCtx, volumeID)
-		if err != nil {
-			volumeLock.Unlock(volumeID)
-			csilog.LogErrorS(volCtx, err, "failed to find partitions by volume ID")
-
-			continue
-		}
-		if len(localPartitions) > 0 && !HasAllLocalPartitions(volumeCR, localPartitions) {
-			csilog.LogWarningS(volCtx, "local partitions count does not match stripeWidth",
-				"localPartitions", len(localPartitions), "stripeWidth", max(volumeCR.Spec.StripeWidth, 1))
-		}
-		_, err = AssembleMDDevice(
-			volCtx,
-			k8sClient,
-			localNodeID,
-			volumeID,
-			k8s.EffectiveSubsystem(volumeCR),
-			k8s.EffectiveBitmap(volumeCR),
-			WithoutCreating(localPartitions),
-			partitions,
-		)
-		volumeLock.Unlock(volumeID)
-		if err != nil {
-			csilog.LogErrorS(volCtx, err, "failed to assemble MD device")
-			continue
-		}
-	}
 
 	return nil
 }
@@ -126,10 +89,10 @@ func ClassifyMDDevices(ctx context.Context, devices []blkid.DeviceInfo) (map[str
 }
 
 // IntegrateNonEmptyPartitions adds non-empty remote partitions to existing
-// healthy MD devices or queues them for assembly. Returns a map of volume IDs
-// to partitions that need new MD device assembly.
+// healthy MD devices. An unmounted md array that a returned partition shows to be
+// outdated is stopped and removed from healthyMDDevices: nothing is rebuilt from it.
 //
-//nolint:funlen,gocognit // one routing decision per partition: no array, full array, stale start (reassemble or judge), re-add
+//nolint:funlen,gocognit,nestif // one routing decision per partition: no array, full array, stale start (stop or judge), re-add
 func IntegrateNonEmptyPartitions(
 	ctx context.Context,
 	k8sClient SplitBrainClient,
@@ -139,8 +102,7 @@ func IntegrateNonEmptyPartitions(
 	volumeCRs []meshstorv1.MeshStorVolume,
 	healthyMDDevices map[string]blkid.DeviceInfo,
 	unhealthyMDDevices map[string][]blkid.DeviceInfo,
-) map[string][]blkid.DeviceInfo {
-	assembleMDDevices := make(map[string][]blkid.DeviceInfo, 0)
+) {
 	for _, partition := range nonEmptyPartitions {
 		volumeCR, err := FindVolumeCRByPartitionUUID(partition, localNodeID, volumeCRs)
 		if err != nil {
@@ -154,9 +116,7 @@ func IntegrateNonEmptyPartitions(
 			_, unhealthyFound := unhealthyMDDevices[mdDeviceUUID]
 			if unhealthyFound {
 				csilog.LogErrorS(volCtx, nil, "unhealthy MD device found", "partition", nvmeof.NicePartitionName(partition, localNodeID))
-				continue
 			}
-			assembleMDDevices[volumeCR.GetName()] = append(assembleMDDevices[volumeCR.GetName()], partition)
 
 			continue
 		}
@@ -187,8 +147,9 @@ func IntegrateNonEmptyPartitions(
 
 				continue
 			}
-			// An unmounted md array took no writes since its stale start, so the gated
-			// reassembly may take the member when it is its column's top-ranked copy.
+			// An unmounted md array took no writes since its stale start. The next
+			// NodeStageVolume or NodePublishVolume starts from its column's top-ranked
+			// partition: this one, which must not be quarantined before that.
 			remoteNodeID := nvmeof.ParseRemoteNodeIDFromNQN(partition.NVMEoFQualifiedName)
 			colMax := k8s.ColMaxByColumn(volumeCR.Status.Partitions)
 			topRanked := slices.ContainsFunc(volumeCR.Status.Partitions, func(entry meshstorv1.MeshStorVolumePartition) bool {
@@ -196,9 +157,26 @@ func IntegrateNonEmptyPartitions(
 					entry.Column != nil && *entry.Column >= 1 && k8s.GenerationValue(entry) == colMax[*entry.Column]
 			})
 			if mountPath == "" && topRanked {
-				csilog.LogErrorS(volCtx, nil, "MD device is behind a reconnected member; queuing a gated reassembly instead of adding",
+				csilog.LogErrorS(volCtx, nil, "unmounted MD device is behind a reconnected member; stopping it",
 					"mdDeviceName", mdDevice.Name, "partition", nvmeof.NicePartitionName(partition, localNodeID))
-				assembleMDDevices[volumeCR.GetName()] = append(assembleMDDevices[volumeCR.GetName()], partition)
+				delete(healthyMDDevices, mdDeviceUUID)
+				err = volumeLock.Lock(volumeCR.GetName())
+				if err != nil {
+					csilog.LogInfoS(volCtx, "volume is locked by a lifecycle call, skipping the stop this tick", "mdDeviceName", mdDevice.Name)
+					continue
+				}
+				// Left running, it would be ranked above the partition by a NodeUnstageVolume.
+				// A call may have replaced it since the scan, so scan again; nothing is
+				// unmounted, and mdadm refuses to stop an md array mounted meanwhile.
+				devicecache.Invalidate(volCtx)
+				outdatedMDDevice, err := FindMDDeviceByVolumeID(volCtx, volumeCR.GetName())
+				if err == nil {
+					err = mdraid.Stop(volCtx, outdatedMDDevice.Name)
+				}
+				volumeLock.Unlock(volumeCR.GetName())
+				if err != nil && !errors.Is(err, ErrMDDeviceNotFound) {
+					csilog.LogErrorS(volCtx, err, "failed to stop the outdated MD device", "mdDeviceName", mdDevice.Name)
+				}
 
 				continue
 			}
@@ -223,8 +201,6 @@ func IntegrateNonEmptyPartitions(
 			continue
 		}
 	}
-
-	return assembleMDDevices
 }
 
 // runningArrayIsBehind reports whether a candidate's superblock carries more

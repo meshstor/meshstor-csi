@@ -408,7 +408,7 @@ func AddPartitionsToMDDevice(
 // `mdadm --add --slot` into a free slot of its own column while that column
 // keeps an in_sync member to rebuild from and syncs no other member (a column
 // rebuilds one copy at a time; the `--re-add` is not held by that); the caller
-// has already queued a member the running array is behind for reassembly, so
+// has already kept back a member the running array is behind, so
 // the rebuild discards only a stale copy. A member mdadm refuses, or whose
 // column has no free slot, no in_sync member or a member still syncing, stays
 // out: it is tried again on later calls and retired once the array is fully
