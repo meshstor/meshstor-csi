@@ -535,7 +535,8 @@ const staleCopyGiveUpDelay = time.Minute
 // the zero. The entry is judged on a fresh read, because the tick's snapshot
 // may predate a stamp. A stamp that lands between that read and the mark is
 // lost with its zeroing; the copy is then carved and zeroed anew, here or
-// elsewhere.
+// elsewhere. A volume this node owns is skipped: volume.ExpireCreatedPartitions
+// gives up the owner's own entry, and only once its partition is gone.
 func ExpireStaleCreatingPartitions(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeCRs []meshstorv1.MeshStorVolume) {
 	for index := range volumeCRs {
 		volumeCR := &volumeCRs[index]

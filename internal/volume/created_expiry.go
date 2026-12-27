@@ -25,7 +25,9 @@ import (
 
 // ExpireCreatedPartitions runs on the owner against a serving md array. It marks Deleting a Created entry
 // that waited memberMissingTimeout and whose partition is gone, can never join, or sits on a node lacking
-// a column. Entries held by the md array are kept; written entries are updated in place.
+// a column. It does the same with this node's own Creating entry that was not stamped for that long, but
+// only when the partition is gone: one still on its drive is left to the zeroing worker, which retries it.
+// Entries held by the md array are kept; written entries are updated in place.
 //
 //nolint:funlen,gocognit,gocyclo // one sequential algorithm over shared state; splitting it only moves the state around
 func ExpireCreatedPartitions(
@@ -42,7 +44,8 @@ func ExpireCreatedPartitions(
 	timeout := k8s.GetMemberMissingTimeout(volumeCR)
 	var candidates []int
 	for index, entry := range volumeCR.Status.Partitions {
-		if entry.State == k8s.StateCreated && entry.PartitionUUID != "" && isReclaimableOrphan(&entry, timeout) {
+		isOwnStalledZero := entry.NodeID == localNodeID && k8s.IsStaleCreating(entry, time.Now().Add(-timeout))
+		if entry.PartitionUUID != "" && (isOwnStalledZero || entry.State == k8s.StateCreated && isReclaimableOrphan(&entry, timeout)) {
 			candidates = append(candidates, index)
 		}
 	}
@@ -92,7 +95,7 @@ func ExpireCreatedPartitions(
 		isMember := slices.ContainsFunc(entryCopies, func(device blkid.DeviceInfo) bool {
 			return slices.Contains(device.Holders, mdDevice.Name) || slices.Contains(blkid.GetDeviceHolders(device.Name, false), mdDevice.Name)
 		})
-		if isMember {
+		if isMember || entry.State == k8s.StateCreating && len(entryCopies) > 0 {
 			continue
 		}
 		copies[index] = entryCopies
@@ -146,7 +149,7 @@ func ExpireCreatedPartitions(
 // retireCreatedPartition writes entry index of volumeCR as Deleting, then updates volumeCR in place.
 func retireCreatedPartition(ctx context.Context, k8sClient *k8s.Client, volumeCR *meshstorv1.MeshStorVolume, index int, reason string, now time.Time) error {
 	entry := volumeCR.Status.Partitions[index]
-	age := time.Since(entry.UpdatedAt.Time).Round(time.Second)
+	state, age := entry.State, time.Since(entry.UpdatedAt.Time).Round(time.Second)
 	entry.State = k8s.StateDeleting
 	entry.UpdatedAt = &metav1.Time{Time: now}
 	err := k8sClient.ApplyVolumeIntentPartition(ctx, volumeCR.Name, entry)
@@ -154,8 +157,8 @@ func retireCreatedPartition(ctx context.Context, k8sClient *k8s.Client, volumeCR
 		return err
 	}
 	volumeCR.Status.Partitions[index] = entry
-	csilog.LogWarningS(ctx, "a Created partition did not join in time; marking it Deleting",
-		"partition", nvmeof.NiceMeshstorPartitionName(entry), "age", age, "reason", reason)
+	csilog.LogWarningS(ctx, "a partition did not join in time; marking it Deleting",
+		"partition", nvmeof.NiceMeshstorPartitionName(entry), "state", state, "age", age, "reason", reason)
 
 	return nil
 }

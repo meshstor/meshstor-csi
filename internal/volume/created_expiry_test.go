@@ -109,6 +109,7 @@ func TestExpireCreatedPartitions(t *testing.T) {
 	c1Old := expiryEntry(testNodeC, 1, k8s.StateCreated, expiryOld)
 	c2Old := expiryEntry(testNodeC, 2, k8s.StateCreated, expiryOld)
 	a2Old := withEntry(expiryEntry(testNodeA, 1, k8s.StateCreated, expiryOld), func(e *meshstorv1.MeshStorVolumePartition) { e.PartitionUUID = a2UUID })
+	a2Zeroing := withEntry(a2Old, func(e *meshstorv1.MeshStorVolumePartition) { e.State = k8s.StateCreating })
 	c1Copy := expiryCopy("c1", testNodeC, 1)
 	c2Copy := expiryCopy("c2", testNodeC, 2)
 	a2Copy := expiryCopy("a2", testNodeA, 1)
@@ -163,6 +164,36 @@ func TestExpireCreatedPartitions(t *testing.T) {
 			devices: []blkid.DeviceInfo{withDevice(a2Copy, func(d *blkid.DeviceInfo) { d.PartitionType = blkid.CreatingPartitionType })},
 		},
 		{name: "own a2 old, local, present, blank, smaller", entries: one(a2Old), devices: []blkid.DeviceInfo{withDevice(a2Copy, halfSize)}, want: []string{a2 + "=Deleting"}},
+		{name: "own a2 zeroing, old stamp, no device", entries: one(a2Zeroing), want: []string{a2 + "=Deleting"}},
+		{
+			name: "own a2 zeroing, old stamp, its dead drive still listed without a UUID", entries: one(a2Zeroing), want: []string{a2 + "=Deleting"},
+			devices: []blkid.DeviceInfo{{Name: "u1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME}},
+		},
+		{
+			name: "own a2 zeroing, old stamp, no device, unidentified local partition holds the md array", entries: one(a2Zeroing), want: []string{},
+			devices: []blkid.DeviceInfo{{Name: "u1", DeviceType: blkid.TypePartition, DeviceTransport: blkid.TransportNVME, Holders: []string{testMDName}}},
+		},
+		{
+			name: "own a2 zeroing, old stamp, present: the zero is retried", entries: one(a2Zeroing), want: []string{},
+			devices: []blkid.DeviceInfo{withDevice(a2Copy, func(d *blkid.DeviceInfo) { d.PartitionType = blkid.CreatingPartitionType })},
+		},
+		{
+			name: "own a2 zeroing, old stamp, present and just zeroed, smaller", entries: one(a2Zeroing), want: []string{},
+			devices: []blkid.DeviceInfo{withDevice(a2Copy, halfSize)},
+		},
+		{
+			name: "own a2 zeroing, young stamp, no device", want: []string{},
+			entries: one(withEntry(a2Zeroing, func(e *meshstorv1.MeshStorVolumePartition) {
+				e.UpdatedAt = &metav1.Time{Time: time.Now().Add(-expiryYoung)}
+			})),
+		},
+		{name: "own a2 zeroing, UpdatedAt nil, no device", entries: one(withEntry(a2Zeroing, func(e *meshstorv1.MeshStorVolumePartition) { e.UpdatedAt = nil })), want: []string{}},
+		{name: "c1 zeroing, old stamp, no device: node-c gives it up", entries: one(expiryEntry(testNodeC, 1, k8s.StateCreating, expiryOld)), want: []string{}},
+		{
+			name: "sw2: own a2 zeroing and gone, own a1 a member", stripeWidth: 2,
+			members: []expiryMember{{"a1", testNodeA, 1, 0}, {"b1", testNodeB, 1, 1}, {"b2", testNodeB, 2, 3}},
+			entries: one(expiryEntry(testNodeA, 2, k8s.StateCreating, expiryOld)), want: []string{expiryUUID(testNodeA, 2) + "=Deleting"},
+		},
 		{name: "c1 old, no device, not the owner", entries: one(c1Old), owner: testNodeB, want: []string{}},
 		{name: "c1 old, no device, md array not operational", entries: one(c1Old), notServing: true, want: []string{}},
 		{name: "c1 old, no device, lock held", entries: one(c1Old), lockHeld: true, want: []string{}},
