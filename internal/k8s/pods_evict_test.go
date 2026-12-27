@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -51,6 +52,38 @@ func newEvictTestPod(owners ...metav1.OwnerReference) *corev1.Pod {
 	}
 }
 
+// newManagedEvictTestPod is the test pod with a controller that replaces it.
+func newManagedEvictTestPod() *corev1.Pod {
+	controller := true
+
+	return newEvictTestPod(metav1.OwnerReference{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "writer", UID: "1", Controller: &controller})
+}
+
+// refuseEvictionAndDelete answers every eviction with evictionErr, and every
+// delete with deleteErr when it is set.
+func refuseEvictionAndDelete(evictionErr error, deleteErr error) interceptor.Funcs {
+	return interceptor.Funcs{
+		SubResourceCreate: func(context.Context, client.Client, string, client.Object, client.Object, ...client.SubResourceCreateOption) error {
+			return evictionErr
+		},
+		Delete: func(ctx context.Context, inner client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
+			if deleteErr != nil {
+				return deleteErr
+			}
+
+			return inner.Delete(ctx, object, opts...)
+		},
+	}
+}
+
+func evictTestPodExists(t *testing.T, inner client.Client) bool {
+	t.Helper()
+	err := inner.Get(t.Context(), client.ObjectKey{Namespace: testEventClaimNamespace, Name: testEvictPodName}, &corev1.Pod{})
+	require.NoError(t, client.IgnoreNotFound(err))
+
+	return err == nil
+}
+
 func listEvents(t *testing.T, inner client.Client) []corev1.Event {
 	t.Helper()
 	events := &corev1.EventList{}
@@ -67,7 +100,7 @@ func TestEvictPodByTargetPath_WarnsAboutAPodWithoutAController(t *testing.T) {
 	t.Parallel()
 	cli, inner := newEvictTestClient(t, interceptor.Funcs{}, newEvictTestPod())
 	pass := func() {
-		podName, err := cli.EvictPodByTargetPath(t.Context(), testEvictTargetPath, testEventVolumeID, testNodeA)
+		podName, err := cli.EvictPodByTargetPath(t.Context(), testEvictTargetPath, testEventVolumeID, testNodeA, true)
 		require.NoError(t, err)
 		require.Equal(t, testEventClaimNamespace+"/"+testEvictPodName, podName)
 	}
@@ -124,7 +157,7 @@ func TestEvictPodByTargetPath_PostsNoWarning(t *testing.T) {
 			t.Parallel()
 			cli, inner := newEvictTestClient(t, interceptor.Funcs{}, tc.pod)
 
-			_, err := cli.EvictPodByTargetPath(t.Context(), testEvictTargetPath, tc.volumeID, testNodeA)
+			_, err := cli.EvictPodByTargetPath(t.Context(), testEvictTargetPath, tc.volumeID, testNodeA, true)
 
 			require.NoError(t, err)
 			assert.Empty(t, listEvents(t, inner))
@@ -146,9 +179,79 @@ func TestEvictPodByTargetPath_AFailedWarningIsNotAnError(t *testing.T) {
 	}
 	cli, _ := newEvictTestClient(t, refuseCreate, newEvictTestPod())
 
-	podName, err := cli.EvictPodByTargetPath(t.Context(), testEvictTargetPath, testEventVolumeID, testNodeA)
+	podName, err := cli.EvictPodByTargetPath(t.Context(), testEvictTargetPath, testEventVolumeID, testNodeA, true)
 
 	require.NoError(t, err)
 	assert.Equal(t, testEventClaimNamespace+"/"+testEvictPodName, podName)
 	assert.Positive(t, attempts, "the warning was attempted")
+}
+
+// TestEvictPodByTargetPath_FailedEviction: a broken md array works again only
+// after its pods are gone, so there a pod is deleted when its eviction fails,
+// whatever the reason. Every other pod stays.
+func TestEvictPodByTargetPath_FailedEviction(t *testing.T) {
+	t.Parallel()
+	noRoom := apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 0)
+	podGone := apierrors.NewNotFound(corev1.Resource("pods"), testEvictPodName)
+	cases := map[string]struct {
+		pod         *corev1.Pod
+		volumeID    string
+		mdBroken    bool
+		evictionErr error
+		deleteErr   error
+		wantErr     error
+		wantPod     bool
+		wantEvents  int
+	}{
+		"a budget has no room": {
+			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: noRoom,
+		},
+		"two budgets select the pod": {
+			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: apierrors.NewInternalError(errEventTest),
+		},
+		"no answer in time": {
+			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: context.DeadlineExceeded,
+		},
+		"the pod is gone already": {
+			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: podGone, deleteErr: podGone, wantPod: true,
+		},
+		"the md array works": {
+			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, evictionErr: noRoom, wantErr: noRoom, wantPod: true,
+		},
+		"the MeshStorVolume is not there": {
+			pod: newManagedEvictTestPod(), mdBroken: true, evictionErr: noRoom, wantErr: noRoom, wantPod: true,
+		},
+		"the pod has no controller": {
+			pod: newEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: noRoom, wantPod: true, wantEvents: 2,
+		},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cli, inner := newEvictTestClient(t, refuseEvictionAndDelete(testCase.evictionErr, testCase.deleteErr), testCase.pod)
+
+			podName, err := cli.EvictPodByTargetPath(t.Context(), testEvictTargetPath, testCase.volumeID, testNodeA, testCase.mdBroken)
+
+			require.ErrorIs(t, err, testCase.wantErr)
+			assert.Equal(t, testEventClaimNamespace+"/"+testEvictPodName, podName)
+			assert.Equal(t, testCase.wantPod, evictTestPodExists(t, inner), "the pod is there")
+			assert.Len(t, listEvents(t, inner), testCase.wantEvents)
+		})
+	}
+}
+
+// TestEvictPodByTargetPath_ForbiddenDeleteNamesBothFailures: a node role
+// without the right to delete pods leaves the pod, and the error says what
+// refused the eviction and what refused the delete.
+func TestEvictPodByTargetPath_ForbiddenDeleteNamesBothFailures(t *testing.T) {
+	t.Parallel()
+	noRoom := apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 0)
+	forbidden := apierrors.NewForbidden(corev1.Resource("pods"), testEvictPodName, errEventTest)
+	cli, inner := newEvictTestClient(t, refuseEvictionAndDelete(noRoom, forbidden), newManagedEvictTestPod())
+
+	_, err := cli.EvictPodByTargetPath(t.Context(), testEvictTargetPath, testEventVolumeID, testNodeA, true)
+
+	require.ErrorIs(t, err, noRoom)
+	require.ErrorIs(t, err, forbidden)
+	assert.True(t, evictTestPodExists(t, inner), "the pod stays")
 }

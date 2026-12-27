@@ -96,7 +96,7 @@ func TestCollectPartitionsForExporting_SkipsAPartitionALocalMDArrayHolds(t *test
 			t.Cleanup(patches.Reset)
 			patches.ApplyFunc(volume.IsMountedDevice, func(_ string) (string, error) { return "/staging/globalmount", nil })
 			patches.ApplyFunc(volume.PodMountPaths, func(_ string) ([]string, error) { return tt.podPaths, nil })
-			patches.ApplyMethodFunc(&k8s.Client{}, "EvictPodByTargetPath", func(_ context.Context, _ string, _ string, _ string) (string, error) {
+			patches.ApplyMethodFunc(&k8s.Client{}, "EvictPodByTargetPath", func(_ context.Context, _ string, _ string, _ string, _ bool) (string, error) {
 				return "default/writer", nil
 			})
 			patches.ApplyFunc(volume.UnmountMDDevice, func(_ context.Context, _ string) error { return nil })

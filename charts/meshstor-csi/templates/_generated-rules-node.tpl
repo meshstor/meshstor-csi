@@ -31,6 +31,7 @@ Edit the +kubebuilder:rbac markers in Go code, then run
   resources:
     - pods
   verbs:
+    - delete
     - list
 - apiGroups:
     - csi.meshstor.io

@@ -30,6 +30,7 @@ rules:
   resources:
   - pods
   verbs:
+  - delete
   - list
 - apiGroups:
   - csi.meshstor.io

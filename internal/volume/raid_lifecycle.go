@@ -610,7 +610,7 @@ func ProcessMDDevice(
 		return
 	}
 	if len(podPaths) > 0 {
-		evictPodsForDevice(ctx, k8sClient, device.Name, volumeCR.Name, nodeID)
+		evictPodsForDevice(ctx, k8sClient, device.Name, volumeCR.Name, nodeID, !operational)
 
 		return
 	}
@@ -756,18 +756,19 @@ func PodMountPaths(mdDeviceName string) ([]string, error) {
 }
 
 // evictPodsForDevice asks Kubernetes to evict every pod that has the given MD
-// device bind-mounted at its CSI publish target. After the NodeStage/Publish
-// split, the MD device is mounted at the staging-target-path and consumer pods
-// have a bind-mount of that staging path; only the bind-mount paths carry the
-// /pods/<UID>/ segment that EvictPodByTargetPath needs.
-func evictPodsForDevice(ctx context.Context, k8sClient *k8s.Client, mdDeviceName string, volumeID string, nodeID string) {
+// device bind-mounted at its CSI publish target, and with mdBroken to delete a
+// pod whose eviction fails. After the NodeStage/Publish split, the MD device is
+// mounted at the staging-target-path and consumer pods have a bind-mount of
+// that staging path; only the bind-mount paths carry the /pods/<UID>/ segment
+// that EvictPodByTargetPath needs.
+func evictPodsForDevice(ctx context.Context, k8sClient *k8s.Client, mdDeviceName string, volumeID string, nodeID string, mdBroken bool) {
 	podPaths, err := PodMountPaths(mdDeviceName)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to enumerate per-pod mount paths", "mdDeviceName", mdDeviceName)
 		return
 	}
 	for _, podPath := range podPaths {
-		podNameNamespace, evictErr := k8sClient.EvictPodByTargetPath(ctx, podPath, volumeID, nodeID)
+		podNameNamespace, evictErr := k8sClient.EvictPodByTargetPath(ctx, podPath, volumeID, nodeID, mdBroken)
 		if evictErr != nil {
 			csilog.LogErrorS(ctx, evictErr, "failed to evict pod", "pod", podNameNamespace, "mountPath", podPath)
 		}

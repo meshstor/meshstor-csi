@@ -37,7 +37,7 @@ func runProcessMDDeviceOverMountedVolume(t *testing.T, device blkid.DeviceInfo, 
 	patches.ApplyMethodFunc(&k8s.Client{}, "BumpObservedGenerations", func(_ context.Context, _ string, _ string, _ string, _ bool) error { return nil })
 	patches.ApplyMethodFunc(&k8s.Client{}, "DemoteNotInSyncPartitions", func(_ context.Context, _ string, _ string, _ string) error { return nil })
 	var evicted []string
-	patches.ApplyMethodFunc(&k8s.Client{}, "EvictPodByTargetPath", func(_ context.Context, targetPath string, _ string, _ string) (string, error) {
+	patches.ApplyMethodFunc(&k8s.Client{}, "EvictPodByTargetPath", func(_ context.Context, targetPath string, _ string, _ string, _ bool) (string, error) {
 		evicted = append(evicted, targetPath)
 
 		return "default/pod", nil

@@ -5,12 +5,14 @@ package k8s
 
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 // +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
+// +kubebuilder:rbac:groups="",resources=pods,verbs=delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
 
 import (
 	"context"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -21,17 +23,23 @@ import (
 	"github.com/meshstor/meshstor-csi/pkg/csilog"
 )
 
+// evictionTimeout ends an eviction that gets no answer. The client repeats a
+// refusal that names a retry time, as for a budget Kubernetes has not processed
+// yet, until its context ends; the reconcile pass would lose its time to it.
+const evictionTimeout = 5 * time.Second
+
 // Pods defines operations on Kubernetes Pod objects.
 type Pods interface {
 	EvictPod(ctx context.Context, pod *corev1.Pod) error
 	GetPodByUID(ctx context.Context, podUID string, nodeID string) (*corev1.Pod, error)
 	GetPodByVolumeID(ctx context.Context, volumeID string, nodeID string) (*corev1.Pod, error)
 	GetPVC(ctx context.Context, namespace string, name string) (*corev1.PersistentVolumeClaim, error)
-	EvictPodByTargetPath(ctx context.Context, targetPath string, volumeID string, nodeID string) (string, error)
+	EvictPodByTargetPath(ctx context.Context, targetPath string, volumeID string, nodeID string, mdBroken bool) (string, error)
 	IsPodManagedByVolumeID(ctx context.Context, volumeID string, nodeID string) (bool, error)
 }
 
-// EvictPod creates an eviction for the given pod.
+// EvictPod creates an eviction for the given pod. The UID spares a new pod of
+// the same name, as a StatefulSet makes one.
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
 func (c *Client) EvictPod(ctx context.Context, pod *corev1.Pod) error {
 	eviction := &policyv1.Eviction{
@@ -41,6 +49,7 @@ func (c *Client) EvictPod(ctx context.Context, pod *corev1.Pod) error {
 		},
 		DeleteOptions: &metav1.DeleteOptions{
 			GracePeriodSeconds: &[]int64{GetGracePeriodSeconds(pod)}[0],
+			Preconditions:      &metav1.Preconditions{UID: &pod.UID},
 		},
 	}
 
@@ -118,7 +127,14 @@ func (c *Client) GetPVC(ctx context.Context, namespace string, name string) (*co
 	return pvc, nil
 }
 
-func (c *Client) EvictPodByTargetPath(ctx context.Context, targetPath string, volumeID string, nodeID string) (string, error) {
+// EvictPodByTargetPath evicts the pod whose volume is mounted at targetPath. A
+// broken md array accepts no write until its pods are gone, so there a pod whose
+// eviction failed, as behind a PodDisruptionBudget, is deleted. A pod without a
+// controller, or on a volume without a MeshStorVolume, is never deleted.
+// +kubebuilder:rbac:groups="",resources=pods,verbs=delete
+//
+//nolint:revive // yes, mdBroken is a control flag
+func (c *Client) EvictPodByTargetPath(ctx context.Context, targetPath string, volumeID string, nodeID string, mdBroken bool) (string, error) {
 	podUID, err := GetPodUIDFromTargetPath(targetPath)
 	if err != nil {
 		return podUID, err
@@ -145,11 +161,26 @@ func (c *Client) EvictPodByTargetPath(ctx context.Context, targetPath string, vo
 		return pod.Namespace + "/" + pod.Name, nil
 	}
 
-	err = c.EvictPod(ctx, pod)
-	if err != nil {
-		return pod.Namespace + "/" + pod.Name, err
+	evictionCtx, cancel := context.WithTimeout(ctx, evictionTimeout)
+	defer cancel()
+	evictErr := c.EvictPod(evictionCtx, pod)
+	if evictErr == nil {
+		csilog.LogInfoS(ctx, "evicted pod", "pod", pod.Namespace+"/"+pod.Name)
+
+		return pod.Namespace + "/" + pod.Name, nil
 	}
-	csilog.LogInfoS(ctx, "evicted pod", "pod", pod.Namespace+"/"+pod.Name)
+	if !mdBroken || volumeID == "" {
+		return pod.Namespace + "/" + pod.Name, evictErr
+	}
+	csilog.LogWarningS(ctx, "the eviction failed; deleting the pod, its md array is broken",
+		"pod", pod.Namespace+"/"+pod.Name, "error", evictErr.Error())
+
+	// As in EvictPod, the UID spares a new pod of the same name.
+	deleteErr := c.inner.Delete(ctx, pod, client.Preconditions{UID: &pod.UID})
+	if client.IgnoreNotFound(deleteErr) != nil {
+		return pod.Namespace + "/" + pod.Name, fmt.Errorf("%w; deleting the pod failed: %w", evictErr, deleteErr)
+	}
+	csilog.LogInfoS(ctx, "deleted pod", "pod", pod.Namespace+"/"+pod.Name)
 
 	return pod.Namespace + "/" + pod.Name, nil
 }
