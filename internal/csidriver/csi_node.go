@@ -744,12 +744,12 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	//      MD is the regression: the pod can't read or write, so kubelet
 	//      thinks Publish succeeded but the workload fails immediately.
 	//
-	// ReassembleMDDevice stops any md array of the volume first
-	// (StopMDDevicesForVolume's UnmountMDDevice walks every mount of the
-	// device including per-pod bind targets) before assembling from the
-	// reconnected partitions, so the previously-attached pods see EIO,
-	// kubelet fails them, and only the new pod's bind-mount targets the
-	// healthy MD.
+	// ReassembleMDDevice stops any md array of the volume first, and with it
+	// goes every mount of the device, other pods' bind mounts included. kubelet
+	// does not publish those again: such a pod's next container would get an
+	// empty directory on the node's own disk. So the repair waits until no other
+	// pod stays. From a broken md array the reconcile pass removes the pods that
+	// have a controller, and it finds them by their mounts.
 	stagingDevice, err := volume.IsMountedTargetPath(req.GetStagingTargetPath())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to inspect staging target path")
@@ -763,6 +763,11 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	}
 	mdHealthy := mdDevice != nil
 	if stagingDevice == "" || !mdHealthy {
+		stayErr := volume.CheckNoOtherPodStays(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), req.GetTargetPath())
+		if stayErr != nil {
+			csilog.LogWarningS(ctx, "not repairing the volume yet", "error", stayErr.Error())
+			return nil, status.Errorf(codes.Unavailable, "Volume is not repaired: %v", stayErr)
+		}
 		csilog.LogInfoS(ctx, "self-healing volume staging", "stagingMounted", stagingDevice != "", "mdHealthy", mdHealthy)
 		mdDeviceName, healErr := volume.ReassembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), n.authenticationSecret)
 		if healErr != nil {

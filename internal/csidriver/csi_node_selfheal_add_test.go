@@ -6,7 +6,10 @@ package csidriver //nolint:testpackage // it tests internal functions
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -34,16 +37,17 @@ var (
 )
 
 // selfHealFixture is what a self-heal test sets and reads back: the errors the
-// stubs answer (getErr from the volume read after the assembly), the
-// partitions the split-brain check holds, and the partition UUIDs each
-// put-back step received, in call order.
+// stubs answer (getErr from the volume read after the assembly, stayErr from
+// the look for other pods before it), the partitions the split-brain check
+// holds, and the partition UUIDs each put-back step received, in call order.
 type selfHealFixture struct {
-	addErr error
-	getErr error
-	held   map[string]bool
-	steps  []string
-	added  []string
-	wiped  []string
+	addErr  error
+	getErr  error
+	stayErr error
+	held    map[string]bool
+	steps   []string
+	added   []string
+	wiped   []string
 }
 
 // patchPublishSelfHeal stubs a publish whose staging is unmounted, so the
@@ -76,6 +80,13 @@ func patchPublishSelfHeal(t *testing.T, replicaCount int) *selfHealFixture {
 	patches := gomonkey.ApplyFunc(volume.IsBindMountedFromSource, func(string, string) (bool, error) { return false, nil })
 	patches.ApplyFunc(volume.IsMountedTargetPath, func(string) (string, error) { return "", nil })
 	patches.ApplyFunc(volume.FindMDDeviceByVolumeID, func(context.Context, string) (*blkid.DeviceInfo, error) { return nil, volume.ErrMDDeviceNotFound })
+	patches.ApplyFunc(volume.CheckNoOtherPodStays, func(_ context.Context, _ *k8s.Client, nodeID string, volumeID string, targetPath string) error {
+		if nodeID != stageNodeID || volumeID != stageVolumeID || filepath.Base(targetPath) != "mount" {
+			t.Errorf("looked for pods beside %q on %q for %q, want the published path, %s, %s", targetPath, nodeID, volumeID, stageNodeID, stageVolumeID)
+		}
+
+		return fixture.stayErr
+	})
 	patches.ApplyFunc(volume.ReassembleMDDevice,
 		func(context.Context, *k8s.Client, string, string, types.NamespacedName) (string, error) {
 			fixture.steps = append(fixture.steps, "assemble")
@@ -213,5 +224,22 @@ func TestPublishSelfHeal_GetVolumeErrorIsUnavailable(t *testing.T) {
 	}
 	if !slices.Equal(fixture.steps, []string{"assemble"}) {
 		t.Fatalf("steps = %v, want nothing after the assembly", fixture.steps)
+	}
+}
+
+// The repair takes every pod's mount away with the md array, and kubelet does
+// not publish those again. While another pod stays, nothing is touched, and the
+// answer names that pod.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestPublishSelfHeal_WaitsWhileAnotherPodStays(t *testing.T) {
+	fixture := patchPublishSelfHeal(t, 2)
+	fixture.stayErr = fmt.Errorf("%w: apps/writer", volume.ErrMDDeviceServesPod)
+	err := publishSelfHeal(t)
+	if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "apps/writer") {
+		t.Fatalf("err = %v, want Unavailable naming apps/writer", err)
+	}
+	if len(fixture.steps) != 0 {
+		t.Fatalf("steps = %v, want none", fixture.steps)
 	}
 }

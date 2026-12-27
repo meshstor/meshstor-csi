@@ -83,6 +83,7 @@ func (fixture *publishOwnerFixture) publish(t *testing.T) error {
 
 		return &blkid.DeviceInfo{Name: "md101"}, nil
 	})
+	patches.ApplyFunc(volume.CheckNoOtherPodStays, func(context.Context, *k8s.Client, string, string, string) error { return nil })
 	patches.ApplyFunc(volume.ReassembleMDDevice, func(context.Context, *k8s.Client, string, string, types.NamespacedName) (string, error) {
 		step("assemble")
 

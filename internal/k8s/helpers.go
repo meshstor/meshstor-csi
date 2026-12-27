@@ -424,6 +424,12 @@ func IsPodManaged(pod *corev1.Pod) bool {
 	return metav1.GetControllerOf(pod) != nil
 }
 
+// IsPodLeaving reports whether the pod is being deleted or has finished: kubelet
+// starts no container in it any more and stages nothing for it.
+func IsPodLeaving(pod *corev1.Pod) bool {
+	return pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+}
+
 // GetGracePeriodSeconds returns the termination grace period for a pod.
 func GetGracePeriodSeconds(pod *corev1.Pod) int64 {
 	if pod.Spec.TerminationGracePeriodSeconds != nil {

@@ -23,4 +23,5 @@ var (
 	ErrBadBlockLog               = errors.New("partition carries a bad-block log")
 	ErrPartitionStillExported    = errors.New("partition is still exported over NVMe-oF")
 	ErrStaleMDDeviceServesPod    = errors.New("an md array assembled under an earlier ownership still serves a pod")
+	ErrMDDeviceServesPod         = errors.New("another pod on this node still uses the md array")
 )

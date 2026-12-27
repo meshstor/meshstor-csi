@@ -5,6 +5,7 @@ package volume
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -736,8 +737,8 @@ func getReplacedPartitionUUIDs(volumeCR meshstorv1.MeshStorVolume, crAssociated 
 // can resolve to a pod UID. Excludes the original (e.g., staging-target-path)
 // mount, whose path does not carry a pod UID.
 //
-// Used by ProcessMDDevice to drive eviction: each entry carries a /pods/<UID>/
-// segment that EvictPodByTargetPath needs to look up the pod via the API server.
+// ProcessMDDevice evicts these pods and CheckNoOtherPodStays looks for one that
+// stays: both find the pod by the /pods/<UID>/ segment each entry carries.
 func PodMountPaths(mdDeviceName string) ([]string, error) {
 	paths, err := MountPathsForDevice(mdDeviceName)
 	if err != nil {
@@ -773,4 +774,50 @@ func evictPodsForDevice(ctx context.Context, k8sClient *k8s.Client, mdDeviceName
 			csilog.LogErrorS(ctx, evictErr, "failed to evict pod", "pod", podNameNamespace, "mountPath", podPath)
 		}
 	}
+}
+
+// CheckNoOtherPodStays returns ErrMDDeviceServesPod while a pod other than the
+// one published at targetPath stays on an md array of the volume, working or
+// not. A pod that is gone, is being deleted or has finished does not count.
+func CheckNoOtherPodStays(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeID string, targetPath string) error {
+	mdDeviceUUID := volumeid.GetMDDeviceUUID(volumeID)
+	if mdDeviceUUID == "" {
+		return ErrGetMDUUIDFailed
+	}
+	devices, err := devicecache.GetDevices(ctx)
+	if err != nil {
+		return err
+	}
+	// A target path that names no pod matches none, so every pod counts.
+	publishedPodUID, _ := k8s.GetPodUIDFromTargetPath(targetPath)
+	for _, device := range devices {
+		if !device.IsMDDevice() || !volumeid.IsMDUUIDMatch(device.MDUUID, mdDeviceUUID) {
+			continue
+		}
+		podPaths, pathsErr := PodMountPaths(device.Name)
+		if pathsErr != nil {
+			return pathsErr
+		}
+		for _, podPath := range podPaths {
+			podUID, uidErr := k8s.GetPodUIDFromTargetPath(podPath)
+			if uidErr != nil {
+				return uidErr
+			}
+			if podUID == publishedPodUID {
+				continue
+			}
+			pod, podErr := k8sClient.GetPodByUID(ctx, podUID, nodeID)
+			if errors.Is(podErr, k8s.ErrPodNotFoundOnNode) {
+				continue
+			}
+			if podErr != nil {
+				return podErr
+			}
+			if !k8s.IsPodLeaving(pod) {
+				return fmt.Errorf("%w: %s/%s", ErrMDDeviceServesPod, pod.Namespace, pod.Name)
+			}
+		}
+	}
+
+	return nil
 }

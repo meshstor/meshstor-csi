@@ -99,7 +99,7 @@ func (c *Client) GetPodByVolumeID(ctx context.Context, volumeID string, nodeID s
 
 	for index := range podList.Items {
 		pod := &podList.Items[index]
-		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed || pod.DeletionTimestamp != nil {
+		if IsPodLeaving(pod) {
 			continue
 		}
 		for _, vol := range pod.Spec.Volumes {

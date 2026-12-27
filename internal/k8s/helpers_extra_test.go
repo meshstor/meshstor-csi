@@ -78,6 +78,31 @@ func TestIsNodeReady(t *testing.T) {
 	}
 }
 
+// A pod on its way out, or one that has finished, starts no container again.
+func TestIsPodLeaving(t *testing.T) {
+	t.Parallel()
+	now := metav1.Now()
+	testCases := map[string]struct {
+		pod      corev1.Pod
+		expected bool
+	}{
+		"running":     {pod: corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodRunning}}},
+		"pending":     {pod: corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodPending}}},
+		"terminating": {pod: corev1.Pod{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}, expected: true},
+		"succeeded":   {pod: corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}, expected: true},
+		"failed":      {pod: corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed}}, expected: true},
+	}
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := k8s.IsPodLeaving(&testCase.pod)
+			if result != testCase.expected {
+				t.Fatalf("IsPodLeaving() = %v, want %v", result, testCase.expected)
+			}
+		})
+	}
+}
+
 //nolint:funlen // table-driven test
 func TestIsPodManaged(t *testing.T) {
 	t.Parallel()
