@@ -136,7 +136,7 @@ func (c *Client) GetPVC(ctx context.Context, namespace string, name string) (*co
 // volume between the look at its owner and the delete.
 // +kubebuilder:rbac:groups="",resources=pods,verbs=delete
 //
-//nolint:revive // yes, mdBroken is a control flag
+//nolint:funlen,revive // one eviction from the look-up to the delete; yes, mdBroken is a control flag
 func (c *Client) EvictPodByTargetPath(ctx context.Context, targetPath string, volumeID string, nodeID string, mdBroken bool) (string, error) {
 	podUID, err := GetPodUIDFromTargetPath(targetPath)
 	if err != nil {
@@ -162,6 +162,12 @@ func (c *Client) EvictPodByTargetPath(ctx context.Context, targetPath string, vo
 		}
 
 		return pod.Namespace + "/" + pod.Name, nil
+	}
+
+	// The PVC tells why the pod went: the pod itself is gone when a user looks.
+	if volumeID != "" && pod.DeletionTimestamp == nil {
+		c.RecordVolumeClaimEvent(ctx, volumeID, nodeID, corev1.EventTypeWarning, podEvictedEventReason,
+			fmt.Sprintf("the volume no longer works in pod %s/%s on node %s, so the driver evicts the pod", pod.Namespace, pod.Name, nodeID))
 	}
 
 	evictionCtx, cancel := context.WithTimeout(ctx, evictionTimeout)

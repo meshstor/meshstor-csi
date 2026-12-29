@@ -131,13 +131,35 @@ func TestEvictPodByTargetPath_WarnsAboutAPodWithoutAController(t *testing.T) {
 	assert.Len(t, listEvents(t, inner), 2, "both warnings are posted again after they expired")
 }
 
-// TestEvictPodByTargetPath_PostsNoWarning: no event tells a human to delete a
-// pod that the driver evicts, one that is on its way out already, or one whose
-// volume has no MeshStorVolume left: there the pod's mount may be all that
-// keeps the volume's data from being erased.
+// TestEvictPodByTargetPath_TellsWhyThePodWent: an evicted pod is gone before
+// anyone looks for the reason, so the volume's PVC names it. The reconcile pass
+// finds the pod again while its containers stop, and tells it only once.
+func TestEvictPodByTargetPath_TellsWhyThePodWent(t *testing.T) {
+	t.Parallel()
+	pod := newManagedEvictTestPod()
+	pod.Finalizers = []string{"example.com/hold"}
+	cli, inner := newEvictTestClient(t, interceptor.Funcs{}, pod)
+
+	for range 2 {
+		_, err := cli.EvictPodByTargetPath(t.Context(), testEvictTargetPath, testEventVolumeID, testNodeA, true)
+		require.NoError(t, err)
+	}
+
+	events := listEvents(t, inner)
+	require.Len(t, events, 1)
+	assert.Equal(t, corev1.ObjectReference{
+		APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: testEventClaimNamespace, Name: testEventClaimName, UID: testEventClaimUID,
+	}, events[0].InvolvedObject)
+	assert.Equal(t, corev1.EventTypeWarning, events[0].Type)
+	assert.Equal(t, "PodEvicted", events[0].Reason)
+	assert.Equal(t, "the volume no longer works in pod apps/writer on node node-a, so the driver evicts the pod", events[0].Message)
+}
+
+// TestEvictPodByTargetPath_PostsNoWarning: no event is posted for a pod that is
+// on its way out already, or for one whose volume has no MeshStorVolume left:
+// there the pod's mount may be all that keeps the volume's data from being erased.
 func TestEvictPodByTargetPath_PostsNoWarning(t *testing.T) {
 	t.Parallel()
-	controller := true
 	terminating := newEvictTestPod()
 	now := metav1.Now()
 	terminating.DeletionTimestamp = &now
@@ -146,12 +168,9 @@ func TestEvictPodByTargetPath_PostsNoWarning(t *testing.T) {
 		pod      *corev1.Pod
 		volumeID string
 	}{
-		"a controller owns the pod": {
-			pod:      newEvictTestPod(metav1.OwnerReference{APIVersion: "batch/v1", Kind: "Job", Name: "load", UID: "1", Controller: &controller}),
-			volumeID: testEventVolumeID,
-		},
-		"the pod is being deleted":        {pod: terminating, volumeID: testEventVolumeID},
-		"the MeshStorVolume is not there": {pod: newEvictTestPod()},
+		"the pod is being deleted":                           {pod: terminating, volumeID: testEventVolumeID},
+		"the MeshStorVolume is not there":                    {pod: newEvictTestPod()},
+		"the MeshStorVolume is not there, with a controller": {pod: newManagedEvictTestPod()},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -205,19 +224,19 @@ func TestEvictPodByTargetPath_FailedEviction(t *testing.T) {
 		wantEvents  int
 	}{
 		"a budget has no room": {
-			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: noRoom,
+			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: noRoom, wantEvents: 1,
 		},
 		"two budgets select the pod": {
-			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: apierrors.NewInternalError(errEventTest),
+			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: apierrors.NewInternalError(errEventTest), wantEvents: 1,
 		},
 		"no answer in time": {
-			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: context.DeadlineExceeded,
+			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: context.DeadlineExceeded, wantEvents: 1,
 		},
 		"the pod is gone already": {
-			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: podGone, deleteErr: podGone, wantPod: true,
+			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: podGone, deleteErr: podGone, wantPod: true, wantEvents: 1,
 		},
 		"the md array works, the owner cannot be read": {
-			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, evictionErr: noRoom, wantErr: noRoom, wantPod: true,
+			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, evictionErr: noRoom, wantErr: noRoom, wantPod: true, wantEvents: 1,
 		},
 		"the MeshStorVolume is not there": {
 			pod: newManagedEvictTestPod(), mdBroken: true, evictionErr: noRoom, wantErr: noRoom, wantPod: true,

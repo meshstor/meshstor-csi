@@ -26,6 +26,8 @@ const eventComponent = "meshstor-csi"
 // a caller without a deadline of its own by at most this much.
 const eventTimeout = 10 * time.Second
 
+const podEvictedEventReason = "PodEvicted"
+
 const podNotEvictedEventReason = "PodNotEvicted"
 
 // RecordVolumeClaimEvent posts an event of eventType (corev1.EventTypeNormal
