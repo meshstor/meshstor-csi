@@ -439,14 +439,17 @@ func GetGracePeriodSeconds(pod *corev1.Pod) int64 {
 	return DefaultGracePeriodSeconds
 }
 
-// GetPodUIDFromTargetPath extracts the pod UID from a target path.
+// GetPodUIDFromTargetPath extracts the pod UID from a target path. The kubelet
+// directory may itself lie below a folder named pods, so only pods/<UID>/volumes
+// and pods/<UID>/volume-subpaths, where kubelet mounts a pod's volumes, name a pod.
 func GetPodUIDFromTargetPath(targetPath string) (string, error) {
 	elements := strings.Split(targetPath, "/")
 	for i, element := range elements {
-		if element == "pods" {
-			if i+1 < len(elements) && elements[i+1] != "" {
-				return elements[i+1], nil
-			}
+		if element != "pods" || i+2 >= len(elements) || elements[i+1] == "" {
+			continue
+		}
+		if elements[i+2] == "volumes" || elements[i+2] == "volume-subpaths" {
+			return elements[i+1], nil
 		}
 	}
 

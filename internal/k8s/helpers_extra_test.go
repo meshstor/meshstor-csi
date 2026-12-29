@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -268,6 +270,32 @@ func TestGetPodUIDFromTargetPath(t *testing.T) {
 				t.Fatalf("uid=%q, want %q", uid, testCase.expectedUID)
 			}
 		})
+	}
+}
+
+// TestGetPodUIDFromTargetPath_FolderNamedPods: the kubelet directory may lie
+// below a folder named pods, and a pod's volume is also mounted for a subPath.
+func TestGetPodUIDFromTargetPath_FolderNamedPods(t *testing.T) {
+	t.Parallel()
+	const staging = "/plugins/kubernetes.io/csi/io.meshstor.csi.mesh/2645ed41/globalmount"
+	const podUID = "abc-123-def"
+	podUIDs := map[string]string{
+		"/var/lib/kubelet/pods/" + podUID + "/volume-subpaths/pvc-1/writer/0":          podUID,
+		"/data/pods/kubelet/pods/" + podUID + "/volumes/kubernetes.io~csi/pvc-1/mount": podUID,
+		"/data/pods/pods/" + podUID + "/volumes/kubernetes.io~csi/pvc-1/mount":         podUID,
+		"/data/pods/kubelet/pods/" + podUID + "/volume-subpaths/pvc-1/writer/0":        podUID,
+		"/data/pods/kubelet" + staging:                                                 "",
+		"/data/pods" + staging:                                                         "",
+	}
+	for targetPath, wantUID := range podUIDs {
+		gotUID, err := k8s.GetPodUIDFromTargetPath(targetPath)
+		if wantUID == "" {
+			require.ErrorIs(t, err, k8s.ErrFailedToExtractPodUUID, targetPath)
+
+			continue
+		}
+		require.NoError(t, err, targetPath)
+		assert.Equal(t, wantUID, gotUID, targetPath)
 	}
 }
 
