@@ -128,9 +128,12 @@ func (c *Client) GetPVC(ctx context.Context, namespace string, name string) (*co
 }
 
 // EvictPodByTargetPath evicts the pod whose volume is mounted at targetPath. A
-// broken md array accepts no write until its pods are gone, so there a pod whose
-// eviction failed, as behind a PodDisruptionBudget, is deleted. A pod without a
-// controller, or on a volume without a MeshStorVolume, is never deleted.
+// broken md array accepts no write until its pods are gone, and after another
+// node took the volume over a write to this node's md array is lost, so there a
+// pod whose eviction failed, as behind a PodDisruptionBudget, is deleted. A pod
+// without a controller, or on a volume without a MeshStorVolume, is never
+// deleted. The caller holds the volume lock, so this node cannot claim the
+// volume between the look at its owner and the delete.
 // +kubebuilder:rbac:groups="",resources=pods,verbs=delete
 //
 //nolint:revive // yes, mdBroken is a control flag
@@ -169,10 +172,23 @@ func (c *Client) EvictPodByTargetPath(ctx context.Context, targetPath string, vo
 
 		return pod.Namespace + "/" + pod.Name, nil
 	}
-	if !mdBroken || volumeID == "" {
+	if volumeID == "" {
 		return pod.Namespace + "/" + pod.Name, evictErr
 	}
-	csilog.LogWarningS(ctx, "the eviction failed; deleting the pod, its md array is broken",
+	reason := "its md array is broken"
+	if !mdBroken {
+		volumeCR, volumeErr := c.GetVolume(ctx, volumeID)
+		if volumeErr != nil {
+			return pod.Namespace + "/" + pod.Name, fmt.Errorf("%w; reading the volume's owner failed: %w", evictErr, volumeErr)
+		}
+		// This node gives the volume up only after the pod's mount is gone, so no
+		// owner means that another node took the volume over and released it.
+		if volumeCR.Status.NodeName == nodeID {
+			return pod.Namespace + "/" + pod.Name, evictErr
+		}
+		reason = "another node took its volume over"
+	}
+	csilog.LogWarningS(ctx, "the eviction failed; deleting the pod, "+reason,
 		"pod", pod.Namespace+"/"+pod.Name, "error", evictErr.Error())
 
 	// As in EvictPod, the UID spares a new pod of the same name.

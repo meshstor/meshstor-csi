@@ -38,9 +38,9 @@ func evictTestRaid10(mdState string, memberStates [4]string) blkid.DeviceInfo {
 	return device
 }
 
-// A pod behind a budget is deleted only when its md array is broken, so the
-// pass tells the eviction whether it is. A volume that moved to another node is
-// no reason: there the md array may still work.
+// A pod behind a budget is deleted when its md array is broken, so the pass
+// tells the eviction whether it is. A volume that moved to another node does not
+// make it broken: the eviction looks at the owner itself.
 //
 //nolint:paralleltest // gomonkey patches process-global symbols
 func TestProcessMDDevice_TellsTheEvictionWhetherTheMDArrayIsBroken(t *testing.T) {

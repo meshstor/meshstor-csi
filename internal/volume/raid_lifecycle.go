@@ -757,11 +757,12 @@ func PodMountPaths(mdDeviceName string) ([]string, error) {
 }
 
 // evictPodsForDevice asks Kubernetes to evict every pod that has the given MD
-// device bind-mounted at its CSI publish target, and with mdBroken to delete a
-// pod whose eviction fails. After the NodeStage/Publish split, the MD device is
-// mounted at the staging-target-path and consumer pods have a bind-mount of
-// that staging path; only the bind-mount paths carry the /pods/<UID>/ segment
-// that EvictPodByTargetPath needs.
+// device bind-mounted at its CSI publish target, and to delete a pod whose
+// eviction fails, with mdBroken or once another node took the volume over. After
+// the NodeStage/Publish split, the MD device is mounted at the
+// staging-target-path and consumer pods have a bind-mount of that staging path;
+// only the bind-mount paths carry the /pods/<UID>/ segment that
+// EvictPodByTargetPath needs.
 func evictPodsForDevice(ctx context.Context, k8sClient *k8s.Client, mdDeviceName string, volumeID string, nodeID string, mdBroken bool) {
 	podPaths, err := PodMountPaths(mdDeviceName)
 	if err != nil {

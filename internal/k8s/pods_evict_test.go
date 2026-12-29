@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/k8s"
 )
 
@@ -25,11 +26,11 @@ const (
 	testEvictTargetPath = "/var/lib/kubelet/pods/" + testEvictPodUID + "/volumes/kubernetes.io~csi/" + testEventVolumeID + "/mount"
 )
 
-// newEvictTestClient holds the pods and the volume's bound PV, and selects pods
-// by node as the API server does.
+// newEvictTestClient holds the objects and the volume's bound PV, and selects
+// pods by node as the API server does.
 //
 //nolint:ireturn // the fake client is reachable only through its interface
-func newEvictTestClient(t *testing.T, funcs interceptor.Funcs, pods ...client.Object) (*k8s.Client, client.Client) {
+func newEvictTestClient(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) (*k8s.Client, client.Client) {
 	t.Helper()
 	nodeNameOf := func(object client.Object) []string {
 		indexedPod, ok := object.(*corev1.Pod)
@@ -39,7 +40,7 @@ func newEvictTestClient(t *testing.T, funcs interceptor.Funcs, pods ...client.Ob
 
 		return []string{indexedPod.Spec.NodeName}
 	}
-	inner := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(newBoundPersistentVolume()).WithObjects(pods...).
+	inner := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(newBoundPersistentVolume()).WithObjects(objects...).
 		WithIndex(&corev1.Pod{}, "spec.nodeName", nodeNameOf).WithInterceptorFuncs(funcs).Build()
 
 	return k8s.NewClient(inner), inner
@@ -215,7 +216,7 @@ func TestEvictPodByTargetPath_FailedEviction(t *testing.T) {
 		"the pod is gone already": {
 			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, mdBroken: true, evictionErr: podGone, deleteErr: podGone, wantPod: true,
 		},
-		"the md array works": {
+		"the md array works, the owner cannot be read": {
 			pod: newManagedEvictTestPod(), volumeID: testEventVolumeID, evictionErr: noRoom, wantErr: noRoom, wantPod: true,
 		},
 		"the MeshStorVolume is not there": {
@@ -236,6 +237,44 @@ func TestEvictPodByTargetPath_FailedEviction(t *testing.T) {
 			assert.Equal(t, testEventClaimNamespace+"/"+testEvictPodName, podName)
 			assert.Equal(t, testCase.wantPod, evictTestPodExists(t, inner), "the pod is there")
 			assert.Len(t, listEvents(t, inner), testCase.wantEvents)
+		})
+	}
+}
+
+// TestEvictPodByTargetPath_FailedEvictionAfterATakeover: once another node took
+// the volume over, what the pod writes is lost although its md array works. So
+// there the pod is deleted too, also after that node released the volume.
+func TestEvictPodByTargetPath_FailedEvictionAfterATakeover(t *testing.T) {
+	t.Parallel()
+	noRoom := apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 0)
+	formattedAt := metav1.Now()
+	cases := map[string]struct {
+		pod         *corev1.Pod
+		owner       string
+		formattedAt *metav1.Time
+		wantErr     error
+		wantPod     bool
+	}{
+		"another node owns the volume":     {pod: newManagedEvictTestPod(), owner: testNodeB},
+		"another node released the volume": {pod: newManagedEvictTestPod()},
+		"this node owns the volume":        {pod: newManagedEvictTestPod(), owner: testNodeA, wantErr: noRoom, wantPod: true},
+		"the volume lost its status":       {pod: newManagedEvictTestPod(), formattedAt: &formattedAt, wantErr: noRoom, wantPod: true},
+		"the pod has no controller":        {pod: newEvictTestPod(), owner: testNodeB, wantPod: true},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			volumeCR := &meshstorv1.MeshStorVolume{
+				ObjectMeta: metav1.ObjectMeta{Name: testEventVolumeID},
+				Spec:       meshstorv1.MeshStorVolumeSpec{FormattedAt: testCase.formattedAt},
+				Status:     meshstorv1.MeshStorVolumeStatus{NodeName: testCase.owner},
+			}
+			cli, inner := newEvictTestClient(t, refuseEvictionAndDelete(noRoom, nil), testCase.pod, volumeCR)
+
+			_, err := cli.EvictPodByTargetPath(t.Context(), testEvictTargetPath, testEventVolumeID, testNodeA, false)
+
+			require.ErrorIs(t, err, testCase.wantErr)
+			assert.Equal(t, testCase.wantPod, evictTestPodExists(t, inner))
 		})
 	}
 }
