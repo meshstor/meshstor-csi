@@ -22,7 +22,7 @@ import (
 
 // ErrFreshnessFenced is the fail-closed gate verdict. Retryable everywhere:
 // the fresher copy may become reachable on the next attempt.
-var ErrFreshnessFenced = errors.New("freshness gate fenced the assembly")
+var ErrFreshnessFenced = errors.New("not starting the volume from partitions that may be out of date")
 
 // evaluateFreshnessGate decides whether the caller's reachable candidates may
 // be assembled: a stale copy must never become the array's authority while a
@@ -151,7 +151,7 @@ func evaluateFreshnessGate(ctx context.Context, volumeCR *meshstorv1.MeshStorVol
 			return nil, fmt.Errorf("%w: column %d has no attributable CR entry", ErrFreshnessFenced, column)
 		}
 		if !witnessed[column] {
-			return nil, fmt.Errorf("%w: column %d requires a reachable complete member at generation %d", ErrFreshnessFenced, column, ceiling)
+			return nil, fmt.Errorf("%w: column %d needs a reachable, complete partition that the msvol records as newest (generation %d, the column's highest)", ErrFreshnessFenced, column, ceiling)
 		}
 	}
 
