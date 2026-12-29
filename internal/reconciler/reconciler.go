@@ -60,6 +60,8 @@ func ReconcileNode(ctx context.Context, k8sClient *k8s.Client, nodeID string, vo
 	// since the last tick does not rebuild at md's defaults meanwhile.
 	ApplyRebuildThrottle(ctx, nodes[nodeID])
 
+	ReportMissingUdevRule(ctx)
+
 	keys, err := k8sClient.GetNVMeoFAuthenticationKeys(ctx, authenticationSecret)
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "NVMe-oF authentication keys unavailable, skipping new exports and connects this tick")
