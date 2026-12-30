@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -257,17 +258,25 @@ func ExpandLocalPartitions(
 		}
 	}
 
+	freshLocalPartitions, _ := FilterFreshLocalPartitions(ctx, allLocalPartitions, volumeCR, localNode.NodeID)
+	columnsWithoutTargetSize := slotsNeedingExpansion(freshLocalPartitions, targetSize, stripeWidth)
+
 	mdMembers := filterMDMembers(allLocalPartitions, mdDevice)
 	for _, member := range filterUndersizedNotReplacing(*mdDevice, mdMembers, targetSize) {
 		// Grow-in-place first: it resizes by the member's on-disk ParentName/
 		// PartitionUUID, needs no column at all and touches no MD membership, so
-		// a degraded array still takes it.
-		grown, growErr := tryGrowInPlace(ctx, k8sClient, volumeCR, localNode.NodeID, member, targetSize)
-		if growErr != nil {
-			return growErr
-		}
-		if grown {
-			continue
+		// a degraded array still takes it. But once the column has a partition of
+		// the target size, a member that grows too, because room behind it became
+		// free, leaves the column with two of them: the resize goes on with that one.
+		yy, decoded := volumeid.PartitionUUIDSeq(member.PartitionUUID)
+		if !decoded || slices.Contains(columnsWithoutTargetSize, yy) {
+			grown, growErr := tryGrowInPlace(ctx, k8sClient, volumeCR, localNode.NodeID, member, targetSize)
+			if growErr != nil {
+				return growErr
+			}
+			if grown {
+				continue
+			}
 		}
 
 		if !arrayIsWhole {
@@ -284,8 +293,7 @@ func ExpandLocalPartitions(
 		// skip below is a fail-closed guard no admitted member takes (a member
 		// whose UUID no longer decodes is never expanded here); it skips just
 		// that member, never the others' expansion.
-		yy, ok := volumeid.PartitionUUIDSeq(member.PartitionUUID)
-		if !ok {
+		if !decoded {
 			csilog.LogWarningS(ctx, "skipping expansion of member with undecodable UUID; cannot stage a same-column spare",
 				"partition", member.Name, "partitionUUID", member.PartitionUUID)
 

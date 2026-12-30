@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"github.com/samber/lo"
 
 	meshstorv1 "github.com/meshstor/meshstor-csi/api/v1"
 	"github.com/meshstor/meshstor-csi/internal/devicecache"
@@ -796,6 +797,123 @@ func TestExpandLocalPartitions_RetryAfterAddMemberSucceeded(t *testing.T) { //no
 	}
 	if stateWrites != 0 {
 		t.Fatalf("NodeExpandVolume must not write a partition state at replicaCount 1 (the Probe marks the member), got %d writes", stateWrites)
+	}
+}
+
+// TestExpandLocalPartitions_StaysWithTheBiggerPartition: room behind a member
+// can become free after a resize has made a bigger partition for its column. A
+// grow in place would then leave the column with two partitions of the new
+// size, so the resize goes on with the bigger one.
+func TestExpandLocalPartitions_StaysWithTheBiggerPartition(t *testing.T) { //nolint:paralleltest,funlen // gomonkey
+	const (
+		oldColumn1    = "77777701-aaaa-44a4-9b2a-07d927c803a7"
+		oldColumn2    = "77777702-aaaa-44a4-9b2a-07d927c803a7"
+		biggerColumn1 = "77777701-bbbb-44a4-9b2a-07d927c803a7"
+	)
+	column1 := blkid.DeviceInfo{Name: "nvme0n1p1", ParentName: "nvme0n1", PartitionUUID: oldColumn1, Size: 1 << 30, MDState: "in_sync", Slot: 0, Column: 1}
+	column2 := blkid.DeviceInfo{Name: "nvme1n1p1", ParentName: "nvme1n1", PartitionUUID: oldColumn2, Size: 1 << 30, MDState: "in_sync", Slot: 2, Column: 2}
+	bigger := blkid.DeviceInfo{Name: "nvme0n1p3", ParentName: "nvme0n1", PartitionUUID: biggerColumn1, Size: 2 << 30, Slot: -1, Column: blkid.ColumnNone}
+	cases := []struct {
+		name        string
+		partitions  []blkid.DeviceInfo
+		mdDevice    blkid.DeviceInfo
+		biggerState string
+		wantGrown   []string
+		wantAdded   []string
+	}{
+		{
+			name:        "one column, before the copy",
+			partitions:  []blkid.DeviceInfo{column1, bigger},
+			mdDevice:    blkid.DeviceInfo{MDRaidDisks: 2, MDMembers: map[string]string{"nvme0n1p1": "in_sync"}, MDMemberSlots: map[string]int{"nvme0n1p1": 0}},
+			biggerState: k8s.StateCreated,
+			wantAdded:   []string{"/dev/nvme0n1p3"},
+		},
+		{
+			name:       "one column, during the copy",
+			partitions: []blkid.DeviceInfo{column1, bigger},
+			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 2, MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme0n1p3": "spare"},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme0n1p3": 1},
+			},
+			biggerState: k8s.StateSyncing,
+		},
+		{
+			name:       "two columns, only column 1 has a bigger partition",
+			partitions: []blkid.DeviceInfo{column1, column2, bigger},
+			mdDevice: blkid.DeviceInfo{
+				MDRaidDisks: 4, MDMembers: map[string]string{"nvme0n1p1": "in_sync", "nvme1n1p1": "in_sync"},
+				MDMemberSlots: map[string]int{"nvme0n1p1": 0, "nvme1n1p1": 2},
+			},
+			biggerState: k8s.StateCreated,
+			wantGrown:   []string{oldColumn2},
+			wantAdded:   []string{"/dev/nvme0n1p3"},
+		},
+		{
+			name:        "the bigger partition is being deleted",
+			partitions:  []blkid.DeviceInfo{column1, bigger},
+			mdDevice:    blkid.DeviceInfo{MDRaidDisks: 2, MDMembers: map[string]string{"nvme0n1p1": "in_sync"}, MDMemberSlots: map[string]int{"nvme0n1p1": 0}},
+			biggerState: k8s.StateDeleting,
+			wantGrown:   []string{oldColumn1},
+		},
+	}
+	for _, testCase := range cases { //nolint:paralleltest // gomonkey
+		t.Run(testCase.name, func(t *testing.T) {
+			volumeCR := &meshstorv1.MeshStorVolume{}
+			volumeCR.Name = "pvc-stays-with-the-bigger-partition"
+			volumeCR.Spec.ReplicaCount = 1
+			volumeCR.Spec.StripeWidth = testCase.mdDevice.MDRaidDisks / 2
+			volumeCR.Status.Partitions = []meshstorv1.MeshStorVolumePartition{{NodeID: "local", PartitionUUID: biggerColumn1, State: testCase.biggerState}}
+			mdDevice := testCase.mdDevice
+			mdDevice.Name = "md0"
+			mdDevice.MDCopies = 2
+
+			var grown, added []string
+			patches := gomonkey.NewPatches()
+			t.Cleanup(patches.Reset)
+			patches.ApplyFunc(volumeid.FindPartitionsByVolumeID,
+				func(_ context.Context, _ string) ([]blkid.DeviceInfo, error) {
+					return slices.Clone(testCase.partitions), nil
+				})
+			patches.ApplyFunc(FindMDDeviceByVolumeID,
+				func(_ context.Context, _ string) (*blkid.DeviceInfo, error) { return &mdDevice, nil })
+			patches.ApplyFunc(deviceInfoByName,
+				func(_ context.Context) (map[string]blkid.DeviceInfo, error) {
+					return lo.KeyBy(testCase.partitions, func(partition blkid.DeviceInfo) string { return partition.Name }), nil
+				})
+			patches.ApplyFunc(goparted.GrowPartition,
+				func(_ context.Context, _ string, partitionUUID string, _ uint64) error {
+					grown = append(grown, partitionUUID)
+
+					return nil
+				})
+			patches.ApplyFunc((*k8s.Client).UpdatePartitionSize,
+				func(_ *k8s.Client, _ context.Context, _ *meshstorv1.MeshStorVolume, _ string, _ int64) error {
+					return nil
+				})
+			patches.ApplyFunc(HoldSplitBrainCopy,
+				func(_ context.Context, _ SplitBrainClient, _ string, _ string, _ *blkid.DeviceInfo) bool {
+					return false
+				})
+			patches.ApplyFunc((*k8s.Client).UpdateVolumeLocalPartition,
+				func(_ *k8s.Client, _ context.Context, volumeCR *meshstorv1.MeshStorVolume, _ string, _ string, _ string, _ int64) (*meshstorv1.MeshStorVolume, error) {
+					return volumeCR, nil
+				})
+			patches.ApplyFunc(mdraid.AddMember, func(_ context.Context, _ string, partitionPath string, _ bool, _ int) error {
+				added = append(added, partitionPath)
+
+				return nil
+			})
+			patches.ApplyFunc(mdraid.WaitForMember, func(_ context.Context, _ string, _ string) error { return nil })
+			patches.ApplyFunc(devicecache.Invalidate, func(_ context.Context) {})
+
+			err := ExpandLocalPartitions(context.Background(), &k8s.Client{}, volumeCR, nodeinfo.NodeInfo{NodeID: "local"}, 2<<30)
+			if err != nil {
+				t.Fatalf("ExpandLocalPartitions() err = %v", err)
+			}
+			if !slices.Equal(grown, testCase.wantGrown) || !slices.Equal(added, testCase.wantAdded) {
+				t.Fatalf("grown in place = %v, added = %v; want %v, %v", grown, added, testCase.wantGrown, testCase.wantAdded)
+			}
+		})
 	}
 }
 
