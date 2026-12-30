@@ -336,8 +336,9 @@ func TestStageRefusesWhileAnMDArrayOfAnEarlierOwnershipServesAPod(t *testing.T) 
 	patchStagedArray(t, fixture, request)
 
 	_, err := fixture.server.NodeStageVolume(context.Background(), request)
-	if status.Code(err) != codes.Unavailable {
-		t.Fatalf("want Unavailable, got %v", err)
+	want := "Volume cannot be mounted yet: " + volume.ErrStaleMDDeviceServesPod.Error()
+	if status.Code(err) != codes.Unavailable || status.Convert(err).Message() != want {
+		t.Fatalf("want Unavailable with %q, got %v", want, err)
 	}
 	if fixture.claimed {
 		t.Fatal("claimed the volume while an md array of an earlier ownership serves a pod")

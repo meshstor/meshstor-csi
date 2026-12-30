@@ -305,6 +305,21 @@ func TestStopStaleMDDevicesForVolume(t *testing.T) {
 	}
 }
 
+// The refusal ends up in the FailedMount event of the waiting pod: it says what
+// happened, that the pod in the way can be the waiting pod itself, where the
+// md array is mounted, and what to do.
+//
+//nolint:paralleltest // gomonkey patches process-global symbols
+func TestStopStaleMDDevicesForVolume_TellsTheUserWhichPodIsInTheWay(t *testing.T) {
+	podMount := "/var/lib/kubelet/pods/pod-a/volumes/kubernetes.io~csi/pvc/mount"
+	_, err := runStopStaleMDDevicesForVolume(t, mdraid.MDArrayStateClean, []string{stopTestStagingPath, podMount}, nil)
+	want := "another node has used it since, and a pod on this node (it can be this one) still holds the outdated data: " +
+		testMDDeviceName + " is mounted at " + podMount + "; if that pod does not go away by itself, delete it"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %s", err, want)
+	}
+}
+
 // The stage reads the devices again right after StopStaleMDDevicesForVolume.
 // With no md array of the volume nothing is stopped and that read comes from
 // the cache; after a stop the devices changed, so it scans again.

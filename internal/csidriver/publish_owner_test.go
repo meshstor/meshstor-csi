@@ -155,8 +155,9 @@ func TestPublishStopsAndClaimsBeforeHealingAVolumeItDoesNotOwn(t *testing.T) {
 func TestPublishRefusesWhileAnMDArrayOfAnEarlierOwnershipServesAPod(t *testing.T) {
 	fixture := &publishOwnerFixture{owner: "", stopErr: volume.ErrStaleMDDeviceServesPod}
 	err := fixture.publish(t)
-	if status.Code(err) != codes.Unavailable {
-		t.Fatalf("want Unavailable, got %v", err)
+	want := "Volume cannot be mounted yet: " + volume.ErrStaleMDDeviceServesPod.Error()
+	if status.Code(err) != codes.Unavailable || status.Convert(err).Message() != want {
+		t.Fatalf("want Unavailable with %q, got %v", want, err)
 	}
 	if !slices.Equal(fixture.steps, []string{"stop"}) {
 		t.Fatalf("steps = %v, want the refused stop alone", fixture.steps)

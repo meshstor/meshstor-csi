@@ -116,7 +116,7 @@ func (n *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		err := volume.StopStaleMDDevicesForVolume(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), req.GetStagingTargetPath())
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to stop an MD device assembled under an earlier ownership")
-			return nil, status.Errorf(codes.Unavailable, "Failed to stop an MD device assembled under an earlier ownership: %v", err)
+			return nil, status.Errorf(codes.Unavailable, "Volume cannot be mounted yet: %v", err)
 		}
 		err = n.k8sClient.UpdateVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
 		if err != nil {
@@ -716,7 +716,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 		err = volume.StopStaleMDDevicesForVolume(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), req.GetStagingTargetPath())
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to stop an MD device assembled under an earlier ownership")
-			return nil, status.Errorf(codes.Unavailable, "Failed to stop an MD device assembled under an earlier ownership: %v", err)
+			return nil, status.Errorf(codes.Unavailable, "Volume cannot be mounted yet: %v", err)
 		}
 		err = n.k8sClient.UpdateVolumeNodeName(ctx, volumeCR.Name, n.nodeID)
 		if err != nil {

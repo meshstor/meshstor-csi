@@ -22,6 +22,6 @@ var (
 	ErrMDDeviceNotGrown          = errors.New("MD device did not reach the new size")
 	ErrBadBlockLog               = errors.New("partition carries a bad-block log")
 	ErrPartitionStillExported    = errors.New("partition is still exported over NVMe-oF")
-	ErrStaleMDDeviceServesPod    = errors.New("an md array assembled under an earlier ownership still serves a pod")
+	ErrStaleMDDeviceServesPod    = errors.New("another node has used it since, and a pod on this node (it can be this one) still holds the outdated data")
 	ErrMDDeviceServesPod         = errors.New("another pod on this node still uses the md array")
 )

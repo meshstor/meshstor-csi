@@ -929,7 +929,7 @@ func StopStaleMDDevicesForVolume(ctx context.Context, k8sClient *k8s.Client, loc
 		}
 		for _, mountPath := range mountPaths {
 			if filepath.Clean(mountPath) != filepath.Clean(stagingTargetPath) {
-				return fmt.Errorf("%w: %s is mounted at %s", ErrStaleMDDeviceServesPod, device.Name, mountPath)
+				return fmt.Errorf("%w: %s is mounted at %s; if that pod does not go away by itself, delete it", ErrStaleMDDeviceServesPod, device.Name, mountPath)
 			}
 		}
 	}
