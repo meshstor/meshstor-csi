@@ -40,6 +40,8 @@ LABEL="md_no_udev_end"
 EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger
+sudo mkdir -p /etc/mdadm
+echo 'ARRAY UUID=77777000:00000000:00000000:00000001' | sudo tee -a /etc/mdadm/mdadm.conf
 grep -q Ubuntu /etc/os-release && sudo update-initramfs -u -k all
 
 It is critical for self-healing capability.

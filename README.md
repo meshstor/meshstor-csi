@@ -69,11 +69,13 @@ LABEL="md_no_udev_end"
 EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger
+sudo mkdir -p /etc/mdadm
+echo 'ARRAY UUID=77777000:00000000:00000000:00000001' | sudo tee -a /etc/mdadm/mdadm.conf
 ```
 
 > Without this, udev auto-assembles MD arrays as soon as it sees `linux_raid_member` devices, racing MeshStor's reconciler. The rule matches only MeshStor devices, so the node's own MD arrays still assemble. See [Prerequisites](https://docs.meshstor.io/getting-started/prerequisites/) for the full node-side checklist.
 
-On Ubuntu, then rebuild the initramfs, which keeps its own copy of the rule:
+On Ubuntu, then rebuild the initramfs, which keeps its own copy of both files:
 
 ```bash
 sudo update-initramfs -u -k all

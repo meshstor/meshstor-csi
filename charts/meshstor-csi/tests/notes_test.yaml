@@ -41,6 +41,10 @@ tests:
           pattern: 'ENV\{ID_FS_TYPE\}=="linux_raid_member", ENV\{ID_FS_UUID\}=="77777\[0-9\]\[0-9\]\[0-9\]-\*", ENV\{ANACONDA\}="1"'
       - notMatchRegexRaw:
           pattern: 'ENV\{ID_FS_TYPE\}=="linux_raid_member", ENV\{ANACONDA\}="1"'
+  - it: tells users to add an ARRAY line to mdadm.conf before the initramfs is rebuilt
+    asserts:
+      - matchRegexRaw:
+          pattern: "(?s)sudo mkdir -p /etc/mdadm\necho 'ARRAY UUID=77777000:00000000:00000000:00000001' \\| sudo tee -a /etc/mdadm/mdadm\\.conf\n.*update-initramfs"
   - it: tells Ubuntu users to rebuild the initramfs of every kernel after the rule
     asserts:
       - matchRegexRaw:
