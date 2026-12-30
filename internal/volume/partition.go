@@ -143,21 +143,26 @@ func plannedPartitionCount(volumeCR *meshstorv1.MeshStorVolume, localNodeID stri
 	return min(gap, pendingRequests)
 }
 
+// IsLocalPartitionsMDEventsCounterEmpty reports whether a mirror column has no
+// local partition with data. A blank partition beside one with data does not
+// count: a resize makes it before the md array takes it in.
 func IsLocalPartitionsMDEventsCounterEmpty(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localPartitions []blkid.DeviceInfo) (bool, error) {
 	if !HasAllLocalPartitions(volumeCR, localPartitions) {
 		return true, nil
 	}
+	columnsWithData := make(map[int]bool, len(localPartitions))
 	for _, partition := range localPartitions {
 		superblock, err := partition.ExamineMDSuperblock(ctx)
 		if err != nil {
 			return true, err
 		}
-		if superblock.IsEmpty() {
-			return true, nil
+		column, decoded := volumeid.PartitionUUIDSeq(partition.PartitionUUID)
+		if decoded && !superblock.IsEmpty() {
+			columnsWithData[column] = true
 		}
 	}
 
-	return false, nil
+	return len(columnsWithData) < max(volumeCR.Spec.StripeWidth, 1), nil
 }
 
 // sortDevicesByFreeSpace sorts the slice in place by Status.BiggestUsableFreeSpace

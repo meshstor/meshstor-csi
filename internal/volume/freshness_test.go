@@ -115,6 +115,21 @@ func TestGateFencesWhenCeilingWitnessUnreachable(t *testing.T) {
 	}
 }
 
+// NodeStage lets a blank partition of a resize pass beside one with data, so
+// the gate alone keeps the volume from starting on an old copy next to it.
+//
+//nolint:paralleltest // gomonkey rewrites process-global symbols; must not run in parallel
+func TestGateFencesStaleCopyBesideABlankOne(t *testing.T) {
+	const blankUUID = "77777701-dddd-44a4-9b2a-07d927c803a7"
+	patchExamine(t, map[string]blkid.MDSuperblock{uuidA: activeMember(1, 1), blankUUID: {Events: blkid.EventsNone}})
+	volumeCR := gateVolumeCR(0, 1) // remote is provably fresher
+
+	_, err := evaluateFreshnessGate(context.Background(), volumeCR, []blkid.DeviceInfo{candidateWithUUID(uuidA), candidateWithUUID(blankUUID)})
+	if !errors.Is(err, ErrFreshnessFenced) {
+		t.Fatalf("err = %v, want ErrFreshnessFenced", err)
+	}
+}
+
 // At a genuine tie (both copies were in_sync at the last transition) the
 // reachable local member witnesses — degraded HA serving.
 //
