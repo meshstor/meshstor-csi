@@ -76,7 +76,7 @@ sudo udevadm trigger
 On Ubuntu, then rebuild the initramfs, which keeps its own copy of the rule:
 
 ```bash
-sudo update-initramfs -u
+sudo update-initramfs -u -k all
 ```
 
 **2. Check that no node boots with `rd.auto=1`** (on dracut systems, RHEL 10 family and Ubuntu 26.04, it makes the initramfs assemble every MD array, MeshStor's included, whatever the rule says). This must not show `rd.auto=1`:

@@ -52,7 +52,7 @@ func ReportMissingUdevRule(ctx context.Context) {
 
 	csilog.LogErrorS(ctx, nil, "the recommended udev rule did not apply to MeshStor devices of this node, so the host's udev may assemble their md arrays before the driver does; "+
 		"install /etc/udev/rules.d/10-mdadm-no-udev-assemble.rules as the chart's install notes show, "+
-		"then run `udevadm control --reload-rules`, `udevadm trigger` and, on Ubuntu, `update-initramfs -u`; "+
+		"then run `udevadm control --reload-rules`, `udevadm trigger` and, on Ubuntu, `update-initramfs -u -k all`; "+
 		"a host whose own md assembly rule is removed or masked is safe without it",
 		"devices", unmarkedNames)
 }

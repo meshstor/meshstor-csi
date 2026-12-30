@@ -40,7 +40,7 @@ LABEL="md_no_udev_end"
 EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger
-grep -q Ubuntu /etc/os-release && sudo update-initramfs -u
+grep -q Ubuntu /etc/os-release && sudo update-initramfs -u -k all
 
 It is critical for self-healing capability.
 

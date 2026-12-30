@@ -41,10 +41,10 @@ tests:
           pattern: 'ENV\{ID_FS_TYPE\}=="linux_raid_member", ENV\{ID_FS_UUID\}=="77777\[0-9\]\[0-9\]\[0-9\]-\*", ENV\{ANACONDA\}="1"'
       - notMatchRegexRaw:
           pattern: 'ENV\{ID_FS_TYPE\}=="linux_raid_member", ENV\{ANACONDA\}="1"'
-  - it: tells Ubuntu users to rebuild the initramfs after the rule
+  - it: tells Ubuntu users to rebuild the initramfs of every kernel after the rule
     asserts:
       - matchRegexRaw:
-          pattern: 'sudo update-initramfs -u'
+          pattern: 'sudo update-initramfs -u -k all'
   - it: tells users to check the kernel command line for rd.auto
     asserts:
       - matchRegexRaw:
