@@ -32,15 +32,21 @@ var errPublishHealStarted = errors.New("self-heal assembly reached")
 // status.nodeName and nodes as the cluster's Nodes. steps records the stop of this node's md arrays of an
 // earlier ownership, the claim, the self-heal's assembly and the bind, in
 // call order; the stop answers stopErr. With published set, the target already
-// holds a bind of the staging mount.
+// holds a bind of the staging mount. With unstaged set, no md array runs and
+// nothing is mounted at the staging path from the start. connectionTimeout is
+// the wait for remote partitions the self-heal was given.
 type publishOwnerFixture struct {
 	owner     string
 	nodes     map[string]corev1.Node
 	published bool
+	unstaged  bool
 	stopErr   error
 	steps     []string
+
+	connectionTimeout time.Duration
 }
 
+//nolint:funlen // one flat list of patches
 func (fixture *publishOwnerFixture) publish(t *testing.T) error {
 	t.Helper()
 	savedTimeout, savedPollInterval := ownerReleaseTimeout, ownerReleasePollInterval
@@ -68,7 +74,9 @@ func (fixture *publishOwnerFixture) publish(t *testing.T) error {
 		})
 	patches.ApplyFunc(volume.IsBindMountedFromSource, func(string, string) (bool, error) { return fixture.published, nil })
 	patches.ApplyFunc(volume.IsReadOnlyMountedTargetPath, func(string) (bool, error) { return false, nil })
-	stopped := func() bool { return slices.Contains(fixture.steps, "stop") && fixture.stopErr == nil }
+	stopped := func() bool {
+		return fixture.unstaged || slices.Contains(fixture.steps, "stop") && fixture.stopErr == nil
+	}
 	patches.ApplyFunc(volume.IsMountedTargetPath, func(string) (string, error) {
 		if stopped() {
 			return "", nil
@@ -84,8 +92,9 @@ func (fixture *publishOwnerFixture) publish(t *testing.T) error {
 		return &blkid.DeviceInfo{Name: "md101"}, nil
 	})
 	patches.ApplyFunc(volume.CheckNoOtherPodStays, func(context.Context, *k8s.Client, string, string, string) error { return nil })
-	patches.ApplyFunc(volume.ReassembleMDDevice, func(context.Context, *k8s.Client, string, string, types.NamespacedName) (string, error) {
+	patches.ApplyFunc(volume.ReassembleMDDevice, func(_ context.Context, _ *k8s.Client, _ string, _ string, _ types.NamespacedName, connectionTimeout time.Duration) (string, error) {
 		step("assemble")
+		fixture.connectionTimeout = connectionTimeout
 
 		return "", errPublishHealStarted
 	})
@@ -143,6 +152,39 @@ func TestPublishStopsAndClaimsBeforeHealingAVolumeItDoesNotOwn(t *testing.T) {
 			}
 			if !slices.Equal(fixture.steps, []string{"stop", "claim", "assemble"}) {
 				t.Fatalf("steps = %v, want stop, claim, assemble and no bind", fixture.steps)
+			}
+		})
+	}
+}
+
+// A publish that claims the volume waits for remote partitions as long as a
+// stage does: their nodes take them away from the previous owner only after the
+// claim, and one that comes too late is quarantined. On the node that owned the
+// volume already they are exported to it, so a partition that never comes holds
+// the pod for the shorter time.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestPublishWaitsForAHandOverOnlyWhenItClaimsTheVolume(t *testing.T) {
+	cases := []struct {
+		name  string
+		owner string
+		nodes map[string]corev1.Node
+		want  time.Duration
+	}{
+		{name: "owned by this node", owner: stageNodeID, want: 30 * time.Second},
+		{name: "unowned", owner: "", want: 90 * time.Second},
+		{name: "owner NotReady", owner: stagePreviousOwner, nodes: map[string]corev1.Node{stagePreviousOwner: previousOwnerNode(corev1.ConditionFalse)}, want: 90 * time.Second},
+		{name: "owner absent", owner: stagePreviousOwner, nodes: map[string]corev1.Node{}, want: 90 * time.Second},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := &publishOwnerFixture{owner: testCase.owner, nodes: testCase.nodes, unstaged: true}
+			err := fixture.publish(t)
+			if !errors.Is(err, errPublishHealStarted) {
+				t.Fatalf("publish did not go on to the self-heal; err = %v", err)
+			}
+			if fixture.connectionTimeout != testCase.want {
+				t.Fatalf("the self-heal waits %v for remote partitions, want %v", fixture.connectionTimeout, testCase.want)
 			}
 		})
 	}

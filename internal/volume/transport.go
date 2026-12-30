@@ -25,15 +25,10 @@ import (
 
 //nolint:gochecknoglobals // tunable from tests; see transport_test.go
 var (
-	// PartitionConnectionTimeout is NodeStageVolume's wait: room for a remote
-	// partition to be zeroed and exported after an owner change.
-	PartitionConnectionTimeout = 90 * time.Second
-	// selfHealConnectionTimeout is the NodePublishVolume self-heal's wait: it
-	// only waits for the namespaces of nodes that already export to this one.
-	// The last namespace of an import read at most 8 s after nvme connect
-	// returned (kernel 7.0, 1024 namespaces next to 30 imports of 68), and the
-	// wait lists it within about 18 s.
-	selfHealConnectionTimeout       = 30 * time.Second
+	// PartitionConnectionTimeout is the wait of NodeStageVolume, and of a
+	// NodePublishVolume that claims the volume: room for a remote partition to
+	// be zeroed and exported after an owner change.
+	PartitionConnectionTimeout      = 90 * time.Second
 	partitionConnectionPollInterval = 1 * time.Second
 	staleDisconnectSettleTime       = 1 * time.Second
 )

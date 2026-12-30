@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
@@ -635,7 +636,7 @@ func ProcessMDDevice(
 	}
 }
 
-func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeID string, authenticationSecret types.NamespacedName) (string, error) {
+func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID string, volumeID string, authenticationSecret types.NamespacedName, connectionTimeout time.Duration) (string, error) {
 	// Step 1: read the authentication keys
 	// Fail closed before the stop below: a Secret that is malformed,
 	// denied or mid-rotation fails on its own with the API server
@@ -689,8 +690,8 @@ func ReassembleMDDevice(ctx context.Context, k8sClient *k8s.Client, nodeID strin
 
 	// A connected node's namespaces turn into block devices only after nvme
 	// connect returns, so one scan can miss a partition holding the last
-	// writes: poll as NodeStageVolume does, for the self-heal's own timeout.
-	_, nonEmptyPartitions, connectedCR := WaitForPartitionsConnected(ctx, k8sClient, volumeID, nodeID, nodes, authenticationSecret, localPartitions, selfHealConnectionTimeout)
+	// writes: poll as NodeStageVolume does, for connectionTimeout.
+	_, nonEmptyPartitions, connectedCR := WaitForPartitionsConnected(ctx, k8sClient, volumeID, nodeID, nodes, authenticationSecret, localPartitions, connectionTimeout)
 	if connectedCR == nil {
 		csilog.LogErrorS(ctx, nil, "failed to connect remote partitions")
 		return "", status.Errorf(codes.Unavailable, "Failed to connect remote partitions")

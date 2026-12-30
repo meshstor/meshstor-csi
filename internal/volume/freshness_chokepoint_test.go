@@ -328,7 +328,7 @@ func TestReassembleMDDeviceInheritsFence(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret, PartitionConnectionTimeout)
 	if !errors.Is(err, ErrFreshnessFenced) {
 		t.Fatalf("self-heal must inherit the fence: err = %v", err)
 	}
@@ -358,7 +358,7 @@ func TestReassembleMDDevice_QuarantinedNotAssembled(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret, PartitionConnectionTimeout)
 	if err != nil {
 		t.Fatalf("self-heal errored: %v", err)
 	}
@@ -395,7 +395,7 @@ func TestReassembleMDDevice_CreatingLocalNotAssembled(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret, PartitionConnectionTimeout)
 	if err != nil {
 		t.Fatalf("self-heal errored: %v", err)
 	}
@@ -432,7 +432,7 @@ func TestReassembleMDDeviceFailsClosedWithoutKeys(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", gateVolumeCR(1, 1).Name, testAuthenticationSecret)
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", gateVolumeCR(1, 1).Name, testAuthenticationSecret, PartitionConnectionTimeout)
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("self-heal without keys: err = %v, want codes.Unavailable", err)
 	}
@@ -549,7 +549,7 @@ func TestReassembleMDDevice_WaitsForAPartitionThatAppearsLate(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret, PartitionConnectionTimeout)
 	if err != nil {
 		t.Fatalf("self-heal errored: %v", err)
 	}
@@ -558,16 +558,13 @@ func TestReassembleMDDevice_WaitsForAPartitionThatAppearsLate(t *testing.T) {
 	}
 }
 
-// part-B never appears although node-B is Ready: the self-heal waits only its
-// own timeout, not NodeStageVolume's, then starts from what it has.
+// part-B never appears although node-B is Ready: the self-heal waits only the
+// timeout its caller gave it, then starts from what it has.
 //
 //nolint:paralleltest // gomonkey rewrites process-global symbols and the package timeouts
-func TestReassembleMDDevice_StopsWaitingAtItsOwnTimeout(t *testing.T) {
+func TestReassembleMDDevice_StopsWaitingAtTheGivenTimeout(t *testing.T) {
 	volumeCR, record, imports := selfHealSplitFixture(t)
 	partitionA := imports[0]
-	origSelfHeal, origStage := selfHealConnectionTimeout, PartitionConnectionTimeout
-	selfHealConnectionTimeout, PartitionConnectionTimeout = 50*time.Millisecond, time.Hour
-	t.Cleanup(func() { selfHealConnectionTimeout, PartitionConnectionTimeout = origSelfHeal, origStage })
 	patches := gomonkey.ApplyFunc(ConnectRemotePartitions,
 		func(_ context.Context, _ []meshstorv1.MeshStorVolume, _ string, _ map[string]nodeinfo.NodeInfo, _ nvmeof.AuthenticationKeys) ([]blkid.DeviceInfo, []blkid.DeviceInfo, error) {
 			return nil, []blkid.DeviceInfo{partitionA}, nil
@@ -575,9 +572,9 @@ func TestReassembleMDDevice_StopsWaitingAtItsOwnTimeout(t *testing.T) {
 	t.Cleanup(patches.Reset)
 
 	start := time.Now()
-	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret, 50*time.Millisecond)
 	if waited := time.Since(start); waited > 10*time.Second {
-		t.Fatalf("the self-heal waited %v: it used NodeStageVolume's timeout, not its own", waited)
+		t.Fatalf("the self-heal waited %v, want about the 50ms it was given", waited)
 	}
 	if err != nil {
 		t.Fatalf("self-heal errored: %v", err)
@@ -603,7 +600,7 @@ func TestReassembleMDDevice_CancelledWaitAssemblesNothing(t *testing.T) {
 		})
 	t.Cleanup(patches.Reset)
 
-	_, err := ReassembleMDDevice(ctx, &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	_, err := ReassembleMDDevice(ctx, &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret, PartitionConnectionTimeout)
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("cancelled self-heal: err = %v, want codes.Unavailable", err)
 	}

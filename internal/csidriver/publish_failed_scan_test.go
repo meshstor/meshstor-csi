@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"google.golang.org/grpc/codes"
@@ -33,7 +34,7 @@ func TestPublishDoesNotSelfHealOnAFailedLookup(t *testing.T) {
 		return nil, errPublishScanFailed
 	})
 	reassembled := false
-	patches.ApplyFunc(volume.ReassembleMDDevice, func(context.Context, *k8s.Client, string, string, types.NamespacedName) (string, error) {
+	patches.ApplyFunc(volume.ReassembleMDDevice, func(context.Context, *k8s.Client, string, string, types.NamespacedName, time.Duration) (string, error) {
 		reassembled = true
 
 		return "md101", nil

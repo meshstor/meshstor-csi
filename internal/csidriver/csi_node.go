@@ -55,6 +55,8 @@ var (
 	ownerReleasePollInterval = 1 * time.Second
 )
 
+const selfHealConnectionTimeout = 30 * time.Second
+
 const mdArrayFrozenEventReason = "MDArrayFrozen"
 
 // lastLoggedVolumeCondition deduplicates the "volume condition" log line emitted by NodeGetVolumeStats:
@@ -712,6 +714,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	// kubelet publishes without a new stage while it counts the volume staged, also on a node that lost it since.
 	// A staging mount is bound only on the owner; elsewhere its md array is stopped before the claim, and the
 	// self-heal below assembles anew.
+	connectionTimeout := selfHealConnectionTimeout
 	if volumeCR.Status.NodeName != n.nodeID {
 		err = volume.StopStaleMDDevicesForVolume(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), req.GetStagingTargetPath())
 		if err != nil {
@@ -723,6 +726,8 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 			csilog.LogErrorS(ctx, err, "failed to claim volume node name")
 			return nil, status.Errorf(codes.Unavailable, "Failed to claim volume node name: %v", err)
 		}
+		// The other nodes hand their partitions over from the previous owner only now.
+		connectionTimeout = volume.PartitionConnectionTimeout
 	}
 
 	// Self-heal: pre-stage/publish-split, the old NodePublishVolume rebuilt
@@ -769,7 +774,7 @@ func (n *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 			return nil, status.Errorf(codes.Unavailable, "Volume is not repaired: %v", stayErr)
 		}
 		csilog.LogInfoS(ctx, "self-healing volume staging", "stagingMounted", stagingDevice != "", "mdHealthy", mdHealthy)
-		mdDeviceName, healErr := volume.ReassembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), n.authenticationSecret)
+		mdDeviceName, healErr := volume.ReassembleMDDevice(ctx, n.k8sClient, n.nodeID, req.GetVolumeId(), n.authenticationSecret, connectionTimeout)
 		if healErr != nil {
 			csilog.LogErrorS(ctx, healErr, "failed to re-assemble MD device for self-heal")
 			return nil, healErr

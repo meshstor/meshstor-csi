@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"google.golang.org/grpc/codes"
@@ -88,7 +89,7 @@ func patchPublishSelfHeal(t *testing.T, replicaCount int) *selfHealFixture {
 		return fixture.stayErr
 	})
 	patches.ApplyFunc(volume.ReassembleMDDevice,
-		func(context.Context, *k8s.Client, string, string, types.NamespacedName) (string, error) {
+		func(context.Context, *k8s.Client, string, string, types.NamespacedName, time.Duration) (string, error) {
 			fixture.steps = append(fixture.steps, "assemble")
 
 			return healMDDeviceName, nil

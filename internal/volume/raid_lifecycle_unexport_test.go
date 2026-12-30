@@ -130,7 +130,7 @@ func TestReassembleMDDevice_UnexportsLocalPartitionsBeforeTheAssembly(t *testing
 			})
 			t.Cleanup(patches.Reset)
 
-			_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+			_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret, PartitionConnectionTimeout)
 			if err != nil {
 				t.Fatalf("self-heal errored: %v", err)
 			}
@@ -156,7 +156,7 @@ func TestReassembleMDDevice_FailsClosedWhenALocalPartitionStaysExported(t *testi
 	patches.ApplyFunc(nvmeof.RemoveNamespaceByPartitionUUID, func(string) (bool, error) { return false, errNamespaceStays })
 	t.Cleanup(patches.Reset)
 
-	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret)
+	_, err := ReassembleMDDevice(context.Background(), &k8s.Client{}, "node-this", volumeCR.Name, testAuthenticationSecret, PartitionConnectionTimeout)
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("err = %v, want codes.Unavailable", err)
 	}
