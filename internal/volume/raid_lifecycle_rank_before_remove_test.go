@@ -92,15 +92,14 @@ func TestProcessMDDevice_KeepsAFaultyMemberWhenTheRankWriteFails(t *testing.T) {
 	}
 }
 
-// Only the owner writes ranks. On an array whose CR names another node the
-// faulty member is removed as before, with no rank write, and the array is
-// then stopped.
+// An array whose CR names another node is only to be stopped: it gets no rank
+// write and no removal. After a takeover md refuses each removal for about nine
+// seconds while the volume is idle, and the volume stays locked for that long.
 //
 //nolint:paralleltest // gomonkey patches process-global symbols
-func TestProcessMDDevice_RemovesAFaultyMemberWithoutARankWhenNotTheOwner(t *testing.T) {
+func TestProcessMDDevice_LeavesAFaultyMemberWhenNotTheOwner(t *testing.T) {
 	calls := runProcessMDDeviceRecordingRankAndRemovals(t, "ms-01-01", nil)
-	want := []string{"remove nvme1n1"}
-	if !slices.Equal(calls, want) {
-		t.Fatalf("calls = %v, want %v", calls, want)
+	if len(calls) != 0 {
+		t.Fatalf("calls = %v, want none", calls)
 	}
 }

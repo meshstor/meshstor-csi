@@ -169,7 +169,7 @@ func TestProcessMDDevice_DoesNotTellMD(t *testing.T) {
 			name:     "another node owns the volume",
 			device:   detachedTestRaid1(mdraid.MemberStateMissing, mdraid.MemberStateInSync),
 			volumeCR: detachedTestVolume("ms-01-01", 2, k8s.StateSynced, k8s.StateSynced),
-			want:     []string{"remove nvme1n1"},
+			want:     nil,
 		},
 		{
 			name:     "the rank write fails",

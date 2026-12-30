@@ -516,8 +516,11 @@ func ProcessMDDevice(
 		return
 	}
 	operational = mdraid.IsMDDeviceOperational(freshByName[device.Name])
+	// Only the owner repairs its md array. After a takeover the block devices of
+	// the new owner's partitions are gone here; while the volume is idle md
+	// refuses each removal for about nine seconds, and the pass has thirty.
 	//nolint:nestif // it is readable code
-	if operational {
+	if operational && crAssociated {
 		// Build a set of partition UUIDs in ReplacedPartitionStates so we can
 		// skip members that the reconciler's RemoveFaultyMembers should handle
 		// (it also transitions the CR state to StateDeleting). A member whose
@@ -526,11 +529,11 @@ func ProcessMDDevice(
 		// The owner ranks the survivors above a faulty member before removing it,
 		// so a second fault cannot leave the CR ranking both equally. A failed
 		// rank write keeps the member, so the next pass retries.
-		rankPending := crAssociated
+		rankPending := true
 		var rankErr error
 		// md keeps a member whose block device is gone in_sync until I/O to it
 		// fails, and refuses its removal, so the owner tells md.
-		detachedPending := crAssociated
+		detachedPending := true
 		for memberName, memberState := range membersToRemove {
 			partition, _ := volumeid.FindPartitionByDeviceName(ctx, memberName)
 			if partition != nil && replacedPartitionUUIDs[entryUUIDForMember(&volumeCR, device, deviceByName, *partition)] {
