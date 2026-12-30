@@ -1187,6 +1187,17 @@ func (n *nodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoReques
 	default:
 	}
 
+	initramfsAssembles, err := mdraid.InitramfsAssemblesEveryArray()
+	switch {
+	case err != nil:
+		csilog.LogWarningS(ctx, "cannot tell whether the initramfs assembles md arrays", "error", err.Error())
+	case initramfsAssembles:
+		csilog.LogErrorS(ctx, nil, "this node booted with rd.auto on and no rd.md.uuid: a dracut initramfs then assembles every md array at boot, MeshStor's included, "+
+			"whatever the udev rules say; remove rd.auto from the kernel command line, or list the host's own md arrays with rd.md.uuid, and reboot; "+
+			"a host whose initramfs image has an rd.md.uuid built in is safe without it")
+	default:
+	}
+
 	// The RDMA addresses only feed the annotation hint below, so a failed read
 	// must not keep kubelet from registering the driver.
 	rdmaAddresses, err := network.GetRDMAAddresses(ctx)
