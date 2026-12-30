@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -115,6 +116,7 @@ func (c *Client) bumpObservedGenerationsOnce(ctx context.Context, volumeName str
 // below its column's in-sync partitions, and with a failed one the partitions
 // outside the md array that ranked below it, so a stale copy cannot outrank the
 // survivors. It records md's verdicts as states and a survivor's missing column.
+// A partition with no recorded column goes below the survivors of all columns.
 // Owner only; no CR, no error.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) DemoteNotInSyncPartitions(ctx context.Context, volumeName string, localNodeID string, mdDeviceName string) error {
@@ -161,6 +163,8 @@ func (c *Client) demoteNotInSyncPartitionsOnce(ctx context.Context, volumeName s
 // become states. An entry outside the md array that ranked below a failed one
 // may lack writes the failed one had, which the in-sync one has too: it keeps
 // its distance below the failed one.
+// One with no recorded column goes below the last in-sync ones of all columns,
+// if every column has a named one.
 // An in-sync partition with no recorded column gets its own.
 //
 //nolint:funlen,gocognit,gocyclo // one rule after another for each entry
@@ -216,6 +220,10 @@ func buildDemotionSnapshot(
 			target -= highest - GenerationValue(entry)
 		}
 		lower := (held || older) && found
+		if column < 1 && entry.PartitionUUID != "" {
+			target = lo.Min(lo.Values(lowestInSync)) - 1
+			lower = len(lowestInSync) == max(latest.Spec.StripeWidth, 1)
+		}
 		if lower && !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) && target < GenerationValue(entry) {
 			csilog.LogWarningS(ctx, "lowering the generation of a partition that is not in sync",
 				"partition", nvmeof.NiceMeshstorPartitionName(entry),

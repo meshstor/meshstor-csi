@@ -201,6 +201,28 @@ func olderPartitions(t *testing.T, cli client.Client, volumeID string, stripeWid
 	return uuids
 }
 
+// partitionsWithoutAColumn records node-p's partitions: they were rebuilt and
+// left the md array before any rank write saw them, so they have rank 0.
+func partitionsWithoutAColumn(t *testing.T, cli client.Client, volumeID string, stripeWidth int) []string {
+	t.Helper()
+	uuids := make([]string, 0, stripeWidth)
+	for column := 1; column <= stripeWidth; column++ {
+		uuid, _, err := volumeid.NewReplacementPartitionIdentity(volumeID, column, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = k8s.NewClient(cli).ApplyVolumeIntentPartition(context.Background(), volumeID, meshstorv1.MeshStorVolumePartition{
+			NodeID: "node-p", NVMEoFNamespaceID: uint32(column), PartitionUUID: uuid, State: k8s.StateCreated, //nolint:gosec // 1 or 2
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		uuids = append(uuids, uuid)
+	}
+
+	return uuids
+}
+
 // node-a's partitions fail, node-b's fresh ones take the later writes and drop
 // within the same reconcile pass. Only node-b holds those writes, so node-a's
 // partitions must not start the volume alone, nor those that left the md array
@@ -233,6 +255,7 @@ func TestEnvtest_OnlyTheLastWrittenPartitionsStartTheVolumeAfterADoubleFailure(t
 			if tt.olderState != "" {
 				machine.olderUUIDs = olderPartitions(t, cli, volumeID, tt.stripeWidth, tt.olderState)
 			}
+			machine.olderUUIDs = append(machine.olderUUIDs, partitionsWithoutAColumn(t, cli, volumeID, tt.stripeWidth)...)
 
 			err := volume.StopMDDevices(devicecache.NewContext(context.Background()), doubleFailureOwner, k8sClient, &volumelock.Map{})
 			if err != nil || machine.devices != nil {

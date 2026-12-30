@@ -376,6 +376,45 @@ func TestBuildDemotionSnapshotLeavesOlderPartitionsOfOtherColumnsAlone(t *testin
 	}
 }
 
+// A partition that left the md array before any rank write saw it in one has
+// rank 0 and no column. The gate takes it for the newest where the last one in
+// sync is at 0 too, so it goes below the last ones in sync of every column.
+func TestBuildDemotionSnapshotLowersAPartitionWithoutAColumn(t *testing.T) {
+	t.Parallel()
+
+	const lastOfColumnTwo = "77777702-bbbb-0000-0000-0000000000d6"
+	failed, outside, request := ranked("node-a", 1, demoteUUIDOne, 1, 0), ranked("node-p", 1, demoteUUIDRebuild, 1, 0), ranked("node-q", 1, "", 1, 0)
+	failed.State, outside.State, request.State = StateCreated, StateMissing, StateRequested
+	failed.Column, outside.Column, request.Column, request.Generation = nil, nil, nil, nil
+	inSyncOne, inSyncTwo := held(demoteUUIDTwo, "in_sync", 1, 1), held(lastOfColumnTwo, "in_sync", 3, 2)
+	for _, tt := range []struct {
+		name    string
+		devices []blkid.DeviceInfo
+		rankTwo int64 // of the last one in sync of column 2
+		want    int64 // the rank of both
+	}{
+		{"the last ones in sync are known", []blkid.DeviceInfo{held(demoteUUIDOne, "faulty", -1, -1), inSyncOne, inSyncTwo}, 5, -1},
+		{"column 1's cannot be named: it may be either of them", []blkid.DeviceInfo{held(demoteUUIDOne, "faulty", -1, -1), inSyncTwo}, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			latest := volumeWith(failed, outside, request, ranked("node-b", 1, demoteUUIDTwo, 1, 0), ranked("node-b", 2, lastOfColumnTwo, 2, tt.rankTwo))
+			latest.Spec.StripeWidth = 2
+			observed, _ := buildDemotionSnapshot(context.Background(), latest, tt.devices, "md0")
+			for index, state := range []string{StateCreated, StateMissing} {
+				entry := observed[index]
+				if GenerationValue(entry) != tt.want || entry.State != state || entry.Slot != nil || entry.Column != nil {
+					t.Fatalf("%s = rank %d state %q slot %v column %v, want %d, %q and neither", entry.NodeID, GenerationValue(entry), entry.State, entry.Slot, entry.Column, tt.want, state)
+				}
+			}
+			if observed[2].Generation != nil {
+				t.Fatalf("the request = rank %d, want none: it has no partition yet", *observed[2].Generation)
+			}
+		})
+	}
+}
+
 // A failed partition reads no slot in the md array: its missing column stays missing.
 func TestBuildDemotionSnapshotRecordsNoColumnForAFailedPartition(t *testing.T) {
 	t.Parallel()
