@@ -22,9 +22,12 @@ import (
 	"github.com/meshstor/meshstor-csi/test/testenv"
 )
 
+// testGracePeriodSeconds is a grace period of a pod's own that needs no limit.
+const testGracePeriodSeconds = int64(5)
+
 // createBudgetTestPod creates a pod that runs on testNodeA, is Ready and has a
 // controller, and removes it at the end of the test.
-func createBudgetTestPod(t *testing.T, cli client.Client) *corev1.Pod {
+func createBudgetTestPod(t *testing.T, cli client.Client, gracePeriodSeconds int64) *corev1.Pod {
 	t.Helper()
 	controller := true
 	pod := &corev1.Pod{
@@ -32,7 +35,9 @@ func createBudgetTestPod(t *testing.T, cli client.Client) *corev1.Pod {
 			Name: testEvictPodName, Namespace: metav1.NamespaceDefault, Labels: map[string]string{"app": testEvictPodName},
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "writer", UID: "1", Controller: &controller}},
 		},
-		Spec: corev1.PodSpec{NodeName: testNodeA, Containers: []corev1.Container{{Name: "writer", Image: "writer"}}},
+		Spec: corev1.PodSpec{
+			NodeName: testNodeA, TerminationGracePeriodSeconds: &gracePeriodSeconds, Containers: []corev1.Container{{Name: "writer", Image: "writer"}},
+		},
 	}
 	require.NoError(t, cli.Create(t.Context(), pod))
 	t.Cleanup(func() {
@@ -84,7 +89,7 @@ func TestEvictPodByTargetPath_BudgetOnABrokenMDArray(t *testing.T) {
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
 			cli := testenv.Start(t)
-			pod := createBudgetTestPod(t, cli)
+			pod := createBudgetTestPod(t, cli, testGracePeriodSeconds)
 			for _, budgetName := range testCase.budgets {
 				budget := createBudget(t, cli, budgetName)
 				if testCase.processed {
@@ -106,6 +111,43 @@ func TestEvictPodByTargetPath_BudgetOnABrokenMDArray(t *testing.T) {
 	}
 }
 
+// TestEvictPodByTargetPath_LimitsTheGracePeriod: a pod that does not end holds
+// its volume for its whole grace period, which some operators set to a week. It
+// gets 30 seconds at most, evicted or deleted.
+//
+//nolint:paralleltest // envtest apiserver is shared per-process
+func TestEvictPodByTargetPath_LimitsTheGracePeriod(t *testing.T) {
+	const week = int64(7 * 24 * 60 * 60)
+	cases := map[string]struct {
+		gracePeriodSeconds int64
+		budget             bool
+		want               int64
+	}{
+		"evicted, a week":  {gracePeriodSeconds: week, want: 30},
+		"evicted, shorter": {gracePeriodSeconds: testGracePeriodSeconds, want: testGracePeriodSeconds},
+		"deleted, a week":  {gracePeriodSeconds: week, budget: true, want: 30},
+		"deleted, shorter": {gracePeriodSeconds: testGracePeriodSeconds, budget: true, want: testGracePeriodSeconds},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			cli := testenv.Start(t)
+			pod := createBudgetTestPod(t, cli, testCase.gracePeriodSeconds)
+			if testCase.budget {
+				budget := createBudget(t, cli, "first")
+				budget.Status = policyv1.PodDisruptionBudgetStatus{ObservedGeneration: budget.Generation, CurrentHealthy: 1, DesiredHealthy: 1, ExpectedPods: 1}
+				require.NoError(t, cli.Status().Update(t.Context(), budget))
+			}
+
+			_, err := k8s.NewClient(cli).EvictPodByTargetPath(t.Context(), targetPathOf(pod), testEventVolumeID, testNodeA, true)
+
+			require.NoError(t, err)
+			require.NoError(t, cli.Get(t.Context(), client.ObjectKeyFromObject(pod), pod))
+			require.NotNil(t, pod.DeletionGracePeriodSeconds, "the pod is on its way out")
+			assert.Equal(t, testCase.want, *pod.DeletionGracePeriodSeconds)
+		})
+	}
+}
+
 // TestEvictPod_NeverEvictsANewPodOfTheSameName: a StatefulSet pod can end and
 // come back under its name after the driver looked it up. The new pod is not the
 // one that holds the broken md array.
@@ -113,9 +155,9 @@ func TestEvictPodByTargetPath_BudgetOnABrokenMDArray(t *testing.T) {
 //nolint:paralleltest // envtest apiserver is shared per-process
 func TestEvictPod_NeverEvictsANewPodOfTheSameName(t *testing.T) {
 	cli := testenv.Start(t)
-	pod := createBudgetTestPod(t, cli)
+	pod := createBudgetTestPod(t, cli, testGracePeriodSeconds)
 	require.NoError(t, cli.Delete(t.Context(), pod.DeepCopy(), client.GracePeriodSeconds(0)))
-	newPod := createBudgetTestPod(t, cli)
+	newPod := createBudgetTestPod(t, cli, testGracePeriodSeconds)
 	require.NotEqual(t, pod.UID, newPod.UID)
 
 	err := k8s.NewClient(cli).EvictPod(t.Context(), pod)
@@ -131,11 +173,11 @@ func TestEvictPod_NeverEvictsANewPodOfTheSameName(t *testing.T) {
 //nolint:paralleltest // envtest apiserver is shared per-process
 func TestEvictPodByTargetPath_NeverDeletesANewPodOfTheSameName(t *testing.T) {
 	cli := testenv.Start(t)
-	pod := createBudgetTestPod(t, cli)
+	pod := createBudgetTestPod(t, cli, testGracePeriodSeconds)
 	var newPod *corev1.Pod
 	patches := gomonkey.ApplyMethodFunc(&k8s.Client{}, "EvictPod", func(ctx context.Context, evicted *corev1.Pod) error {
 		require.NoError(t, cli.Delete(ctx, evicted.DeepCopy(), client.GracePeriodSeconds(0)))
-		newPod = createBudgetTestPod(t, cli) //nolint:contextcheck // its cleanup runs after the test's context ended
+		newPod = createBudgetTestPod(t, cli, testGracePeriodSeconds) //nolint:contextcheck // its cleanup runs after the test's context ended
 
 		return apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 0)
 	})

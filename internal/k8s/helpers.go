@@ -430,10 +430,11 @@ func IsPodLeaving(pod *corev1.Pod) bool {
 	return pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 }
 
-// GetGracePeriodSeconds returns the termination grace period for a pod.
+// GetGracePeriodSeconds returns the time the driver gives a pod to end: the
+// termination grace period of its own, up to maxGracePeriodSeconds.
 func GetGracePeriodSeconds(pod *corev1.Pod) int64 {
 	if pod.Spec.TerminationGracePeriodSeconds != nil {
-		return *pod.Spec.TerminationGracePeriodSeconds
+		return min(*pod.Spec.TerminationGracePeriodSeconds, maxGracePeriodSeconds)
 	}
 
 	return DefaultGracePeriodSeconds

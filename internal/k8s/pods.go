@@ -198,7 +198,7 @@ func (c *Client) EvictPodByTargetPath(ctx context.Context, targetPath string, vo
 		"pod", pod.Namespace+"/"+pod.Name, "error", evictErr.Error())
 
 	// As in EvictPod, the UID spares a new pod of the same name.
-	deleteErr := c.inner.Delete(ctx, pod, client.Preconditions{UID: &pod.UID})
+	deleteErr := c.inner.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}, client.GracePeriodSeconds(GetGracePeriodSeconds(pod)))
 	if client.IgnoreNotFound(deleteErr) != nil {
 		return pod.Namespace + "/" + pod.Name, fmt.Errorf("%w; deleting the pod failed: %w", evictErr, deleteErr)
 	}

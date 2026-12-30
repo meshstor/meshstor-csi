@@ -148,6 +148,9 @@ type Partition struct {
 
 const (
 	DefaultGracePeriodSeconds = int64(10)
+	// maxGracePeriodSeconds is the most time the driver gives a pod to end. Its
+	// volume serves nobody until then, and some operators ask for a week.
+	maxGracePeriodSeconds = int64(30)
 	// maxLabelValueLength is the Kubernetes label value length limit.
 	maxLabelValueLength = 63
 )
