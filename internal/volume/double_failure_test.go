@@ -111,9 +111,11 @@ func doubleFailureScan(volumeID string, uuids []string, mdState string, hasFaile
 }
 
 // doubleFailureMachine is what the driver finds on the owner: the devices a
-// scan reads, and the partitions the last mdadm --assemble was given.
+// scan reads, the partitions that left the md array earlier (node by node, each
+// in column order), and the partitions the last mdadm --assemble was given.
 type doubleFailureMachine struct {
 	devices       []blkid.DeviceInfo
+	olderUUIDs    []string
 	assembledFrom []string
 }
 
@@ -147,8 +149,13 @@ func patchDoubleFailure(t *testing.T, volumeID string, uuids []string) *doubleFa
 		return nil
 	})
 	// node-a's superblocks stopped at the first failure and show every slot
-	// active; node-b's went on and show node-a's slots missing.
+	// active; node-b's went on and show node-a's slots missing. The older ones
+	// stopped before both, in the slots that node-b's partitions took later.
 	readSuperblock := func(device *blkid.DeviceInfo, _ context.Context) (blkid.MDSuperblock, error) {
+		older := slices.Index(machine.olderUUIDs, device.PartitionUUID)
+		if older >= 0 {
+			return blkid.MDSuperblock{Events: 20, Role: fmt.Sprintf("Active device %d", 2*(older%(len(uuids)/2))+1), ArrayState: strings.Repeat("A", len(uuids)), RaidDisks: len(uuids), Copies: 2}, nil
+		}
 		slot := slices.Index(uuids, device.PartitionUUID)
 		superblock := blkid.MDSuperblock{Events: 40, Role: fmt.Sprintf("Active device %d", slot), ArrayState: strings.Repeat("A", len(uuids)), RaidDisks: len(uuids), Copies: 2}
 		if !isOnNodeA(slot) {
@@ -163,43 +170,104 @@ func patchDoubleFailure(t *testing.T, volumeID string, uuids []string) *doubleFa
 	return machine
 }
 
+// olderPartitions records node-x's partitions: they left the md array before
+// node-b's were made and are ranked 4, between node-b's and node-a's.
+func olderPartitions(t *testing.T, cli client.Client, volumeID string, stripeWidth int, state string) []string {
+	t.Helper()
+	ctx := context.Background()
+	uuids := make([]string, 0, stripeWidth)
+	observed := make([]meshstorv1.MeshStorVolumePartition, 0, stripeWidth)
+	for column := 1; column <= stripeWidth; column++ {
+		nsid, rank := uint32(column), int64(4) //nolint:gosec // 1 or 2
+		uuid, _, err := volumeid.NewReplacementPartitionIdentity(volumeID, column, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = k8s.NewClient(cli).ApplyVolumeIntentPartition(ctx, volumeID, meshstorv1.MeshStorVolumePartition{
+			NodeID: "node-x", NVMEoFNamespaceID: nsid, PartitionUUID: uuid, State: k8s.StateCreated,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		uuids = append(uuids, uuid)
+		observed = append(observed, meshstorv1.MeshStorVolumePartition{NodeID: "node-x", NVMEoFNamespaceID: nsid, State: state, Column: &column, Generation: &rank})
+	}
+	err := cli.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(k8s.NewVolumeStatusApplyObj(volumeID, observed)),
+		client.FieldOwner("test-older-partitions"), client.ForceOwnership)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return uuids
+}
+
 // node-a's partitions fail, node-b's fresh ones take the later writes and drop
 // within the same reconcile pass. Only node-b holds those writes, so node-a's
-// partitions must not start the volume alone, and node-b's must.
+// partitions must not start the volume alone, nor those that left the md array
+// earlier, and node-b's must.
 //
-//nolint:paralleltest // gomonkey patches process-global symbols; envtest apiserver is shared per-process
+//nolint:funlen,gocognit,paralleltest // one story in order; gomonkey patches process-global symbols; envtest apiserver is shared per-process
 func TestEnvtest_OnlyTheLastWrittenPartitionsStartTheVolumeAfterADoubleFailure(t *testing.T) {
 	for index, tt := range []struct {
 		stripeWidth    int
 		columnRecorded bool
-	}{{1, true}, {1, false}, {2, true}, {2, false}} {
-		t.Run(fmt.Sprintf("stripeWidth %d, column recorded %v", tt.stripeWidth, tt.columnRecorded), func(t *testing.T) {
+		olderState     string // of node-x's partitions, empty without them
+	}{
+		{1, true, ""},
+		{1, false, ""},
+		{2, true, ""},
+		{2, false, ""},
+		{1, true, k8s.StateMissing},
+		{1, false, k8s.StateMissing},
+		{2, true, k8s.StateMissing},
+		{2, false, k8s.StateMissing},
+		{1, false, k8s.StateDeleting},
+		{2, false, k8s.StateDeleting},
+	} {
+		t.Run(fmt.Sprintf("stripeWidth %d, column recorded %v, older partitions %q", tt.stripeWidth, tt.columnRecorded, tt.olderState), func(t *testing.T) {
 			cli := testenv.Start(t)
 			k8sClient := k8s.NewClient(cli)
 			volumeID := fmt.Sprintf("pvc-458809c8-9d47-495f-ba1e-14a844a5b7%02d", index)
 			uuids := doubleFailureVolume(t, cli, volumeID, tt.stripeWidth, tt.columnRecorded)
 			machine := patchDoubleFailure(t, volumeID, uuids)
+			if tt.olderState != "" {
+				machine.olderUUIDs = olderPartitions(t, cli, volumeID, tt.stripeWidth, tt.olderState)
+			}
 
 			err := volume.StopMDDevices(devicecache.NewContext(context.Background()), doubleFailureOwner, k8sClient, &volumelock.Map{})
 			if err != nil || machine.devices != nil {
 				t.Fatalf("the pass: err = %v, md array stopped = %v; want it stopped without an error", err, machine.devices == nil)
 			}
-			// startFrom starts the volume from the partitions at every second slot.
-			startFrom := func(firstSlot int) error {
-				candidates := make([]blkid.DeviceInfo, 0, tt.stripeWidth)
-				for slot := firstSlot; slot < len(uuids); slot += 2 {
-					candidates = append(candidates, blkid.DeviceInfo{Name: fmt.Sprintf("nvme%dn1", slot), PartitionUUID: uuids[slot], MDUUID: volumeid.GetMDDeviceUUID(volumeID)})
+			startFrom := func(partitionUUIDs []string) error {
+				candidates := make([]blkid.DeviceInfo, 0, len(partitionUUIDs))
+				for _, uuid := range partitionUUIDs {
+					index := slices.Index(slices.Concat(uuids, machine.olderUUIDs), uuid)
+					candidates = append(candidates, blkid.DeviceInfo{Name: fmt.Sprintf("nvme%dn1", index), PartitionUUID: uuid, MDUUID: volumeid.GetMDDeviceUUID(volumeID)})
 				}
 				_, startErr := volume.AssembleMDDevice(devicecache.NewContext(context.Background()), k8sClient, doubleFailureOwner, volumeID, "md", "internal", nil, candidates)
 
 				return startErr
 			}
+			onNodeA, onNodeB := []string{}, []string{}
+			for slot, uuid := range uuids {
+				if slot%2 == 0 {
+					onNodeA = append(onNodeA, uuid)
+				} else {
+					onNodeB = append(onNodeB, uuid)
+				}
+			}
 
-			err = startFrom(0)
+			err = startFrom(onNodeA)
 			if !errors.Is(err, volume.ErrFreshnessFenced) || machine.assembledFrom != nil {
 				t.Fatalf("start from node-a alone: err = %v, mdadm got %v; want ErrFreshnessFenced and no mdadm call", err, machine.assembledFrom)
 			}
-			err = startFrom(1)
+			for older := range slices.Chunk(machine.olderUUIDs, tt.stripeWidth) { // one node's
+				err = startFrom(older)
+				if !errors.Is(err, volume.ErrFreshnessFenced) || machine.assembledFrom != nil {
+					t.Fatalf("start from the older %v alone: err = %v, mdadm got %v; want ErrFreshnessFenced and no mdadm call", older, err, machine.assembledFrom)
+				}
+			}
+			err = startFrom(onNodeB)
 			if err != nil || len(machine.assembledFrom) != tt.stripeWidth {
 				t.Fatalf("start from node-b alone: err = %v, mdadm got %v; want a start from its %d partitions", err, machine.assembledFrom, tt.stripeWidth)
 			}

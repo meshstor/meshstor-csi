@@ -5,6 +5,7 @@ package k8s //nolint:testpackage // exercises the unexported demotion snapshot
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -277,6 +278,121 @@ func TestBuildDemotionSnapshotLowersNothingInAColumnWithoutAnInSyncPartition(t *
 	}
 }
 
+// node-c's partition left the md array before node-a's failed, so node-a's was
+// ranked above it. node-b's is the last in sync and may be ranked below both
+// when it was rebuilt since the last stats call. Lowering node-a's alone would
+// leave node-c's, the oldest, at the top.
+//
+//nolint:funlen // one table, a case per reading
+func TestBuildDemotionSnapshotLowersAnOlderPartitionOutsideTheMDArray(t *testing.T) {
+	t.Parallel()
+
+	failed, inSyncOne := held(demoteUUIDOne, "faulty", -1, -1), held(demoteUUIDTwo, "in_sync", 1, 1)
+	for _, tt := range []struct {
+		name    string
+		ranks   []int64 // node-a, node-b, node-c
+		stateC  string
+		devices []blkid.DeviceInfo
+		want    []int64
+	}{
+		{"node-b was rebuilt after a drop", []int64{8, 4, 6}, StateMissing, []blkid.DeviceInfo{failed, inSyncOne}, []int64{3, 4, 1}},
+		{"node-b is new", []int64{6, 0, 4}, StateMissing, []blkid.DeviceInfo{failed, inSyncOne}, []int64{-1, 0, -3}},
+		{"node-b is new, node-c is on its way out", []int64{6, 0, 4}, StateDeleting, []blkid.DeviceInfo{failed, inSyncOne}, []int64{-1, 0, -3}},
+		{"node-c was never seen in sync", []int64{6, 0, 4}, StateCreated, []blkid.DeviceInfo{failed, inSyncOne}, []int64{-1, 0, -3}},
+		{"ranks below zero after an earlier break", []int64{0, -4, -2}, StateMissing, []blkid.DeviceInfo{failed, inSyncOne}, []int64{-5, -4, -7}},
+		{"already below the last in sync", []int64{8, 9, 6}, StateMissing, []blkid.DeviceInfo{failed, inSyncOne}, []int64{8, 9, 6}},
+		{"level with the failed one: not known to be older", []int64{6, 6, 6}, StateMissing, []blkid.DeviceInfo{failed, inSyncOne}, []int64{5, 6, 6}},
+		{"above the failed one", []int64{6, 4, 7}, StateMissing, []blkid.DeviceInfo{failed, inSyncOne}, []int64{3, 4, 7}},
+		{"the failed one cannot be named", []int64{8, 4, 6}, StateMissing, []blkid.DeviceInfo{inSyncOne}, []int64{8, 4, 6}},
+		{"the last in sync cannot be named", []int64{8, 4, 6}, StateMissing, []blkid.DeviceInfo{failed}, []int64{8, 4, 6}},
+		{"nothing failed, node-c was lowered before", []int64{8, 0, -3}, StateMissing, []blkid.DeviceInfo{inSyncOne}, []int64{8, 0, -3}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			partitions := []meshstorv1.MeshStorVolumePartition{
+				ranked("node-a", 1, demoteUUIDOne, 1, tt.ranks[0]), ranked("node-b", 1, demoteUUIDTwo, 1, tt.ranks[1]), ranked("node-c", 1, demoteUUIDRebuild, 1, tt.ranks[2]),
+			}
+			partitions[2].State = tt.stateC
+			// The second pass reads what the first one wrote and changes nothing.
+			for pass := 1; pass <= 2; pass++ {
+				observed, changed := buildDemotionSnapshot(context.Background(), volumeWith(partitions...), tt.devices, "md0")
+				for index, partition := range observed {
+					if GenerationValue(partition) != tt.want[index] {
+						t.Fatalf("pass %d: rank of %s = %d, want %d", pass, partition.NodeID, GenerationValue(partition), tt.want[index])
+					}
+					partitions[index].Generation = partition.Generation
+					if partition.State != "" { // an entry on its way out is written without its state
+						partitions[index].State = partition.State
+					}
+				}
+				if pass == 2 && changed {
+					t.Fatal("pass 2: changed = true, want false")
+				}
+			}
+			if partitions[2].State != tt.stateC || *partitions[2].Column != 1 {
+				t.Fatalf("node-c's entry = state %q column %d, want %q and 1", partitions[2].State, *partitions[2].Column, tt.stateC)
+			}
+		})
+	}
+}
+
+// Of two failed partitions the higher one tells which others are older: node-c's
+// lacks writes that node-a's had, whatever node-d's is ranked.
+func TestBuildDemotionSnapshotComparesWithTheHighestFailedPartition(t *testing.T) {
+	t.Parallel()
+
+	latest := volumeWith(
+		ranked("node-a", 1, demoteUUIDOne, 1, 8), ranked("node-b", 1, demoteUUIDTwo, 1, 4),
+		ranked("node-c", 1, demoteUUIDRebuild, 1, 6), ranked("node-d", 1, demoteUUIDCol, 1, 5),
+	)
+	devices := []blkid.DeviceInfo{held(demoteUUIDOne, "faulty", -1, -1), held(demoteUUIDTwo, "in_sync", 1, 1), held(demoteUUIDCol, "faulty", -1, -1)}
+
+	observed, _ := buildDemotionSnapshot(context.Background(), latest, devices, "md0")
+	want := map[string]int64{demoteUUIDOne: 3, demoteUUIDTwo: 4, demoteUUIDRebuild: 1, demoteUUIDCol: 3}
+	if got := demoteRanksByUUID(observed, latest.Status.Partitions); !maps.Equal(got, want) {
+		t.Fatalf("ranks = %v, want %v", got, want)
+	}
+}
+
+// Ranks are compared inside a column only.
+func TestBuildDemotionSnapshotLeavesOlderPartitionsOfOtherColumnsAlone(t *testing.T) {
+	t.Parallel()
+
+	const inSyncColumnTwo, outsideColumnTwo = "77777702-bbbb-0000-0000-0000000000d6", "77777702-cccc-0000-0000-0000000000d7"
+	latest := volumeWith(
+		ranked("node-a", 1, demoteUUIDOne, 1, 8), ranked("node-b", 1, demoteUUIDTwo, 1, 4), ranked("node-c", 1, demoteUUIDRebuild, 1, 6),
+		ranked("node-a", 2, demoteUUIDCol, 2, 8), ranked("node-b", 2, inSyncColumnTwo, 2, 4), ranked("node-c", 2, outsideColumnTwo, 2, 6),
+	)
+	devices := []blkid.DeviceInfo{
+		held(demoteUUIDOne, "faulty", -1, -1), held(demoteUUIDTwo, "in_sync", 1, 1),
+		held(demoteUUIDCol, "in_sync", 2, 2), held(inSyncColumnTwo, "in_sync", 3, 2),
+	}
+
+	observed, _ := buildDemotionSnapshot(context.Background(), latest, devices, "md0")
+	want := map[string]int64{demoteUUIDOne: 3, demoteUUIDTwo: 4, demoteUUIDRebuild: 1, demoteUUIDCol: 8, inSyncColumnTwo: 4, outsideColumnTwo: 6}
+	if got := demoteRanksByUUID(observed, latest.Status.Partitions); !maps.Equal(got, want) {
+		t.Fatalf("ranks = %v, want %v", got, want)
+	}
+}
+
+// A failed partition reads no slot in the md array: its missing column stays missing.
+func TestBuildDemotionSnapshotRecordsNoColumnForAFailedPartition(t *testing.T) {
+	t.Parallel()
+
+	failed, fresh := ranked("node-a", 1, demoteUUIDOne, 1, 0), ranked("node-b", 1, demoteUUIDTwo, 1, 0)
+	failed.Column, fresh.Column = nil, nil
+	devices := []blkid.DeviceInfo{held(demoteUUIDOne, "faulty", -1, -1), held(demoteUUIDTwo, "in_sync", 1, 1)}
+
+	observed, _ := buildDemotionSnapshot(context.Background(), volumeWith(failed, fresh), devices, "md0")
+	if observed[0].Slot != nil || observed[0].Column != nil {
+		t.Fatalf("failed entry = slot %v column %v, want neither", observed[0].Slot, observed[0].Column)
+	}
+	if observed[1].Column == nil || *observed[1].Column != 1 {
+		t.Fatalf("in-sync entry column = %v, want 1", observed[1].Column)
+	}
+}
+
 func TestBuildDemotionSnapshotLeavesPartitionsOutsideTheMDArrayAlone(t *testing.T) {
 	t.Parallel()
 
@@ -291,7 +407,7 @@ func TestBuildDemotionSnapshotLeavesPartitionsOutsideTheMDArrayAlone(t *testing.
 
 	observed, lowered := buildDemotionSnapshot(context.Background(), latest, devices, "md0")
 	if lowered {
-		t.Fatal("lowered = true, want false (held-elsewhere and absent members are not demoted)")
+		t.Fatal("lowered = true, want false (no partition of this md array failed, so nothing says that the others are older)")
 	}
 	for uuid, rank := range demoteRanksByUUID(observed, latest.Status.Partitions) {
 		if rank != 3 {

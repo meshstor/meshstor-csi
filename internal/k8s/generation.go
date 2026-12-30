@@ -112,9 +112,10 @@ func (c *Client) bumpObservedGenerationsOnce(ctx context.Context, volumeName str
 }
 
 // DemoteNotInSyncPartitions lowers every held, not-in-sync partition's rank
-// below its column's in-sync partitions, so a stale copy cannot outrank the
-// survivors, and records md's verdicts as states and a survivor's missing
-// column. Owner only; no CR, no error.
+// below its column's in-sync partitions, and with a failed one the partitions
+// outside the md array that ranked below it, so a stale copy cannot outrank the
+// survivors. It records md's verdicts as states and a survivor's missing column.
+// Owner only; no CR, no error.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) DemoteNotInSyncPartitions(ctx context.Context, volumeName string, localNodeID string, mdDeviceName string) error {
 	var err error
@@ -157,9 +158,12 @@ func (c *Client) demoteNotInSyncPartitionsOnce(ctx context.Context, volumeName s
 // buildDemotionSnapshot returns the full observed body and whether it changed.
 // In a column with a named in-sync partition, a not-in-sync one goes below it
 // (never raised; -1 below a fresh one's 0) and md's faulty and in-sync verdicts
-// become states. An in-sync partition with no recorded column gets its own.
+// become states. An entry outside the md array that ranked below a failed one
+// may lack writes the failed one had, which the in-sync one has too: it keeps
+// its distance below the failed one.
+// An in-sync partition with no recorded column gets its own.
 //
-//nolint:funlen // it is just long, not complex
+//nolint:funlen,gocognit,gocyclo // one rule after another for each entry
 func buildDemotionSnapshot(
 	ctx context.Context,
 	latest *meshstorv1.MeshStorVolume,
@@ -167,12 +171,22 @@ func buildDemotionSnapshot(
 	mdDeviceName string,
 ) ([]meshstorv1.MeshStorVolumePartition, bool) {
 	lowestInSync := make(map[int]int64)
+	highestFailed := make(map[int]int64) // by the recorded column: a failed partition reads no live one
 	for _, entry := range latest.Status.Partitions {
 		member, held := matchLiveMember(devices, mdDeviceName, entry.PartitionUUID)
-		if !held || !mdraid.IsPositionedInSyncMember(member) {
+		if !held {
 			continue
 		}
 		generation := GenerationValue(entry)
+		if entry.Column != nil && mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateFaulty) {
+			highest, seen := highestFailed[*entry.Column]
+			if !seen || generation > highest {
+				highestFailed[*entry.Column] = generation
+			}
+		}
+		if !mdraid.IsPositionedInSyncMember(member) {
+			continue
+		}
 		lowest, seen := lowestInSync[member.Column]
 		if !seen || generation < lowest {
 			lowestInSync[member.Column] = generation
@@ -196,7 +210,13 @@ func buildDemotionSnapshot(
 		}
 		lowest, found := lowestInSync[column]
 		target := lowest - 1
-		if held && !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) && column >= 1 && found && target < GenerationValue(entry) {
+		highest, hasFailed := highestFailed[column]
+		older := !held && hasFailed && GenerationValue(entry) < highest
+		if older {
+			target -= highest - GenerationValue(entry)
+		}
+		lower := (held || older) && found
+		if lower && !mdraid.HasMemberStateFlag(member.MDState, mdraid.MemberStateInSync) && target < GenerationValue(entry) {
 			csilog.LogWarningS(ctx, "lowering the generation of a partition that is not in sync",
 				"partition", nvmeof.NiceMeshstorPartitionName(entry),
 				"generation", GenerationValue(entry), "loweredTo", target)
