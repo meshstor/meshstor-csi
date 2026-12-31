@@ -941,6 +941,11 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Errorf(codes.Unavailable, "Failed to get volume usage: %v", err)
 	}
 
+	// After a takeover this node may still poll its old md array: only the owner writes the msvol.
+	if volumeCR.Status.NodeName != n.nodeID {
+		return &csi.NodeGetVolumeStatsResponse{Usage: usage, VolumeCondition: volumeCondition}, nil
+	}
+
 	phase := ""
 	switch {
 	case mdraid.IsSyncInProgress(rawMDStat):
