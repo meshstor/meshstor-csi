@@ -4,6 +4,7 @@
 package goparted //nolint:testpackage // testing unexported functions
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,11 +14,13 @@ import (
 const testMebibyte uint64 = 1024 * 1024
 
 // fakeSysfsPartition is one partition directory under a fake drive's sysfs
-// directory. An empty start or size leaves that file out.
+// directory. An empty start or size leaves that file out; an empty number
+// stands for partition 1.
 type fakeSysfsPartition struct {
-	name  string
-	start string
-	size  string
+	name   string
+	number string
+	start  string
+	size   string
 }
 
 // newFakeSysfsDrive builds a drive's sysfs directory the way the kernel lays
@@ -36,7 +39,7 @@ func newFakeSysfsDrive(t *testing.T, partitions []fakeSysfsPartition) string {
 		"integrity/protection_interval_by": "0\n",
 	}
 	for _, partition := range partitions {
-		files[filepath.Join(partition.name, "partition")] = "1\n"
+		files[filepath.Join(partition.name, "partition")] = cmp.Or(partition.number, "1") + "\n"
 		if partition.start != "" {
 			files[filepath.Join(partition.name, "start")] = partition.start + "\n"
 		}

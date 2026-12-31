@@ -118,6 +118,7 @@ func TestCreatePartitionEntry_ChecksTheRangeBeforeWritingItsEntry(t *testing.T) 
 
 		return nil
 	})
+	patches.ApplyFunc(lowestFreePartitionNumber, func(_ *gpt.Table, _ string) (int, error) { return 1, nil })
 	patches.ApplyFunc(ensurePartitionVisible, func(_ context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
 		return &blkid.DeviceInfo{ParentName: parentName, PartitionUUID: partitionUUID}, nil
 	})
@@ -212,6 +213,7 @@ func TestCreatePartitionEntry_ChecksTheEntrysBytesOnA4096ByteSectorDrive(t *test
 
 		return nil
 	})
+	patches.ApplyFunc(lowestFreePartitionNumber, func(_ *gpt.Table, _ string) (int, error) { return 1, nil })
 	patches.ApplyFunc(ensurePartitionVisible, func(_ context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
 		return &blkid.DeviceInfo{ParentName: parentName, PartitionUUID: partitionUUID}, nil
 	})
@@ -298,6 +300,7 @@ func TestCreatePartitionEntry_RunsToItsEndPastTheCallersDeadline(t *testing.T) {
 
 		return nil
 	})
+	patches.ApplyFunc(lowestFreePartitionNumber, func(_ *gpt.Table, _ string) (int, error) { return 1, nil })
 	var reprobeContextErr error
 	reprobed := false
 	patches.ApplyFunc(ensurePartitionVisible, func(reprobeCtx context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
@@ -362,6 +365,7 @@ func TestCreatePartitionEntry_ReprobesOnceWhenTheKernelKeptAPartition(t *testing
 
 				return tt.probeErr
 			})
+			patches.ApplyFunc(lowestFreePartitionNumber, func(_ *gpt.Table, _ string) (int, error) { return 1, nil })
 			patches.ApplyFunc(ensurePartitionVisible, func(_ context.Context, parentName string, partitionUUID string) (*blkid.DeviceInfo, error) {
 				return &blkid.DeviceInfo{ParentName: parentName, PartitionUUID: partitionUUID}, nil
 			})

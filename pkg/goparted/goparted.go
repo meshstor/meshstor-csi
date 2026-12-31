@@ -247,12 +247,9 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 		return nil, errors.Join(fmt.Errorf("not creating a partition on %s at offset %d, length %d: %w", deviceName, offsetBytes, lengthBytes, err), disk.Close())
 	}
 
-	// go-diskfs v1.9+ requires a 1-based Index on every partition entry.
-	nextIndex := 1
-	for _, p := range gptTable.Partitions {
-		if p.GetIndex() >= nextIndex {
-			nextIndex = p.GetIndex() + 1
-		}
+	partitionNumber, err := lowestFreePartitionNumber(gptTable, sysfsDevicePath)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("not creating a partition on %s: %w", deviceName, err), disk.Close())
 	}
 
 	gptTable.Partitions = append(gptTable.Partitions, &gpt.Partition{
@@ -261,7 +258,7 @@ func createPartitionEntry(ctx context.Context, deviceName string, partitionUUID 
 		Type:  CreatingType,
 		Name:  partitionName,
 		GUID:  partitionUUID,
-		Index: nextIndex,
+		Index: partitionNumber,
 	})
 
 	err = disk.Partition(gptTable)
@@ -974,9 +971,11 @@ func GrowXFS(ctx context.Context, mountPath string) error {
 //nolint:gochecknoglobals // tunable from tests; bounds the wait for a drive's partition table
 var biggestGapTimeout = 5 * time.Second
 
-// GetBiggestGap finds the size of the biggest gap on deviceName. A drive whose
-// table does not read within biggestGapTimeout reports -1 (free space unknown);
-// the read left behind ends when the drive answers or fails.
+// GetBiggestGap finds the size of the biggest gap on deviceName: the largest
+// new partition the drive can take. A drive without a free partition number
+// takes none, so it reports 0, whatever its free space. A drive whose table
+// does not read within biggestGapTimeout reports -1 (free space unknown); the
+// read left behind ends when the drive answers or fails.
 func GetBiggestGap(deviceName string) (int64, error) {
 	type gapResult struct {
 		gapBytes uint64
@@ -1029,14 +1028,22 @@ func readBiggestGap(deviceName string) (uint64, error) {
 		return 0, ErrInvalidSectorSize
 	}
 
+	// The create asks the same rule under the same lock.
+	_, err = lowestFreePartitionNumber(gptTable, filepath.Join(blkid.SysfsClassPath, deviceName))
+	if errors.Is(err, ErrNoFreePartitionNumber) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+
 	alignSectors := alignBytes / sectorSize
-	partitions := getSortedPartitions(gptTable.Partitions)
 
 	// Start from the first usable sector
 	cursorSector := reflect.ValueOf(gptTable).Elem().FieldByName("firstDataSector").Uint()
 
 	var maxGapSectors uint64
-	for _, partition := range partitions {
+	for _, partition := range getSortedPartitions(gptTable.Partitions) {
 		if cursorSector < partition.Start {
 			sizeSectors := getGapSectors(cursorSector, partition.Start-1, alignSectors)
 			if sizeSectors > maxGapSectors {

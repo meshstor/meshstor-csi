@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
+
+	"github.com/diskfs/go-diskfs/partition/gpt"
 )
 
 // sysfsSectorBytes is the unit of a partition's start and size in sysfs,
@@ -19,6 +22,10 @@ const sysfsSectorBytes uint64 = 512
 // ErrRangeHoldsPartition refuses a new partition in a range that the GPT
 // lists as free while the kernel still serves a partition inside it.
 var ErrRangeHoldsPartition = errors.New("range overlaps a partition the kernel serves")
+
+// ErrNoFreePartitionNumber refuses a new partition on a drive whose every
+// partition number is in use, however much of the drive is free.
+var ErrNoFreePartitionNumber = errors.New("no free partition number")
 
 // checkRangeUnpartitioned refuses [offsetBytes, offsetBytes+lengthBytes) when
 // a partition listed under sysfsDevicePath, the drive's sysfs directory,
@@ -61,6 +68,56 @@ func checkRangeUnpartitioned(sysfsDevicePath string, offsetBytes uint64, lengthB
 	}
 
 	return nil
+}
+
+// lowestFreePartitionNumber returns the number a new partition on the drive
+// gets: the lowest one that neither gptTable nor the kernel uses, as sgdisk,
+// parted and sfdisk number a new partition. It is the only place that decides
+// whether the drive has a number left, for the create and for the free-space
+// report alike, so the two cannot disagree; without one it returns
+// ErrNoFreePartitionNumber.
+//
+// The table has as many numbers as its header says, and go-diskfs refuses a
+// higher one before it writes. The kernel's numbers count too: it keeps
+// serving a removed partition while something holds it open, and does not
+// show a new partition under that number until then, so the create would wait
+// out its whole bound under the drive lock, fail and leave its entry behind.
+// A drive whose sysfs entries cannot be read gives out no number.
+func lowestFreePartitionNumber(gptTable *gpt.Table, sysfsDevicePath string) (int, error) {
+	usedNumbers := make(map[int]bool, len(gptTable.Partitions))
+	for _, partition := range gptTable.Partitions {
+		usedNumbers[partition.GetIndex()] = true
+	}
+	entries, err := os.ReadDir(sysfsDevicePath)
+	if err != nil {
+		return 0, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(sysfsDevicePath, entry.Name(), "partition")) //nolint:gosec // the path is built from the drive's sysfs entries
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		number, err := strconv.Atoi(strings.TrimSpace(string(content)))
+		if err != nil {
+			return 0, err
+		}
+		usedNumbers[number] = true
+	}
+
+	tableSize := int(reflect.ValueOf(gptTable).Elem().FieldByName("partitionArraySize").Int())
+	for number := 1; number <= tableSize; number++ {
+		if !usedNumbers[number] {
+			return number, nil
+		}
+	}
+
+	return 0, fmt.Errorf("%w: all %d of the partition table are in use", ErrNoFreePartitionNumber, tableSize)
 }
 
 // readSysfsSectors reads a sector count from a sysfs file.
