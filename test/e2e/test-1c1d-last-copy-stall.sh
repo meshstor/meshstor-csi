@@ -126,60 +126,12 @@ ctrl_attr() {
 	exec_on_csi_pod "$1" cat "/sys/class/nvme/$2/$3" 2>/dev/null || true
 }
 
-# md_progress NODE MD_DIR prints "<done> <total>" sectors of the running
-# rebuild, empty when none runs.
-md_progress() {
-	exec_on_csi_pod "$1" cat "$2/sync_completed" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {print $1, $3}' || true
-}
-
-# watch_broken NODE MD_NAME SECS prints "broken" as soon as /proc/{md,ms}stat
-# on NODE shows MD_NAME broken, which md does from the first failed write on,
-# and prints nothing when SECS seconds pass without it.
-watch_broken() {
-	exec_on_csi_pod "$1" sh -c 'end=$(($(date +%s) + $2))
-		while [ "$(date +%s)" -lt "${end}" ]; do
-			if cat /proc/mdstat /proc/msstat 2>/dev/null | awk -v d="$1" "\$1 == d && \$2 == \":\" && \$3 == \"broken\" {f = 1} END {exit !f}"; then
-				echo broken
-				exit 0
-			fi
-			sleep 0.2 2>/dev/null || sleep 1
-		done' _ "$2" "$3" 2>/dev/null || true
-}
-
 # stop_broken_watch ends a running watch_broken; a no-op when none runs.
 stop_broken_watch() {
 	[ -z "${_stall_watch_pid}" ] && return 0
 	kill "${_stall_watch_pid}" 2>/dev/null || true
 	wait "${_stall_watch_pid}" 2>/dev/null || true
 	_stall_watch_pid=""
-}
-
-# acked_lines POD OUT writes to OUT the distinct lines of the write log that
-# the writer had acknowledged when POD read it. The writer appends a line only
-# after the fsync of the one before returned, or after it gave up on that one
-# and logged so: every value but the last one counts, and nothing counts once
-# the writer gave up. rc 1 when nothing counts.
-acked_lines() {
-	local pod="$1" out="$2" raw last
-	raw=$(timeout 25 kubectl exec -n "${TEST_NAMESPACE}" "${pod}" -c writer -- cat /volume/writes.log 2>/dev/null) || return 1
-	# A give-up is logged before the next line is written; the pause lets the log catch up.
-	sleep 2
-	if {
-		kubectl logs -n "${TEST_NAMESPACE}" "${pod}" -c writer 2>/dev/null
-		kubectl logs -n "${TEST_NAMESPACE}" "${pod}" -c writer --previous 2>/dev/null
-	} | grep -q 'write failed after'; then
-		log "  ${pod}: the writer gave up on a write; none of its lines count as acknowledged"
-		return 1
-	fi
-	last=$(printf '%s\n' "${raw}" | tail -n 1)
-	printf '%s\n' "${raw}" | grep -v -x -F -e "${last}" | grep . | LC_ALL=C sort -u >"${out}"
-	[ -s "${out}" ]
-}
-
-# volume_lines POD OUT writes to OUT the distinct lines of the write log as POD
-# reads it now.
-volume_lines() {
-	timeout 25 kubectl exec -n "${TEST_NAMESPACE}" "$1" -c writer -- cat /volume/writes.log 2>/dev/null | grep . | LC_ALL=C sort -u >"$2"
 }
 
 # wait_writes_after_stall waits for the workload to append 10 lines to its
