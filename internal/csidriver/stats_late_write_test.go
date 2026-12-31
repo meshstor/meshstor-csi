@@ -126,6 +126,36 @@ func TestNodeGetVolumeStatsLeavesRanksThatChangedAfterItsScan(t *testing.T) {
 				want := []string{k8s.StateSyncing, k8s.StateSynced}[slot%2]
 				assert.Equal(t, want, partition.State, "the next call writes what it sees, %s", partition.NodeID)
 			}
+
+			// They fail, are complete again, and fail once more while a call
+			// waits. The msvol has them Faulty and below since the first failure,
+			// so nothing in it tells that call that its scan is old.
+			fail := func() {
+				stateOnA = "faulty"
+				require.NoError(t, node.k8sClient.DemoteNotInSyncPartitions(devicecache.NewContext(ctx), volumeID, node.nodeID, lateStatsMDDevice))
+			}
+			fail()
+			partitionsAfterStats()
+			stateOnA = mdraid.MemberStateInSync
+			afterScan = fail
+			for slot, late := 0, partitionsAfterStats(); slot < len(late); slot += 2 {
+				assert.Less(t, k8s.GenerationValue(late[slot]), k8s.GenerationValue(late[slot+1]), "column %d: node-a's partition failed again", slot/2+1)
+			}
+
+			// The call after the first one that sees them complete can be late too.
+			stateOnA = mdraid.MemberStateInSync
+			partitionsAfterStats()
+			afterScan = fail
+			for slot, late := 0, partitionsAfterStats(); slot < len(late); slot += 2 {
+				assert.Less(t, k8s.GenerationValue(late[slot]), k8s.GenerationValue(late[slot+1]), "column %d: node-a's partition failed a third time", slot/2+1)
+			}
+
+			stateOnA = mdraid.MemberStateInSync
+			partitionsAfterStats()
+			for slot, back := 0, partitionsAfterStats(); slot < len(back); slot += 2 {
+				assert.Equal(t, k8s.StateSynced, back[slot].State, "column %d: node-a's partition stays complete", slot/2+1)
+				assert.Equal(t, k8s.GenerationValue(back[slot+1]), k8s.GenerationValue(back[slot]), "column %d: level again", slot/2+1)
+			}
 		})
 	}
 }

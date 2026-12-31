@@ -117,6 +117,36 @@ func TestBuildObservedSnapshotForcedLiftMarksAFaultyMemberFaulty(t *testing.T) {
 	}
 }
 
+// A stats call that finds a Faulty partition complete again writes Syncing and
+// leaves its rank to the next call. The forced lift ranks it at once.
+func TestBuildObservedSnapshotRanksAReturnedFaultyPartitionOneCallLater(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		state, wantState string
+		forceLift        bool
+		wantGeneration   int64
+	}{
+		{state: StateFaulty, wantState: StateSyncing, wantGeneration: 1},
+		{state: StateSyncing, wantState: StateSynced, wantGeneration: 3},
+		{state: StateFaulty, wantState: StateSynced, forceLift: true, wantGeneration: 3},
+	} {
+		returned := ranked("n1", 1, columnOneA, 1, 1)
+		returned.State = testCase.state
+		latest := volumeWith(returned, ranked("n2", 1, columnOneB, 1, 2))
+		devices := []blkid.DeviceInfo{inSync("back", columnOneA, 0, 1), inSync("survivor", columnOneB, 1, 1)}
+
+		observed, _ := buildObservedSnapshot(context.Background(), latest, devices, "ms0", testCase.forceLift)
+		if observed[0].State != testCase.wantState || GenerationValue(observed[0]) != testCase.wantGeneration {
+			t.Errorf("%s, forced lift %v: state %q generation %d, want %q and %d", testCase.state, testCase.forceLift,
+				observed[0].State, GenerationValue(observed[0]), testCase.wantState, testCase.wantGeneration)
+		}
+		if got := GenerationValue(observed[1]); got != 3 {
+			t.Errorf("%s, forced lift %v: survivor's generation = %d, want 3", testCase.state, testCase.forceLift, got)
+		}
+	}
+}
+
 // A stats tick with no transition must not lift: an unconditional lift would
 // advance every in_sync member's rank on every tick and write the CR each
 // time. The members are still reported liftable — that count is the bump's

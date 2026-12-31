@@ -587,6 +587,13 @@ func buildObservedSnapshot(
 		if newState == "" {
 			continue
 		}
+		// A stats call can be late, and a partition the CR has Faulty may have
+		// failed again since its scan without a trace in the CR. It is Syncing
+		// first: md's faulty member then changes the CR. The next call ranks it.
+		if !forceLift && entry.State == StateFaulty && newState == StateSynced {
+			newState = StateSyncing
+			member = blkid.DeviceInfo{}
+		}
 
 		updatedAt := entry.UpdatedAt
 		if newState != entry.State {
