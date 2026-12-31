@@ -51,7 +51,7 @@ jobs:
   lint-unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Helm 4: `make helm-unittest` installs its plugin with Helm 4's
       # --verify=false, which Helm 3 rejects as an unknown flag.
       - uses: azure/setup-helm@v4
@@ -63,7 +63,7 @@ jobs:
   drift:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -78,7 +78,7 @@ jobs:
   docs-schema:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -91,7 +91,7 @@ jobs:
       matrix:
         k8s: ['1.27.0', '1.30.0', '1.33.0']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -107,7 +107,7 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: build the driver image
         run: make docker-build IMG="ghcr.io/meshstor/meshstor-csi:$IMAGE_TAG"
       - name: save the driver image
@@ -136,7 +136,7 @@ jobs:
           - k8s: '1.33.0'
             kind: v0.27.0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v4
         with:
           name: driver-image
