@@ -218,5 +218,12 @@ wait_msvol_heal "${vol_name}" 300 \
 
 assert_msvol_partitions_unchanged "${TEST_NAME}-scenario2" "${vol_name}" "${pre_snap_s2}"
 
+# The drains evict the shared workload's pod too. Leave it writing again: the
+# next test may look up its node at once, and a resource snapshot taken while
+# its volume is down counts that volume's md array as a leak afterwards.
+if [ -n "${E2E_WORKLOAD:-}" ]; then
+	wait_workload_ready "${E2E_WORKLOAD}"
+fi
+
 # ---------- cleanup ----------
 cleanup_drain
