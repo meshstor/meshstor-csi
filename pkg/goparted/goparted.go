@@ -47,6 +47,7 @@ var (
 	ErrPartitionDevNodeNotFound  = errors.New("partition exists in sysfs but has no /dev node")
 	ErrMDDeviceNotFound          = errors.New("MD device not found")
 	ErrPartitionInUse            = errors.New("partition is in use by")
+	ErrPartitionNameStale        = errors.New("device name no longer belongs to the partition")
 )
 
 func alignUpSector(sector, alignmentSectors uint64) uint64 {
@@ -473,6 +474,7 @@ func findPartitionByPartitionUUID(ctx context.Context, parentName string, partit
 	return nil, ErrPartitionNotFound
 }
 
+//nolint:funlen // one sequence under the drive lock: match the name to its entry, wipe, drop the entry
 func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
 	unlock := lockDevice(partition.ParentName)
 	defer unlock()
@@ -480,11 +482,6 @@ func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
 	holders := blkid.GetDeviceHolders(partition.Name, true)
 	if len(holders) > 0 {
 		return fmt.Errorf("%w: %s", ErrPartitionInUse, strings.Join(holders, ", "))
-	}
-
-	err := ZeroSuperblock(ctx, partition.Name, partition.ParentName)
-	if err != nil {
-		return err
 	}
 
 	parentPath := filepath.Join("/dev", partition.ParentName)
@@ -500,12 +497,42 @@ func RemovePartition(ctx context.Context, partition *blkid.DeviceInfo) error {
 
 	gptTable, ok := table.(*gpt.Table)
 	if !ok {
-		return errors.Join(ErrDiskNotGPT, disk.Close())
+		// No table to check the name against. The caller may give the
+		// partition up, and `sgdisk -e` can bring it back from the backup
+		// table: leave no superblock on it.
+		err = ZeroSuperblock(ctx, partition.Name, partition.ParentName)
+		if err == nil {
+			err = ErrDiskNotGPT
+		}
+
+		return errors.Join(err, disk.Close())
 	}
 
-	gptTable.Partitions = slices.DeleteFunc(gptTable.Partitions, func(p *gpt.Partition) bool {
+	// The wipe goes by the device name, which the caller read before it took
+	// the lock above. A partition number, and with it a name, goes to the next
+	// new partition as soon as it is free, so the name can be another volume's
+	// partition by now. The table decides: an entry that is gone was removed
+	// before, and only the kernel has to catch up; an entry that is there is
+	// wiped only if the kernel's partition of that name begins where the entry
+	// begins, which is how the device scan ties a name to an entry.
+	entryIndex := slices.IndexFunc(gptTable.Partitions, func(p *gpt.Partition) bool {
 		return strings.EqualFold(p.UUID(), partition.PartitionUUID)
 	})
+	if entryIndex < 0 {
+		return errors.Join(disk.Close(), ProbeDevice(ctx, partition.ParentName), UdevSettle(ctx))
+	}
+	entryOffsetBytes := gptTable.Partitions[entryIndex].Start * uint64(gptTable.LogicalSectorSize) //nolint:gosec // a sector size that is not positive matches no start, so nothing is wiped
+	startSectors, err := readSysfsSectors(filepath.Join(blkid.SysfsClassPath, partition.ParentName, partition.Name, "start"))
+	if err != nil || startSectors*sysfsSectorBytes != entryOffsetBytes {
+		return errors.Join(fmt.Errorf("%w: %s is not %s", ErrPartitionNameStale, partition.Name, partition.PartitionUUID), err, disk.Close())
+	}
+
+	err = ZeroSuperblock(ctx, partition.Name, partition.ParentName)
+	if err != nil {
+		return errors.Join(err, disk.Close())
+	}
+
+	gptTable.Partitions = slices.Delete(gptTable.Partitions, entryIndex, entryIndex+1)
 
 	err = disk.Partition(gptTable)
 	if err != nil && !isPartitionTableRereadError(err) {
