@@ -888,6 +888,13 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
 	}
 
+	// Read before the device scan: a rank or state that changes after this read is newer than the scan.
+	volumeCR, wrappedErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
+	if wrappedErr != nil {
+		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
+		return nil, wrappedErr
+	}
+
 	mdDevice, err := volume.FindMDDeviceByVolumeID(ctx, req.GetVolumeId())
 	if err != nil {
 		csilog.LogErrorS(ctx, err, "failed to find MD device by volume ID")
@@ -902,12 +909,6 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	if !mounted {
 		csilog.LogErrorS(ctx, nil, "volume is not mounted")
 		return nil, status.Errorf(codes.NotFound, "Volume is not mounted")
-	}
-
-	volumeCR, wrappedErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
-	if wrappedErr != nil {
-		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")
-		return nil, wrappedErr
 	}
 
 	rawMDStat := mdraid.MDStatFromDevice(*mdDevice, blkid.GetMDDeviceSyncedPercent(mdDevice.Name))

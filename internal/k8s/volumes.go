@@ -459,6 +459,10 @@ func FilterObservedPartitions(partitions []meshstorv1.MeshStorVolumePartition) [
 	return filtered
 }
 
+func isSameRankAndState(before, latest meshstorv1.MeshStorVolumePartition) bool {
+	return before.PartitionUUID == latest.PartitionUUID && before.State == latest.State && GenerationValue(before) == GenerationValue(latest)
+}
+
 // UpdateVolumePartitionStatesByMDName translates kernel-observed MD member
 // states to partition states and applies them via SSA under the observed
 // field manager. Entries whose current state is in ReplacedPartitionStates
@@ -467,7 +471,8 @@ func FilterObservedPartitions(partitions []meshstorv1.MeshStorVolumePartition) [
 // The apply is conditioned on the read's resourceVersion, so a status write
 // in between (a remote copy's zeroing stamp) conflicts; it then reads and
 // builds the snapshot again, three tries in all, and the third conflict is
-// returned.
+// returned. The caller read volumeCR before its device scan: a rank or state
+// that changed since is newer than the scan, so nothing is written.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNodeID string, mdDeviceName string) error {
 	backoff := retry.DefaultRetry
@@ -480,6 +485,9 @@ func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volume
 		}
 		if latest.Status.NodeName != localNodeID {
 			return ErrNotVolumeOwner
+		}
+		if !slices.EqualFunc(volumeCR.Status.Partitions, latest.Status.Partitions, isSameRankAndState) {
+			return errPartitionsChanged
 		}
 		devices, err := devicecache.GetDevices(ctx)
 		if err != nil {
