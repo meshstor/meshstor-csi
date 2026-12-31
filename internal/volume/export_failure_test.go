@@ -114,6 +114,35 @@ func failureCR(partitionUUID string, nsid uint32) meshstorv1.MeshStorVolume {
 	return volumeCR
 }
 
+// A size that cannot be announced is reported, but the export itself works:
+// it stays, and the partitions after it are still exported and announced.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_FailedAnnouncementIsReportedAndKeepsTheExport(t *testing.T) {
+	newExportFailurePass(t)
+	failing := failurePartition(failureUUID, exportOwnerID, 1)
+	second := failurePartition(failureSecondUUID, exportOwnerID, 2)
+	failingNamespace := nvmeof.PartitionNamespacePath(failing, exportNodeID)
+	// A directory in place of the attribute makes the write fail.
+	err := os.MkdirAll(filepath.Join(failingNamespace, "revalidate_size"), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+	volumeCRs := []meshstorv1.MeshStorVolume{failureCR(failureUUID, 1), failureCR(failureSecondUUID, 2)}
+
+	err = volume.ExportPartitions(context.Background(), []nvmeof.Partition{failing, second}, failureNode, volumeCRs, &volumelock.Map{}, failureKeys())
+
+	if !errors.Is(err, nvmeof.ErrWriteConfigValue) {
+		t.Fatalf("error = %v, want the failed announcement", err)
+	}
+	if !pathExists(t, failingNamespace) {
+		t.Fatal("the export whose size could not be announced was removed")
+	}
+	if !pathExists(t, filepath.Join(nvmeof.PartitionNamespacePath(second, exportNodeID), "revalidate_size")) {
+		t.Fatal("the size of the partition after the failed one was not announced")
+	}
+}
+
 // One failed export must not hold back the exports after it or the prune.
 // The failed partition's own export still serves the owner and stays, and
 // the failure is still reported.

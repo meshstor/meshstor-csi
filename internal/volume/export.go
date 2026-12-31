@@ -152,6 +152,12 @@ func ExportPartitions(
 			csilog.LogInfoS(volCtx, "exported partition", "partition", partition.PartitionUUID+"@"+localNode.NodeID, "transport", partition.NVMEoFTransport)
 		}
 		namespacePaths = append(namespacePaths, namespacePath)
+		// A pass cut between a grow and its announcement leaves the owner at the
+		// old size, so every pass announces; nvmet is silent on an unchanged size.
+		err = nvmeof.RevalidatePartitionExportSize(partition, localNode.NodeID)
+		if err != nil {
+			passErrors = append(passErrors, fmt.Errorf("announce the size of partition %s: %w", partition.PartitionUUID+"@"+localNode.NodeID, err))
+		}
 	}
 
 	filesForDeletion, _ := filepath.Glob(filepath.Join(nvmeof.TargetRootPath, "subsystems", "*", "namespaces", "*"))

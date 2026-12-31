@@ -222,6 +222,30 @@ func TestExportPartitions_ExportsAndPrunesUnlockedVolumes(t *testing.T) {
 	}
 }
 
+// A pass cut after it grew a partition never announced the new size, and no
+// later pass grows that partition again. An export that is already in place
+// is therefore announced by every pass, or the owner keeps the old size.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestExportPartitions_AnnouncesTheSizeOfAnExistingExportOnEveryPass(t *testing.T) {
+	fixture := newExportFixture(t)
+	announcement := filepath.Join(fixture.lockedNamespace, "revalidate_size")
+
+	for pass := range 2 {
+		err := volume.ExportPartitions(context.Background(), fixture.desired, nodeinfo.NodeInfo{NodeID: exportNodeID}, fixture.volumeCRs, &volumelock.Map{}, fixture.keys)
+		if err != nil {
+			t.Fatalf("export failed: %v", err)
+		}
+		if !pathExists(t, announcement) {
+			t.Fatalf("pass %d did not announce the size of the exported partition", pass+1)
+		}
+		err = os.Remove(announcement)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Without keys no host entry can be keyed, so nothing new is exported; an
 // export that already serves its importer stays in place, and everything
 // outside the desired set is still pruned.
