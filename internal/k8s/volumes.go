@@ -472,7 +472,7 @@ func isSameRankAndState(before, latest meshstorv1.MeshStorVolumePartition) bool 
 // in between (a remote copy's zeroing stamp) conflicts; it then reads and
 // builds the snapshot again, three tries in all, and the third conflict is
 // returned. The caller read volumeCR before its device scan: a rank or state
-// that changed since is newer than the scan, so nothing is written.
+// that changed since may be newer than the scan, so nothing is written.
 // +kubebuilder:rbac:groups=csi.meshstor.io,resources=meshstorvolumes/status,verbs=patch
 func (c *Client) UpdateVolumePartitionStatesByMDName(ctx context.Context, volumeCR *meshstorv1.MeshStorVolume, localNodeID string, mdDeviceName string) error {
 	backoff := retry.DefaultRetry

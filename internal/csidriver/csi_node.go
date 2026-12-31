@@ -888,7 +888,7 @@ func (n *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 		return nil, status.Error(codes.InvalidArgument, "Volume path not provided")
 	}
 
-	// Read before the device scan: a rank or state that changes after this read is newer than the scan.
+	// Read before the device scan: a rank or state written after the scan then differs from this read.
 	volumeCR, wrappedErr := n.k8sClient.GetVolume(ctx, req.GetVolumeId())
 	if wrappedErr != nil {
 		csilog.LogErrorS(ctx, wrappedErr, "failed to get volume CR")

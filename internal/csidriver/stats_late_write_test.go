@@ -88,13 +88,14 @@ func TestNodeGetVolumeStatsLeavesRanksThatChangedAfterItsScan(t *testing.T) {
 			patches := gomonkey.NewPatches()
 			t.Cleanup(patches.Reset)
 			patches.ApplyFunc(blkid.ProcessAllDevices, func(context.Context) ([]blkid.DeviceInfo, error) {
-				return lateStatsScan(volumeID, volumeCR.Status.Partitions, stateOnA), nil
-			})
-			patches.ApplyFunc(volume.IsMountedDeviceAndPath, func(string, string) (bool, error) {
-				afterScan()
+				devices := lateStatsScan(volumeID, volumeCR.Status.Partitions, stateOnA)
+				change := afterScan
+				afterScan = func() {} // the change scans too
+				change()
 
-				return true, nil
+				return devices, nil
 			})
+			patches.ApplyFunc(volume.IsMountedDeviceAndPath, func(string, string) (bool, error) { return true, nil })
 			patches.ApplyFunc(blkid.GetMDDeviceSyncedPercent, func(string) float64 { return 0 })
 			patches.ApplyFunc(volume.GetVolumeUsage, func(string) ([]*csi.VolumeUsage, error) { return nil, nil })
 			partitionsAfterStats := func() []meshstorv1.MeshStorVolumePartition {
@@ -120,7 +121,6 @@ func TestNodeGetVolumeStatsLeavesRanksThatChangedAfterItsScan(t *testing.T) {
 				assert.Less(t, k8s.GenerationValue(late[slot]), k8s.GenerationValue(late[slot+1]), "column %d: node-a's partition misses writes", slot/2+1)
 			}
 
-			afterScan = func() {}
 			stateOnA = "spare"
 			for slot, partition := range partitionsAfterStats() {
 				want := []string{k8s.StateSyncing, k8s.StateSynced}[slot%2]

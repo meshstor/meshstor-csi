@@ -39,8 +39,8 @@ var errNoLiftableMembers = errors.New("generation bump: no liftable in_sync memb
 // array is broken or a mirror column has no in-sync member.
 var errMDArrayNotOperational = errors.New("md array is not operational")
 
-// errPartitionsChanged marks a stats write refused because its device scan is
-// older than the ranks and states in the CR.
+// errPartitionsChanged marks a stats write refused because its device scan may
+// be older than the ranks and states in the CR.
 var errPartitionsChanged = errors.New("the partitions in the msvol changed since the device scan")
 
 const BumpRetry = 3
