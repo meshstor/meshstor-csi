@@ -11,7 +11,7 @@
 
 ---
 
-> **Origin.** MeshStor was designed by engineers who have spent a decade running databases on Kubernetes in production. Reliability targets, latency targets, and recovery behavior were chosen with those workloads in mind from the first commit rather than retrofitted later. Any vector database, AI workload, or stateful application benefits from that rigor; latency-sensitive workloads benefit most.
+> **Origin.** MeshStor was designed by engineers who have spent a decade running databases on Kubernetes in production. Reliability targets, latency targets, and recovery behavior were chosen with those workloads in mind from the first commit rather than retrofitted later. Any database, AI workload, or stateful application benefits from that rigor; latency-sensitive workloads benefit most.
 
 ---
 
@@ -24,7 +24,7 @@ flowchart LR
     C --> D["4. Mount XFS\nfilesystem\nto pod"]
 ```
 
-The node that runs the pod selects which other nodes should host partitions based on RDMA support and available capacity. Each node manages its own partitions, exports, and imports through a reconciliation loop that runs every 10 seconds.
+The node that runs the pod selects which other nodes should host partitions, based on RDMA support, network latency, and available capacity. Each node manages its own partitions, exports, and imports through a reconciliation loop that runs every 10 seconds.
 
 ---
 
@@ -34,7 +34,7 @@ Volumes are backed by GPT partitions on local NVMe drives, exported to remote no
 
 For AI workloads, NVIDIA GPUDirect Storage runs in native mode: reads and writes go straight over PCIe between the GPU and the NVMe drive or RDMA NIC, and completely skip the CPU and system memory.
 
-For a layer-by-layer walkthrough of the data path, see [Architecture](https://docs.meshstor.io/concepts/architecture/). For an analysis of where the overhead lives, see [Performance](https://docs.meshstor.io/concepts/performance/).
+For a layer-by-layer walkthrough of the data path, see [Architecture](https://docs.meshstor.io/concepts/architecture/). <!-- Restore when performance.md is proofread: For an analysis of where the overhead lives, see [Performance](https://docs.meshstor.io/concepts/performance/). -->
 
 ## 🛡️ Kernel-Level Replication
 
@@ -81,13 +81,34 @@ On Ubuntu, then rebuild the initramfs, which keeps its own copy of both files:
 sudo update-initramfs -u -k all
 ```
 
-**2. Check that no node boots with `rd.auto=1`** (on dracut systems, RHEL 10 family and Ubuntu 26.04, it makes the initramfs assemble every MD array, MeshStor's included, whatever the rule says). This must not show `rd.auto=1`:
+**2. Set the NVMe timeouts to 5 s on each node**, then reboot it. Without this, a hung drive can hide a broken array for about 2 minutes:
 
 ```bash
-grep -F 'rd.auto' /proc/cmdline
+sudo tee /etc/modprobe.d/meshstor-nvme.conf > /dev/null <<'EOF'
+options nvme_core io_timeout=5 admin_timeout=5
+EOF
+sudo update-initramfs -u -k all   # Ubuntu
+sudo dracut -f --regenerate-all   # RHEL, Rocky Linux, AlmaLinux
 ```
 
-**3. Install the chart:**
+**3. Load the NVMe-oF kernel modules on each node** (with RDMA, add `nvme_rdma` and `nvmet_rdma`):
+
+```bash
+sudo modprobe nvme_tcp
+sudo modprobe nvmet_tcp
+sudo tee /etc/modules-load.d/meshstor.conf > /dev/null <<'EOF'
+nvme_tcp
+nvmet_tcp
+EOF
+```
+
+**4. Allow MeshStor to use the NVMe drives of each node.** It creates partitions only in unallocated GPT space and never touches existing ones:
+
+```bash
+kubectl label node <node-name> meshstor.io/selected-block-devices=any
+```
+
+**5. Install the chart:**
 
 ```bash
 helm install meshstor-csi oci://repo.meshstor.io/meshstor/charts/meshstor-csi \
@@ -103,7 +124,7 @@ Full walkthrough — including a sample PVC and verification — at https://docs
 📘 Full documentation: **<https://docs.meshstor.io/>**
 
 - [Architecture](https://docs.meshstor.io/concepts/architecture/) — how a write travels from pod to disk, layer by layer
-- [Comparison](https://docs.meshstor.io/why/comparison/) — head-to-head with Longhorn, OpenEBS, Rook-Ceph, LINSTOR, and local storage CSIs
+- [Comparison](https://docs.meshstor.io/why/comparison/) — head-to-head with Longhorn, Mayastor, Rook-Ceph, LINSTOR, and local storage CSIs
 - [Installation](https://docs.meshstor.io/getting-started/installation/) — deploy MeshStor and create your first volume
 - [Project Status](https://docs.meshstor.io/why/project-status/) — Technical Preview maturity statement
 
