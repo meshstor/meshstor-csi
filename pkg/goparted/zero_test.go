@@ -87,7 +87,10 @@ func TestZeroPartitionBody_ZeroesWithPunchHole(t *testing.T) {
 
 //nolint:paralleltest // gomonkey patches are process-global
 func TestZeroPartitionBody_FallsBackToBlkZeroOutOnEOPNOTSUPP(t *testing.T) {
-	const sizeBytes = 2*zeroChunkBytes + 4096
+	const (
+		writeBytes = 512 << 10
+		sizeBytes  = 2*writeBytes + 4096
+	)
 
 	partitionFile := newSparseFile(t, int64(sizeBytes))
 
@@ -115,12 +118,56 @@ func TestZeroPartitionBody_FallsBackToBlkZeroOutOnEOPNOTSUPP(t *testing.T) {
 		t.Fatalf("ZeroPartitionBody: %v", err)
 	}
 
-	want := []zeroCall{{offset: 0, length: zeroChunkBytes}, {offset: zeroChunkBytes, length: zeroChunkBytes}, {offset: 2 * zeroChunkBytes, length: 4096}}
+	want := []zeroCall{{offset: 0, length: writeBytes}, {offset: writeBytes, length: writeBytes}, {offset: 2 * writeBytes, length: 4096}}
 	if !slices.Equal(zeroOutCalls, want) {
 		t.Errorf("blkZeroOut calls = %v, want %v", zeroOutCalls, want)
 	}
 	if fallocateCalls != 1 {
 		t.Errorf("Fallocate attempts = %d, want 1 (fall back permanently after EOPNOTSUPP)", fallocateCalls)
+	}
+}
+
+// A byte left out of the zeroing shows a deleted volume's data in a new one, so
+// the smaller writes must go on exactly where the last hole punch ended.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestZeroPartitionBody_LeavesNoGapWhenWriteZeroesStopsWorking(t *testing.T) {
+	const sizeBytes = 3*zeroChunkBytes + 4096
+
+	partitionFile := newSparseFile(t, int64(sizeBytes))
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	var zeroed []zeroCall
+	patches.ApplyFunc(unix.Fallocate, func(_ int, _ uint32, offset int64, length int64) error {
+		if offset > 0 {
+			return unix.EOPNOTSUPP
+		}
+		zeroed = append(zeroed, zeroCall{offset: uint64(offset), length: uint64(length)}) //nolint:gosec // recorded offsets are non-negative
+
+		return nil
+	})
+	patches.ApplyFunc(blkZeroOut, func(_ uintptr, offset uint64, length uint64) error {
+		zeroed = append(zeroed, zeroCall{offset: offset, length: length})
+
+		return nil
+	})
+
+	err := ZeroPartitionBody(context.Background(), partitionFile, sizeBytes, 512, keepGoingAlways)
+	if err != nil {
+		t.Fatalf("ZeroPartitionBody: %v", err)
+	}
+
+	zeroedEnd := uint64(0)
+	for _, call := range zeroed {
+		if call.offset != zeroedEnd {
+			t.Fatalf("a request starts at %d, want %d, the end of the one before it; requests = %v", call.offset, zeroedEnd, zeroed)
+		}
+		zeroedEnd += call.length
+	}
+	if zeroedEnd != sizeBytes {
+		t.Errorf("zeroed up to %d, want the partition's end %d", zeroedEnd, sizeBytes)
 	}
 }
 
