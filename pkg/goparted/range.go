@@ -78,7 +78,8 @@ func checkRangeUnpartitioned(sysfsDevicePath string, offsetBytes uint64, lengthB
 // ErrNoFreePartitionNumber.
 //
 // The table has as many numbers as its header says, and go-diskfs refuses a
-// higher one before it writes. The kernel's numbers count too: it keeps
+// higher one before it writes; the kernel serves none above
+// maxPartitionNumber. The kernel's numbers in use count too: it keeps
 // serving a removed partition while something holds it open, and does not
 // show a new partition under that number until then, so the create would wait
 // out its whole bound under the drive lock, fail and leave its entry behind.
@@ -111,13 +112,14 @@ func lowestFreePartitionNumber(gptTable *gpt.Table, sysfsDevicePath string) (int
 	}
 
 	tableSize := int(reflect.ValueOf(gptTable).Elem().FieldByName("partitionArraySize").Int())
-	for number := 1; number <= tableSize; number++ {
+	highestNumber := min(tableSize, maxPartitionNumber)
+	for number := 1; number <= highestNumber; number++ {
 		if !usedNumbers[number] {
 			return number, nil
 		}
 	}
 
-	return 0, fmt.Errorf("%w: all %d of the partition table are in use", ErrNoFreePartitionNumber, tableSize)
+	return 0, fmt.Errorf("%w: all %d of the partition table are in use", ErrNoFreePartitionNumber, highestNumber)
 }
 
 // readSysfsSectors reads a sector count from a sysfs file.

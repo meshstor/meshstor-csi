@@ -259,3 +259,76 @@ func TestCreatePartition_SkipsANumberTheKernelStillServes(t *testing.T) {
 	}
 	requireEveryByte(t, leftover.Name, scratchFillByte)
 }
+
+// TestEnlargePartitionTable_LivePartitionsStay makes the table of a real drive
+// longer while one of its partitions is in use. The kernel has to keep serving
+// the same partitions with the same bytes, and number 129 then works for a
+// new one.
+//
+//nolint:paralleltest // drives the shared scratch device
+func TestEnlargePartitionTable_LivePartitionsStay(t *testing.T) {
+	deviceName := scratchDevice(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
+	defer cancel()
+	restoreTableLength(t, deviceName)
+
+	partition := createFilledPartition(ctx, t, deviceName)
+	holder, err := os.Open(filepath.Join("/dev", partition.Name))
+	if err != nil {
+		t.Fatalf("open %s: %v", partition.Name, err)
+	}
+	defer holder.Close() //nolint:errcheck // a read-only test descriptor
+	servedBefore := servedNumbers(t, deviceName)
+
+	enlarged, err := EnlargePartitionTable(ctx, deviceName)
+	if err != nil || !enlarged {
+		t.Fatalf("EnlargePartitionTable(%q) = %v, %v; want true, nil", deviceName, enlarged, err)
+	}
+	err = errors.Join(UdevSettle(ctx), ProbeDevice(ctx, deviceName))
+	if err != nil {
+		t.Fatalf("reprobe %s: %v", deviceName, err)
+	}
+	if !slices.Equal(servedNumbers(t, deviceName), servedBefore) {
+		t.Fatalf("the kernel serves the numbers %v, want %v as before", servedNumbers(t, deviceName), servedBefore)
+	}
+	requireEveryByte(t, partition.Name, scratchFillByte)
+
+	freeNumbers := make([]int, 0, tablePartitionNumbers)
+	for number := 1; number <= tablePartitionNumbers; number++ {
+		if !slices.Contains(servedBefore, number) {
+			freeNumbers = append(freeNumbers, number)
+		}
+	}
+	plantNumbers(ctx, t, deviceName, freeNumbers)
+	created := createFilledPartition(ctx, t, deviceName)
+	if servedNumber(t, created.Name) != tablePartitionNumbers+1 {
+		t.Fatalf("%s got number %d, want %d", created.Name, servedNumber(t, created.Name), tablePartitionNumbers+1)
+	}
+}
+
+// restoreTableLength gives the scratch drive its table of
+// tablePartitionNumbers back when the test ends, for the tests after it.
+func restoreTableLength(t *testing.T, deviceName string) {
+	t.Helper()
+
+	const tableRegionBytes = 64 * 1024
+	table := readTableRegion(t, deviceName)
+	device, err := os.OpenFile(filepath.Join("/dev", deviceName), os.O_RDWR|os.O_SYNC, 0) //nolint:gosec // the scratch drive
+	if err != nil {
+		t.Fatalf("open %s: %v", deviceName, err)
+	}
+	backupOffset := int64(blkid.GetDeviceSize(deviceName)) - tableRegionBytes //nolint:gosec // a drive's size
+	backup := make([]byte, tableRegionBytes)
+	_, err = device.ReadAt(backup, backupOffset)
+	if err != nil {
+		t.Fatalf("read the backup table of %s: %v", deviceName, err)
+	}
+	t.Cleanup(func() {
+		_, backupErr := device.WriteAt(backup, backupOffset)
+		_, tableErr := device.WriteAt(table, 0)
+		restoreErr := errors.Join(backupErr, tableErr, device.Close())
+		if restoreErr != nil {
+			t.Errorf("restore the partition table of %s: %v", deviceName, restoreErr)
+		}
+	})
+}

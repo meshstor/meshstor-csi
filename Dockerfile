@@ -63,7 +63,7 @@ FROM public.ecr.aws/docker/library/alpine:latest
 LABEL org.opencontainers.image.source=https://github.com/meshstor/meshstor-csi
 WORKDIR /
 
-RUN apk add --no-cache nvme-cli parted partx xfsprogs xfsprogs-extra blkid wipefs iproute2-rdma iptables
+RUN apk add --no-cache nvme-cli parted partx xfsprogs xfsprogs-extra blkid wipefs sfdisk iproute2-rdma iptables
 COPY --from=builder /workspace/manager .
 COPY --from=builder /workspace/meshstor-cleanup /usr/local/bin/meshstor-cleanup
 COPY --from=builder /workspace/csi-client /usr/local/bin/csi-client
