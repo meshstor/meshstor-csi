@@ -66,8 +66,12 @@ die() {
 # skip logs a structured SKIP reason and exits 0 so all.sh does not record the
 # test as failed. Use for preconditions the current cluster cannot satisfy
 # (e.g. too few drives of the required sector size for the requested layout).
+# The file tells all.sh that the test was skipped and did not pass.
 skip() {
 	log "SKIP: $1"
+	if [ -n "${E2E_SKIP_FILE:-}" ]; then
+		touch "${E2E_SKIP_FILE}"
+	fi
 	exit 0
 }
 

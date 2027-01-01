@@ -16,6 +16,8 @@ E2E_DIR="$(dirname "$0")"
 E2E_LOG_BASE=$(mktemp -d /tmp/meshstor-e2e-logs-XXXXXX)
 export E2E_LOG_BASE
 log "Test logs base directory: ${E2E_LOG_BASE}"
+# skip creates this file; a test that created it is not counted as passed.
+export E2E_SKIP_FILE="${E2E_LOG_BASE}/skipped"
 
 # Set up shared test environment and workload once.
 trap cleanup_all EXIT
@@ -36,7 +38,7 @@ shared_pv=$(get_pv_from_pvc "e2e-pvc-shared")
 export E2E_ENV_READY=true E2E_WORKLOAD=shared
 
 # Collect the test scripts up front so the per-test header can report progress
-# (passed/failed/total). The -e guard drops the literal glob when nothing matches.
+# (passed/failed/skipped/total). The -e guard drops the literal glob when nothing matches.
 testScripts=()
 for testScriptPath in "${E2E_DIR}"/test-*.sh; do
 	[ -e "${testScriptPath}" ] && testScripts+=("${testScriptPath}")
@@ -46,6 +48,8 @@ total=${#testScripts[@]}
 failed=""
 passedCount=0
 failedCount=0
+skipped=""
+skippedCount=0
 for testScriptPath in "${testScripts[@]}"; do
 	testScriptName="${testScriptPath##*/}"
 	testName="${testScriptName#test-}"
@@ -54,17 +58,22 @@ for testScriptPath in "${testScripts[@]}"; do
 	testLogDir="${E2E_LOG_BASE}/${testName}"
 	mkdir -p "${testLogDir}"
 
-	echo "=== ${testName} (passed: ${passedCount}, failed: ${failedCount}, total: ${total}) ==="
+	echo "=== ${testName} (passed: ${passedCount}, failed: ${failedCount}, skipped: ${skippedCount}, total: ${total}) ==="
+	rm -f "${E2E_SKIP_FILE}"
 	"${testScriptPath}" 2>&1 | tee "${testLogDir}/script.log"
 	rc=${PIPESTATUS[0]}
 	if [ "${rc}" -ne 0 ]; then
 		failed="${failed} ${testName}"
 		failedCount=$((failedCount + 1))
+	elif [ -e "${E2E_SKIP_FILE}" ]; then
+		skipped="${skipped} ${testName}"
+		skippedCount=$((skippedCount + 1))
 	else
 		passedCount=$((passedCount + 1))
 	fi
 	echo
 done
+rm -f "${E2E_SKIP_FILE}"
 
 # Print log summary. If all tests passed the base dir is empty; remove it.
 if [ -d "${E2E_LOG_BASE}" ] && [ -n "$(ls -A "${E2E_LOG_BASE}" 2>/dev/null)" ]; then
@@ -74,8 +83,14 @@ else
 	rm -rf "${E2E_LOG_BASE}"
 fi
 
+echo "passed: ${passedCount}, failed: ${failedCount}, skipped: ${skippedCount}, total: ${total}"
+if [ -n "${skipped}" ]; then
+	echo "SKIPPED:${skipped}"
+fi
 if [ -n "${failed}" ]; then
 	echo "FAILED:${failed}"
 	exit 1
 fi
-echo "ALL TESTS PASSED."
+if [ -z "${skipped}" ]; then
+	echo "ALL TESTS PASSED."
+fi

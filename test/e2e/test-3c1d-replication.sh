@@ -37,8 +37,7 @@ MMT=60 # driver-enforced floor for memberMissingTimeout (internal/k8s/types.go)
 # Check cluster has enough nodes.
 node_count=$(kubectl get nodes --no-headers 2>/dev/null | wc -l)
 if [ "${node_count}" -lt 3 ]; then
-	log "SKIP: ${TEST_NAME} requires at least 3 nodes, have ${node_count}"
-	exit 0
+	skip "${TEST_NAME} requires at least 3 nodes, have ${node_count}"
 fi
 
 # ---------- cleanup ----------
