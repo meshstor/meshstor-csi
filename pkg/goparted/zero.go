@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/diskfs/go-diskfs"
@@ -42,6 +43,13 @@ const zeroChunkBytes uint64 = 4 << 20
 // another partition of the drive waits behind it.
 const zeroWriteChunkBytes uint64 = 512 << 10
 
+// zeroWritePause leaves the drive free after each of these writes, so that
+// waiting I/O, above all udev's reads during a partition delete, gets in
+// between them. Measured: on an Intel Optane M10, about 3 ms a write, a delete
+// beside the zeroing took 0.6 s instead of 2.4 s and the zeroing was 3% slower;
+// on an Optane P4801X, 0.5 ms a write, the zeroing was 25% slower.
+const zeroWritePause = 100 * time.Microsecond
+
 var (
 	ErrZeroingStopped          = errors.New("partition zeroing stopped")
 	ErrPartitionChanged        = errors.New("partition entry changed since zeroing started")
@@ -52,10 +60,10 @@ var (
 // read as zero. It asks for Write Zeroes with deallocation allowed
 // (fallocate PUNCH_HOLE), which fails fast instead of writing data when the
 // drive has no Write Zeroes; after the first such failure it zeroes the rest
-// with BLKZEROOUT, which writes zeros, in smaller chunks. Before each chunk
-// it stops on a cancelled ctx or when keepGoing, given the bytes zeroed so
-// far, returns false. A stopped or failed run is not flushed: the partition
-// stays CREATING and is zeroed again from offset 0.
+// with BLKZEROOUT, which writes zeros, in smaller chunks with a pause after
+// each. Before each chunk it stops on a cancelled ctx or when keepGoing, given
+// the bytes zeroed so far, returns false. A stopped or failed run is not
+// flushed: the partition stays CREATING and is zeroed again from offset 0.
 func ZeroPartitionBody(ctx context.Context, partitionFile *os.File, sizeBytes uint64, logicalBlockSize uint64, keepGoing func(zeroedBytes uint64) bool) error {
 	if logicalBlockSize == 0 || sizeBytes%logicalBlockSize != 0 {
 		return fmt.Errorf("%w: %s is %d bytes, logical block size %d", ErrMisalignedPartitionSize, partitionFile.Name(), sizeBytes, logicalBlockSize)
@@ -64,6 +72,7 @@ func ZeroPartitionBody(ctx context.Context, partitionFile *os.File, sizeBytes ui
 	fileDescriptor := partitionFile.Fd()
 	punchHole := true
 	chunkBytes := zeroChunkBytes
+	pause := unix.NsecToTimespec(zeroWritePause.Nanoseconds())
 	for offset := uint64(0); offset < sizeBytes; {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -90,6 +99,11 @@ func ZeroPartitionBody(ctx context.Context, partitionFile *os.File, sizeBytes ui
 			return fmt.Errorf("zeroing %s at offset %d, length %d: %w", partitionFile.Name(), offset, length, err)
 		}
 		offset += length
+
+		if !punchHole {
+			// time.Sleep would wait about 1 ms. A signal may end this one early.
+			_ = unix.Nanosleep(&pause, nil)
+		}
 	}
 
 	// Flush the drive's volatile cache so the zeros are durable before the

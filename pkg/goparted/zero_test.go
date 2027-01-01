@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/diskfs/go-diskfs"
@@ -124,6 +125,50 @@ func TestZeroPartitionBody_FallsBackToBlkZeroOutOnEOPNOTSUPP(t *testing.T) {
 	}
 	if fallocateCalls != 1 {
 		t.Errorf("Fallocate attempts = %d, want 1 (fall back permanently after EOPNOTSUPP)", fallocateCalls)
+	}
+}
+
+// Zeroing by writes leaves the drive free for a moment after each request; hole
+// punches follow each other at once. The pause has to be the system call: Go's
+// own sleep waits ten times longer than asked.
+//
+//nolint:paralleltest // gomonkey patches are process-global
+func TestZeroPartitionBody_PausesAfterEachWriteOnly(t *testing.T) {
+	const sizeBytes = 2*zeroChunkBytes + 2*zeroWriteChunkBytes
+
+	partitionFile := newSparseFile(t, int64(sizeBytes))
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	var steps []string
+	patches.ApplyFunc(unix.Fallocate, func(_ int, _ uint32, offset int64, _ int64) error {
+		if uint64(offset) >= 2*zeroChunkBytes { //nolint:gosec // offsets are non-negative
+			return unix.EOPNOTSUPP
+		}
+		steps = append(steps, "punch")
+
+		return nil
+	})
+	patches.ApplyFunc(blkZeroOut, func(uintptr, uint64, uint64) error {
+		steps = append(steps, "write")
+
+		return nil
+	})
+	patches.ApplyFunc(unix.Nanosleep, func(duration *unix.Timespec, _ *unix.Timespec) error {
+		steps = append(steps, time.Duration(duration.Nano()).String())
+
+		return nil
+	})
+
+	err := ZeroPartitionBody(context.Background(), partitionFile, sizeBytes, 512, keepGoingAlways)
+	if err != nil {
+		t.Fatalf("ZeroPartitionBody: %v", err)
+	}
+
+	want := []string{"punch", "punch", "write", "100µs", "write", "100µs"}
+	if !slices.Equal(steps, want) {
+		t.Errorf("steps = %v, want %v", steps, want)
 	}
 }
 
