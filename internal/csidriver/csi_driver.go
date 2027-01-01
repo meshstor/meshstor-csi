@@ -358,6 +358,10 @@ func (d *Driver) initKubeClient() error {
 // selected drive again. A driver killed between a table write and its reprobe
 // leaves an entry the kernel does not list, and a retry that does not see it
 // creates a second partition for the same column. A failure only warns.
+//
+// A drive that was reprobed also gets a partition table with room for every
+// partition number. Before the first create is the time for it: no volume
+// waits for the drive yet.
 func reprobeSelectedDevices(ctx context.Context, k8sClient *k8s.Client, nodeID string) {
 	nodes, err := nodeinfo.ListNodes(ctx, k8sClient, nodeID)
 	if err != nil {
@@ -376,6 +380,15 @@ func reprobeSelectedDevices(ctx context.Context, k8sClient *k8s.Client, nodeID s
 		err = goparted.ProbeDevice(ctx, device.Spec.Device)
 		if err != nil {
 			csilog.LogWarningS(ctx, "drive not reprobed at start", "device", device.Spec.Device, "error", err)
+
+			continue
+		}
+		enlarged, err := goparted.EnlargePartitionTable(ctx, device.Spec.Device)
+		if err != nil {
+			csilog.LogWarningS(ctx, "partition table not made longer, so the drive takes no more partitions than before", "device", device.Spec.Device, "error", err)
+		}
+		if enlarged {
+			csilog.LogInfoS(ctx, "partition table made longer, so the drive takes up to 255 partitions", "device", device.Spec.Device)
 		}
 	}
 	err = goparted.UdevSettle(ctx)

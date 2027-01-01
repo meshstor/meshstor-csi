@@ -58,6 +58,8 @@ func patchSelectedDrives(t *testing.T, listErr error, probeErrs map[string]error
 
 		return nil
 	})
+	// The names are those of real drives, so no test may reach the real one.
+	patches.ApplyFunc(goparted.EnlargePartitionTable, func(_ context.Context, _ string) (bool, error) { return false, nil })
 	t.Cleanup(patches.Reset)
 
 	return probed, settled
@@ -89,6 +91,52 @@ func TestReprobeSelectedDevices_FailedReprobeDoesNotStopTheNextDrive(t *testing.
 
 	if !slices.Contains(*probed, "nvme1n1") {
 		t.Fatalf("partprobe ran on %v: the failure on nvme0n1 stopped the reprobe of nvme1n1", *probed)
+	}
+}
+
+// Every selected drive gets a table with room for 255 partitions before the
+// first create. udev handles the write like any other, so it settles after it.
+// A drive that refuses does not stop the next one.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestReprobeSelectedDevices_EnlargesEveryPartitionTable(t *testing.T) {
+	_, settled := patchSelectedDrives(t, nil, nil)
+	enlarged := []string{}
+	patches := gomonkey.ApplyFunc(goparted.EnlargePartitionTable, func(_ context.Context, deviceName string) (bool, error) {
+		if *settled != 0 {
+			t.Errorf("udev settled before the table of %s was written", deviceName)
+		}
+		enlarged = append(enlarged, deviceName)
+
+		return false, errReprobeTest
+	})
+	defer patches.Reset()
+
+	reprobeSelectedDevices(context.Background(), &k8s.Client{}, reprobeNodeID)
+
+	if !slices.Equal(enlarged, []string{"nvme0n1", "nvme1n1"}) {
+		t.Fatalf("the tables of %v were enlarged, want both selected drives [nvme0n1 nvme1n1]", enlarged)
+	}
+}
+
+// A drive whose reprobe failed may hold a partition the kernel does not list,
+// and the kernel's list is one of the checks before the table is written.
+//
+//nolint:paralleltest // gomonkey patches process-global state
+func TestReprobeSelectedDevices_FailedReprobeLeavesThePartitionTable(t *testing.T) {
+	patchSelectedDrives(t, nil, map[string]error{"nvme0n1": errReprobeTest})
+	enlarged := []string{}
+	patches := gomonkey.ApplyFunc(goparted.EnlargePartitionTable, func(_ context.Context, deviceName string) (bool, error) {
+		enlarged = append(enlarged, deviceName)
+
+		return true, nil
+	})
+	defer patches.Reset()
+
+	reprobeSelectedDevices(context.Background(), &k8s.Client{}, reprobeNodeID)
+
+	if !slices.Equal(enlarged, []string{"nvme1n1"}) {
+		t.Fatalf("the tables of %v were enlarged, want only that of nvme1n1", enlarged)
 	}
 }
 
