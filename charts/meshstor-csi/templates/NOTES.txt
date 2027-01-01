@@ -15,16 +15,11 @@ StorageClasses created:
 {{- end }}
 {{- end }}
 
-To verify that CSI see your nvme drives:
-
-  kubectl label node <node-name> meshstor.io/selected-block-devices=any
-  kubectl get msnd
-{{ printf "\033[1;36m" }}
-Important: meshstor-csi requires udev MD auto-assembly disabled for MeshStor
-devices on every node the node DaemonSet runs on.
-{{ printf "\033[0m" -}}
-Disable it on each node. The rule matches only MeshStor devices, so other MD
-arrays on the node still assemble; running it again replaces an earlier version:
+{{ printf "\033[1;36m" -}}
+Important: do steps 1 to 3 on every node the node DaemonSet runs on.
+{{ printf "\033[0m" }}
+1. Disable udev MD auto-assembly of MeshStor devices on each node (one-time
+prerequisite):
 
 sudo tee /etc/udev/rules.d/10-mdadm-no-udev-assemble.rules > /dev/null <<'EOF'
 # Keep udev from assembling MeshStor's MD members; other MD arrays still assemble.
@@ -42,14 +37,43 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger
 sudo mkdir -p /etc/mdadm
 echo 'ARRAY UUID=77777000:00000000:00000000:00000001' | sudo tee -a /etc/mdadm/mdadm.conf
-grep -q Ubuntu /etc/os-release && sudo update-initramfs -u -k all
 
-It is critical for self-healing capability.
+Without this, udev auto-assembles MD arrays as soon as it sees linux_raid_member
+devices, racing MeshStor's reconciler. The rule matches only MeshStor devices, so
+the node's own MD arrays still assemble. Full node-side checklist:
+https://docs.meshstor.io/getting-started/prerequisites/
 
-Separately, no node may boot with rd.auto=1 on the kernel command line: on dracut
-systems (RHEL 10 family, Ubuntu 26.04) it makes the initramfs assemble every MD
-array, MeshStor's included, whatever the rule says. On each node, this must not
-show rd.auto=1:
+On Ubuntu, then rebuild the initramfs, which keeps its own copy of both files:
 
-grep -F 'rd.auto' /proc/cmdline
+sudo update-initramfs -u -k all
 
+2. Set the NVMe timeouts to 5 s on each node, then reboot it. Without this, a hung
+drive can hide a broken array for about 2 minutes:
+
+sudo tee /etc/modprobe.d/meshstor-nvme.conf > /dev/null <<'EOF'
+options nvme_core io_timeout=5 admin_timeout=5
+EOF
+sudo update-initramfs -u -k all   # Ubuntu
+sudo dracut -f --regenerate-all   # RHEL, Rocky Linux, AlmaLinux
+
+3. Load the NVMe-oF kernel modules on each node (with RDMA, add nvme_rdma and
+nvmet_rdma):
+
+sudo modprobe nvme_tcp
+sudo modprobe nvmet_tcp
+sudo tee /etc/modules-load.d/meshstor.conf > /dev/null <<'EOF'
+nvme_tcp
+nvmet_tcp
+EOF
+
+4. Allow MeshStor to use the NVMe drives of each node. It creates partitions only
+in unallocated GPT space and never touches existing ones:
+
+kubectl label node <node-name> meshstor.io/selected-block-devices=any
+
+To verify that MeshStor sees the drives:
+
+kubectl get msnd
+
+Full walkthrough, including a sample PVC and verification:
+https://docs.meshstor.io/getting-started/installation/

@@ -49,7 +49,15 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: 'sudo update-initramfs -u -k all'
-  - it: tells users to check the kernel command line for rd.auto
+  - it: tells users to set the NVMe timeouts to 5 s and to rebuild the initramfs
     asserts:
       - matchRegexRaw:
-          pattern: "grep -F 'rd\\.auto' /proc/cmdline"
+          pattern: "(?s)sudo tee /etc/modprobe\\.d/meshstor-nvme\\.conf .*\noptions nvme_core io_timeout=5 admin_timeout=5\nEOF\nsudo update-initramfs -u -k all .*\nsudo dracut -f --regenerate-all "
+  - it: tells users to load the NVMe-oF modules now and at every boot
+    asserts:
+      - matchRegexRaw:
+          pattern: "sudo modprobe nvme_tcp\nsudo modprobe nvmet_tcp\nsudo tee /etc/modules-load\\.d/meshstor\\.conf > /dev/null <<'EOF'\nnvme_tcp\nnvmet_tcp\nEOF"
+  - it: tells users to label the nodes whose drives MeshStor may use
+    asserts:
+      - matchRegexRaw:
+          pattern: 'kubectl label node <node-name> meshstor\.io/selected-block-devices=any'
