@@ -40,7 +40,7 @@ const (
 	xfsSuperblockMagic    = "XFSB"
 	xfsUUIDOffset         = 32  // sb_uuid
 	xfsInProgressOffset   = 126 // sb_inprogress
-	gptProbeSize          = 32 * 1024
+	gptProbeSize          = 40 * 1024
 	mediaProbeAlignment   = 4096
 	mediaProbeTimeout     = 10 * time.Second
 	blkidProbeTimeout     = 5 * time.Second

@@ -4,6 +4,7 @@
 package blkid //nolint:testpackage // tests unexported probeBlockIdentity and scanState
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -400,8 +401,9 @@ const (
 // testGPTRegion writes a GPT holding a 16 MiB CREATING entry at 1 MiB and a
 // 16 MiB ready entry at 17 MiB onto a sparse 64 MiB file, as go-diskfs writes
 // a drive's table, and returns the file's first gptProbeSize bytes, the region
-// the scan reads off a parent.
-func testGPTRegion(t *testing.T, logicalBlockSize int) []byte {
+// the scan reads off a parent. tableEntries is how many entries the table has
+// room for.
+func testGPTRegion(t *testing.T, logicalBlockSize int, tableEntries int64) []byte {
 	t.Helper()
 	const sizeBytes, mebibyte = 64 << 20, 1 << 20
 	sectors := uint64(mebibyte / logicalBlockSize) //nolint:gosec // 512 or 4096
@@ -419,6 +421,8 @@ func testGPTRegion(t *testing.T, logicalBlockSize int) []byte {
 		{Index: 1, Start: sectors, End: 17*sectors - 1, Type: gpt.Type(CreatingPartitionType), Name: "meshstor-01-f9ea-pvc-458809c8-9d47", GUID: testCreatingUUID},
 		{Index: 2, Start: 17 * sectors, End: 33*sectors - 1, Type: gpt.Type(testLinuxRAID), Name: "meshstor-02-0b1c-pvc-458809c8-9d47", GUID: testReadyUUID},
 	}}
+	arraySize := reflect.ValueOf(table).Elem().FieldByName("partitionArraySize")
+	reflect.NewAt(arraySize.Type(), arraySize.Addr().UnsafePointer()).Elem().SetInt(tableEntries)
 	err = table.Write(file, sizeBytes)
 	if err != nil {
 		t.Fatalf("write the GPT to %s: %v", path, err)
@@ -440,10 +444,11 @@ func testGPTRegion(t *testing.T, logicalBlockSize int) []byte {
 // the region, not from sysfs, whose queue attributes wait out a queue freeze.
 func TestPartitionTableIdentity(t *testing.T) { //nolint:paralleltest,tparallel,funlen // gomonkey patches package-level funcs; one case per table shape
 	creating := blockIdentity{partitionUUID: testCreatingUUID, partitionLabel: "meshstor-01-f9ea-pvc-458809c8-9d47", partitionType: CreatingPartitionType, verdict: blkidTagsFound}
-	header512 := testGPTRegion(t, 512)[512:1024]
+	header512 := testGPTRegion(t, 512, 128)[512:1024]
 	testCases := []struct {
 		name             string
 		logicalBlockSize int
+		tableEntries     int64 // 128 when not given
 		sysfsStart       string
 		change           func(region []byte) []byte
 		wantIdentity     blockIdentity
@@ -451,6 +456,8 @@ func TestPartitionTableIdentity(t *testing.T) { //nolint:paralleltest,tparallel,
 	}{
 		{name: "creating_512", logicalBlockSize: 512, sysfsStart: "2048", wantIdentity: creating, wantFound: true},
 		{name: "creating_4096", logicalBlockSize: 4096, sysfsStart: "2048", wantIdentity: creating, wantFound: true},
+		{name: "creating_512_in_a_table_of_256", logicalBlockSize: 512, tableEntries: 256, sysfsStart: "2048", wantIdentity: creating, wantFound: true},
+		{name: "creating_4096_in_a_table_of_256", logicalBlockSize: 4096, tableEntries: 256, sysfsStart: "2048", wantIdentity: creating, wantFound: true},
 		{name: "ready_entry", logicalBlockSize: 512, sysfsStart: "34816"},
 		{name: "start_in_logical_blocks_is_not_sysfs_start", logicalBlockSize: 4096, sysfsStart: "256"},
 		{name: "no_entry_at_start", logicalBlockSize: 512, sysfsStart: "4096"},
@@ -471,7 +478,7 @@ func TestPartitionTableIdentity(t *testing.T) { //nolint:paralleltest,tparallel,
 	}
 	for _, testCase := range testCases { //nolint:paralleltest // gomonkey patches package-level funcs
 		t.Run(testCase.name, func(t *testing.T) {
-			region := testGPTRegion(t, testCase.logicalBlockSize)
+			region := testGPTRegion(t, testCase.logicalBlockSize, cmp.Or(testCase.tableEntries, 128))
 			if testCase.change != nil {
 				region = testCase.change(region)
 			}
@@ -558,7 +565,7 @@ func TestScanStateProbeIdentity_CreatingEntryWhenBlkidFails(t *testing.T) { //no
 // scan already read (bounded, once per parent), so the fallback opens no
 // device: a drive that slowed after that read cannot stall the scan in it.
 func TestScanStateProbeIdentity_CreatingEntryFromTheScansGPTRead(t *testing.T) { //nolint:paralleltest // gomonkey patches package-level funcs
-	region := testGPTRegion(t, 512)
+	region := testGPTRegion(t, 512, 128)
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
 	patches.ApplyFunc(probeBlockIdentity, func(context.Context, string) blockIdentity {

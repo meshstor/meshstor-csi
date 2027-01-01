@@ -997,8 +997,8 @@ func TestReadMediaRegion(t *testing.T) {
 		t.Fatal("readMediaRegion(member, superblock) returned bytes from the wrong offset")
 	}
 
-	// The parent GPT sentinel: the primary GPT (protective MBR, header, 128
-	// entries) lies within the first gptProbeSize bytes on 512- and 4096-byte
+	// The parent GPT sentinel: the primary GPT (protective MBR, header, up
+	// to 256 entries) lies within the first gptProbeSize bytes on 512- and 4096-byte
 	// sector disks alike; a small image just yields what it has.
 	region, err = readMediaRegion(t.Context(), member, 0, gptProbeSize)
 	if err != nil {
