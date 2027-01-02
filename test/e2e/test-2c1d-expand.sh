@@ -187,8 +187,9 @@ log "Copies that cannot grow in place:${blocked_copies:- none}"
 # deleted (CR gone) before the reconciler reclaims its partition and refreshes
 # MeshStorNodeDevice free space, so a not-yet-reclaimed leftover can still be
 # starving the owner here. Gate on the owner actually having the room the preflight
-# checks for, or that preflight fails with FailedPrecondition -- retried silently by
-# the external resizer and surfaced only as a misleading "did not reach 3Gi" timeout.
+# checks for, or that preflight fails with OutOfRange -- tried again by the external
+# resizer only every 5 minutes and surfaced here as a misleading "did not reach 3Gi"
+# timeout.
 expand_owner=$(get_workload_node "${wl_name}")
 wait_sector_free_space "${target_bytes}" 1 "${expand_owner}" 300 \
 	|| die "owner node ${expand_owner} lacks a sectorSize-matched drive with >=3Gi free (prior-test partition not reclaimed?); the 2Gi->3Gi expand preflight would fail"
@@ -236,7 +237,7 @@ fi
 # and can take ~2min. Phase 6's 3Gi->4Gi expand needs a sector-matched drive
 # on the owner node with enough free space, and the owner node also hosts
 # blocker partitions; racing ahead before that space is reclaimed makes the
-# ControllerExpandVolume capacity preflight fail with FailedPrecondition
+# ControllerExpandVolume capacity preflight fail with OutOfRange
 # ("0 drives with <size> free space"), which surfaces only as a misleading
 # "PVC capacity did not reach 4Gi" timeout.
 delete_blockers \
@@ -245,7 +246,8 @@ delete_blockers \
 # wait_msvol_deleted only confirms the CR is gone; the partition teardown and the
 # owner node's MeshStorNodeDevice free-space refresh lag behind it. Gate Phase 6
 # on the owner actually exposing a sectorSize-matched drive with >=4Gi free, so
-# we don't race the reclaim into the silently-retried preflight FailedPrecondition.
+# we don't race the reclaim into a refused preflight, which the external resizer
+# tries again only every 5 minutes.
 expand_owner=$(get_workload_node "${wl_name}")
 wait_sector_free_space "$(parse_human_size "4Gi")" 1 "${expand_owner}" 300 \
 	|| die "owner node ${expand_owner} did not reclaim >=4Gi free after blocker deletion; the 3Gi->4Gi expand preflight would fail"

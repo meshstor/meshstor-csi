@@ -267,6 +267,10 @@ func CountPlaceableDrives(node NodeInfo, capacityBytes uint64, sectorSize uint16
 // not known). Expansion carves each member's spare on that member's node, so
 // ControllerExpandVolume leaves the reserve out.
 //
+// A refusal is OutOfRange: the external resizer tries again later and takes a
+// smaller size at once. After FailedPrecondition it never calls again while a
+// pod uses the volume, after ResourceExhausted it ignores the smaller size.
+//
 //nolint:revive // keepRemoteReserve is a control flag
 func CheckCapacity(ctx context.Context, k8sClient *k8s.Client, replicaCount int, stripeWidth int, totalCapacityBytes int64, sectorSize uint16, keepRemoteReserve bool, ownerNodeID string) error {
 	partitionSize := uint64(k8s.PartitionSizeBytes(totalCapacityBytes, stripeWidth)) //nolint:gosec // both callers refuse a non-positive capacity first
@@ -315,7 +319,7 @@ func CheckCapacity(ctx context.Context, k8sClient *k8s.Client, replicaCount int,
 		}
 	}
 	if nodesWithSpace < replicaCount {
-		return status.Errorf(codes.FailedPrecondition,
+		return status.Errorf(codes.OutOfRange,
 			"Not enough nodes with %d bytes free space and sectorSize %d for %d replicas (have %d nodes, need %d)",
 			partitionSize, sectorSize, replicaCount, nodesWithSpace, replicaCount)
 	}
@@ -327,7 +331,7 @@ func CheckCapacity(ctx context.Context, k8sClient *k8s.Client, replicaCount int,
 		}
 	}
 	if nodesKeepingReserve < remoteCopyCount {
-		return status.Errorf(codes.FailedPrecondition,
+		return status.Errorf(codes.OutOfRange,
 			"Not enough nodes with %d bytes free beyond the relocation reserve and sectorSize %d for %d remote copies off owner node %q (have %d nodes, need %d)",
 			partitionSize, sectorSize, remoteCopyCount, ownerNodeID, nodesKeepingReserve, remoteCopyCount)
 	}

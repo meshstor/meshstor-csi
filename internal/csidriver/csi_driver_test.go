@@ -912,6 +912,10 @@ func expandableVolume(name, ownerNode string, capacityBytes int64, stripeWidth i
 // with 768Mi satisfy the old buggy half-check (512Mi) but not the correct
 // 1Gi check, so expand must fail closed. Recreation may need a full new-size
 // partition, so we never admit on the half-check.
+//
+// The code matters: the external resizer never calls again for a volume in use
+// after FailedPrecondition, and after ResourceExhausted it keeps asking for the
+// refused size when the claim is lowered to one that fits.
 func TestControllerExpandVolume_RequiresFullPerPartitionSize(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -928,8 +932,8 @@ func TestControllerExpandVolume_RequiresFullPerPartitionSize(t *testing.T) {
 		VolumeId:      "vol-tight",
 		CapacityRange: &csi.CapacityRange{RequiredBytes: 2 << 30},
 	})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("expected FailedPrecondition (needs 1Gi/drive), got: %v", err)
+	if status.Code(err) != codes.OutOfRange {
+		t.Fatalf("expected OutOfRange (needs 1Gi/drive), got: %v", err)
 	}
 }
 
@@ -1269,8 +1273,8 @@ func TestCreateVolume_RequiresFullPerPartitionSize(t *testing.T) {
 			k8s.SectorSizeContextKey:   "512",
 		},
 	})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("expected FailedPrecondition (needs 1Gi/drive), got: %v", err)
+	if status.Code(err) != codes.OutOfRange {
+		t.Fatalf("expected OutOfRange (needs 1Gi/drive), got: %v", err)
 	}
 }
 
@@ -1425,8 +1429,8 @@ func TestCreateVolume_RefusesRemoteCopiesThatEatTheRelocationReserve(t *testing.
 			k8s.SectorSizeContextKey:   "512",
 		},
 	})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("expected FailedPrecondition (no remote node keeps its reserve), got: %v", err)
+	if status.Code(err) != codes.OutOfRange {
+		t.Fatalf("expected OutOfRange (no remote node keeps its reserve), got: %v", err)
 	}
 	_, err = controller.k8sClient.GetVolume(ctx, "vol-create-reserve")
 	if status.Code(err) != codes.NotFound {
@@ -1452,9 +1456,9 @@ func TestCreateVolume_CountsRemoteCopiesOffTheSelectedNode(t *testing.T) {
 		wantErr      codes.Code
 	}{
 		{name: "owner with room inside its reserve", selectedNode: "ms-01-01", claimName: "data", wantErr: codes.OK},
-		{name: "owner that is the only node keeping its reserve", selectedNode: "ms-01-02", claimName: "data", wantErr: codes.FailedPrecondition},
-		{name: "claim without a selected node", claimName: "data", wantErr: codes.FailedPrecondition},
-		{name: "no claim metadata", selectedNode: "ms-01-01", wantErr: codes.FailedPrecondition},
+		{name: "owner that is the only node keeping its reserve", selectedNode: "ms-01-02", claimName: "data", wantErr: codes.OutOfRange},
+		{name: "claim without a selected node", claimName: "data", wantErr: codes.OutOfRange},
+		{name: "no claim metadata", selectedNode: "ms-01-01", wantErr: codes.OutOfRange},
 		{name: "claim that cannot be read", selectedNode: "ms-01-01", claimName: "missing", wantErr: codes.Unavailable},
 	}
 	for index, tt := range tests {

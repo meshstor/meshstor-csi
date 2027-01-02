@@ -76,7 +76,7 @@ _TEST_CLEANUP_FN=cleanup_cross_node
 # sector-matched drive's free space on each holder. When the harness
 # selects the smaller-capacity sector size (e.g. a ~13.4Gi 512-LBS drive
 # rather than the spacious 4096-LBS drive), 16Gi has nowhere to land and
-# CreateVolume rejects it with FailedPrecondition; 12Gi still fits with
+# CreateVolume rejects it with OutOfRange; 12Gi still fits with
 # ~10% headroom while staying slow enough to rebuild observably.
 # The cross-node hop leaves a partition behind on the intermediate node: the
 # replacement it started is cancelled two seconds later by the round-trip, so

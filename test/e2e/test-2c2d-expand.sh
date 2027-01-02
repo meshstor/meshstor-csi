@@ -341,8 +341,8 @@ log "Partitions that cannot grow in place:${blocked_partitions:- none}"
 # can report deleted (CR gone) before the reconciler reclaims its partition and
 # refreshes MeshStorNodeDevice free space, so a not-yet-reclaimed leftover can
 # still be starving the owner. Gate on the owner actually having per-partition
-# headroom; otherwise the preflight fails with FailedPrecondition -- retried
-# silently by the external resizer and surfaced only as a misleading
+# headroom; otherwise the preflight fails with OutOfRange -- tried again by the
+# external resizer only every 5 minutes and surfaced here as a misleading
 # "did not reach 3Gi" timeout. (The node-level gate verifies the owner qualifies;
 # at half-size per-partition the 13.4Gi drives leave ample headroom.)
 expand_owner=$(get_workload_node "${wl_name}")
@@ -388,7 +388,7 @@ fi
 # ~2min. Phase 6's 3Gi->4Gi expand needs sector-matched drives on the owner
 # node with per-partition free space, and the owner node also hosts blocker
 # partitions; racing ahead before that space is reclaimed makes the
-# ControllerExpandVolume capacity preflight fail with FailedPrecondition, which
+# ControllerExpandVolume capacity preflight fail with OutOfRange, which
 # surfaces only as a misleading "PVC capacity did not reach 4Gi" timeout.
 delete_blockers \
 	|| die "a blocker volume did not delete; its partition would strand owner-node free space and block the 3Gi->4Gi expand"
@@ -396,8 +396,8 @@ delete_blockers \
 # wait_msvol_deleted only confirms the CR is gone; the partition teardown and the
 # owner node's MeshStorNodeDevice free-space refresh lag behind it. Gate Phase 6
 # on the owner actually exposing a sectorSize-matched drive with the per-partition
-# (4Gi/2 = 2Gi) headroom, so we don't race the reclaim into the silently-retried
-# preflight FailedPrecondition.
+# (4Gi/2 = 2Gi) headroom, so we don't race the reclaim into a refused preflight,
+# which the external resizer tries again only every 5 minutes.
 expand_owner=$(get_workload_node "${wl_name}")
 per_part_4gi=$(($(parse_human_size "4Gi") / 2))
 wait_sector_free_space "${per_part_4gi}" 1 "${expand_owner}" 300 \

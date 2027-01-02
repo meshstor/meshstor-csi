@@ -121,9 +121,9 @@ get_msnd_free_space() {
 # MeshStorVolume only reports that the CR object is gone; the reconciler tears down
 # the partition and refreshes MeshStorNodeDevice free space afterwards (a ~10-30s+
 # lag). Gating a space-sensitive step on reclaimed free space here, rather than on
-# CR deletion alone, avoids racing that async reclaim and tripping a
-# FailedPrecondition that the external resizer retries silently -- which otherwise
-# surfaces only as a misleading "PVC capacity did not reach Ngi" timeout.
+# CR deletion alone, avoids racing that async reclaim into a refused preflight
+# (OutOfRange), which the external resizer tries again only every 5 minutes --
+# it surfaces as a misleading "PVC capacity did not reach Ngi" timeout.
 wait_sector_free_space() {
 	local min_bytes="$1" need_nodes="$2" owner_node="${3:-}" timeout="${4:-180}"
 	local sector="${SECTOR_SIZE:-${DRIVER_DEFAULT_SECTOR_SIZE}}"

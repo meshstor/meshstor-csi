@@ -750,7 +750,7 @@ func TestCheckCapacity(t *testing.T) {
 			reserveValue: "10",
 			drives:       []drive{sn7100("a"), sn7100("b"), sn7100("c")},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 355 * gib, keepRemoteReserve: true, owner: "a",
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "without keepRemoteReserve the reserve does not apply",
@@ -768,7 +768,7 @@ func TestCheckCapacity(t *testing.T) {
 				{node: "c", size: "100Gi", free: "9Gi", sectorSize: 4096},
 			},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: gib, keepRemoteReserve: true, owner: "a",
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "an owner with room needs replicaCount-1 other nodes keeping their reserve",
@@ -782,7 +782,7 @@ func TestCheckCapacity(t *testing.T) {
 			reserveValue: "10",
 			drives:       oneKeeper,
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "b",
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "an owner without room needs replicaCount other nodes keeping their reserve",
@@ -793,7 +793,7 @@ func TestCheckCapacity(t *testing.T) {
 				{node: "c", size: "100Gi", free: "5Gi", sectorSize: 4096},
 			},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "c",
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "an owner without room is admitted when replicaCount other nodes keep their reserve",
@@ -811,14 +811,14 @@ func TestCheckCapacity(t *testing.T) {
 			reserveValue: "10",
 			drives:       oneKeeper,
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "compute",
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "an unknown owner needs replicaCount nodes keeping their reserve",
 			reserveValue: "10",
 			drives:       oneKeeper,
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true,
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "an unknown owner is admitted when replicaCount nodes keep their reserve",
@@ -832,14 +832,14 @@ func TestCheckCapacity(t *testing.T) {
 			reserveValue: "10",
 			drives:       oneKeeper,
 			replicaCount: 3, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "a",
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "replicaCount nodes with room are needed even when the reserve holds",
 			reserveValue: "10",
 			drives:       []drive{{node: "a", size: "100Gi", free: "50Gi", sectorSize: 4096}},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: 10 * gib, keepRemoteReserve: true, owner: "a",
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "a node counts only with stripeWidth drives keeping the reserve",
@@ -851,7 +851,7 @@ func TestCheckCapacity(t *testing.T) {
 				{node: "b", size: "100Gi", free: "15Gi", sectorSize: 4096},
 			},
 			replicaCount: 2, stripeWidth: 2, capacityBytes: 2 * 10 * gib, keepRemoteReserve: true, owner: "a",
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "a node counts only with stripeWidth drives that hold the partition",
@@ -863,7 +863,7 @@ func TestCheckCapacity(t *testing.T) {
 				{node: "b", size: "100Gi", free: "768Mi", sectorSize: 4096},
 			},
 			replicaCount: 2, stripeWidth: 2, capacityBytes: 2 * gib, keepRemoteReserve: false,
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "drives of another sector size do not count",
@@ -873,7 +873,7 @@ func TestCheckCapacity(t *testing.T) {
 				{node: "b", size: "100Gi", free: "50Gi", sectorSize: 512},
 			},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: gib, keepRemoteReserve: false,
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "drives of an unknown sector size do not count",
@@ -883,7 +883,7 @@ func TestCheckCapacity(t *testing.T) {
 				{node: "b", size: "100Gi", free: "50Gi", sectorSize: 0},
 			},
 			replicaCount: 2, stripeWidth: 1, capacityBytes: gib, keepRemoteReserve: false,
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 		{
 			name:         "a reserve label of 0 disables the reserve",
@@ -904,7 +904,7 @@ func TestCheckCapacity(t *testing.T) {
 			reserveValue: "10",
 			drives:       []drive{sn7100("a"), sn7100("b")},
 			replicaCount: 1, stripeWidth: 1, capacityBytes: 399 * gib, keepRemoteReserve: true, owner: "compute",
-			wantErr: codes.FailedPrecondition,
+			wantErr: codes.OutOfRange,
 		},
 	}
 
