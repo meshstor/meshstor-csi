@@ -222,6 +222,10 @@ func getSelectedBlockDevices(ctx context.Context, preSelectedBlockDevices []stri
 			csilog.LogWarningS(ctx, "device has no GPT partition table; initialize one (e.g. `sgdisk -o /dev/"+deviceName+"`) to make it usable", "device", deviceName)
 			continue
 		}
+		if errors.Is(err, goparted.ErrPartitionBesideTable) {
+			csilog.LogWarningS(ctx, "device is not used until that partition starts and ends on a full MiB", "device", deviceName, "reason", err)
+			continue
+		}
 		if err != nil {
 			csilog.LogErrorS(ctx, err, "failed to get free space on device", "devicePath", deviceName)
 			continue

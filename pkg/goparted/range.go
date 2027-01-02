@@ -23,6 +23,10 @@ const sysfsSectorBytes uint64 = 512
 // lists as free while the kernel still serves a partition inside it.
 var ErrRangeHoldsPartition = errors.New("range overlaps a partition the kernel serves")
 
+// ErrPartitionBesideTable refuses a new partition on a drive where a write to
+// the partition table would also write a piece of a partition.
+var ErrPartitionBesideTable = errors.New("a partition shares a memory page with the partition table")
+
 // ErrNoFreePartitionNumber refuses a new partition on a drive whose every
 // partition number is in use, however much of the drive is free.
 var ErrNoFreePartitionNumber = errors.New("no free partition number")
@@ -75,7 +79,8 @@ func checkRangeUnpartitioned(sysfsDevicePath string, offsetBytes uint64, lengthB
 // parted and sfdisk number a new partition. It is the only place that decides
 // whether the drive has a number left, for the create and for the free-space
 // report alike, so the two cannot disagree; without one it returns
-// ErrNoFreePartitionNumber.
+// ErrNoFreePartitionNumber. A drive whose table no create may write has none to
+// give either: ErrPartitionBesideTable.
 //
 // The table has as many numbers as its header says, and go-diskfs refuses a
 // higher one before it writes; the kernel serves none above
@@ -85,6 +90,11 @@ func checkRangeUnpartitioned(sysfsDevicePath string, offsetBytes uint64, lengthB
 // out its whole bound under the drive lock, fail and leave its entry behind.
 // A drive whose sysfs entries cannot be read gives out no number.
 func lowestFreePartitionNumber(gptTable *gpt.Table, sysfsDevicePath string) (int, error) {
+	err := checkTablePagesUnshared(gptTable)
+	if err != nil {
+		return 0, err
+	}
+
 	usedNumbers := make(map[int]bool, len(gptTable.Partitions))
 	for _, partition := range gptTable.Partitions {
 		usedNumbers[partition.GetIndex()] = true
@@ -120,6 +130,26 @@ func lowestFreePartitionNumber(gptTable *gpt.Table, sysfsDevicePath string) (int
 	}
 
 	return 0, fmt.Errorf("%w: all %d of the partition table are in use", ErrNoFreePartitionNumber, highestNumber)
+}
+
+// checkTablePagesUnshared returns ErrPartitionBesideTable when a partition has
+// sectors in the last page of the main table or the first page of the backup.
+// The kernel writes a drive in blocks of up to one page, with the bytes the
+// drive's own cache holds. A partition's writes do not go through that cache,
+// so a write to the table could put old bytes back into such a partition.
+func checkTablePagesUnshared(gptTable *gpt.Table) error {
+	pageSize := uint64(os.Getpagesize())             //nolint:gosec // a page size is positive
+	sectorSize := uint64(gptTable.LogicalSectorSize) //nolint:gosec // both callers of lowestFreePartitionNumber refused a size that is not positive
+	firstUsableSector := reflect.ValueOf(gptTable).Elem().FieldByName("firstDataSector").Uint()
+	mainTableEnd := (firstUsableSector*sectorSize + pageSize - 1) / pageSize * pageSize
+	backupTableStart := (gptTable.LastDataSector() + 1) * sectorSize / pageSize * pageSize
+	for _, partition := range gptTable.Partitions {
+		if partition.Start*sectorSize < mainTableEnd || (partition.End+1)*sectorSize > backupTableStart {
+			return fmt.Errorf("%w: partition %d", ErrPartitionBesideTable, partition.GetIndex())
+		}
+	}
+
+	return nil
 }
 
 // readSysfsSectors reads a sector count from a sysfs file.

@@ -5,6 +5,7 @@ package nodeinfo //nolint:testpackage // it tests internal functions
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -587,6 +588,52 @@ func TestGetSelectedBlockDevices_ReadOnlySkipped(t *testing.T) {
 				t.Errorf("warning should carry the reason %q, got: %v", test.reason, warningArgs[0])
 			}
 		})
+	}
+}
+
+// A drive with a partition right beside its partition table leaves the
+// selection: the heartbeat, which asks for no size, does not list it either,
+// so the driver neither places anything on it nor makes its table longer. The
+// other drives stay, and the warning names the drive and the partition.
+//
+//nolint:paralleltest // gomonkey patches are process-global and we mutate devicePathPrefixes
+func TestGetSelectedBlockDevices_PartitionBesideTableSkipped(t *testing.T) {
+	useFakeDevDirs(t, []string{"nvme4n1", "nvme5n1"}, nil)
+
+	patches := gomonkey.NewPatches()
+	t.Cleanup(patches.Reset)
+
+	patches.ApplyFunc(blkid.GetDeviceReadOnlyReason, func(_ string) string { return "" })
+	patches.ApplyFunc(goparted.GetBiggestGap, func(deviceName string) (int64, error) {
+		if deviceName == "nvme4n1" {
+			return 0, fmt.Errorf("%w: partition 20", goparted.ErrPartitionBesideTable)
+		}
+
+		return 100 << 30, nil
+	})
+	var warnings []string
+	patches.ApplyFunc(csilog.LogWarningS, func(_ context.Context, msg string, keysAndValues ...any) {
+		warnings = append(warnings, msg+" "+fmt.Sprint(keysAndValues...))
+	})
+
+	ctx := devicecache.NewContext(context.Background())
+	devicecache.Preload(ctx, []blkid.DeviceInfo{
+		{Name: "nvme4n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"pcie"}},
+		{Name: "nvme5n1", DeviceType: blkid.TypeDisk, DeviceTransport: blkid.TransportNVME, ControllerTransports: []string{"pcie"}},
+	})
+
+	for _, capacityBytes := range []uint64{0, 1 << 30} {
+		warnings = nil
+		selected, err := getSelectedBlockDevices(ctx, []string{"nvme4n1", "nvme5n1"}, capacityBytes)
+		if err != nil {
+			t.Fatalf("getSelectedBlockDevices: %v", err)
+		}
+		if len(selected["nvme4n1"]) != 0 || len(selected["nvme5n1"]) != 1 {
+			t.Errorf("size %d: selected %v, want only nvme5n1", capacityBytes, selected)
+		}
+		if len(warnings) != 1 || !strings.Contains(warnings[0], "nvme4n1") || !strings.Contains(warnings[0], "partition 20") {
+			t.Errorf("size %d: warnings %q, want one that names nvme4n1 and partition 20", capacityBytes, warnings)
+		}
 	}
 }
 
