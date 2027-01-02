@@ -275,6 +275,18 @@ func TestEnlargePartitionTable_RefusedDriveIsNotWritten(t *testing.T) {
 		{name: "partition only the kernel knows", rangeErr: ErrRangeHoldsPartition, wantErr: ErrRangeHoldsPartition},
 		{name: "EFI system partition", partitions: entry(2048, 4095, gpt.EFISystemPartition), wantErr: ErrTableNotEnlargeable},
 		{name: "BIOS boot partition", partitions: entry(2048, 4095, gpt.BIOSBoot), wantErr: ErrTableNotEnlargeable},
+		{name: "partition marked for a BIOS boot", partitions: []*gpt.Partition{{Index: 1, Start: 2048, End: 4095, Type: gpt.LinuxFilesystem, Attributes: 1 << 2}}, wantErr: ErrTableNotEnlargeable},
+		{name: "hybrid MBR", change: func(image []byte) []byte {
+			copy(image[462:478], image[446:462])
+			image[450] = 0x07 // the first entry lists a partition, the second one marks the GPT
+
+			return image
+		}, wantErr: ErrTableNotEnlargeable},
+		{name: "protective MBR marked active", change: func(image []byte) []byte {
+			image[446] = 0x80
+
+			return image
+		}, wantErr: ErrTableNotEnlargeable},
 		{name: "drive larger than its table", change: func(image []byte) []byte { return append(image, make([]byte, testMebibyte)...) }, wantErr: ErrTableNotEnlargeable},
 		{name: "main table unreadable", change: func(image []byte) []byte {
 			image[512+60] ^= 0xff // a byte of the disk GUID: the header checksum no longer holds

@@ -4,6 +4,7 @@
 package goparted
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -31,6 +32,10 @@ const (
 
 	// mainTableSector follows the protective MBR and the main header.
 	mainTableSector = 2
+
+	// legacyBIOSBootable is the attribute of a partition that the boot code
+	// in the MBR starts.
+	legacyBIOSBootable = 1 << 2
 )
 
 // ErrTableNotEnlargeable leaves a partition table at the length it has.
@@ -100,11 +105,12 @@ func writeEnlargedTable(ctx context.Context, deviceName string) (bool, error) {
 	}
 
 	sectorSize := uint64(gptTable.LogicalSectorSize)
-	header := make([]byte, sectorSize)
-	_, err = disk.Backend.ReadAt(header, int64(sectorSize)) //nolint:gosec // 512 or 4096
+	firstSectors := make([]byte, mainTableSector*sectorSize)
+	_, err = disk.Backend.ReadAt(firstSectors, 0)
 	if err != nil {
 		return false, err
 	}
+	mbr, header := firstSectors[:sectorSize], firstSectors[sectorSize:]
 	entries := binary.LittleEndian.Uint32(header[80:])
 	if entries >= enlargedTableEntries {
 		return false, nil
@@ -119,6 +125,13 @@ func writeEnlargedTable(ctx context.Context, deviceName string) (bool, error) {
 	if binary.LittleEndian.Uint64(header[32:]) != lastSector || binary.LittleEndian.Uint64(header[72:]) != mainTableSector {
 		return false, fmt.Errorf("%w: it does not span the drive", ErrTableNotEnlargeable)
 	}
+	// sfdisk also writes the MBR new, with nothing but the entry that marks a
+	// GPT drive. More entries (a hybrid MBR) or an active one are there for a
+	// machine that boots the drive without reading its GPT.
+	entryTypes := []byte{mbr[450], mbr[466], mbr[482], mbr[498]}
+	if mbr[446] != 0 || !bytes.Equal(entryTypes, []byte{0xee, 0, 0, 0}) {
+		return false, fmt.Errorf("%w: the machine may boot from its MBR", ErrTableNotEnlargeable)
+	}
 	// The kernel writes a drive in blocks of up to one page, so a write to the
 	// table also rewrites what shares its first and last page, with the bytes
 	// the drive's own cache holds. A partition's writes do not go through that
@@ -129,7 +142,7 @@ func writeEnlargedTable(ctx context.Context, deviceName string) (bool, error) {
 	for _, partition := range gptTable.Partitions {
 		// Nobody can tell whether the machine's firmware reads a longer table,
 		// and a node that does not boot is worse than one with 128 partitions.
-		if partition.Type == gpt.EFISystemPartition || partition.Type == gpt.BIOSBoot {
+		if partition.Type == gpt.EFISystemPartition || partition.Type == gpt.BIOSBoot || partition.Attributes&legacyBIOSBootable != 0 {
 			return false, fmt.Errorf("%w: the machine may boot from partition %d", ErrTableNotEnlargeable, partition.Index)
 		}
 		if partition.Start*sectorSize < mainTableEnd || (partition.End+1)*sectorSize > backupTableStart {
